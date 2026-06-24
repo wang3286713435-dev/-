@@ -163,13 +163,19 @@ public class BimAssetRepository {
                    bp.budget_amount,
                    bp.contract_amount,
                    bp.received_amount,
+                   bp.contract_client_name,
+                   bp.project_progress_percent,
+                   bp.source_payment_progress_percent,
                    COALESCE(bp.payment_status, 'UNSET') AS payment_status,
                    bp.planned_delivery_date,
                    COALESCE(bp.currency_code, 'CNY') AS currency_code,
+                   COALESCE(bp.profile_source, 'PLATFORM') AS profile_source,
+                   bp.last_synced_at,
                    COALESCE(ms.member_count, 0) AS member_count,
                    COALESCE(ms.project_admin_count, 0) AS project_admin_count,
                    COALESCE(ms.delivery_engineer_count, 0) AS delivery_engineer_count,
                    COALESCE(ms.viewer_count, 0) AS viewer_count,
+                   CASE WHEN fav.id IS NULL THEN 0 ELSE 1 END AS favorite,
                    p.updated_at AS project_updated_at
             FROM core_user_project_roles upr
             JOIN core_projects p ON p.id = upr.project_id
@@ -239,6 +245,9 @@ public class BimAssetRepository {
                 WHERE upr.deleted = 0
                 GROUP BY upr.project_id
             ) ms ON ms.project_id = p.id
+            LEFT JOIN core_user_project_favorites fav ON fav.project_id = p.id
+                AND fav.user_id = :userId
+                AND fav.deleted = 0
             WHERE upr.user_id = :userId
               AND upr.deleted = 0
               AND (
@@ -253,6 +262,46 @@ public class BimAssetRepository {
             ORDER BY total_size_bytes DESC, p.id DESC
             """);
         return jdbcTemplate.query(sql.toString(), params, PROJECT_ROW_MAPPER);
+    }
+
+    public boolean userCanAccessProject(Long userId, Long projectId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM core_user_project_roles upr
+            JOIN core_projects p ON p.id = upr.project_id
+                AND p.deleted = 0
+                AND p.status = 'ACTIVE'
+                AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            WHERE upr.user_id = :userId
+              AND upr.project_id = :projectId
+              AND upr.deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectId", projectId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public void setProjectFavorite(Long userId, Long projectId, boolean favorite) {
+        if (favorite) {
+            jdbcTemplate.update("""
+                INSERT INTO core_user_project_favorites (user_id, project_id, deleted)
+                VALUES (:userId, :projectId, 0)
+                ON DUPLICATE KEY UPDATE deleted = 0, updated_at = CURRENT_TIMESTAMP
+                """, new MapSqlParameterSource()
+                .addValue("userId", userId)
+                .addValue("projectId", projectId));
+            return;
+        }
+        jdbcTemplate.update("""
+            UPDATE core_user_project_favorites
+            SET deleted = 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = :userId
+              AND project_id = :projectId
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectId", projectId));
     }
 
     public Long insertFileAsset(
@@ -678,22 +727,33 @@ public class BimAssetRepository {
                 contractAmount,
                 receivedAmount,
                 paymentProgressPercent(receivedAmount, contractAmount),
+                rs.getString("contract_client_name"),
+                rs.getBigDecimal("project_progress_percent"),
+                rs.getBigDecimal("source_payment_progress_percent"),
                 rs.getString("payment_status"),
                 localDate(rs, "planned_delivery_date"),
-                rs.getString("currency_code")
+                rs.getString("currency_code"),
+                rs.getString("profile_source"),
+                localDateTime(rs, "last_synced_at")
             ),
             new ProjectMembersSummaryResponse(
                 rs.getInt("member_count"),
                 rs.getInt("project_admin_count"),
                 rs.getInt("delivery_engineer_count"),
                 rs.getInt("viewer_count")
-            )
+            ),
+            rs.getInt("favorite") > 0
         );
     }
 
     private static LocalDate localDate(ResultSet rs, String column) throws SQLException {
         var date = rs.getDate(column);
         return date == null ? null : date.toLocalDate();
+    }
+
+    private static java.time.LocalDateTime localDateTime(ResultSet rs, String column) throws SQLException {
+        Timestamp timestamp = rs.getTimestamp(column);
+        return timestamp == null ? null : timestamp.toLocalDateTime();
     }
 
     private static BigDecimal paymentProgressPercent(BigDecimal receivedAmount, BigDecimal contractAmount) {

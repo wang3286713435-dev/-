@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 public final class AssetDtos {
@@ -142,7 +143,13 @@ public final class AssetDtos {
         String lifecycleStatus,
         String indexEligibility,
         ProjectBusinessProfileSummaryResponse businessProfile,
-        ProjectMembersSummaryResponse membersSummary
+        ProjectMembersSummaryResponse membersSummary,
+        Boolean favorite
+    ) {
+    }
+
+    public record AssetProjectFavoriteRequest(
+        Boolean favorite
     ) {
     }
 
@@ -151,9 +158,14 @@ public final class AssetDtos {
         BigDecimal contractAmount,
         BigDecimal receivedAmount,
         BigDecimal paymentProgressPercent,
+        String contractClientName,
+        BigDecimal projectProgressPercent,
+        BigDecimal sourcePaymentProgressPercent,
         String paymentStatus,
         LocalDate plannedDeliveryDate,
-        String currencyCode
+        String currencyCode,
+        String profileSource,
+        LocalDateTime lastSyncedAt
     ) {
     }
 
@@ -173,6 +185,9 @@ public final class AssetDtos {
         BigDecimal contractAmount,
         BigDecimal receivedAmount,
         BigDecimal paymentProgressPercent,
+        String contractClientName,
+        BigDecimal projectProgressPercent,
+        BigDecimal sourcePaymentProgressPercent,
         String paymentStatus,
         LocalDate expectedPaymentDate,
         LocalDate plannedStartDate,
@@ -180,6 +195,12 @@ public final class AssetDtos {
         LocalDate actualDeliveryDate,
         String currencyCode,
         String businessRemark,
+        String stagePaymentSummaryJson,
+        String feishuRecordId,
+        LocalDateTime feishuLastModifiedAt,
+        String profileSource,
+        String lastSyncDirection,
+        LocalDateTime lastSyncedAt,
         ProjectMembersSummaryResponse membersSummary,
         Boolean editable
     ) {
@@ -189,13 +210,97 @@ public final class AssetDtos {
         BigDecimal budgetAmount,
         BigDecimal contractAmount,
         BigDecimal receivedAmount,
+        String contractClientName,
+        BigDecimal projectProgressPercent,
+        BigDecimal sourcePaymentProgressPercent,
         String paymentStatus,
         LocalDate expectedPaymentDate,
         LocalDate plannedStartDate,
         LocalDate plannedDeliveryDate,
         LocalDate actualDeliveryDate,
         String currencyCode,
-        String businessRemark
+        String businessRemark,
+        String stagePaymentSummaryJson,
+        String feishuRecordId
+    ) {
+    }
+
+    public record ProjectBusinessProfileImportRequest(
+        String sourceName,
+        String csvText,
+        Boolean confirmed
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuSyncRequest(
+        Integer maxRecords,
+        Boolean confirmed
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuSyncHealthResponse(
+        Boolean enabled,
+        Boolean configured,
+        String status,
+        String baseUrl,
+        Boolean appCredentialConfigured,
+        Boolean bitableAppConfigured,
+        Boolean tableIdConfigured,
+        Boolean viewIdConfigured,
+        Integer pageSize,
+        Integer maxRecords,
+        String unavailableReason
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuSyncResponse(
+        String sourceName,
+        Boolean applied,
+        Boolean feishuConfigured,
+        Integer feishuRecordCount,
+        Integer maxRecords,
+        ProjectBusinessProfileImportResponse importPreview
+    ) {
+    }
+
+    public record ProjectBusinessProfileImportResponse(
+        String sourceName,
+        Boolean applied,
+        int totalCount,
+        int matchedCount,
+        int unmatchedCount,
+        int invalidCount,
+        int changedCount,
+        int unchangedCount,
+        int appliedCount,
+        List<ProjectBusinessProfileImportRowPreview> rows
+    ) {
+    }
+
+    public record ProjectBusinessProfileImportRowPreview(
+        int rowNo,
+        String projectCode,
+        String projectName,
+        Long matchedProjectId,
+        String matchedProjectCode,
+        String matchedProjectName,
+        String matchStatus,
+        String action,
+        String errorCode,
+        String errorMessage,
+        BigDecimal contractAmount,
+        BigDecimal receivedAmount,
+        BigDecimal paymentProgressPercent,
+        BigDecimal projectProgressPercent,
+        String contractClientName,
+        String stagePaymentSummaryJson,
+        String feishuRecordId,
+        String paymentStatus,
+        String currencyCode,
+        LocalDate expectedPaymentDate,
+        LocalDate plannedDeliveryDate,
+        String businessRemark,
+        List<String> changes
     ) {
     }
 

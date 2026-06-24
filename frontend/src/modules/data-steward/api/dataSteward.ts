@@ -156,6 +156,7 @@ export interface AssetProject {
   governanceReady?: boolean;
   businessProfile?: ProjectBusinessProfileSummary | null;
   membersSummary?: ProjectMembersSummary | null;
+  favorite?: boolean;
 }
 
 export type PaymentStatus = 'UNSET' | 'NOT_STARTED' | 'PARTIAL' | 'COMPLETED' | 'OVERDUE';
@@ -165,9 +166,14 @@ export interface ProjectBusinessProfileSummary {
   contractAmount: number | null;
   receivedAmount: number | null;
   paymentProgressPercent: number | null;
+  contractClientName: string | null;
+  projectProgressPercent: number | null;
+  sourcePaymentProgressPercent: number | null;
   paymentStatus: PaymentStatus | string;
   plannedDeliveryDate: string | null;
   currencyCode: string | null;
+  profileSource: string | null;
+  lastSyncedAt: string | null;
 }
 
 export interface ProjectMembersSummary {
@@ -185,6 +191,9 @@ export interface ProjectBusinessProfile {
   contractAmount: number | null;
   receivedAmount: number | null;
   paymentProgressPercent: number | null;
+  contractClientName: string | null;
+  projectProgressPercent: number | null;
+  sourcePaymentProgressPercent: number | null;
   paymentStatus: PaymentStatus | string;
   expectedPaymentDate: string | null;
   plannedStartDate: string | null;
@@ -192,6 +201,12 @@ export interface ProjectBusinessProfile {
   actualDeliveryDate: string | null;
   currencyCode: string | null;
   businessRemark: string | null;
+  stagePaymentSummaryJson: string | null;
+  feishuRecordId: string | null;
+  feishuLastModifiedAt: string | null;
+  profileSource: string | null;
+  lastSyncDirection: string | null;
+  lastSyncedAt: string | null;
   membersSummary: ProjectMembersSummary;
   editable: boolean;
 }
@@ -200,6 +215,9 @@ export interface ProjectBusinessProfilePayload {
   budgetAmount?: number | null;
   contractAmount?: number | null;
   receivedAmount?: number | null;
+  contractClientName?: string | null;
+  projectProgressPercent?: number | null;
+  sourcePaymentProgressPercent?: number | null;
   paymentStatus?: PaymentStatus | string | null;
   expectedPaymentDate?: string | null;
   plannedStartDate?: string | null;
@@ -207,6 +225,77 @@ export interface ProjectBusinessProfilePayload {
   actualDeliveryDate?: string | null;
   currencyCode?: string | null;
   businessRemark?: string | null;
+  stagePaymentSummaryJson?: string | null;
+  feishuRecordId?: string | null;
+}
+
+export interface ProjectBusinessProfileImportRowPreview {
+  rowNo: number;
+  projectCode: string | null;
+  projectName: string | null;
+  matchedProjectId: number | null;
+  matchedProjectCode: string | null;
+  matchedProjectName: string | null;
+  matchStatus: string;
+  action: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+  contractAmount: number | null;
+  receivedAmount: number | null;
+  paymentProgressPercent: number | null;
+  projectProgressPercent: number | null;
+  contractClientName: string | null;
+  stagePaymentSummaryJson: string | null;
+  feishuRecordId: string | null;
+  paymentStatus: PaymentStatus | string;
+  currencyCode: string | null;
+  expectedPaymentDate: string | null;
+  plannedDeliveryDate: string | null;
+  businessRemark: string | null;
+  changes: string[];
+}
+
+export interface ProjectBusinessProfileImportResponse {
+  sourceName: string;
+  applied: boolean;
+  totalCount: number;
+  matchedCount: number;
+  unmatchedCount: number;
+  invalidCount: number;
+  changedCount: number;
+  unchangedCount: number;
+  appliedCount: number;
+  rows: ProjectBusinessProfileImportRowPreview[];
+}
+
+export interface ProjectBusinessProfileFeishuSyncHealth {
+  enabled: boolean;
+  configured: boolean;
+  status: string;
+  baseUrl: string;
+  appCredentialConfigured: boolean;
+  bitableAppConfigured: boolean;
+  tableIdConfigured: boolean;
+  viewIdConfigured: boolean;
+  pageSize: number;
+  maxRecords: number;
+  unavailableReason: string;
+}
+
+export interface ProjectBusinessProfileFeishuSyncResponse {
+  sourceName: string;
+  applied: boolean;
+  feishuConfigured: boolean;
+  feishuRecordCount: number;
+  maxRecords: number;
+  importPreview: ProjectBusinessProfileImportResponse;
+}
+
+export interface ProjectBusinessProfileImportPayload {
+  sourceName?: string;
+  csvText?: string;
+  file?: File | null;
+  confirmed?: boolean;
 }
 
 export interface AssetProjectCreatePayload {
@@ -1478,6 +1567,14 @@ export async function archiveAssetProject(projectId: number, payload: AssetProje
   return data.data;
 }
 
+export async function setAssetProjectFavorite(projectId: number, favorite: boolean) {
+  const { data } = await http.put<ApiResponse<AssetProject>>(
+    `/api/data-steward/assets/projects/${projectId}:favorite`,
+    { favorite }
+  );
+  return data.data;
+}
+
 export async function fetchProjectBusinessProfile(projectId: number) {
   const { data } = await http.get<ApiResponse<ProjectBusinessProfile>>(
     `/api/data-steward/projects/${projectId}/business-profile`
@@ -1489,6 +1586,64 @@ export async function updateProjectBusinessProfile(projectId: number, payload: P
   const { data } = await http.put<ApiResponse<ProjectBusinessProfile>>(
     `/api/data-steward/projects/${projectId}/business-profile`,
     payload
+  );
+  return data.data;
+}
+
+function businessProfileImportBody(payload: ProjectBusinessProfileImportPayload) {
+  if (payload.file) {
+    const body = new FormData();
+    body.append('file', payload.file);
+    if (payload.sourceName) body.append('sourceName', payload.sourceName);
+    if (payload.confirmed !== undefined) body.append('confirmed', String(payload.confirmed));
+    return body;
+  }
+  return {
+    sourceName: payload.sourceName || 'FEISHU_PROJECT_STATISTICS',
+    csvText: payload.csvText || '',
+    confirmed: payload.confirmed
+  };
+}
+
+export async function previewProjectBusinessProfileImport(payload: ProjectBusinessProfileImportPayload) {
+  const body = businessProfileImportBody(payload);
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileImportResponse>>(
+    '/api/data-steward/projects/business-profiles/import-preview',
+    body,
+    payload.file ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+  );
+  return data.data;
+}
+
+export async function applyProjectBusinessProfileImport(payload: ProjectBusinessProfileImportPayload) {
+  const body = businessProfileImportBody({ ...payload, confirmed: true });
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileImportResponse>>(
+    '/api/data-steward/projects/business-profiles/import-apply',
+    body,
+    payload.file ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+  );
+  return data.data;
+}
+
+export async function fetchProjectBusinessProfileFeishuSyncHealth() {
+  const { data } = await http.get<ApiResponse<ProjectBusinessProfileFeishuSyncHealth>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/health'
+  );
+  return data.data;
+}
+
+export async function previewProjectBusinessProfileFeishuSync(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuSyncResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/preview',
+    { maxRecords }
+  );
+  return data.data;
+}
+
+export async function applyProjectBusinessProfileFeishuSync(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuSyncResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/apply',
+    { maxRecords, confirmed: true }
   );
   return data.data;
 }

@@ -1,3 +1,221 @@
+# 开发 Agent 最新报告：PLM-3B 飞书多维表格 API 只读直连同步
+
+## 1. 结论
+
+PLM-3B 已完成开发与自测。平台现在支持通过后端受控接口直接读取飞书多维表格，生成项目属性导入预览；人工确认后才会把匹配成功的项目属性写入平台。当前本机未注入飞书应用凭证时，接口会安全返回“未配置”，不会 500，也不会影响已有 CSV / XLSX 导入能力。
+
+## 2. 完成内容
+
+- 新增飞书多维表格配置与后端 Client：
+  - `delivery.feishu.bitable.*`
+  - 通过飞书开放平台获取租户访问凭证并读取 Bitable records。
+  - 凭证、访问令牌、表格底层标识不返回前端。
+- 新增受控同步接口：
+  - `GET /api/data-steward/projects/business-profiles/feishu-sync/health`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/preview`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/apply`
+- 同步接口权限边界：
+  - 仅超级管理员 `admin` 可查看配置状态、读取飞书、确认写入。
+  - 普通用户、项目成员、项目管理员均不能触发飞书表读取。
+  - 写入必须 `confirmed=true`，未确认时不会读取飞书，也不会写平台。
+- 前端项目管理页补充“直接读取飞书多维表格”入口：
+  - 已配置时可直接读取预览。
+  - 未配置时显示业务化未配置状态。
+  - 手工 CSV / XLSX 导入入口保留。
+- 新增专项脚本：
+  - `scripts/dev/check-plm3b-feishu-bitable-direct-sync.sh`
+
+## 3. 验证结果
+
+```text
+后端构建                                  PASS
+前端构建                                  PASS（仅既有 Vite chunk warning）
+后端健康检查                              PASS
+PLM-3B 飞书直读专项                        PASS=7 FAIL=0
+PLM-3A 飞书文件导入回归                    PASS=10 FAIL=0
+PLM-2 项目经营台账回归                     PASS=12 FAIL=0
+```
+
+## 4. 边界确认
+
+- 未把飞书 App Secret、访问凭证或任何 token 写入仓库。
+- 未让前端直连飞书。
+- 未自动创建项目。
+- 未自动覆盖未匹配项目。
+- 未触碰 NAS 文件、对象存储文件、BIM、Hermes 或语义索引。
+- 响应禁出字段扫描通过：未发现真实 NAS 路径、bucket、object key、SQL、raw row、token、secret、password。
+
+## 5. 后续建议
+
+- 由管理员在本机安全配置中注入飞书 App ID / Secret / app_token / table_id 后，可开启 live 预览。
+- 下一批 `PLM-3C` 再考虑平台回写飞书、定时同步、Webhook 或员工每日任务下发。
+
+# 开发 Agent 最新报告：PLM-3A 飞书项目台账双向同步字段基线
+
+## 1. 本轮目标
+
+本轮承接“飞书项目统计表要和平台项目属性双端互通”的需求，先完成平台侧字段与同步契约基线。
+
+本批不是直接上线飞书实时 API 定时同步；它先解决两个基础问题：
+
+- 飞书表里的项目属性不再只能塞进备注，而是进入平台结构化字段。
+- 平台具备后续和飞书记录做绑定、同步审计、双向同步状态追踪的数据表。
+
+后续 PLM-3B 可以在此基础上接入飞书开放平台应用凭证、定时拉取、Webhook 或机器人通知。
+
+## 2. 完成内容
+
+- 扩展项目经营台账字段：
+  - 合同甲方
+  - 项目进度
+  - 飞书回款进度
+  - 阶段回款明细
+  - 飞书记录 ID
+  - 飞书最后修改时间
+  - 数据来源
+  - 最近同步方向
+  - 最近同步时间
+- 新增飞书同步绑定与同步事件表：
+  - `core_project_feishu_sync_bindings`
+  - `core_project_feishu_sync_events`
+- 飞书 CSV / Excel 导入支持更多字段：
+  - `飞书记录ID`
+  - `合同甲方`
+  - `项目进度`
+  - `回款进度`
+  - `第一阶段 / 第二阶段` 等阶段字段
+- 项目管理页的项目属性维护弹窗补充上述字段。
+- 项目列表摘要响应补充合同甲方、项目进度、飞书回款进度、数据来源和最近同步时间。
+- 修复同步方向字段长度，避免 `FEISHU_TO_PLATFORM` 写入被截断。
+
+## 3. 边界说明
+
+- 当前仍未保存飞书 App Secret、Tenant Token 或机器人 Webhook。
+- 当前没有让平台直接调用飞书 API。
+- 当前没有自动回写飞书表格。
+- 当前没有自动下发员工每日任务。
+- 本批只完成平台侧字段、导入契约和同步表结构，为后续真实双向同步做底座。
+
+## 4. 验证结果
+
+已执行：
+
+```text
+后端构建 PASS
+前端构建 PASS（仅既有 Vite chunk warning）
+后端健康检查 PASS {"status":"UP"}
+飞书导入专项脚本 PASS=10 FAIL=0
+PLM-2 项目经营台账回归 PASS=12 FAIL=0
+git diff --check PASS
+git diff --cached --check PASS
+```
+
+专项脚本已验证：
+
+- 超级管理员可创建临时项目并执行导入预览。
+- 预览阶段不写入项目属性。
+- `confirmed=false` 被拒绝。
+- `confirmed=true` 后只写入匹配项目，不自动创建未匹配项目。
+- 合同甲方、项目进度、飞书回款进度、阶段回款、飞书记录 ID、计划交付、同步来源均写入平台。
+- 普通用户无法执行导入预览和确认写入。
+- 导入审计日志存在。
+- 响应未泄露真实路径、bucket、object key、SQL、token、secret。
+
+## 5. 下一步建议
+
+建议下一批进入 `PLM-3B：飞书开放平台只读同步接入`：
+
+- 在平台安全配置中注入飞书 App ID / Secret，不写入 Git。
+- 通过飞书 API 读取项目统计表记录。
+- 先做只读 dry-run，对比飞书记录与平台项目属性差异。
+- 人工确认后写入平台。
+- 再进入 `PLM-3C` 做平台回写飞书和员工每日任务下发。
+
+# 开发 Agent 最新报告：飞书项目统计表 → 平台项目属性导入预案
+
+## 1. 本轮目标
+
+本轮实现“飞书项目统计表导入项目属性”的最小闭环：先预览，不直接写库；人工确认后，只更新平台已存在且匹配成功的项目经营台账。
+
+本轮不自动创建项目，不导入项目员工，不覆盖工程主数据，不读取 NAS 文件，不修改 `docs/**`。
+
+## 2. 完成内容
+
+- 新增导入预览 / 确认导入接口：
+  - `POST /api/data-steward/projects/business-profiles/import-preview`
+  - `POST /api/data-steward/projects/business-profiles/import-apply`
+- 支持两类输入：
+  - JSON 粘贴 CSV 文本
+  - 上传 `.csv` / `.xlsx`
+- 飞书字段映射到平台经营台账：
+  - `项目编号` 优先匹配平台 `projectCode`
+  - `项目名称` 作为辅助匹配
+  - `合同总额` -> `contractAmount`
+  - `币种` -> `currencyCode`
+  - `回款进度` -> 推算 `receivedAmount`
+  - `回款状态` -> 自动生成 `NOT_STARTED / PARTIAL / COMPLETED / OVERDUE / UNSET`
+  - `合同甲方`、`项目进度`、`回款进度` -> 写入经营备注
+- 项目管理页新增 `飞书导入` 入口，可生成导入预览表。
+- 预览表显示：
+  - 已匹配项目
+  - 未匹配项目
+  - 字段异常
+  - 将要创建 / 更新 / 跳过
+  - 变更字段摘要
+- 确认导入时要求二次确认，且只有超级管理员可执行。
+
+## 3. 改动文件
+
+本轮相关文件：
+
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/dto/AssetDtos.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/project/application/ProjectBusinessProfileApplicationService.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/project/controller/ProjectBusinessProfileImportController.java`
+- `frontend/src/modules/data-steward/api/dataSteward.ts`
+- `frontend/src/modules/data-steward/pages/AssetCatalogPage.vue`
+- `scripts/dev/check-feishu-project-business-profile-import.sh`
+- `handoff/dev-agent/latest-report.md`
+
+注意：当前工作区仍有其他历史 / 并行批次改动，本轮没有回退或处理。
+
+## 4. 权限与边界
+
+- 超级管理员可预览和确认导入。
+- 普通用户导入预览和确认导入均被拒绝。
+- 未匹配项目不会自动创建。
+- 预览阶段不写入项目属性。
+- 确认导入后写审计日志：`project.business-profile.import`。
+- 响应不返回真实 NAS 路径、bucket、object key、`storage_uri`、SQL、raw row、token、secret。
+
+## 5. 验证结果
+
+已执行：
+
+```text
+后端构建 PASS
+前端构建 PASS（仅既有 Vite chunk warning）
+健康检查 PASS {"status":"UP"}
+飞书导入专项脚本 PASS=10 FAIL=0
+git diff --check PASS
+git diff --cached --check PASS
+```
+
+专项脚本覆盖：
+
+- 临时项目创建。
+- 飞书 CSV 预览：1 条匹配，1 条未匹配。
+- 预览阶段不写库。
+- `confirmed=false` 被拒绝。
+- `confirmed=true` 后只写入匹配项目。
+- 合同额、已回款、回款状态、计划交付、备注写入正确。
+- 普通用户无权导入。
+- 审计日志存在。
+- 禁出字段扫描通过。
+
+## 6. 当前建议
+
+功能可进入测试 agent 轻量验收。正式导入真实飞书表前，建议优先让你从飞书导出 Excel / CSV，再用页面的 `飞书导入` 入口先看预览差异，确认后再导入。
+
 # 开发 Agent 最新报告：PLM-2 项目属性与经营台账 MVP
 
 ## 1. 本轮目标
