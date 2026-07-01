@@ -4,7 +4,7 @@
       <div class="app-layout__brand">
         <span class="app-layout__brand-mark" aria-hidden="true"></span>
         <div>
-          <strong>卓羽智能数据中台</strong>
+          <strong>卓羽智能</strong>
           <span>ZHUOYU · DATA HUB</span>
         </div>
       </div>
@@ -25,21 +25,18 @@
             v-if="showBreadcrumbBack"
             class="app-layout__breadcrumb-back"
             type="button"
-            :aria-label="`返回${breadcrumbRootLabel}`"
-            @click="goBreadcrumbRoot"
+            :aria-label="`返回${breadcrumbBackLabel}`"
+            @click="goBreadcrumbBack"
           >
             <el-icon><Back /></el-icon>
           </button>
           <nav class="app-layout__breadcrumbs" aria-label="当前位置">
-            <strong v-if="isBreadcrumbRootOnly">{{ breadcrumbRootLabel }}</strong>
-            <button v-else type="button" @click="goBreadcrumbRoot">{{ breadcrumbRootLabel }}</button>
-            <template v-if="showShellProjectBreadcrumb && shellProject">
-              <span>/</span>
-              <button type="button" @click="goProjectDashboard(shellProject.id)">{{ shellProject.name }}</button>
-            </template>
-            <template v-if="!isBreadcrumbRootOnly">
-              <span>/</span>
-              <strong>{{ shellCurrentLabel }}</strong>
+            <template v-for="(item, index) in breadcrumbItems" :key="`${item.label}-${index}`">
+              <span v-if="index > 0">/</span>
+              <button v-if="item.to && !item.current" type="button" @click="router.push(item.to)">
+                {{ item.label }}
+              </button>
+              <strong v-else>{{ item.label }}</strong>
             </template>
           </nav>
         </div>
@@ -191,7 +188,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
 import { ArrowDown, Back, Bell, ChatDotRound, QuestionFilled, Search } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 
@@ -199,6 +196,7 @@ import DataStewardPanel from '@/modules/data-steward/components/DataStewardPanel
 import HermesWorkspaceDrawer from '@/modules/data-steward/components/HermesWorkspaceDrawer.vue';
 import ProjectWorkspaceNav from '@/modules/core/components/ProjectWorkspaceNav.vue';
 import SidebarMenu from '@/modules/core/components/SidebarMenu.vue';
+import { fetchAssetProjects, type AssetProject } from '@/modules/data-steward/api/dataSteward';
 import { useProjectWorkspaceContext } from '@/modules/core/composables/useProjectWorkspaceContext';
 import type { MenuItem } from '@/modules/core/api/types';
 import { fetchGlobalSearch, type GlobalSearchGroup, type GlobalSearchItem } from '@/modules/core/api/search';
@@ -215,13 +213,20 @@ const globalSearchError = ref('');
 const globalSearchResult = ref<Awaited<ReturnType<typeof fetchGlobalSearch>> | null>(null);
 const globalSearchShellRef = ref<HTMLElement | null>(null);
 const globalSearchInputRef = ref<HTMLInputElement | null>(null);
+const favoriteProjects = ref<AssetProject[]>([]);
 let globalSearchTimer: ReturnType<typeof window.setTimeout> | null = null;
 let globalSearchRequestSeq = 0;
+
+type BreadcrumbItem = {
+  label: string;
+  to?: RouteLocationRaw;
+  current?: boolean;
+};
 
 const { assetProjectContext, routeProjectId } = useProjectWorkspaceContext();
 
 const hermesEnabledRouteNames = new Set([
-  'data-steward-assets',
+  'data-steward-catalog',
   'data-steward-asset-detail',
   'project-master-data-initialization',
   'project-work-agent-governance'
@@ -230,23 +235,17 @@ const hermesEnabledRouteNames = new Set([
 const primaryMenus = computed(() => {
   const globalMenus: MenuItem[] = [
     {
-      key: 'project-launchpad',
-      label: '项目启动台',
-      path: '/data-steward/assets',
-      icon: 'House'
+      key: 'project-management',
+      label: '项目管理',
+      path: '/data-steward/catalog',
+      icon: 'OfficeBuilding'
     },
     {
       key: 'asset-governance',
       label: '资产治理',
-      path: '/data-steward/catalog',
+      path: '/data-steward/quality',
       icon: 'DataBoard',
       children: [
-        {
-          key: 'asset-catalog',
-          label: '资产目录',
-          path: '/data-steward/catalog',
-          icon: 'FolderOpened'
-        },
         {
           key: 'asset-quality',
           label: '数据质量',
@@ -258,6 +257,18 @@ const primaryMenus = computed(() => {
           label: '对象存储',
           path: '/data-steward/file-service',
           icon: 'Box'
+        },
+        {
+          key: 'asset-scans',
+          label: '扫描任务',
+          path: '/data-steward/scans',
+          icon: 'Search'
+        },
+        {
+          key: 'asset-nonstandard',
+          label: '非标准资料治理',
+          path: '/data-steward/nonstandard-directories',
+          icon: 'FolderOpened'
         }
       ]
     },
@@ -271,12 +282,12 @@ const primaryMenus = computed(() => {
   globalMenus.push({
     key: 'my-projects',
     label: '我的项目',
-    path: '/data-steward/assets',
+    path: '/data-steward/catalog',
     icon: 'OfficeBuilding',
-    children: authorizedProjects.value.slice(0, 8).map((item) => ({
-      key: `project-${item.id}`,
+    children: favoriteProjects.value.slice(0, 8).map((item) => ({
+      key: `favorite-project-${item.projectId}`,
       label: item.name,
-      path: `/data-steward/assets/${item.id}`,
+      path: `/data-steward/assets/${item.projectId}`,
       icon: 'FolderOpened'
     }))
   });
@@ -307,6 +318,14 @@ const supportMenus = computed<MenuItem[]>(() => [
 ]);
 
 const authorizedProjects = computed(() => authStore.currentUser?.projects ?? []);
+
+watch(
+  () => authStore.currentUser?.userId,
+  () => {
+    void loadFavoriteProjects();
+  },
+  { immediate: true }
+);
 
 const routeQueryProjectId = computed(() => {
   const raw = route.query.projectId;
@@ -378,7 +397,7 @@ const showHermesEntry = computed(() => {
 
 const globalHermesPageType = computed(() => {
   const labels: Record<string, string> = {
-    'data-steward-assets': 'assets_overview',
+    'data-steward-catalog': 'project_management',
     'data-steward-asset-detail': 'project_detail',
     'project-master-data-initialization': 'real_project_onboarding',
     'project-work-agent-governance': 'agent_governance'
@@ -388,7 +407,7 @@ const globalHermesPageType = computed(() => {
 
 const globalHermesPageTitle = computed(() => {
   const labels: Record<string, string> = {
-    'data-steward-assets': '资产总览',
+    'data-steward-catalog': '项目管理',
     'data-steward-asset-detail': '项目工作台',
     'project-master-data-initialization': '真实项目接入向导',
     'project-work-agent-governance': '交付治理助手'
@@ -403,17 +422,17 @@ const shellTitle = computed(() => {
     return globalHermesProject.value?.name ?? `项目 ${routeProjectId.value}`;
   }
   const labels: Record<string, string> = {
-    'data-steward-assets': '项目资产总览',
     'data-steward-scans': '扫描任务',
     'data-steward-quality': '数据质量',
-    'data-steward-catalog': '资产目录',
+    'data-steward-catalog': '项目管理',
     'data-steward-file-service': '对象存储',
+    'data-steward-nonstandard-directories': '非标准资料治理',
     'bim-collaboration': 'BIM协同管理',
     'admin-employees': '员工权限管理',
     'user-profile': '个人中心',
     'access-pending': '等待项目授权'
   };
-  return labels[String(route.name ?? '')] ?? '卓羽智能数据中台';
+  return labels[String(route.name ?? '')] ?? '卓羽智能';
 });
 
 const shellCurrentLabel = computed(() => {
@@ -423,7 +442,7 @@ const shellCurrentLabel = computed(() => {
   if (routeName.value === 'data-steward-asset-detail') {
     const tab = typeof route.query.tab === 'string' ? route.query.tab : 'dashboard';
     const labels: Record<string, string> = {
-      dashboard: '概览',
+      dashboard: '项目启动台',
       files: '文件管理',
       'master-data': '工程主数据',
       ownership: '工程主数据',
@@ -440,34 +459,50 @@ const shellCurrentLabel = computed(() => {
     return '交付闭环';
   }
   if (routeName.value.startsWith('project-master-data-')) return '工程主数据';
-  if (routeName.value === 'bim-collaboration' && shellProject.value) return '协同看板';
   if (routeName.value === 'bim-collaboration') return 'BIM 协同';
   return shellTitle.value;
 });
 
-const breadcrumbRootLabel = computed(() => {
-  if (routeName.value === 'bim-collaboration' || routeName.value === 'glandar-model-preview') return 'BIM 协同';
+const projectDashboardRoute = computed<RouteLocationRaw | null>(() => {
+  const projectId = shellProjectId.value ?? routeProjectId.value;
+  return projectId
+    ? { name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'dashboard' } }
+    : null;
+});
+
+const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
+  if (shellProject.value) {
+    const projectLabel = shellProject.value.name;
+    if (routeName.value === 'glandar-model-preview') {
+      return [
+        { label: projectLabel, to: projectDashboardRoute.value ?? undefined },
+        { label: 'BIM 协同', to: { name: 'data-steward-asset-detail', params: { projectId: shellProject.value.id }, query: { tab: 'bim' } } },
+        { label: shellCurrentLabel.value, current: true }
+      ];
+    }
+    return [
+      {
+        label: projectLabel,
+        to: shellCurrentLabel.value === '项目启动台' ? undefined : projectDashboardRoute.value ?? undefined,
+        current: shellCurrentLabel.value === '项目启动台'
+      },
+      { label: shellCurrentLabel.value, current: true }
+    ];
+  }
+  return [{ label: shellTitle.value, current: true }];
+});
+
+const showBreadcrumbBack = computed(() => {
+  if (shellProject.value) return true;
+  return !platformRootRouteNames.has(routeName.value);
+});
+
+const breadcrumbBackLabel = computed(() => {
+  if (!shellProject.value) return '项目管理';
+  if (shellCurrentLabel.value === '项目启动台') return '项目管理';
   return '项目启动台';
 });
 
-const breadcrumbRootRouteName = computed(() => {
-  if (routeName.value === 'bim-collaboration' || routeName.value === 'glandar-model-preview') return 'bim-collaboration';
-  return 'data-steward-assets';
-});
-
-const breadcrumbRootQuery = computed(() => {
-  if (breadcrumbRootRouteName.value !== 'bim-collaboration') return {};
-  const projectId = routeQueryProjectId.value ?? shellProjectId.value;
-  return projectId ? { projectId } : {};
-});
-
-const showShellProjectBreadcrumb = computed(() => routeName.value !== 'glandar-model-preview');
-
-const isBreadcrumbRootOnly = computed(() =>
-  platformRootRouteNames.has(routeName.value) && !shellProject.value
-);
-
-const showBreadcrumbBack = computed(() => !isBreadcrumbRootOnly.value);
 const showHeaderProjectSelect = computed(() =>
   Boolean(authorizedProjects.value.length && !platformRootRouteNames.has(routeName.value))
 );
@@ -496,8 +531,21 @@ async function handleUserCommand(command: string) {
   }
 }
 
-function goBreadcrumbRoot() {
-  router.push({ name: breadcrumbRootRouteName.value, query: breadcrumbRootQuery.value });
+function goBreadcrumbBack() {
+  if (!shellProject.value) {
+    router.push({ name: 'data-steward-catalog' });
+    return;
+  }
+  if (shellCurrentLabel.value === '项目启动台') {
+    router.push({ name: 'data-steward-catalog' });
+    return;
+  }
+  const projectId = shellProjectId.value ?? routeProjectId.value;
+  if (projectId) {
+    router.push({ name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'dashboard' } });
+    return;
+  }
+  router.push({ name: 'data-steward-catalog' });
 }
 
 function goProjectDashboard(projectId: number) {
@@ -611,17 +659,36 @@ function handleGlobalSearchOutside(event: MouseEvent) {
   closeGlobalSearch();
 }
 
+async function loadFavoriteProjects() {
+  if (!authStore.currentUser) {
+    favoriteProjects.value = [];
+    return;
+  }
+  try {
+    const rows = await fetchAssetProjects();
+    favoriteProjects.value = rows.filter((item) => item.favorite);
+  } catch {
+    favoriteProjects.value = [];
+  }
+}
+
+function handleProjectFavoritesUpdated() {
+  void loadFavoriteProjects();
+}
+
 watch(globalSearchKeyword, scheduleGlobalSearch);
 
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalSearchShortcut);
   window.addEventListener('mousedown', handleGlobalSearchOutside);
+  window.addEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
 });
 
 onBeforeUnmount(() => {
   if (globalSearchTimer) window.clearTimeout(globalSearchTimer);
   window.removeEventListener('keydown', handleGlobalSearchShortcut);
   window.removeEventListener('mousedown', handleGlobalSearchOutside);
+  window.removeEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
 });
 
 const userInitial = computed(() => {

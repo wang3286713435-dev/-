@@ -9,6 +9,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AccessTicketResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectCreateRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectFavoriteRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectUpdateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.DisciplineResponse;
@@ -285,6 +286,24 @@ public class AssetApplicationService {
 
     public List<AssetProjectResponse> listProjects(Long userId, String keyword, String assetSource) {
         return bimAssetRepository.listProjects(userId, keyword, assetSource);
+    }
+
+    @Transactional
+    public AssetProjectResponse setProjectFavorite(Long userId, Long projectId, AssetProjectFavoriteRequest request) {
+        if (!bimAssetRepository.userCanAccessProject(userId, projectId)) {
+            throw new BusinessException("ASSET_PROJECT_NOT_FOUND",
+                "项目不存在或当前账号无权访问", HttpStatus.NOT_FOUND);
+        }
+        boolean favorite = Boolean.TRUE.equals(request.favorite());
+        bimAssetRepository.setProjectFavorite(userId, projectId, favorite);
+        auditLogApplicationService.record(projectId, MODULE_CODE,
+            favorite ? "asset.project.favorite.add" : "asset.project.favorite.remove",
+            "PROJECT", String.valueOf(projectId), userId, Map.of("favorite", favorite));
+        return bimAssetRepository.listProjects(userId, null).stream()
+            .filter(project -> project.projectId().equals(projectId))
+            .findFirst()
+            .orElseThrow(() -> new BusinessException("ASSET_PROJECT_NOT_FOUND",
+                "项目不存在或当前账号无权访问", HttpStatus.NOT_FOUND));
     }
 
     private void requireSuperAdmin(Long userId) {

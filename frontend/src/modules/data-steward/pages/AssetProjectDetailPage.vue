@@ -21,8 +21,13 @@
         </div>
       </div>
       <div class="project-workbench-identity__actions">
-        <el-tooltip content="收藏项目占位">
-          <el-button circle :icon="Star" aria-label="收藏项目占位" />
+        <el-tooltip :content="project?.favorite ? '取消收藏项目' : '收藏项目'">
+          <el-button
+            circle
+            :icon="project?.favorite ? StarFilled : Star"
+            :aria-label="project?.favorite ? '取消收藏项目' : '收藏项目'"
+            @click="toggleProjectFavorite"
+          />
         </el-tooltip>
         <el-button :icon="Refresh" @click="loadPage">刷新</el-button>
       </div>
@@ -1212,7 +1217,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ChatDotRound, Close, Refresh, Star, View } from '@element-plus/icons-vue';
+import { ChatDotRound, Close, Refresh, Star, StarFilled, View } from '@element-plus/icons-vue';
 
 import {
   createChecksumJob,
@@ -1232,6 +1237,7 @@ import {
   preparePreviewArtifact,
   createFileAccessTicket,
   retryAssetJob,
+  setAssetProjectFavorite,
   updateProjectBusinessProfile,
   updateFileAssetMetadata,
   type AssetJob,
@@ -1421,7 +1427,7 @@ type BimModelRow = {
   empty?: boolean;
 };
 const projectWorkspaceTabs: ProjectWorkspaceTab[] = [
-  { key: 'dashboard', label: '概览', tab: 'dashboard' },
+  { key: 'dashboard', label: '项目启动台', tab: 'dashboard' },
   { key: 'files', label: '文件管理', tab: 'files' },
   { key: 'master-data', label: '工程主数据', tab: 'master-data' },
   { key: 'delivery', label: '交付闭环', tab: 'delivery' },
@@ -2042,6 +2048,18 @@ async function loadPage() {
     if (requestId === pageLoadRequestId) {
       loading.value = false;
     }
+  }
+}
+
+async function toggleProjectFavorite() {
+  if (!project.value) return;
+  const nextFavorite = !project.value.favorite;
+  try {
+    project.value = await setAssetProjectFavorite(project.value.projectId, nextFavorite);
+    window.dispatchEvent(new CustomEvent('project-favorites-updated'));
+    ElMessage.success(nextFavorite ? '已加入我的项目' : '已从我的项目移除');
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '收藏项目失败');
   }
 }
 

@@ -798,7 +798,7 @@ async function toggleFavorite(project: AssetProject) {
 }
 
 function openProject(project: AssetProject) {
-  router.push({ name: 'data-steward-asset-detail', params: { projectId: project.projectId } });
+  router.push({ name: 'data-steward-asset-detail', params: { projectId: project.projectId }, query: { tab: 'dashboard' } });
 }
 
 function openProjectFiles(project: AssetProject) {

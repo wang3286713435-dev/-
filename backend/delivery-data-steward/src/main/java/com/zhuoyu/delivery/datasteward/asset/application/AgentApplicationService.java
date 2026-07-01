@@ -334,7 +334,8 @@ public class AgentApplicationService {
             project.lifecycleStatus(),
             project.indexEligibility(),
             project.businessProfile(),
-            project.membersSummary()
+            project.membersSummary(),
+            project.favorite()
         );
     }
 

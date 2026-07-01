@@ -234,7 +234,7 @@ const summaryCards = computed(() => [
 
 onMounted(() => {
   if (!Number.isFinite(projectId.value)) {
-    void router.push({ name: 'data-steward-assets' });
+    void router.push({ name: 'data-steward-catalog' });
     return;
   }
   void loadPage();

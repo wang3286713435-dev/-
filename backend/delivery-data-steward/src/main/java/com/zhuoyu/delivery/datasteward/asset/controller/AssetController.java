@@ -9,6 +9,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AccessTicketResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectCreateRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectFavoriteRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectUpdateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.DisciplineResponse;
@@ -54,6 +55,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -114,6 +116,14 @@ public class AssetController {
         @RequestBody AssetProjectArchiveRequest request
     ) {
         return ApiResponse.success(assetApplicationService.archiveProject(currentUserId(), projectId, request));
+    }
+
+    @PutMapping("/projects/{projectId}:favorite")
+    public ApiResponse<AssetProjectResponse> setProjectFavorite(
+        @PathVariable Long projectId,
+        @RequestBody AssetProjectFavoriteRequest request
+    ) {
+        return ApiResponse.success(assetApplicationService.setProjectFavorite(currentUserId(), projectId, request));
     }
 
     @PatchMapping("/projects/{projectId}")

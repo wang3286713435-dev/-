@@ -23,6 +23,14 @@
                 class="launchpad-recommend__cover"
                 :style="{ backgroundImage: `url(${projectCoverImage})` }"
               >
+                <button
+                  class="launchpad-favorite-button"
+                  type="button"
+                  :aria-label="recommendedProject.favorite ? '取消收藏项目' : '收藏项目'"
+                  @click.stop="toggleFavorite(recommendedProject)"
+                >
+                  <el-icon><StarFilled v-if="recommendedProject.favorite" /><Star v-else /></el-icon>
+                </button>
                 <strong>{{ recommendedProject.name }}</strong>
               </div>
               <dl class="launchpad-recommend__meta">
@@ -152,7 +160,12 @@
             <el-table-column label="项目名称" min-width="260">
               <template #default="{ row }">
                 <div class="launchpad-project-title">
-                  <strong>{{ row.name }}</strong>
+                  <strong>
+                    <el-button text circle class="launchpad-table-favorite" @click.stop="toggleFavorite(row)">
+                      <el-icon><StarFilled v-if="row.favorite" /><Star v-else /></el-icon>
+                    </el-button>
+                    {{ row.name }}
+                  </strong>
                   <span>{{ projectSourceText(row.projectSource, row.projectCategory) }}</span>
                 </div>
               </template>
@@ -230,7 +243,7 @@
               v-model:page-size="pageSize"
               background
               layout="prev, pager, next, sizes, jumper"
-              :page-sizes="[8, 10, 20, 50]"
+              :page-sizes="[12, 24, 50]"
               :total="sortedProjects.length"
             />
           </div>
@@ -360,7 +373,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowRight, MoreFilled, Refresh } from '@element-plus/icons-vue';
+import { ArrowRight, MoreFilled, Refresh, Star, StarFilled } from '@element-plus/icons-vue';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import { useAuthStore } from '@/stores/auth';
@@ -371,6 +384,7 @@ import {
   fetchAssetProjects,
   fetchAssetQualityOverview,
   fetchAssetStatistics,
+  setAssetProjectFavorite,
   type AssetProject,
   type AssetQualityOverview,
   type AssetQualityProjectRisk,
@@ -413,7 +427,7 @@ const qualityOverview = ref<AssetQualityOverview | null>(null);
 const readyModelCount = ref(0);
 const recentProjectIds = ref<number[]>(readRecentProjectIds());
 const pageNo = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(12);
 const createProjectDialogVisible = ref(false);
 const createProjectSubmitting = ref(false);
 const createProjectForm = ref(defaultCreateProjectForm());
@@ -695,8 +709,24 @@ function mapCatalogProject(row: CatalogProject): AssetProject {
     lastScanAt: null,
     hasMasterData: false,
     hasDeliveryStandard: false,
-    governanceReady: false
+    governanceReady: false,
+    favorite: false
   };
+}
+
+async function toggleFavorite(row: AssetProject) {
+  const nextFavorite = !row.favorite;
+  try {
+    const updated = await setAssetProjectFavorite(row.projectId, nextFavorite);
+    const index = projects.value.findIndex((item) => item.projectId === row.projectId);
+    if (index >= 0) {
+      projects.value.splice(index, 1, updated);
+    }
+    window.dispatchEvent(new CustomEvent('project-favorites-updated'));
+    ElMessage.success(nextFavorite ? '已加入我的项目' : '已从我的项目移除');
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '收藏项目失败');
+  }
 }
 
 function resetFilters() {
@@ -1040,6 +1070,7 @@ function noticeTitle(actionCode: string, summary: string | null) {
 <style scoped>
 .launchpad-page {
   gap: 14px;
+  container-type: inline-size;
 }
 
 .launchpad-page__header {
@@ -1088,7 +1119,7 @@ function noticeTitle(actionCode: string, summary: string | null) {
 
 .launchpad-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
   gap: 14px;
   min-width: 0;
 }
@@ -1101,9 +1132,13 @@ function noticeTitle(actionCode: string, summary: string | null) {
   min-width: 0;
 }
 
+.launchpad-main {
+  overflow: hidden;
+}
+
 .launchpad-hero-grid {
   display: grid;
-  grid-template-columns: minmax(360px, 1fr) minmax(360px, 1.05fr);
+  grid-template-columns: minmax(320px, 0.95fr) minmax(360px, 1.05fr);
   gap: 14px;
   min-width: 0;
 }
@@ -1183,6 +1218,21 @@ function noticeTitle(actionCode: string, summary: string | null) {
   font-weight: 700;
 }
 
+.launchpad-favorite-button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: oklch(0.99 0.004 255);
+  cursor: pointer;
+}
+
 .launchpad-recommend__meta {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1242,14 +1292,14 @@ function noticeTitle(actionCode: string, summary: string | null) {
 
 .launchpad-todo__grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
   gap: 10px;
   padding: 22px 16px 16px;
 }
 
 .launchpad-todo-card {
   appearance: none;
-  min-height: 174px;
+  min-height: 158px;
   display: grid;
   justify-items: center;
   align-content: center;
@@ -1359,6 +1409,7 @@ function noticeTitle(actionCode: string, summary: string | null) {
 
 .launchpad-projects {
   overflow: hidden;
+  min-width: 0;
 }
 
 .launchpad-projects__header {
@@ -1404,12 +1455,20 @@ function noticeTitle(actionCode: string, summary: string | null) {
 }
 
 .launchpad-project-title strong {
+  display: flex;
+  gap: 4px;
+  align-items: center;
   color: var(--ux4-text-strong);
   font-size: 13px;
   font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.launchpad-table-favorite {
+  flex: 0 0 auto;
+  margin-left: -8px;
 }
 
 .launchpad-project-title span,
@@ -1746,6 +1805,23 @@ function noticeTitle(actionCode: string, summary: string | null) {
 
   .launchpad-sidebar {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 1380px) {
+  .launchpad-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .launchpad-sidebar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 1120px) {
+  .launchpad-hero-grid,
+  .launchpad-sidebar {
+    grid-template-columns: 1fr;
   }
 }
 

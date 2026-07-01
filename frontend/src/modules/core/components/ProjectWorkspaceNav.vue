@@ -6,9 +6,9 @@
         size="small"
         :icon="Back"
         class="project-workspace-nav__back"
-        @click="router.push({ name: 'data-steward-assets' })"
+        @click="router.push({ name: 'data-steward-catalog' })"
       >
-        项目启动台
+        项目管理
       </el-button>
       <div class="project-workspace-nav__project">
         <strong :title="projectName">{{ projectName }}</strong>
@@ -81,7 +81,7 @@ const authStore = useAuthStore();
 const initializationStatus = ref<InitializationStatus | null>(null);
 
 const tabs: WorkspaceTab[] = [
-  { key: 'dashboard', label: '概览', name: 'data-steward-asset-detail', tab: 'dashboard' },
+  { key: 'dashboard', label: '项目启动台', name: 'data-steward-asset-detail', tab: 'dashboard' },
   { key: 'files', label: '文件管理', name: 'data-steward-asset-detail', tab: 'files' },
   { key: 'ownership', label: '工程主数据', name: 'data-steward-asset-detail', tab: 'ownership' },
   { key: 'delivery', label: '交付闭环', name: 'project-work-document-delivery' },

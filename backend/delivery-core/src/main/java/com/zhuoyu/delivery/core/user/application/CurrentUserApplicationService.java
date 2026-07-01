@@ -194,7 +194,7 @@ public class CurrentUserApplicationService {
                     )
                 );
                 dataStewardChildren.add(
-                    new MenuItemResponse("data-steward-catalog", "资产目录", "/data-steward/catalog", "FolderOpened")
+                    new MenuItemResponse("data-steward-catalog", "项目管理", "/data-steward/catalog", "FolderOpened")
                 );
                 dataStewardChildren.add(
                     new MenuItemResponse("data-steward-agent-preview", "Agent预览", "/data-steward/agent-preview", "Monitor")

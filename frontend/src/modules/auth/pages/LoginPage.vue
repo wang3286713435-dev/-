@@ -10,7 +10,7 @@
     <section class="login-panel zy-glass">
       <div class="login-brand">
         <span class="login-brand__eyebrow">ZHUOYU · DATA HUB</span>
-        <h1>卓羽智能数据中台</h1>
+        <h1>卓羽智能</h1>
         <p>建筑空间的数据底座 · 从 BIM 模型到运营闭环</p>
       </div>
 
@@ -96,7 +96,7 @@ async function handleSubmit() {
     authStore.reset();
     await authStore.signIn(form.username, form.password);
     ElMessage.success('登录成功');
-    const target = authStore.currentUser?.projects.length === 0 ? 'access-pending' : 'data-steward-assets';
+    const target = authStore.currentUser?.projects.length === 0 ? 'access-pending' : 'data-steward-catalog';
     router.push({ name: target });
   } catch (error) {
     const message = error instanceof Error ? error.message : '登录失败';

@@ -45,7 +45,7 @@ const router = createRouter({
       children: [
         {
           path: '',
-          redirect: '/data-steward/assets'
+          redirect: '/data-steward/catalog'
         },
         {
           path: 'home',
@@ -98,7 +98,7 @@ const router = createRouter({
         {
           path: 'data-steward/assets',
           name: 'data-steward-assets',
-          component: () => import('@/modules/data-steward/pages/AssetOverviewPage.vue'),
+          redirect: { name: 'data-steward-catalog' },
           meta: { requiresAuth: true }
         },
         {
@@ -330,7 +330,7 @@ const router = createRouter({
     },
     {
       path: '/:pathMatch(.*)*',
-      redirect: '/data-steward/assets'
+      redirect: '/data-steward/catalog'
     }
   ]
 });
@@ -362,7 +362,7 @@ router.beforeEach(async (to) => {
   const noProjectUser = authStore.isAuthenticated && authStore.currentUser?.projects.length === 0;
 
   if (to.meta.guestOnly && authStore.isAuthenticated) {
-    return { name: noProjectUser ? 'access-pending' : 'data-steward-assets' };
+    return { name: noProjectUser ? 'access-pending' : 'data-steward-catalog' };
   }
 
   if (to.meta.requiresAuth && noProjectUser && !['access-pending', 'user-profile'].includes(String(to.name ?? ''))) {
@@ -370,11 +370,11 @@ router.beforeEach(async (to) => {
   }
 
   if (to.name === 'access-pending' && authStore.isAuthenticated && !noProjectUser) {
-    return { name: 'data-steward-assets' };
+    return { name: 'data-steward-catalog' };
   }
 
   if (to.meta.adminOnly && !hasEmployeeManagementPermission()) {
-    return { name: 'data-steward-assets' };
+    return { name: 'data-steward-catalog' };
   }
 
   if (to.name === 'bim-collaboration') {
@@ -387,7 +387,7 @@ router.beforeEach(async (to) => {
     if (projectId) {
       return { name: legacyTargetName, params: { projectId } };
     }
-    return { name: 'data-steward-assets', query: { selectProject: '1' } };
+    return { name: 'data-steward-catalog', query: { selectProject: '1' } };
   }
 
   if (to.name === 'digital-twin') {
@@ -405,7 +405,7 @@ router.beforeEach(async (to) => {
     try {
       await authStore.changeProject(routeProjectId);
     } catch {
-      return { name: 'data-steward-assets' };
+      return { name: 'data-steward-catalog' };
     }
   }
 
