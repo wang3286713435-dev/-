@@ -47,7 +47,43 @@
 
     <main v-loading="loading" class="project-workbench-body">
       <section v-if="workspaceViewKey === 'dashboard'" class="workspace-view workspace-overview">
-        <WorkspaceFlow :steps="workspaceFlowSteps" />
+        <section class="workspace-progress-summary" aria-label="当前项目进度摘要">
+          <div class="workspace-progress-summary__main">
+            <div class="workspace-progress-summary__title">
+              <div>
+                <span>项目进度</span>
+                <strong>{{ activeWorkflowStep.title }} · {{ activeWorkflowStep.status }}</strong>
+              </div>
+              <em>{{ workflowProgress }}%</em>
+            </div>
+            <el-progress
+              :percentage="workflowProgress"
+              :stroke-width="10"
+              :show-text="false"
+              :status="workflowProgress >= 80 ? 'success' : undefined"
+            />
+            <div class="workspace-progress-summary__steps">
+              <button
+                v-for="item in workflowStepCards"
+                :key="item.key"
+                type="button"
+                :class="[`is-${workflowStepState(item)}`, { 'is-active': item.current }]"
+                @click="openWorkflowStep(item)"
+              >
+                <span>{{ item.index }}</span>
+                <strong>{{ item.title }}</strong>
+                <em>{{ item.status }}</em>
+              </button>
+            </div>
+          </div>
+          <div class="workspace-progress-summary__facts">
+            <article v-for="item in projectSnapshotTiles" :key="item.label">
+              <span>{{ item.label }}</span>
+              <strong>{{ item.value }}</strong>
+              <em>{{ item.helper }}</em>
+            </article>
+          </div>
+        </section>
 
         <section class="workspace-overview__grid">
           <div class="workspace-main-column">
@@ -1257,7 +1293,6 @@ import {
 import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProjectFileBrowser.vue';
 import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
-import WorkspaceFlow from '@/modules/core/components/workspace/WorkspaceFlow.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
 import DataStewardPanel from '@/modules/data-steward/components/DataStewardPanel.vue';
 import FileOwnershipTreePanel from '@/modules/data-steward/components/FileOwnershipTreePanel.vue';
@@ -1400,13 +1435,6 @@ type ProjectWorkspaceTab = {
   value?: string;
   helper?: string;
   tab?: string;
-};
-type WorkspaceFlowStepItem = {
-  key: string;
-  index: string;
-  title: string;
-  status: string;
-  state: 'done' | 'current' | 'pending' | 'locked' | 'blocked';
 };
 type WorkspaceMetricTone = 'default' | 'accent' | 'success' | 'warning' | 'danger';
 type FileWorkspaceSubtabKey = 'all' | 'quality';
@@ -1685,19 +1713,71 @@ const workflowStepCards = computed(() => [
     locked: !masterDataReady.value
   }
 ]);
-const workspaceFlowSteps = computed<WorkspaceFlowStepItem[]>(() => workflowStepCards.value.map((item) => ({
-  key: item.key,
-  index: String(item.index),
-  title: item.title,
-  status: item.status,
-  state: item.current
-    ? 'current'
-    : item.done
-      ? 'done'
-      : item.locked
-        ? 'locked'
-        : 'pending'
-})));
+type WorkflowStepCard = (typeof workflowStepCards)['value'][number];
+
+function workflowStepState(item: WorkflowStepCard) {
+  if (item.current) return 'current';
+  if (item.done) return 'done';
+  if (item.locked) return 'locked';
+  return 'pending';
+}
+
+const activeWorkflowStep = computed(() => (
+  workflowStepCards.value.find((item) => item.current)
+  ?? [...workflowStepCards.value].reverse().find((item) => item.done)
+  ?? workflowStepCards.value[0]
+));
+
+const workflowProgress = computed(() => {
+  const stepWeight = 100 / workflowStepCards.value.length;
+  const doneScore = workflowStepCards.value.filter((item) => item.done).length * stepWeight;
+  const currentScore = activeWorkflowStep.value?.current ? stepWeight * 0.45 : 0;
+  return Math.min(100, Math.round(doneScore + currentScore));
+});
+
+const projectSnapshotTiles = computed(() => [
+  {
+    label: '登记文件',
+    value: formatCount(statistics.value?.fileCount),
+    helper: formatBytes(statistics.value?.totalSizeBytes)
+  },
+  {
+    label: '模型 / 图纸',
+    value: `${formatCount(statistics.value?.modelFileCount)} / ${formatCount(statistics.value?.drawingFileCount)}`,
+    helper: bimReady.value ? '已有可用 Viewer' : '等待轻量化'
+  },
+  {
+    label: '回款进度',
+    value: paymentProgressText(businessSummary.value.paymentProgressPercent),
+    helper: paymentStatusLabel(businessSummary.value.paymentStatus)
+  },
+  {
+    label: '治理风险',
+    value: formatCount(riskSignalCount.value),
+    helper: riskSignalCount.value > 0 ? '需要处理' : '当前稳定'
+  }
+]);
+
+function openWorkflowStep(item: WorkflowStepCard) {
+  if (item.key === 'assets') {
+    openWorkspaceTab({ key: 'files', label: '文件管理', tab: 'files' });
+    return;
+  }
+  if (item.key === 'master-data') {
+    openWorkspaceTab({ key: 'master-data', label: '工程主数据', tab: 'master-data' });
+    return;
+  }
+  if (item.key === 'delivery') {
+    openWorkspaceTab({ key: 'delivery', label: '交付闭环', tab: 'delivery' });
+    return;
+  }
+  if (item.key === 'bim') {
+    openWorkspaceTab({ key: 'bim', label: 'BIM 协同', tab: 'bim' });
+    return;
+  }
+  openWorkspaceTab({ key: 'archive', label: '档案目录', tab: 'archive' });
+}
+
 const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => [
   {
     key: 'files',
@@ -3371,6 +3451,183 @@ function scanProgressValue(task: AssetScanTask) {
   color: var(--zy-text-soft);
   font-size: var(--zy-fs-sm);
   line-height: 1.65;
+}
+
+.workspace-progress-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(420px, 0.9fr);
+  gap: 14px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid oklch(0.88 0.024 255);
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 16% 0%, oklch(0.96 0.045 255 / 0.72), transparent 34%),
+    oklch(0.998 0.003 255);
+  box-shadow: 0 10px 28px rgba(30, 64, 175, 0.045);
+}
+
+.workspace-progress-summary__main {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.workspace-progress-summary__title,
+.workspace-progress-summary__facts,
+.workspace-progress-summary__steps {
+  min-width: 0;
+}
+
+.workspace-progress-summary__title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.workspace-progress-summary__title > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.workspace-progress-summary__title span,
+.workspace-progress-summary__facts span {
+  color: var(--zy-muted);
+  font-size: var(--zy-fs-xs);
+  font-weight: var(--zy-fw-bold);
+}
+
+.workspace-progress-summary__title strong {
+  color: var(--zy-ink);
+  font-size: var(--zy-fs-lg);
+  line-height: 1.25;
+}
+
+.workspace-progress-summary__title em {
+  color: var(--zy-blue-700);
+  font-family: var(--zy-font-mono);
+  font-size: 26px;
+  font-style: normal;
+  font-weight: var(--zy-fw-bold);
+  line-height: 1;
+}
+
+.workspace-progress-summary__steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.workspace-progress-summary__steps button {
+  appearance: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 7px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid oklch(0.88 0.024 255);
+  border-radius: 10px;
+  background: oklch(0.99 0.005 255);
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition:
+    border-color var(--zy-motion-base) var(--zy-ease),
+    background var(--zy-motion-base) var(--zy-ease),
+    transform var(--zy-motion-base) var(--zy-ease);
+}
+
+.workspace-progress-summary__steps button:hover {
+  border-color: oklch(0.72 0.09 255);
+  transform: translateY(-1px);
+}
+
+.workspace-progress-summary__steps button > span {
+  display: grid;
+  place-items: center;
+  grid-row: span 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--zy-blue-50);
+  color: var(--zy-blue-700);
+  font-family: var(--zy-font-mono);
+  font-size: 11px;
+  font-weight: var(--zy-fw-bold);
+}
+
+.workspace-progress-summary__steps strong,
+.workspace-progress-summary__steps em {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-progress-summary__steps strong {
+  color: var(--zy-ink);
+  font-size: 12px;
+  font-weight: var(--zy-fw-semi);
+}
+
+.workspace-progress-summary__steps em {
+  color: var(--zy-muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.workspace-progress-summary__steps button.is-done {
+  border-color: oklch(0.84 0.095 155);
+  background: oklch(0.97 0.03 155);
+}
+
+.workspace-progress-summary__steps button.is-current,
+.workspace-progress-summary__steps button.is-active {
+  border-color: var(--zy-blue-500);
+  background: oklch(0.965 0.03 255);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.08);
+}
+
+.workspace-progress-summary__steps button.is-locked {
+  opacity: 0.68;
+}
+
+.workspace-progress-summary__facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.workspace-progress-summary__facts article {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid oklch(0.9 0.02 255);
+  border-radius: 11px;
+  background: oklch(0.996 0.004 255 / 0.88);
+}
+
+.workspace-progress-summary__facts strong,
+.workspace-progress-summary__facts em {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-progress-summary__facts strong {
+  color: var(--zy-ink);
+  font-size: 19px;
+  line-height: 1.15;
+}
+
+.workspace-progress-summary__facts em {
+  color: var(--zy-muted);
+  font-size: var(--zy-fs-xs);
+  font-style: normal;
 }
 
 .workspace-flow {
