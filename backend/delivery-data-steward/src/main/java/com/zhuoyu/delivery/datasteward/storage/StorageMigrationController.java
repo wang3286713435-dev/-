@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageOb
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationExecuteResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationPlanDryRunRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationPlanDryRunResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.NasLedgerHealthResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCoverageReportResponse;
@@ -265,6 +266,11 @@ public class StorageMigrationController {
     @GetMapping("/storage-objectification-queue/overview")
     public ApiResponse<StorageObjectificationQueueOverviewResponse> objectificationQueueOverview() {
         return ApiResponse.success(storageMigrationApplicationService.objectificationQueueOverview(currentUserId()));
+    }
+
+    @GetMapping("/nas-ledger/health")
+    public ApiResponse<NasLedgerHealthResponse> nasLedgerHealth() {
+        return ApiResponse.success(storageMigrationApplicationService.nasLedgerHealth(currentUserId()));
     }
 
     @PostMapping("/storage-objectification-queue/jobs:dry-run")

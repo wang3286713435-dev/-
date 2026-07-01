@@ -10,6 +10,8 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageOb
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationPlanDryRunRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationPlanDryRunResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationPlanProject;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.NasLedgerHealthResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.NasLedgerProjectHealthResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectStorageObjectificationInventoryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectStorageObjectificationCoverageResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationClosureAssessmentResponse;
@@ -55,6 +57,9 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageReadPolicyResp
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1589,6 +1594,41 @@ public class StorageMigrationApplicationService {
         );
     }
 
+    public NasLedgerHealthResponse nasLedgerHealth(Long userId) {
+        requireSuperAdminForQueue(userId);
+        NasLedgerHealthSnapshot snapshot = nasLedgerHealthSnapshot();
+        return new NasLedgerHealthResponse(
+            snapshot.status(),
+            snapshot.enabledMappingCount(),
+            snapshot.reachableMappingCount(),
+            snapshot.unreachableMappingCount(),
+            snapshot.parentReachableMappingCount(),
+            snapshot.totalFiles(),
+            snapshot.objectStoredFiles(),
+            snapshot.nasOnlyFiles(),
+            snapshot.failedObjectificationItems(),
+            snapshot.checkedAt(),
+            snapshot.warnings(),
+            snapshot.projects().stream()
+                .map(project -> new NasLedgerProjectHealthResponse(
+                    project.projectId(),
+                    project.projectCode(),
+                    project.projectName(),
+                    project.status(),
+                    project.mappingCount(),
+                    project.reachableMappingCount(),
+                    project.unreachableMappingCount(),
+                    project.parentReachableMappingCount(),
+                    project.totalFiles(),
+                    project.objectStoredFiles(),
+                    project.nasOnlyFiles(),
+                    project.failedObjectificationItems(),
+                    project.actionRequired()
+                ))
+                .toList()
+        );
+    }
+
     public StorageObjectificationQueueDryRunResponse dryRunObjectificationQueueJob(
         Long userId,
         StorageObjectificationQueueJobRequest request
@@ -2845,27 +2885,45 @@ public class StorageMigrationApplicationService {
     }
 
     private List<String> objectificationQueueWarnings() {
-        return List.of(
+        List<String> warnings = new ArrayList<>(List.of(
             "后台队列只复制对象存储副本，不移动、不删除、不重命名、不覆盖 NAS 原文件。",
             "worker 每个 tick 按文件数、容量和单文件大小硬上限慢速推进。",
             "本批不读取文件正文，不写语义索引，不触发 Hermes 或 BIM 解析。"
-        );
+        ));
+        NasLedgerHealthSnapshot nasHealth = nasLedgerHealthSnapshot();
+        if ("MOUNT_UNAVAILABLE".equals(nasHealth.status())) {
+            warnings.add("当前 NAS 映射目录整体不可达；请先挂载 NAS 或修正路径映射，再继续处理 NAS_ONLY 文件。");
+        } else if ("DEGRADED".equals(nasHealth.status())) {
+            warnings.add("部分项目 NAS 映射目录不可达；对象化队列会跳过这些项目，避免反复失败。");
+        }
+        return warnings;
     }
 
     private List<StorageObjectificationRunProject> objectificationRunProjectRows(Long userId) {
         StorageObjectificationInventoryResponse inventory = inventory(userId, null);
+        Map<Long, NasLedgerProjectHealthSnapshot> nasHealthByProject = nasProjectHealthSnapshots();
         return inventory.projects().stream()
-            .map(this::toRunProject)
+            .map(row -> toRunProject(row, nasHealthByProject.get(row.projectId())))
             .sorted(Comparator
                 .comparing((StorageObjectificationRunProject row) -> queueSortOrder(row.queueStatus()))
                 .thenComparing(StorageObjectificationRunProject::projectId))
             .toList();
     }
 
-    private StorageObjectificationRunProject toRunProject(ProjectStorageObjectificationInventoryResponse row) {
-        RunQueue queue = runQueue(row);
+    private StorageObjectificationRunProject toRunProject(
+        ProjectStorageObjectificationInventoryResponse row,
+        NasLedgerProjectHealthSnapshot nasHealth
+    ) {
+        RunQueue queue = runQueue(row, nasHealth);
         List<String> riskMessages = new ArrayList<>(row.riskMessages() == null ? List.of() : row.riskMessages());
         riskMessages.add(queue.message());
+        if (nasHealth != null && !"OK".equals(nasHealth.status())) {
+            riskMessages.add(switch (nasHealth.status()) {
+                case "MOUNT_UNAVAILABLE" -> "当前项目 NAS 映射目录不可达，NAS_ONLY 文件会暂缓对象化。";
+                case "DEGRADED" -> "当前项目存在部分不可达 NAS 映射，请先做路径对账。";
+                default -> "当前项目需要补齐 NAS 映射后再继续对象化。";
+            });
+        }
         long governanceItemCount = nullToZero(row.migrationFailedFiles()) + nullToZero(row.unreadablePathFiles());
         return new StorageObjectificationRunProject(
             row.projectId(),
@@ -2889,6 +2947,160 @@ public class StorageMigrationApplicationService {
             row.checksumCoverageRate(),
             riskMessages.stream().distinct().toList()
         );
+    }
+
+    private NasLedgerHealthSnapshot nasLedgerHealthSnapshot() {
+        List<NasLedgerMappingRow> mappings = nasLedgerMappingRows();
+        Map<Long, NasLedgerProjectAccumulator> projects = new LinkedHashMap<>();
+        long reachable = 0L;
+        long parentReachable = 0L;
+        long unreachable = 0L;
+        for (NasLedgerMappingRow mapping : mappings) {
+            NasMappingCheck check = checkNasMapping(mapping.nasPath());
+            if (check.reachable()) {
+                reachable++;
+            } else {
+                unreachable++;
+            }
+            if (!check.reachable() && check.parentReachable()) {
+                parentReachable++;
+            }
+            projects.computeIfAbsent(mapping.projectId(), id -> new NasLedgerProjectAccumulator(
+                mapping.projectId(),
+                mapping.projectCode(),
+                mapping.projectName()
+            )).addMapping(check);
+        }
+
+        Map<Long, NasLedgerProjectFileStats> stats = nasLedgerProjectFileStats(projects.keySet());
+        List<NasLedgerProjectHealthSnapshot> projectSnapshots = projects.values().stream()
+            .map(project -> project.toSnapshot(stats.get(project.projectId)))
+            .toList();
+        long totalFiles = projectSnapshots.stream().mapToLong(NasLedgerProjectHealthSnapshot::totalFiles).sum();
+        long objectStoredFiles = projectSnapshots.stream().mapToLong(NasLedgerProjectHealthSnapshot::objectStoredFiles).sum();
+        long nasOnlyFiles = projectSnapshots.stream().mapToLong(NasLedgerProjectHealthSnapshot::nasOnlyFiles).sum();
+        long failedItems = projectSnapshots.stream().mapToLong(NasLedgerProjectHealthSnapshot::failedObjectificationItems).sum();
+        String status = mappings.isEmpty()
+            ? "OK"
+            : reachable == 0 ? "MOUNT_UNAVAILABLE"
+            : unreachable > 0 ? "DEGRADED" : "OK";
+        List<String> warnings = new ArrayList<>();
+        if ("MOUNT_UNAVAILABLE".equals(status)) {
+            warnings.add("当前后端无法访问已登记的 NAS 映射目录；请先确认 NAS 共享盘已挂载或路径映射仍然有效。");
+        } else if ("DEGRADED".equals(status)) {
+            warnings.add("部分项目 NAS 映射目录不可达；这些项目的 NAS_ONLY 文件会暂缓对象化。");
+        }
+        if (failedItems > 0) {
+            warnings.add("存在对象化失败项，需在 NAS 可达后重试或进入台账治理。");
+        }
+        return new NasLedgerHealthSnapshot(
+            status,
+            (long) mappings.size(),
+            reachable,
+            unreachable,
+            parentReachable,
+            totalFiles,
+            objectStoredFiles,
+            nasOnlyFiles,
+            failedItems,
+            Instant.now(),
+            warnings,
+            projectSnapshots
+        );
+    }
+
+    private Map<Long, NasLedgerProjectHealthSnapshot> nasProjectHealthSnapshots() {
+        return nasLedgerHealthSnapshot().projects().stream()
+            .collect(java.util.stream.Collectors.toMap(
+                NasLedgerProjectHealthSnapshot::projectId,
+                project -> project,
+                (left, right) -> left,
+                LinkedHashMap::new
+            ));
+    }
+
+    private List<NasLedgerMappingRow> nasLedgerMappingRows() {
+        return jdbcTemplate.query("""
+            SELECT m.id, m.project_id, p.code AS project_code, p.name AS project_name, m.nas_path
+            FROM data_asset_project_path_mappings m
+            JOIN core_projects p ON p.id = m.project_id AND p.deleted = 0
+            WHERE m.deleted = 0
+              AND m.enabled = 1
+              AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST')
+              AND UPPER(p.name) NOT LIKE '%样例%'
+              AND UPPER(p.name) NOT LIKE '%模板%'
+              AND UPPER(p.name) NOT LIKE '%测试%'
+            ORDER BY p.id, m.sort_order, m.id
+            LIMIT 1000
+            """, new MapSqlParameterSource(), (rs, rowNum) -> new NasLedgerMappingRow(
+            rs.getLong("id"),
+            rs.getLong("project_id"),
+            rs.getString("project_code"),
+            rs.getString("project_name"),
+            rs.getString("nas_path")
+        ));
+    }
+
+    private Map<Long, NasLedgerProjectFileStats> nasLedgerProjectFileStats(Set<Long> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        List<NasLedgerProjectFileStats> rows = jdbcTemplate.query("""
+            SELECT p.id AS project_id,
+                   COUNT(f.id) AS total_files,
+                   COALESCE(SUM(CASE WHEN obj.file_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS object_stored_files,
+                   COALESCE(SUM(CASE WHEN f.id IS NOT NULL AND obj.file_id IS NULL THEN 1 ELSE 0 END), 0) AS nas_only_files,
+                   COALESCE(SUM(CASE WHEN mig.failed = 1 THEN 1 ELSE 0 END), 0) AS failed_items
+            FROM core_projects p
+            LEFT JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
+            LEFT JOIN (
+                SELECT DISTINCT file_id
+                FROM data_file_object_versions
+                WHERE active = 1
+                  AND deleted = 0
+                  AND storage_state = 'OBJECT_STORED'
+            ) obj ON obj.file_id = f.id
+            LEFT JOIN (
+                SELECT file_id, MAX(CASE WHEN migration_status = 'FAILED' THEN 1 ELSE 0 END) AS failed
+                FROM data_object_migration_tasks
+                WHERE deleted = 0
+                GROUP BY file_id
+            ) mig ON mig.file_id = f.id
+            WHERE p.id IN (:projectIds)
+              AND p.deleted = 0
+            GROUP BY p.id
+            """, new MapSqlParameterSource("projectIds", projectIds), (rs, rowNum) -> new NasLedgerProjectFileStats(
+            rs.getLong("project_id"),
+            rs.getLong("total_files"),
+            rs.getLong("object_stored_files"),
+            rs.getLong("nas_only_files"),
+            rs.getLong("failed_items")
+        ));
+        Map<Long, NasLedgerProjectFileStats> result = new HashMap<>();
+        for (NasLedgerProjectFileStats row : rows) {
+            result.put(row.projectId(), row);
+        }
+        return result;
+    }
+
+    private NasMappingCheck checkNasMapping(String rawPath) {
+        if (!hasText(rawPath)) {
+            return new NasMappingCheck(false, false);
+        }
+        try {
+            Path path = Path.of(rawPath);
+            boolean reachable = Files.isDirectory(path);
+            boolean parentReachable = false;
+            Path parent = path.getParent();
+            if (!reachable && parent != null) {
+                parentReachable = Files.isDirectory(parent);
+            }
+            return new NasMappingCheck(reachable, parentReachable);
+        } catch (InvalidPathException | SecurityException exception) {
+            return new NasMappingCheck(false, false);
+        }
     }
 
     private ProjectStorageObjectificationCoverageResponse toCoverageProject(
@@ -3214,7 +3426,7 @@ public class StorageMigrationApplicationService {
         };
     }
 
-    private RunQueue runQueue(ProjectStorageObjectificationInventoryResponse row) {
+    private RunQueue runQueue(ProjectStorageObjectificationInventoryResponse row, NasLedgerProjectHealthSnapshot nasHealth) {
         String code = row.projectCode() == null ? "" : row.projectCode().trim();
         if (!Boolean.TRUE.equals(row.realNasProject())) {
             return new RunQueue("SKIPPED", "NON_REAL_NAS_PROJECT", "非真实 NAS 项目，跳过跑批。");
@@ -3227,6 +3439,15 @@ public class StorageMigrationApplicationService {
         }
         if (nullToZero(row.totalFiles()) == 0) {
             return new RunQueue("SKIPPED", "NO_REGISTERED_FILES", "没有已登记文件，跳过跑批。");
+        }
+        if (nullToZero(row.nasOnlyFiles()) > 0 && nasHealth != null && nasHealth.mappingCount() > 0
+            && nasHealth.reachableMappingCount() == 0) {
+            return new RunQueue("GOVERNANCE_REQUIRED", "NAS_SOURCE_UNAVAILABLE",
+                "项目 NAS 映射目录当前不可达，需先挂载 NAS 或修正路径映射。");
+        }
+        if (nullToZero(row.nasOnlyFiles()) > 0 && nasHealth != null && nasHealth.unreachableMappingCount() > 0) {
+            return new RunQueue("GOVERNANCE_REQUIRED", "NAS_SOURCE_PARTIALLY_UNAVAILABLE",
+                "项目存在不可达 NAS 映射目录，需先做台账对账。");
         }
         if (nullToZero(row.unreadablePathFiles()) > 0) {
             return new RunQueue("GOVERNANCE_REQUIRED", "SOURCE_REFERENCE_REVIEW_REQUIRED", "存在缺少受控存储引用或路径不可读文件，需治理。");
@@ -6428,6 +6649,123 @@ public class StorageMigrationApplicationService {
         Long migrationFailedCount,
         Long objectUnreadableCount
     ) {
+    }
+
+    private record NasLedgerMappingRow(
+        Long mappingId,
+        Long projectId,
+        String projectCode,
+        String projectName,
+        String nasPath
+    ) {
+    }
+
+    private record NasMappingCheck(
+        boolean reachable,
+        boolean parentReachable
+    ) {
+    }
+
+    private record NasLedgerProjectFileStats(
+        Long projectId,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failedObjectificationItems
+    ) {
+    }
+
+    private record NasLedgerHealthSnapshot(
+        String status,
+        Long enabledMappingCount,
+        Long reachableMappingCount,
+        Long unreachableMappingCount,
+        Long parentReachableMappingCount,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failedObjectificationItems,
+        Instant checkedAt,
+        List<String> warnings,
+        List<NasLedgerProjectHealthSnapshot> projects
+    ) {
+    }
+
+    private record NasLedgerProjectHealthSnapshot(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        String status,
+        Long mappingCount,
+        Long reachableMappingCount,
+        Long unreachableMappingCount,
+        Long parentReachableMappingCount,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failedObjectificationItems,
+        String actionRequired
+    ) {
+    }
+
+    private static final class NasLedgerProjectAccumulator {
+        private final Long projectId;
+        private final String projectCode;
+        private final String projectName;
+        private long mappingCount;
+        private long reachableMappingCount;
+        private long unreachableMappingCount;
+        private long parentReachableMappingCount;
+
+        private NasLedgerProjectAccumulator(Long projectId, String projectCode, String projectName) {
+            this.projectId = projectId;
+            this.projectCode = projectCode;
+            this.projectName = projectName;
+        }
+
+        private void addMapping(NasMappingCheck check) {
+            mappingCount++;
+            if (check.reachable()) {
+                reachableMappingCount++;
+            } else {
+                unreachableMappingCount++;
+                if (check.parentReachable()) {
+                    parentReachableMappingCount++;
+                }
+            }
+        }
+
+        private NasLedgerProjectHealthSnapshot toSnapshot(NasLedgerProjectFileStats stats) {
+            long totalFiles = stats == null || stats.totalFiles() == null ? 0L : stats.totalFiles();
+            long objectStored = stats == null || stats.objectStoredFiles() == null ? 0L : stats.objectStoredFiles();
+            long nasOnly = stats == null || stats.nasOnlyFiles() == null ? 0L : stats.nasOnlyFiles();
+            long failed = stats == null || stats.failedObjectificationItems() == null ? 0L : stats.failedObjectificationItems();
+            String status = mappingCount == 0
+                ? "NO_MAPPING"
+                : reachableMappingCount == 0 ? "MOUNT_UNAVAILABLE"
+                : unreachableMappingCount > 0 ? "DEGRADED" : "OK";
+            String action = switch (status) {
+                case "OK" -> failed > 0 ? "RETRY_OR_GOVERN_FAILED_ITEMS" : "READY";
+                case "DEGRADED" -> "CHECK_PROJECT_MAPPING";
+                case "MOUNT_UNAVAILABLE" -> "MOUNT_NAS_OR_UPDATE_MAPPING";
+                default -> "ADD_PROJECT_MAPPING";
+            };
+            return new NasLedgerProjectHealthSnapshot(
+                projectId,
+                projectCode,
+                projectName,
+                status,
+                mappingCount,
+                reachableMappingCount,
+                unreachableMappingCount,
+                parentReachableMappingCount,
+                totalFiles,
+                objectStored,
+                nasOnly,
+                failed,
+                action
+            );
+        }
     }
 
     private static final class ObjectificationRunProjectSelection {

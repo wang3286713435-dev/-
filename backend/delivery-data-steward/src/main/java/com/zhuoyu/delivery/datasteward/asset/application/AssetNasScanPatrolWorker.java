@@ -3,6 +3,9 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetScanTaskRepository;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -79,6 +82,11 @@ public class AssetNasScanPatrolWorker {
                 if (mapping.projectId() == null || mapping.nasPath() == null || mapping.nasPath().isBlank()) {
                     continue;
                 }
+                if (!isReachableDirectory(mapping.nasPath())) {
+                    log.warn("NAS scan patrol skipped unreachable mapping for projectId={} mappingId={}",
+                        mapping.projectId(), mapping.id());
+                    continue;
+                }
                 if (scanTaskRepository.hasActiveOrRecentMappingScan(mapping.projectId(), mapping.nasPath(), cutoff)) {
                     continue;
                 }
@@ -113,5 +121,13 @@ public class AssetNasScanPatrolWorker {
             LIMIT 1
             """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
         return ids.stream().findFirst();
+    }
+
+    private boolean isReachableDirectory(String rawPath) {
+        try {
+            return Files.isDirectory(Path.of(rawPath));
+        } catch (InvalidPathException | SecurityException exception) {
+            return false;
+        }
     }
 }

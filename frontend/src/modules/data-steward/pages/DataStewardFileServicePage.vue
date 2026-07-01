@@ -33,6 +33,14 @@
         <strong>{{ readiness?.readable && readiness?.writable ? '可读写' : '未完全通过' }}</strong>
         <p>只做专用 smoke 探测，不返回服务地址、底层对象定位信息或密钥。</p>
       </article>
+      <article class="readiness-card">
+        <span>NAS 台账巡检</span>
+        <strong>{{ nasLedgerStatusLabel(nasLedgerHealth?.status) }}</strong>
+        <el-tag :type="nasLedgerStatusTagType(nasLedgerHealth?.status)" effect="plain">
+          {{ formatCount(nasLedgerHealth?.reachableMappingCount) }} / {{ formatCount(nasLedgerHealth?.enabledMappingCount) }} 可达
+        </el-tag>
+        <p>{{ nasLedgerHealthHint }}</p>
+      </article>
       <article class="readiness-card readiness-card--wide">
         <span>M3G-9 全项目对象化报告</span>
         <strong>{{ formatPercent(coverageReport?.summary?.overallObjectificationRate) }}%</strong>
@@ -217,7 +225,36 @@
               <span>对象化率</span>
               <strong>{{ formatPercent(queueProgressPercent) }}%</strong>
             </div>
+            <div>
+              <span>NAS 映射</span>
+              <strong>{{ formatCount(nasLedgerHealth?.reachableMappingCount) }} / {{ formatCount(nasLedgerHealth?.enabledMappingCount) }}</strong>
+            </div>
           </div>
+
+          <el-table
+            :data="nasLedgerProjectRows"
+            row-key="projectId"
+            empty-text="暂无 NAS 台账巡检项目"
+            class="coverage-table"
+          >
+            <el-table-column label="NAS 台账健康" min-width="240" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.projectCode }} {{ row.projectName }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag :type="nasLedgerStatusTagType(row.status)" size="small" effect="plain">{{ nasLedgerStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="映射可达" width="110" align="right">
+              <template #default="{ row }">{{ formatCount(row.reachableMappingCount) }} / {{ formatCount(row.mappingCount) }}</template>
+            </el-table-column>
+            <el-table-column label="仍在 NAS" width="110" align="right">
+              <template #default="{ row }">{{ formatCount(row.nasOnlyFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="建议动作" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ nasLedgerActionLabel(row.actionRequired) }}</template>
+            </el-table-column>
+          </el-table>
 
           <div class="multi-plan-form run-plan-form">
             <label class="long-run-field">
@@ -1894,6 +1931,7 @@ import {
   executeStorageObjectificationWave,
   executeMultiProjectStorageObjectificationPlan,
   fetchCatalogFiles,
+  fetchNasLedgerHealth,
   fetchStorageObjectificationCoverage,
   fetchStorageObjectificationQueueOverview,
   fetchStorageObjectificationRunOverview,
@@ -1922,6 +1960,7 @@ import {
   type CatalogFile,
   type MultiProjectStorageObjectificationDryRun,
   type MultiProjectStorageObjectificationExecuteResult,
+  type NasLedgerHealth,
   type ProjectStorageObjectificationCoverage,
   type ProjectStorageObjectificationInventory,
   type StorageObjectificationCoverageReport,
@@ -1998,6 +2037,7 @@ const runProjects = ref<StorageObjectificationRunProjects | null>(null);
 const runPlanResult = ref<MultiProjectStorageObjectificationDryRun | null>(null);
 const runExecutionResult = ref<MultiProjectStorageObjectificationExecuteResult | null>(null);
 const queueOverview = ref<StorageObjectificationQueueOverview | null>(null);
+const nasLedgerHealth = ref<NasLedgerHealth | null>(null);
 const queuePlanResult = ref<StorageObjectificationQueueDryRun | null>(null);
 const tasks = ref<StorageMigrationTaskListItem[]>([]);
 const selectedTask = ref<StorageMigrationTaskDetail | null>(null);
@@ -2372,6 +2412,9 @@ const queuePauseableJob = computed(() => queueRunningJob.value ?? queueQueuedJob
 const queuePausedJob = computed(() => queueJobs.value.find((job) => ['PAUSED', 'FAILED'].includes(job.jobStatus)));
 const queueCurrentJob = computed(() => queueRunningJob.value ?? queueQueuedJob.value ?? queuePausedJob.value ?? queueJobs.value[0] ?? null);
 const queueFailureRows = computed(() => queueOverview.value?.failedItems ?? []);
+const nasLedgerProjectRows = computed(() => [...(nasLedgerHealth.value?.projects ?? [])]
+  .filter((project) => project.status !== 'OK' || Number(project.nasOnlyFiles ?? 0) > 0 || Number(project.failedObjectificationItems ?? 0) > 0)
+  .slice(0, 8));
 const queueFailureCount = computed(() => Math.max(
   queueFailureRows.value.length,
   Number(queueOverview.value?.failedJobCount ?? 0),
@@ -2509,6 +2552,14 @@ const queueActionHint = computed(() => {
   if (queueNasOnlyFiles.value > 0) return `开始后会持续对象化 ${selectedQueueProject.value.projectCode} ${selectedQueueProject.value.projectName}，直到该项目完成。`;
   return '当前项目已完成对象化，请选择下一个项目。';
 });
+const nasLedgerHealthHint = computed(() => {
+  const health = nasLedgerHealth.value;
+  if (!health) return '正在读取 NAS 映射可达性。';
+  if (health.status === 'OK') return `NAS 映射可达，仍有 ${formatCount(health.nasOnlyFiles)} 个文件依赖 NAS 源。`;
+  if (health.status === 'MOUNT_UNAVAILABLE') return '当前后端看不到已登记 NAS 目录；对象化会暂停 NAS_ONLY 文件。';
+  if (health.status === 'DEGRADED') return `部分映射不可达，需先处理 ${formatCount(health.unreachableMappingCount)} 条路径映射。`;
+  return 'NAS 台账需要复核。';
+});
 
 const enabledServices: Array<{ title: string; description: string; target: RouteRecordName }> = [
   { title: '文件预览', description: '查看预览状态，并通过短时票据打开可预览文件。', target: 'data-steward-asset-detail' },
@@ -2587,6 +2638,7 @@ async function refresh() {
       loadReadPolicy(),
       loadInventory(),
       loadCoverageReport(),
+      loadNasLedgerHealth(),
       loadWaveCandidates(),
       loadWaveReports()
     ];
@@ -2595,6 +2647,7 @@ async function refresh() {
       requests.push(loadQueueOverview());
     } else {
       queueOverview.value = null;
+      nasLedgerHealth.value = null;
       queuePlanResult.value = null;
       runOverview.value = null;
       runProjects.value = null;
@@ -2734,9 +2787,18 @@ async function loadQueueOverview() {
   }
 }
 
+async function loadNasLedgerHealth() {
+  if (!canManageObjectificationQueue.value) {
+    nasLedgerHealth.value = null;
+    return;
+  }
+  nasLedgerHealth.value = await fetchNasLedgerHealth();
+}
+
 async function refreshQueueConsoleSnapshot() {
   await Promise.allSettled([
     loadQueueOverview(),
+    loadNasLedgerHealth(),
     loadCoverageReport(),
     loadInventory(),
     loadReadPolicy()
@@ -3361,6 +3423,32 @@ function readinessTagType(value: string | null | undefined) {
   if (value === 'LOCAL_DEV_ONLY' || value === 'WRITE_UNAVAILABLE') return 'warning';
   if (value === 'NOT_CONFIGURED' || value === 'UNREACHABLE') return 'danger';
   return 'info';
+}
+
+function nasLedgerStatusLabel(value: string | null | undefined) {
+  return ({
+    OK: '可达',
+    DEGRADED: '部分不可达',
+    MOUNT_UNAVAILABLE: 'NAS 未挂载',
+    NO_MAPPING: '未配置映射'
+  } as Record<string, string>)[value || ''] ?? value ?? '读取中';
+}
+
+function nasLedgerStatusTagType(value: string | null | undefined) {
+  if (value === 'OK') return 'success';
+  if (value === 'DEGRADED') return 'warning';
+  if (value === 'MOUNT_UNAVAILABLE' || value === 'NO_MAPPING') return 'danger';
+  return 'info';
+}
+
+function nasLedgerActionLabel(value: string | null | undefined) {
+  return ({
+    READY: '可继续对象化',
+    RETRY_OR_GOVERN_FAILED_ITEMS: '可重试失败项',
+    CHECK_PROJECT_MAPPING: '检查项目路径映射',
+    MOUNT_NAS_OR_UPDATE_MAPPING: '挂载 NAS 或修正映射',
+    ADD_PROJECT_MAPPING: '补充项目路径映射'
+  } as Record<string, string>)[value || ''] ?? value ?? '待确认';
 }
 
 function riskLabel(value: string) {

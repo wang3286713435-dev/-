@@ -656,6 +656,37 @@ export interface StorageReadPolicy {
   policyMessage: string;
 }
 
+export interface NasLedgerProjectHealth {
+  projectId: number;
+  projectCode: string | null;
+  projectName: string | null;
+  status: 'OK' | 'DEGRADED' | 'MOUNT_UNAVAILABLE' | 'NO_MAPPING' | string;
+  mappingCount: number;
+  reachableMappingCount: number;
+  unreachableMappingCount: number;
+  parentReachableMappingCount: number;
+  totalFiles: number;
+  objectStoredFiles: number;
+  nasOnlyFiles: number;
+  failedObjectificationItems: number;
+  actionRequired: string;
+}
+
+export interface NasLedgerHealth {
+  status: 'OK' | 'DEGRADED' | 'MOUNT_UNAVAILABLE' | string;
+  enabledMappingCount: number;
+  reachableMappingCount: number;
+  unreachableMappingCount: number;
+  parentReachableMappingCount: number;
+  totalFiles: number;
+  objectStoredFiles: number;
+  nasOnlyFiles: number;
+  failedObjectificationItems: number;
+  checkedAt: string;
+  warnings: string[];
+  projects: NasLedgerProjectHealth[];
+}
+
 export interface ProjectStorageObjectificationInventory {
   projectId: number;
   projectCode: string;
@@ -2097,6 +2128,13 @@ export async function retryFailedStorageObjectificationRun(payload: StorageObjec
 export async function fetchStorageObjectificationQueueOverview() {
   const { data } = await http.get<ApiResponse<StorageObjectificationQueueOverview>>(
     '/api/data-steward/storage-objectification-queue/overview'
+  );
+  return data.data;
+}
+
+export async function fetchNasLedgerHealth() {
+  const { data } = await http.get<ApiResponse<NasLedgerHealth>>(
+    '/api/data-steward/nas-ledger/health'
   );
   return data.data;
 }

@@ -1,3 +1,65 @@
+# 开发 Agent 最新报告：M3X-SCAN NAS 台账对账与巡检修复
+
+## 1. 本轮目标
+
+修复对象化过程中反复遇到“文件不存在 / 路径不可读”的根因判断问题：平台需要先知道已登记的 NAS 映射目录是否仍可访问，不能在 NAS 未挂载或路径映射失效时继续盲目推进对象化。
+
+## 2. 完成内容
+
+- 新增 `GET /api/data-steward/nas-ledger/health`：
+  - 返回 NAS 映射总体健康状态：`OK / DEGRADED / MOUNT_UNAVAILABLE`。
+  - 返回映射可达数、不可达数、仍在 NAS 的文件数、对象化失败项数和项目级摘要。
+  - 响应只返回业务状态和数量，不返回真实 NAS 路径、bucket、object key、storage_uri 或密钥。
+- 对象化队列增加 NAS 台账健康提示：
+  - NAS 整体不可达时提示先挂载 NAS 或修正路径映射。
+  - 部分项目不可达时提示先做项目路径对账。
+  - 项目跑批状态会把不可达项目标记为 `GOVERNANCE_REQUIRED`，避免继续制造失败项。
+- NAS 自动巡检 worker 增加短路：
+  - 每小时巡检前先判断映射目录是否可达。
+  - 不可达映射会跳过本轮扫描，不再创建必然失败的扫描任务。
+- 前端“资产治理 / 对象存储”页增加 `NAS 台账巡检` 摘要：
+  - 顶部卡片展示可达映射数 / 总映射数。
+  - 高级诊断中展示项目级状态和建议动作。
+  - 普通用户仍不显示对象化控制按钮，超级管理员可见诊断。
+- 新增专项脚本：
+  - `scripts/dev/check-m3x-scan-ledger-health.sh`
+
+## 3. 当前实测状态
+
+```text
+NAS 台账状态            MOUNT_UNAVAILABLE
+启用映射                16
+可达映射                0
+不可达映射              16
+总登记文件              75,205
+已对象化文件            15,104
+仍在 NAS 文件           60,101
+对象化失败项            46
+项目级摘要              16 个项目
+```
+
+解释：这说明当前对象化不是 MinIO 本身坏了，而是平台后端目前看不到已登记的 NAS 映射目录。应先恢复 NAS 挂载或修正路径映射，再继续跑 NAS_ONLY 文件对象化。
+
+## 4. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+M3X-SCAN NAS 台账健康专项                     PASS=7 FAIL=0
+M3G-8 对象优先读取回归                         PASS=7 FAIL=0
+Phase2 Batch4 file-access 回归（503/506）      PASS=18 FAIL=0
+git diff --check                               PASS
+```
+
+## 5. 边界确认
+
+- 未执行新的对象化任务。
+- 未移动、删除、重命名或覆盖真实 NAS 文件。
+- 未读取 PDF / Office / DWG / RVT / IFC 正文。
+- 未新增 Hermes、BIM、parser、indexing 能力。
+- 接口和脚本禁出字段扫描未发现真实 NAS 路径、bucket、object key、storage_uri、SQL、raw row、token 或 secret 泄露。
+
 # 开发 Agent 最新报告：UX4-C 项目管理作为总根目录
 
 ## 1. 本轮目标

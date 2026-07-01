@@ -2442,6 +2442,39 @@ public final class AssetDtos {
     ) {
     }
 
+    public record NasLedgerHealthResponse(
+        String status,
+        Long enabledMappingCount,
+        Long reachableMappingCount,
+        Long unreachableMappingCount,
+        Long parentReachableMappingCount,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failedObjectificationItems,
+        Instant checkedAt,
+        List<String> warnings,
+        List<NasLedgerProjectHealthResponse> projects
+    ) {
+    }
+
+    public record NasLedgerProjectHealthResponse(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        String status,
+        Long mappingCount,
+        Long reachableMappingCount,
+        Long unreachableMappingCount,
+        Long parentReachableMappingCount,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failedObjectificationItems,
+        String actionRequired
+    ) {
+    }
+
     public record StorageObjectificationFailureSummary(
         String reasonCode,
         String message,
