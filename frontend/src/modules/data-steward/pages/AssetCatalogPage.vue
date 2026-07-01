@@ -51,22 +51,6 @@
             <strong>项目清单</strong>
             <span>选择项目后，右侧维护项目属性；双击卡片可进入项目工作台。</span>
           </div>
-          <div class="project-management-filters" aria-label="项目筛选">
-            <el-button @click="openFeishuImportDialog">飞书导入</el-button>
-            <el-segmented v-model="favoriteFilter" :options="favoriteOptions" />
-            <el-select v-model="sourceFilter" placeholder="项目类型">
-              <el-option label="全部项目" value="ALL" />
-              <el-option label="真实 NAS 项目" value="REAL_NAS" />
-              <el-option label="手工/API 项目" value="MANUAL" />
-              <el-option label="样例/模板" value="SAMPLE_TEMPLATE" />
-            </el-select>
-            <el-select v-model="stageFilter" placeholder="项目阶段">
-              <el-option label="全部阶段" value="ALL" />
-              <el-option label="资产接入" value="ASSET" />
-              <el-option label="工程主数据" value="MASTER_DATA" />
-              <el-option label="交付闭环" value="DELIVERY" />
-            </el-select>
-          </div>
         </div>
 
         <section v-loading="loading" class="project-card-grid" aria-label="项目卡片">
@@ -670,9 +654,6 @@ const router = useRouter();
 const loading = ref(false);
 const projects = ref<AssetProject[]>([]);
 const keyword = ref('');
-const favoriteFilter = ref<'ALL' | 'FAVORITE' | 'UNFAVORITE'>('ALL');
-const sourceFilter = ref('ALL');
-const stageFilter = ref('ALL');
 const pageNo = ref(1);
 const pageSize = ref(12);
 const activeProjectId = ref<number | null>(null);
@@ -702,22 +683,7 @@ const feishuBindingSelections = ref<Record<string, number | null>>({});
 const feishuWritebackPreview = ref<ProjectBusinessProfileFeishuWritebackResponse | null>(null);
 const feishuPaymentRisks = ref<ProjectBusinessProfilePaymentRiskReminder[]>([]);
 
-const favoriteOptions = [
-  { label: '全部', value: 'ALL' },
-  { label: '已收藏', value: 'FAVORITE' },
-  { label: '未收藏', value: 'UNFAVORITE' }
-];
-
-const filteredProjects = computed(() => projects.value.filter((project) => {
-  if (favoriteFilter.value === 'FAVORITE' && !project.favorite) return false;
-  if (favoriteFilter.value === 'UNFAVORITE' && project.favorite) return false;
-  if (sourceFilter.value !== 'ALL') {
-    if (sourceFilter.value === 'REAL_NAS' && !isRealNasProject(project)) return false;
-    if (sourceFilter.value !== 'REAL_NAS' && project.projectSource !== sourceFilter.value && project.projectCategory !== sourceFilter.value) return false;
-  }
-  if (stageFilter.value !== 'ALL' && governanceStage(project).key !== stageFilter.value) return false;
-  return true;
-}));
+const filteredProjects = computed(() => projects.value);
 
 const pagedProjects = computed(() => {
   const start = (pageNo.value - 1) * pageSize.value;
@@ -749,7 +715,7 @@ const businessDialogTitle = computed(() => {
 
 loadProjects();
 
-watch([favoriteFilter, sourceFilter, stageFilter, pageSize], () => {
+watch(pageSize, () => {
   pageNo.value = 1;
   syncActiveProject();
 });
@@ -1364,7 +1330,7 @@ function formatDateOnly(value: string | null | undefined) {
 
 .project-management-board__toolbar {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: center;
 }
@@ -1663,17 +1629,6 @@ function formatDateOnly(value: string | null | undefined) {
   color: var(--ux4-text-strong);
   font-size: 26px;
   line-height: 1.1;
-}
-
-.project-management-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  padding: 12px;
-  border: 1px solid var(--ux4-border-soft);
-  border-radius: 12px;
-  background: oklch(0.992 0.005 255);
 }
 
 .project-card-grid {
@@ -2144,15 +2099,6 @@ function formatDateOnly(value: string | null | undefined) {
   .project-management-board .project-card-grid,
   .project-management-search {
     grid-template-columns: 1fr;
-  }
-
-  .project-management-filters {
-    justify-content: stretch;
-  }
-
-  .project-management-filters :deep(.el-segmented),
-  .project-management-filters :deep(.el-select) {
-    width: 100%;
   }
 
   .project-management-hero,
