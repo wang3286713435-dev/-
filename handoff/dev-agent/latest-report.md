@@ -1,3 +1,221 @@
+# 开发 Agent 最新报告：PLM-3D 飞书双向回填与回款风险提醒占位
+
+## 1. 本轮目标
+
+完善飞书项目统计表和平台项目属性的“双端互通”。
+
+本轮新增的是“平台 -> 飞书”的回填方向：管理员在平台维护项目属性后，可以先预览将要回填到飞书的字段，再人工确认写入飞书多维表格。同时新增回款风险提示：预计回款日临近或已逾期时，平台生成催款提醒占位，后续可以接站内通知或飞书机器人。
+
+## 2. 完成内容
+
+- 飞书客户端新增受控更新能力：
+  - `PUT /bitable/v1/apps/{appToken}/tables/{tableId}/records/{recordId}`
+  - 只由平台后端调用，前端不接触 token / secret。
+- 新增平台到飞书回填接口：
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:preview-push`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:push`
+  - `GET /api/data-steward/projects/business-profiles/feishu-sync/payment-risks`
+- 回填范围只包含已经人工绑定的飞书记录，未绑定项目不会自动创建、不会自动覆盖。
+- 回填字段会按飞书表已存在字段写入，例如：
+  - 项目编号、项目名称、合同甲方、合同总额、币种、项目进度、回款进度、已回款、回款状态、预计回款日期、计划交付日期、风险提示、催款提醒。
+- 回款风险规则：
+  - 已完成回款：不提醒。
+  - 未完成且预计回款日已过：`OVERDUE`。
+  - 未完成且 14 天内到期：`DUE_SOON`。
+  - 当前只生成通知占位，不真实发送消息。
+- 项目管理页飞书弹窗新增：
+  - `预览回填飞书`
+  - `回填飞书表`
+  - 回填预览表
+  - 回款风险提示区
+- 新增专项脚本：
+  - `scripts/dev/check-plm3d-feishu-writeback-risk.sh`
+
+## 3. 权限与边界
+
+- 只有超级管理员 `admin` 可以预览或执行飞书回填。
+- 普通用户访问回填预览、确认回填、回款风险接口均会被拒绝。
+- 默认测试不会真实写飞书表；如需真实回填，需显式设置 `PLM3D_ALLOW_FEISHU_WRITE=1`。
+- 本轮不触碰 NAS 文件、对象存储文件、BIM、Hermes、语义索引。
+- 响应中未暴露飞书 token / secret、真实路径、bucket、object key、SQL 或 raw row。
+
+## 4. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+PLM-3D 飞书回填与回款风险专项                 PASS=11 FAIL=0
+PLM-3C-F1 已绑定飞书同步回归                  PASS=11 FAIL=0
+PLM-3B 飞书直读回归                            PASS=7 FAIL=0
+飞书 CSV/XLSX 项目属性导入回归                  PASS=10 FAIL=0
+git diff --check                               PASS
+```
+
+## 5. 当前状态
+
+- 后端已使用新包运行在 `http://127.0.0.1:8080`。
+- 前端构建已通过，现有 5173 服务如需看到新按钮，需要使用当前前端代码重新启动或刷新构建对应服务。
+- 本批提交时应只纳入 PLM-3D 相关文件，避免混入 Glandar、UX、对象化等并行改动。
+
+# 开发 Agent 最新报告：PLM-3C-F2 回款进度阶段累计修复
+
+## 1. 本轮目标
+
+修复飞书导入后“回款进度”显示不准确的问题。
+
+正确口径已经收束为：如果飞书表里存在阶段回款金额，则平台的“已回款”和“回款进度”必须按所有阶段金额累计计算，而不是优先使用飞书表里的百分比或单独的“已回款”字段。
+
+## 2. 完成内容
+
+- 调整飞书项目属性导入计算优先级：
+  - 第一优先：`第一阶段 / 第二阶段 / 第三阶段 ...` 等阶段金额累计。
+  - 第二优先：飞书表中明确填写的 `已回款 / 已收款`。
+  - 第三优先：用 `回款进度` 百分比反推已回款。
+- 强化 CSV/XLSX 导入回归脚本：
+  - 测试数据故意设置 `回款进度=1%`、`已回款=10000`、阶段金额合计 `600000`。
+  - 现在断言平台必须写入 `已回款=600000`、`回款进度=60%`，防止以后再次被百分比覆盖。
+- 修复 PLM-3C 飞书绑定回归脚本误碰真实项目的问题：
+  - 原脚本默认使用 `projectId=503`，会污染 105 真实项目绑定历史。
+  - 现在脚本会自己创建临时项目做绑定验证，并在结束后软归档清理，不再修改真实项目绑定。
+- 恢复并同步 105 项目飞书绑定：
+  - 105 当前绑定记录：`rec27qEH5Ul3HB`。
+  - 同步后 105 的合同额为 `379875.88`，阶段回款累计为 `67326.86`，平台回款进度为 `17.72%`。
+
+## 3. 验证结果
+
+```text
+后端构建                                      PASS
+后端健康检查                                  PASS {"status":"UP"}
+飞书 CSV/XLSX 项目属性导入回归                  PASS=10 FAIL=0
+PLM-3C 飞书项目映射回归                        PASS=11 FAIL=0
+PLM-3C-F1 已绑定飞书同步专项                  PASS=11 FAIL=0
+PLM-3B 飞书直读回归                            PASS=7 FAIL=0
+105 项目数据库抽查                             PASS（回款进度=阶段累计/合同额）
+```
+
+## 4. 边界确认
+
+- 未触碰 NAS 文件、对象存储文件、BIM、Hermes、语义索引。
+- 未把飞书 token / secret / access token 写入仓库或响应。
+- 旧的 105 误绑定历史记录仍保留为删除/清理状态，但 active 绑定已恢复为 `BOUND`。
+
+# 开发 Agent 最新报告：PLM-3C-F1 已绑定飞书项目属性同步闭环
+
+## 1. 本轮目标
+
+本轮修复“已经在平台绑定了飞书项目记录，但平台项目属性没有实际导入”的问题。
+
+以前的绑定只解决“这条飞书记录对应哪个平台项目”；本轮新增“同步已绑定属性”，让管理员可以先预览已绑定记录的差异，再人工确认写入平台项目经营台账。
+
+## 2. 完成内容
+
+- 新增已绑定记录同步接口：
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:preview-sync`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:sync`
+- 同步范围只包含已经人工绑定的飞书记录，不会把未绑定项目误写入平台。
+- 写入仍复用现有项目属性导入逻辑，保留字段转换、差异预览、审计和权限边界。
+- 确认写入必须 `confirmed=true`；未确认请求会被拒绝。
+- 项目管理页的飞书绑定区新增：
+  - `预览已绑定差异`
+  - `同步已绑定属性`
+- 项目卡片展示口径修正：
+  - 首要金额从“预算”改为“合同额”，优先展示飞书表可回填的合同总额。
+  - 卡片直接展示“回款”和“甲方”，避免继续把空预算 / 空负责人显示成“待维护”误导用户。
+  - 右侧项目属性摘要优先展示合同甲方、合同金额、已回款和回款进度。
+- 新增专项脚本：
+  - `scripts/dev/check-plm3c-f1-bound-feishu-sync.sh`
+
+## 3. 权限与边界
+
+- 只有超级管理员 `admin` 可以预览或同步已绑定飞书项目属性。
+- 普通员工、交付工程师、项目管理员均不能触发同步。
+- 不自动创建平台项目。
+- 不覆盖未绑定项目。
+- 不触碰 NAS 文件、对象存储文件、BIM、Hermes、语义索引。
+- 响应中未暴露飞书 token / secret、真实路径、bucket、object key、SQL 或 raw row。
+
+## 4. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+PLM-3C-F1 已绑定飞书同步专项                  PASS=11 FAIL=0
+PLM-3C 飞书项目映射回归                        PASS=10 FAIL=0
+PLM-3B 飞书直读回归                            PASS=7 FAIL=0
+飞书 CSV/XLSX 项目属性导入回归                  PASS=10 FAIL=0
+M3G-8 对象优先读取回归                         PASS=7 FAIL=0
+Phase2 Batch4 文件访问安全回归                  PASS=18 FAIL=0（显式使用真实项目 503/506）
+git diff --check                               PASS
+git diff --cached --check                      PASS
+```
+
+## 5. 当前状态
+
+- 本机已读到已绑定记录，并验证确认后可以同步到平台项目属性。
+- 项目管理卡片已改为展示飞书实际可回填的合同额、回款和甲方。
+- 后端仍运行在 `http://127.0.0.1:8080`。
+- 本批只应提交 PLM-3C / PLM-3C-F1 范围文件，避免混入 Glandar、全局搜索、对象化等并行改动。
+
+# 开发 Agent 最新报告：PLM-3C 飞书项目与平台项目映射绑定
+
+## 1. 本轮目标
+
+本轮完成 `PLM-3C：飞书项目与平台项目映射绑定`。
+
+飞书表里的“合同项目名称 / 项目编号”和 NAS 里的本地项目文件夹不一定同名，所以不能只靠名称自动匹配。本批新增一层“人工绑定关系”：管理员先把某条飞书项目记录绑定到平台项目，后续飞书导入预览和确认导入就优先按这个绑定关系匹配项目。
+
+## 2. 完成内容
+
+- 新增飞书项目映射接口：
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:bind`
+  - `POST /api/data-steward/projects/business-profiles/feishu-sync/bindings:unbind`
+- 飞书导入匹配优先级调整为：
+  - 飞书记录绑定
+  - 项目编号
+  - 项目名称
+- 项目管理页的飞书导入弹窗增加“项目映射绑定”区：
+  - 可查看飞书记录。
+  - 可选择平台项目进行绑定。
+  - 可解除绑定。
+  - 绑定 / 解绑都要求人工确认。
+- 修复飞书多维表格富文本字段读取：
+  - 飞书返回 `{ value: [{ text: ... }] }` 时，现在会提取可读文本，不再把 JSON 当成项目编号。
+- 修复飞书绑定表软删除唯一键问题：
+  - 新增 `V40__plm3c_feishu_binding_delete_token.sql`。
+  - 解绑后的历史记录保留，但不会阻塞同一项目再次绑定。
+
+## 3. 权限与边界
+
+- 只有超级管理员 `admin` 可以查看、绑定、解绑飞书项目映射。
+- 普通员工、交付工程师、项目管理员均不能查看或管理飞书映射。
+- 不自动创建平台项目。
+- 不自动覆盖无法匹配的项目。
+- 不把飞书 token / secret / access token 写入仓库或响应。
+- 不触碰 NAS 文件、对象存储文件、BIM、Hermes、语义索引。
+
+## 4. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+PLM-3C 飞书项目映射专项                        PASS=10 FAIL=0
+PLM-3B 飞书直读回归                            PASS=7 FAIL=0
+飞书 CSV/XLSX 项目属性导入回归                  PASS=10 FAIL=0
+M3G-8 对象优先读取回归                         PASS=7 FAIL=0
+Phase2 Batch4 文件访问安全回归                  PASS=18 FAIL=0（显式使用真实项目 503/506）
+git diff --check                               PASS
+git diff --cached --check                      PASS
+```
+
+## 5. 注意事项
+
+- 当前工作区仍有历史 / 并行批次改动，例如 Glandar、全局搜索、对象化、测试报告等文件；本批不会回退这些改动。
+- 收口提交时建议只纳入 PLM-3C 范围文件，避免混入历史改动。
+
 # 开发 Agent 最新报告：PLM-3B 飞书多维表格 API 只读直连同步
 
 ## 1. 结论

@@ -33,9 +33,9 @@
         <em>会出现在左侧“我的项目”</em>
       </article>
       <article>
-        <span>总预算</span>
-        <strong>{{ formatMoney(totalBudget) }}</strong>
-        <em>来自项目属性</em>
+        <span>合同总额</span>
+        <strong>{{ formatMoney(totalContractAmount) }}</strong>
+        <em>来自平台项目属性</em>
       </article>
       <article>
         <span>平均进度</span>
@@ -101,19 +101,22 @@
                   {{ projectSourceText(project) }}
                 </el-tag>
                 <el-tag size="small" effect="plain">{{ governanceStage(project).label }}</el-tag>
+                <el-tag v-if="project.businessProfile?.profileSource === 'FEISHU'" size="small" type="primary" effect="plain">
+                  飞书已同步
+                </el-tag>
               </div>
               <dl class="project-card__metrics">
                 <div>
-                  <dt>预算</dt>
-                  <dd>{{ formatMoney(project.businessProfile?.budgetAmount) }}</dd>
+                  <dt>合同额</dt>
+                  <dd>{{ primaryAmountText(project) }}</dd>
                 </div>
                 <div>
                   <dt>回款</dt>
                   <dd>{{ paymentProgressText(project) }}</dd>
                 </div>
                 <div>
-                  <dt>计划交付</dt>
-                  <dd>{{ formatDateOnly(project.businessProfile?.plannedDeliveryDate) }}</dd>
+                  <dt>甲方</dt>
+                  <dd>{{ clientNameText(project) }}</dd>
                 </div>
                 <div>
                   <dt>成员</dt>
@@ -121,9 +124,9 @@
                 </div>
               </dl>
               <div class="project-card__progress">
-                <span>项目进度</span>
-                <strong>{{ projectProgress(project) }}%</strong>
-                <div><i :style="{ width: `${projectProgress(project)}%` }"></i></div>
+                <span>回款进度</span>
+                <strong>{{ paymentProgressText(project) }}</strong>
+                <div><i :style="{ width: `${paymentProgressValue(project)}%` }"></i></div>
               </div>
             </div>
           </article>
@@ -139,7 +142,7 @@
           <el-pagination
             v-model:current-page="pageNo"
             v-model:page-size="pageSize"
-            :page-sizes="[6, 9, 12, 24]"
+            :page-sizes="[12, 24, 48]"
             :total="filteredProjects.length"
             background
             layout="total, sizes, prev, pager, next"
@@ -172,16 +175,16 @@
             </div>
             <dl class="project-detail-list">
               <div>
-                <dt>负责人</dt>
-                <dd>{{ activeProject.projectManagerName || '待维护' }}</dd>
-              </div>
-              <div>
-                <dt>预算</dt>
-                <dd>{{ formatMoney(activeProject.businessProfile?.budgetAmount) }}</dd>
+                <dt>合同甲方</dt>
+                <dd>{{ clientNameText(activeProject) }}</dd>
               </div>
               <div>
                 <dt>合同金额</dt>
-                <dd>{{ formatMoney(activeProject.businessProfile?.contractAmount) }}</dd>
+                <dd>{{ primaryAmountText(activeProject) }}</dd>
+              </div>
+              <div>
+                <dt>已回款</dt>
+                <dd>{{ formatMoney(activeProject.businessProfile?.receivedAmount) }}</dd>
               </div>
               <div>
                 <dt>回款进度</dt>
@@ -197,9 +200,9 @@
               </div>
             </dl>
             <div class="project-detail-progress">
-              <span>整体进度</span>
-              <strong>{{ projectProgress(activeProject) }}%</strong>
-              <div><i :style="{ width: `${projectProgress(activeProject)}%` }"></i></div>
+              <span>回款进度</span>
+              <strong>{{ paymentProgressText(activeProject) }}</strong>
+              <div><i :style="{ width: `${paymentProgressValue(activeProject)}%` }"></i></div>
             </div>
           </div>
         </section>
@@ -357,6 +360,182 @@
           从飞书读取预览
         </el-button>
       </section>
+      <section class="feishu-binding-box">
+        <div class="feishu-binding-box__header">
+          <div>
+            <strong>项目映射绑定</strong>
+            <span>飞书是合同项目名，NAS 可能是本地简称；绑定后同步会优先按这条关系写入平台项目。</span>
+          </div>
+          <el-button
+            plain
+            :loading="feishuBindingLoading"
+            :disabled="!feishuSyncHealth?.configured"
+            @click="loadFeishuBindings"
+          >
+            读取绑定列表
+          </el-button>
+          <el-button
+            plain
+            :loading="feishuBoundPreviewLoading"
+            :disabled="!feishuSyncHealth?.configured"
+            @click="previewBoundFeishuSync"
+          >
+            预览已绑定差异
+          </el-button>
+          <el-button
+            type="primary"
+            plain
+            :loading="feishuBoundApplyLoading"
+            :disabled="!feishuSyncHealth?.configured"
+            @click="applyBoundFeishuSync"
+          >
+            同步已绑定属性
+          </el-button>
+          <el-button
+            plain
+            :loading="feishuWritebackPreviewLoading"
+            :disabled="!feishuSyncHealth?.configured"
+            @click="previewBoundFeishuWriteback"
+          >
+            预览回填飞书
+          </el-button>
+          <el-button
+            type="warning"
+            plain
+            :loading="feishuWritebackApplyLoading"
+            :disabled="!feishuSyncHealth?.configured || !feishuWritebackPreview?.changedCount"
+            @click="applyBoundFeishuWriteback"
+          >
+            回填飞书表
+          </el-button>
+        </div>
+        <el-table
+          v-if="feishuBindingRows.length"
+          :data="feishuBindingRows"
+          max-height="260"
+          size="small"
+          class="feishu-binding-table"
+        >
+          <el-table-column label="飞书合同项目" min-width="240">
+            <template #default="{ row }">
+              <strong>{{ row.projectName || '-' }}</strong>
+              <span>{{ row.projectCode || '-' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="绑定到平台项目" min-width="260">
+            <template #default="{ row }">
+              <el-select
+                v-model="feishuBindingSelections[row.feishuRecordId || '']"
+                filterable
+                clearable
+                placeholder="选择本地项目"
+                size="small"
+                :disabled="!row.feishuRecordId"
+              >
+                <el-option
+                  v-for="project in projects"
+                  :key="project.projectId"
+                  :label="`${project.name}（${project.code}）`"
+                  :value="project.projectId"
+                />
+              </el-select>
+              <span v-if="row.boundProjectName">当前：{{ row.boundProjectName }} / {{ row.boundProjectCode }}</span>
+              <span v-else>尚未绑定，导入时不会自动写入。</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag :type="row.bindingStatus === 'BOUND' ? 'success' : 'warning'" size="small">
+                {{ row.bindingStatus === 'BOUND' ? '已绑定' : '未绑定' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                :disabled="!row.feishuRecordId || !feishuBindingSelections[row.feishuRecordId]"
+                @click="bindFeishuRow(row)"
+              >
+                绑定
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                :disabled="row.bindingStatus !== 'BOUND' || !row.feishuRecordId"
+                @click="unbindFeishuRow(row)"
+              >
+                解绑
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+      <section v-if="feishuWritebackPreview" class="feishu-writeback-box">
+        <div class="feishu-preview-summary">
+          <article>
+            <span>已绑定项目</span>
+            <strong>{{ feishuWritebackPreview.totalCount }}</strong>
+          </article>
+          <article>
+            <span>将回填</span>
+            <strong>{{ feishuWritebackPreview.changedCount }}</strong>
+          </article>
+          <article>
+            <span>已回填</span>
+            <strong>{{ feishuWritebackPreview.appliedCount }}</strong>
+          </article>
+          <article>
+            <span>失败</span>
+            <strong>{{ feishuWritebackPreview.failedCount }}</strong>
+          </article>
+        </div>
+        <el-table
+          :data="feishuWritebackPreview.rows"
+          max-height="220"
+          size="small"
+          class="feishu-preview-table"
+        >
+          <el-table-column label="平台项目" min-width="210">
+            <template #default="{ row }">
+              <strong>{{ row.projectName || '-' }}</strong>
+              <span>{{ row.projectCode || row.feishuRecordId || '-' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="回填动作" width="110">
+            <template #default="{ row }">
+              <el-tag :type="writebackActionType(row.action)" size="small">{{ writebackActionLabel(row.action) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="变化字段" min-width="220">
+            <template #default="{ row }">
+              <span>{{ row.changes?.length ? row.changes.join('、') : row.errorMessage || '无变化' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="回款风险" min-width="220">
+            <template #default="{ row }">
+              <span>{{ row.riskMessage || '暂无催款提醒' }}</span>
+              <em v-if="row.notificationPlaceholder">{{ row.notificationPlaceholder }}</em>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+      <section v-if="feishuPaymentRisks.length" class="feishu-risk-box">
+        <header>
+          <strong>回款风险提示</strong>
+          <span>当前只生成提醒占位，不会自动给员工发通知。</span>
+        </header>
+        <article v-for="risk in feishuPaymentRisks.slice(0, 4)" :key="`${risk.projectId}-${risk.expectedPaymentDate}`">
+          <el-tag :type="risk.riskLevel === 'OVERDUE' ? 'danger' : 'warning'" size="small">
+            {{ risk.riskLevel === 'OVERDUE' ? '已逾期' : '即将到期' }}
+          </el-tag>
+          <div>
+            <strong>{{ risk.projectName }}</strong>
+            <span>{{ risk.reminderMessage }}</span>
+          </div>
+        </article>
+      </section>
       <section class="feishu-import-box">
         <label class="feishu-import-file">
           <span>选择飞书导出的 CSV / XLSX</span>
@@ -460,16 +639,27 @@ import { Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import {
+  applyBoundProjectBusinessProfileFeishuSync,
+  applyBoundProjectBusinessProfileFeishuWriteback,
   applyProjectBusinessProfileFeishuSync,
   applyProjectBusinessProfileImport,
+  bindProjectBusinessProfileFeishuRecord,
   fetchAssetProjects,
+  fetchProjectBusinessProfileFeishuBindings,
+  fetchProjectBusinessProfileFeishuPaymentRisks,
   fetchProjectBusinessProfileFeishuSyncHealth,
   fetchProjectBusinessProfile,
+  previewBoundProjectBusinessProfileFeishuWriteback,
+  previewBoundProjectBusinessProfileFeishuSync,
   previewProjectBusinessProfileFeishuSync,
   previewProjectBusinessProfileImport,
   setAssetProjectFavorite,
+  unbindProjectBusinessProfileFeishuRecord,
   updateProjectBusinessProfile,
   type AssetProject,
+  type ProjectBusinessProfileFeishuBindingRow,
+  type ProjectBusinessProfileFeishuWritebackResponse,
+  type ProjectBusinessProfilePaymentRiskReminder,
   type ProjectBusinessProfile,
   type ProjectBusinessProfileFeishuSyncHealth,
   type ProjectBusinessProfileImportResponse,
@@ -484,7 +674,7 @@ const favoriteFilter = ref<'ALL' | 'FAVORITE' | 'UNFAVORITE'>('ALL');
 const sourceFilter = ref('ALL');
 const stageFilter = ref('ALL');
 const pageNo = ref(1);
-const pageSize = ref(9);
+const pageSize = ref(12);
 const activeProjectId = ref<number | null>(null);
 const businessDialogVisible = ref(false);
 const businessProfileLoading = ref(false);
@@ -499,9 +689,18 @@ const feishuImportPreview = ref<ProjectBusinessProfileImportResponse | null>(nul
 const feishuPreviewLoading = ref(false);
 const feishuApplyLoading = ref(false);
 const feishuApiLoading = ref(false);
-const feishuImportSource = ref<'FILE' | 'API'>('FILE');
+const feishuBoundPreviewLoading = ref(false);
+const feishuBoundApplyLoading = ref(false);
+const feishuWritebackPreviewLoading = ref(false);
+const feishuWritebackApplyLoading = ref(false);
+const feishuImportSource = ref<'FILE' | 'API' | 'BOUND_API'>('FILE');
 const feishuSyncHealth = ref<ProjectBusinessProfileFeishuSyncHealth | null>(null);
 const feishuSyncMaxRecords = ref(200);
+const feishuBindingLoading = ref(false);
+const feishuBindingRows = ref<ProjectBusinessProfileFeishuBindingRow[]>([]);
+const feishuBindingSelections = ref<Record<string, number | null>>({});
+const feishuWritebackPreview = ref<ProjectBusinessProfileFeishuWritebackResponse | null>(null);
+const feishuPaymentRisks = ref<ProjectBusinessProfilePaymentRiskReminder[]>([]);
 
 const favoriteOptions = [
   { label: '全部', value: 'ALL' },
@@ -533,7 +732,10 @@ const activeProject = computed(() => (
   ?? filteredProjects.value[0]
   ?? null
 ));
-const totalBudget = computed(() => projects.value.reduce((sum, item) => sum + Number(item.businessProfile?.budgetAmount ?? 0), 0));
+const totalContractAmount = computed(() => projects.value.reduce((sum, item) => {
+  const profile = item.businessProfile;
+  return sum + Number(profile?.contractAmount ?? profile?.budgetAmount ?? 0);
+}, 0));
 const averageProgress = computed(() => {
   if (!filteredProjects.value.length) return 0;
   const total = filteredProjects.value.reduce((sum, item) => sum + projectProgress(item), 0);
@@ -702,8 +904,96 @@ async function loadFeishuSyncHealth() {
     if (feishuSyncHealth.value?.maxRecords) {
       feishuSyncMaxRecords.value = Math.min(feishuSyncMaxRecords.value, feishuSyncHealth.value.maxRecords);
     }
+    if (feishuSyncHealth.value?.configured) {
+      void loadFeishuBindings();
+      void loadFeishuPaymentRisks();
+    }
   } catch (error) {
     feishuSyncHealth.value = null;
+  }
+}
+
+async function loadFeishuPaymentRisks() {
+  try {
+    feishuPaymentRisks.value = await fetchProjectBusinessProfileFeishuPaymentRisks();
+  } catch {
+    feishuPaymentRisks.value = [];
+  }
+}
+
+async function loadFeishuBindings() {
+  feishuBindingLoading.value = true;
+  try {
+    const result = await fetchProjectBusinessProfileFeishuBindings(feishuSyncMaxRecords.value);
+    feishuBindingRows.value = result.rows || [];
+    const nextSelections: Record<string, number | null> = {};
+    for (const row of feishuBindingRows.value) {
+      if (row.feishuRecordId) {
+        nextSelections[row.feishuRecordId] = row.boundProjectId;
+      }
+    }
+    feishuBindingSelections.value = nextSelections;
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取飞书项目映射失败');
+  } finally {
+    feishuBindingLoading.value = false;
+  }
+}
+
+async function refreshFeishuAfterBinding() {
+  await loadFeishuBindings();
+  if (feishuImportSource.value === 'API' && feishuImportPreview.value) {
+    await previewFeishuApiSync();
+  }
+}
+
+async function bindFeishuRow(row: ProjectBusinessProfileFeishuBindingRow) {
+  if (!row.feishuRecordId) {
+    return;
+  }
+  const projectId = feishuBindingSelections.value[row.feishuRecordId];
+  if (!projectId) {
+    ElMessage.warning('请先选择要绑定的平台项目');
+    return;
+  }
+  const project = projects.value.find((item) => item.projectId === projectId);
+  try {
+    await ElMessageBox.confirm(
+      `确认把飞书项目「${row.projectName || row.projectCode || row.feishuRecordId}」绑定到平台项目「${project?.name || projectId}」？`,
+      '确认项目映射',
+      { type: 'warning', confirmButtonText: '确认绑定', cancelButtonText: '取消' }
+    );
+  } catch {
+    return;
+  }
+  try {
+    await bindProjectBusinessProfileFeishuRecord({ feishuRecordId: row.feishuRecordId, projectId });
+    ElMessage.success('项目映射已绑定');
+    await refreshFeishuAfterBinding();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '绑定失败');
+  }
+}
+
+async function unbindFeishuRow(row: ProjectBusinessProfileFeishuBindingRow) {
+  if (!row.feishuRecordId) {
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认解除飞书项目「${row.projectName || row.projectCode || row.feishuRecordId}」和平台项目的绑定？`,
+      '解除项目映射',
+      { type: 'warning', confirmButtonText: '确认解绑', cancelButtonText: '取消' }
+    );
+  } catch {
+    return;
+  }
+  try {
+    await unbindProjectBusinessProfileFeishuRecord(row.feishuRecordId);
+    ElMessage.success('项目映射已解绑');
+    await refreshFeishuAfterBinding();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '解绑失败');
   }
 }
 
@@ -718,6 +1008,86 @@ async function previewFeishuApiSync() {
     ElMessage.error(error instanceof Error ? error.message : '读取飞书多维表格失败');
   } finally {
     feishuApiLoading.value = false;
+  }
+}
+
+async function previewBoundFeishuSync() {
+  feishuBoundPreviewLoading.value = true;
+  try {
+    const result = await previewBoundProjectBusinessProfileFeishuSync(feishuSyncMaxRecords.value);
+    feishuImportPreview.value = result.importPreview;
+    feishuImportSource.value = 'BOUND_API';
+    ElMessage.success(`已检查 ${result.importPreview.totalCount} 条已绑定飞书记录`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '预览已绑定项目差异失败');
+  } finally {
+    feishuBoundPreviewLoading.value = false;
+  }
+}
+
+async function applyBoundFeishuSync() {
+  try {
+    await ElMessageBox.confirm(
+      '只会同步已经人工绑定的飞书项目记录；未绑定项目不会写入平台。确认继续？',
+      '同步已绑定项目属性',
+      { type: 'warning', confirmButtonText: '确认同步', cancelButtonText: '取消' }
+    );
+  } catch {
+    return;
+  }
+  feishuBoundApplyLoading.value = true;
+  try {
+    const result = await applyBoundProjectBusinessProfileFeishuSync(feishuSyncMaxRecords.value);
+    feishuImportPreview.value = result.importPreview;
+    feishuImportSource.value = 'BOUND_API';
+    await loadProjects();
+    await loadFeishuBindings();
+    ElMessage.success(`已同步 ${result.importPreview.appliedCount} 条已绑定项目属性`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '同步已绑定项目属性失败');
+  } finally {
+    feishuBoundApplyLoading.value = false;
+  }
+}
+
+async function previewBoundFeishuWriteback() {
+  feishuWritebackPreviewLoading.value = true;
+  try {
+    feishuWritebackPreview.value = await previewBoundProjectBusinessProfileFeishuWriteback(feishuSyncMaxRecords.value);
+    feishuPaymentRisks.value = feishuWritebackPreview.value.reminders || [];
+    ElMessage.success(`已生成 ${feishuWritebackPreview.value.totalCount} 条平台回填飞书预览`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '预览回填飞书失败');
+  } finally {
+    feishuWritebackPreviewLoading.value = false;
+  }
+}
+
+async function applyBoundFeishuWriteback() {
+  if (!feishuWritebackPreview.value?.changedCount) {
+    ElMessage.warning('没有需要回填飞书的变化');
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确认把 ${feishuWritebackPreview.value.changedCount} 条平台项目属性回填到已绑定飞书记录？这会修改飞书多维表格。`,
+      '确认回填飞书',
+      { type: 'warning', confirmButtonText: '确认回填', cancelButtonText: '再检查一下' }
+    );
+  } catch {
+    return;
+  }
+  feishuWritebackApplyLoading.value = true;
+  try {
+    feishuWritebackPreview.value = await applyBoundProjectBusinessProfileFeishuWriteback(feishuSyncMaxRecords.value);
+    feishuPaymentRisks.value = feishuWritebackPreview.value.reminders || [];
+    await loadProjects();
+    await loadFeishuBindings();
+    ElMessage.success(`已回填 ${feishuWritebackPreview.value.appliedCount} 条飞书记录`);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '回填飞书失败');
+  } finally {
+    feishuWritebackApplyLoading.value = false;
   }
 }
 
@@ -758,6 +1128,8 @@ async function applyFeishuImport() {
   try {
     const result = feishuImportSource.value === 'API'
       ? (await applyProjectBusinessProfileFeishuSync(feishuSyncMaxRecords.value)).importPreview
+      : feishuImportSource.value === 'BOUND_API'
+        ? (await applyBoundProjectBusinessProfileFeishuSync(feishuSyncMaxRecords.value)).importPreview
       : await applyProjectBusinessProfileImport({
         sourceName: feishuImportFile.value?.name || 'FEISHU_PROJECT_STATISTICS',
         file: feishuImportFile.value,
@@ -787,6 +1159,21 @@ function importActionType(action: string) {
   return 'danger';
 }
 
+function writebackActionLabel(action: string) {
+  if (action === 'UPDATE') return '待回填';
+  if (action === 'UPDATED') return '已回填';
+  if (action === 'UNCHANGED') return '无变化';
+  if (action === 'FAILED') return '失败';
+  return '跳过';
+}
+
+function writebackActionType(action: string) {
+  if (action === 'UPDATED') return 'success';
+  if (action === 'UPDATE') return 'warning';
+  if (action === 'UNCHANGED') return 'info';
+  return 'danger';
+}
+
 function isRealNasProject(project: AssetProject) {
   return project.projectCategory === 'REAL_NAS_PROJECT' || project.projectSource === 'REAL_NAS';
 }
@@ -807,10 +1194,24 @@ function projectProgress(project: AssetProject) {
 }
 
 function paymentProgressText(project: AssetProject) {
-  const percent = Number(project.businessProfile?.paymentProgressPercent ?? 0);
+  const percent = paymentProgressValue(project);
   const status = project.businessProfile?.paymentStatus || 'UNSET';
   if (status === 'UNSET' && percent === 0) return '待维护';
-  return `${Math.min(percent, 100).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`;
+  return `${percent.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`;
+}
+
+function paymentProgressValue(project: AssetProject) {
+  const percent = Number(project.businessProfile?.paymentProgressPercent ?? 0);
+  return Math.min(Math.max(Number.isFinite(percent) ? percent : 0, 0), 100);
+}
+
+function primaryAmountText(project: AssetProject) {
+  const profile = project.businessProfile;
+  return formatMoney(profile?.contractAmount ?? profile?.budgetAmount, profile?.currencyCode || 'CNY');
+}
+
+function clientNameText(project: AssetProject) {
+  return project.businessProfile?.contractClientName || '待维护';
 }
 
 function paymentStatusLabel(value: string | null | undefined) {
@@ -1536,6 +1937,101 @@ function formatDateOnly(value: string | null | undefined) {
 
 .feishu-api-sync :deep(.el-input-number) {
   width: 100%;
+}
+
+.feishu-binding-box {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--ux4-border-soft);
+  border-radius: 14px;
+  background: var(--ux4-surface);
+}
+
+.feishu-binding-box__header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.feishu-binding-box__header div {
+  display: grid;
+  gap: 5px;
+}
+
+.feishu-binding-box__header strong {
+  color: var(--ux4-text-strong);
+  font-size: 14px;
+}
+
+.feishu-binding-box__header span {
+  color: var(--ux4-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.feishu-binding-table strong,
+.feishu-binding-table span {
+  display: block;
+}
+
+.feishu-binding-table strong {
+  color: var(--ux4-text-strong);
+}
+
+.feishu-binding-table span {
+  margin-top: 3px;
+  color: var(--ux4-text-muted);
+  font-size: 12px;
+}
+
+.feishu-binding-table :deep(.el-select) {
+  width: 100%;
+}
+
+.feishu-writeback-box,
+.feishu-risk-box {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--ux4-border-soft);
+  border-radius: 14px;
+  background: oklch(0.985 0.01 250);
+}
+
+.feishu-risk-box header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.feishu-risk-box header strong {
+  color: var(--ux4-text-strong);
+}
+
+.feishu-risk-box header span {
+  color: var(--ux4-text-muted);
+  font-size: 12px;
+}
+
+.feishu-risk-box article {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--ux4-surface);
+}
+
+.feishu-risk-box article div,
+.feishu-preview-table div {
+  display: grid;
+  gap: 4px;
 }
 
 .feishu-import-box {

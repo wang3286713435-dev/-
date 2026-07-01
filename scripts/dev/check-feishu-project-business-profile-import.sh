@@ -192,9 +192,9 @@ fi
 CSV_TEXT="$(PROJECT_CODE="${PROJECT_CODE}" PROJECT_NAME="${PROJECT_NAME}" python3 - <<'PY'
 import os
 rows = [
-    ["项目编号", "项目名称", "飞书记录ID", "合同甲方", "合同总额", "币种", "项目进度", "回款进度", "第一阶段", "第二阶段", "计划交付日期"],
-    [os.environ["PROJECT_CODE"], os.environ["PROJECT_NAME"], "rec-feishu-smoke-001", "深圳测试甲方", "¥1,000,000", "CNY", "75%", "60%", "¥300,000", "¥300,000", "2026/12/31"],
-    ["NO-MATCH-FEISHU-001", "飞书未匹配项目", "rec-feishu-smoke-002", "未知甲方", "200000", "CNY", "10%", "0%", "0", "", "2027-01-01"],
+    ["项目编号", "项目名称", "飞书记录ID", "合同甲方", "合同总额", "币种", "项目进度", "回款进度", "已回款", "第一阶段", "第二阶段", "计划交付日期"],
+    [os.environ["PROJECT_CODE"], os.environ["PROJECT_NAME"], "rec-feishu-smoke-001", "深圳测试甲方", "¥1,000,000", "CNY", "75%", "1%", "10000", "¥300,000", "¥300,000", "2026/12/31"],
+    ["NO-MATCH-FEISHU-001", "飞书未匹配项目", "rec-feishu-smoke-002", "未知甲方", "200000", "CNY", "10%", "0%", "0", "0", "", "2027-01-01"],
 ]
 def esc(value):
     value = str(value)

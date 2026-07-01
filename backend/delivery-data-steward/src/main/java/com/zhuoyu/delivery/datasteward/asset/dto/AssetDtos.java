@@ -238,6 +238,13 @@ public final class AssetDtos {
     ) {
     }
 
+    public record ProjectBusinessProfileFeishuBindingRequest(
+        String feishuRecordId,
+        Long projectId,
+        Boolean confirmed
+    ) {
+    }
+
     public record ProjectBusinessProfileFeishuSyncHealthResponse(
         Boolean enabled,
         Boolean configured,
@@ -260,6 +267,85 @@ public final class AssetDtos {
         Integer feishuRecordCount,
         Integer maxRecords,
         ProjectBusinessProfileImportResponse importPreview
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuBindingListResponse(
+        String sourceName,
+        Boolean feishuConfigured,
+        Integer feishuRecordCount,
+        Integer maxRecords,
+        List<ProjectBusinessProfileFeishuBindingRow> rows
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuBindingResponse(
+        String feishuRecordId,
+        Long projectId,
+        String projectCode,
+        String projectName,
+        String bindingStatus
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuBindingRow(
+        String feishuRecordId,
+        String projectCode,
+        String projectName,
+        Long boundProjectId,
+        String boundProjectCode,
+        String boundProjectName,
+        String bindingStatus,
+        String matchStatus,
+        String action,
+        String errorCode,
+        String errorMessage
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuWritebackResponse(
+        String sourceName,
+        Boolean applied,
+        Boolean feishuConfigured,
+        Integer feishuRecordCount,
+        Integer maxRecords,
+        Integer totalCount,
+        Integer changedCount,
+        Integer appliedCount,
+        Integer failedCount,
+        List<ProjectBusinessProfileFeishuWritebackRow> rows,
+        List<ProjectBusinessProfilePaymentRiskReminder> reminders
+    ) {
+    }
+
+    public record ProjectBusinessProfileFeishuWritebackRow(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        String feishuRecordId,
+        String action,
+        List<String> changes,
+        String riskLevel,
+        String riskMessage,
+        String notificationPlaceholder,
+        String errorCode,
+        String errorMessage
+    ) {
+    }
+
+    public record ProjectBusinessProfilePaymentRiskReminder(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        LocalDate expectedPaymentDate,
+        Integer daysUntilDue,
+        BigDecimal contractAmount,
+        BigDecimal receivedAmount,
+        BigDecimal paymentProgressPercent,
+        String paymentStatus,
+        String riskLevel,
+        String reminderMessage,
+        String notificationPlaceholder
     ) {
     }
 

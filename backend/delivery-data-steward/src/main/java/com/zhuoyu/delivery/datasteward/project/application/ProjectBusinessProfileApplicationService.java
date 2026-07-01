@@ -200,6 +200,7 @@ public class ProjectBusinessProfileApplicationService {
             byCode.put(normalizeKey(project.projectCode()), project);
             byName.computeIfAbsent(normalizeKey(project.projectName()), key -> new ArrayList<>()).add(project);
         }
+        Map<String, ProjectCore> byFeishuRecordId = activeFeishuBindingsByRecordId();
 
         List<ProjectBusinessProfileImportRowPreview> rows = new ArrayList<>();
         int matchedCount = 0;
@@ -214,7 +215,7 @@ public class ProjectBusinessProfileApplicationService {
             if (row.stream().allMatch(cell -> cell == null || cell.isBlank())) {
                 continue;
             }
-            ImportCandidate candidate = candidateFromRow(i + 1, sourceName, headers, row, byCode, byName);
+            ImportCandidate candidate = candidateFromRow(i + 1, sourceName, headers, row, byCode, byName, byFeishuRecordId);
             ProjectBusinessProfileImportRowPreview preview = candidate.preview();
             if ("INVALID".equals(preview.matchStatus())) {
                 invalidCount++;
@@ -265,24 +266,30 @@ public class ProjectBusinessProfileApplicationService {
         Map<String, Integer> headers,
         List<String> row,
         Map<String, ProjectCore> byCode,
-        Map<String, List<ProjectCore>> byName
+        Map<String, List<ProjectCore>> byName,
+        Map<String, ProjectCore> byFeishuRecordId
     ) {
         String projectCode = cell(row, headers, "项目编号", "项目编码", "编号", "projectcode", "code");
         String projectName = cell(row, headers, "项目名称", "项目名", "项目", "projectname", "name");
+        String feishuRecordId = cell(row, headers, "飞书记录ID", "记录ID", "recordid", "record_id", "feishurecordid");
         String clientName = cell(row, headers, "合同甲方", "甲方", "客户", "建设单位", "owner");
         BigDecimal budgetAmount = parseAmount(cell(row, headers, "预算", "预算金额", "budgetamount"));
         BigDecimal contractAmount = parseAmount(cell(row, headers, "合同总额", "合同金额", "合同额", "contractamount"));
         String currencyCode = normalizeCurrencyForImport(cell(row, headers, "币种", "货币", "currency", "currencycode"));
-        BigDecimal paymentProgress = parsePercent(cell(row, headers, "回款进度", "收款进度", "paymentprogress"));
+        BigDecimal rawPaymentProgress = parsePercent(cell(row, headers, "回款进度", "收款进度", "paymentprogress"));
         BigDecimal projectProgress = parsePercent(cell(row, headers, "项目进度", "整体进度", "projectprogress"));
-        BigDecimal receivedAmount = parseAmount(cell(row, headers, "已回款", "已收款", "已收金额", "receivedamount"));
-        if (receivedAmount == null && contractAmount != null && paymentProgress != null) {
-            receivedAmount = contractAmount.multiply(paymentProgress)
+        BigDecimal stageAmount = stageAmountSum(headers, row);
+        BigDecimal receivedAmount = stageAmount;
+        if (receivedAmount == null) {
+            receivedAmount = parseAmount(cell(row, headers, "已回款", "已收款", "已收金额", "receivedamount"));
+        }
+        if (receivedAmount == null && contractAmount != null && rawPaymentProgress != null) {
+            receivedAmount = contractAmount.multiply(rawPaymentProgress)
                 .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
         }
-        if (receivedAmount == null) {
-            receivedAmount = stageAmountSum(headers, row);
-        }
+        BigDecimal paymentProgress = receivedAmount != null && contractAmount != null && contractAmount.compareTo(BigDecimal.ZERO) > 0
+            ? paymentProgressPercent(receivedAmount, contractAmount)
+            : rawPaymentProgress;
         LocalDate expectedPaymentDate = parseDate(cell(row, headers, "预计回款日期", "预计回款", "回款日期"));
         LocalDate plannedDeliveryDate = parseDate(cell(row, headers, "计划交付日期", "计划交付", "交付时间", "交付日期"));
 
@@ -295,9 +302,16 @@ public class ProjectBusinessProfileApplicationService {
         String matchStatus = "UNMATCHED";
         String errorCode = null;
         String errorMessage = null;
-        if (projectCode != null && !projectCode.isBlank()) {
-            matchedProject = byCode.get(normalizeKey(projectCode));
+        if (feishuRecordId != null && !feishuRecordId.isBlank()) {
+            matchedProject = byFeishuRecordId.get(feishuRecordId);
             if (matchedProject != null) {
+                matchStatus = "MATCHED_BY_FEISHU_BINDING";
+            }
+        }
+        if (projectCode != null && !projectCode.isBlank()) {
+            ProjectCore codeMatchedProject = byCode.get(normalizeKey(projectCode));
+            if (matchedProject == null && codeMatchedProject != null) {
+                matchedProject = codeMatchedProject;
                 matchStatus = "MATCHED_BY_CODE";
             }
         }
@@ -318,7 +332,6 @@ public class ProjectBusinessProfileApplicationService {
         }
 
         String paymentStatus = inferPaymentStatus(contractAmount, receivedAmount, expectedPaymentDate);
-        String feishuRecordId = cell(row, headers, "飞书记录ID", "记录ID", "recordid", "record_id", "feishurecordid");
         String stagePaymentJson = stagePaymentSummaryJson(headers, row);
         String businessRemark = businessRemark(sourceName, clientName, projectProgress, paymentProgress);
         ProjectBusinessProfileUpdateRequest updateRequest = new ProjectBusinessProfileUpdateRequest(
@@ -397,6 +410,31 @@ public class ProjectBusinessProfileApplicationService {
             rs.getString("code"),
             rs.getString("name")
         ));
+    }
+
+    private Map<String, ProjectCore> activeFeishuBindingsByRecordId() {
+        List<FeishuBindingProject> rows = jdbcTemplate.query("""
+            SELECT b.feishu_record_id, p.id, p.code, p.name
+            FROM core_project_feishu_sync_bindings b
+            JOIN core_projects p ON p.id = b.project_id
+                AND p.deleted = 0
+                AND p.status = 'ACTIVE'
+                AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            WHERE b.deleted = 0
+              AND b.sync_status = 'BOUND'
+            """, new MapSqlParameterSource(), (rs, rowNum) -> new FeishuBindingProject(
+            rs.getString("feishu_record_id"),
+            new ProjectCore(
+                rs.getLong("id"),
+                rs.getString("code"),
+                rs.getString("name")
+            )
+        ));
+        Map<String, ProjectCore> result = new HashMap<>();
+        for (FeishuBindingProject row : rows) {
+            result.put(row.feishuRecordId(), row.project());
+        }
+        return result;
     }
 
     private void requireSuperAdmin(Long userId) {
@@ -1023,6 +1061,9 @@ public class ProjectBusinessProfileApplicationService {
     }
 
     private record ProjectCore(Long projectId, String projectCode, String projectName) {
+    }
+
+    private record FeishuBindingProject(String feishuRecordId, ProjectCore project) {
     }
 
     private record ProfileRow(

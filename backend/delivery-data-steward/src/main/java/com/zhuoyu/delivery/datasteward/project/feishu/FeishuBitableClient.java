@@ -59,6 +59,36 @@ public class FeishuBitableClient {
         return new FeishuBitableReadResult(records, records.size());
     }
 
+    public void updateRecord(String recordId, Map<String, Object> fields) {
+        if (!properties.configured()) {
+            throw new BusinessException("FEISHU_BITABLE_NOT_CONFIGURED",
+                "飞书多维表格同步尚未完成配置", HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!hasText(recordId)) {
+            throw new BusinessException("FEISHU_BITABLE_RECORD_ID_MISSING",
+                "缺少飞书记录 ID，不能回填项目属性", HttpStatus.BAD_REQUEST);
+        }
+        if (fields == null || fields.isEmpty()) {
+            return;
+        }
+        String tenantToken = tenantAccessToken();
+        String path = new StringBuilder()
+            .append("/bitable/v1/apps/")
+            .append(urlEncode(properties.getAppToken()))
+            .append("/tables/")
+            .append(urlEncode(properties.getTableId()))
+            .append("/records/")
+            .append(urlEncode(recordId))
+            .toString();
+        JsonNode root = sendJson("PUT", path, tenantToken, toJson(Map.of("fields", fields)),
+            "FEISHU_BITABLE_UPDATE_FAILED");
+        int code = root.path("code").asInt(-1);
+        if (code != 0) {
+            throw new BusinessException("FEISHU_BITABLE_UPDATE_FAILED",
+                "飞书多维表格回填失败，请检查应用写入权限和字段类型", HttpStatus.BAD_GATEWAY);
+        }
+    }
+
     private String tenantAccessToken() {
         Map<String, Object> body = Map.of(
             "app_id", properties.getAppId(),
@@ -124,11 +154,19 @@ public class FeishuBitableClient {
     }
 
     private JsonNode postJson(String path, String bearerToken, String body, String errorCode) {
+        return sendJson("POST", path, bearerToken, body, errorCode);
+    }
+
+    private JsonNode sendJson(String method, String path, String bearerToken, String body, String errorCode) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
             .uri(URI.create(stripTrailingSlash(properties.getBaseUrl()) + normalizePath(path)))
             .timeout(safeTimeout())
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+            .header("Content-Type", "application/json");
+        if ("PUT".equalsIgnoreCase(method)) {
+            builder.PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        } else {
+            builder.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        }
         if (hasText(bearerToken)) {
             builder.header("Authorization", "Bearer " + bearerToken);
         }
@@ -164,11 +202,15 @@ public class FeishuBitableClient {
             return String.join("；", values);
         }
         if (node.isObject()) {
-            for (String key : List.of("text", "name", "value", "email", "en_name", "zh_name")) {
+            for (String key : List.of("text", "name", "email", "en_name", "zh_name")) {
                 String value = text(node.path(key));
                 if (!value.isBlank()) {
                     return value;
                 }
+            }
+            JsonNode valueNode = node.path("value");
+            if (!valueNode.isMissingNode() && !valueNode.isNull()) {
+                return valueToText(valueNode);
             }
         }
         try {

@@ -291,6 +291,79 @@ export interface ProjectBusinessProfileFeishuSyncResponse {
   importPreview: ProjectBusinessProfileImportResponse;
 }
 
+export interface ProjectBusinessProfileFeishuBindingRow {
+  feishuRecordId: string | null;
+  projectCode: string | null;
+  projectName: string | null;
+  boundProjectId: number | null;
+  boundProjectCode: string | null;
+  boundProjectName: string | null;
+  bindingStatus: string;
+  matchStatus: string;
+  action: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface ProjectBusinessProfileFeishuBindingListResponse {
+  sourceName: string;
+  feishuConfigured: boolean;
+  feishuRecordCount: number;
+  maxRecords: number;
+  rows: ProjectBusinessProfileFeishuBindingRow[];
+}
+
+export interface ProjectBusinessProfileFeishuBindingResponse {
+  feishuRecordId: string;
+  projectId: number | null;
+  projectCode: string | null;
+  projectName: string | null;
+  bindingStatus: string;
+}
+
+export interface ProjectBusinessProfilePaymentRiskReminder {
+  projectId: number;
+  projectCode: string | null;
+  projectName: string | null;
+  expectedPaymentDate: string | null;
+  daysUntilDue: number | null;
+  contractAmount: number | null;
+  receivedAmount: number | null;
+  paymentProgressPercent: number | null;
+  paymentStatus: PaymentStatus | string;
+  riskLevel: string;
+  reminderMessage: string;
+  notificationPlaceholder: string;
+}
+
+export interface ProjectBusinessProfileFeishuWritebackRow {
+  projectId: number | null;
+  projectCode: string | null;
+  projectName: string | null;
+  feishuRecordId: string | null;
+  action: string;
+  changes: string[];
+  riskLevel: string | null;
+  riskMessage: string | null;
+  notificationPlaceholder: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface ProjectBusinessProfileFeishuWritebackResponse {
+  sourceName: string;
+  applied: boolean;
+  feishuConfigured: boolean;
+  feishuRecordCount: number;
+  maxRecords: number;
+  totalCount: number;
+  changedCount: number;
+  appliedCount: number;
+  failedCount: number;
+  rows: ProjectBusinessProfileFeishuWritebackRow[];
+  reminders: ProjectBusinessProfilePaymentRiskReminder[];
+}
+
 export interface ProjectBusinessProfileImportPayload {
   sourceName?: string;
   csvText?: string;
@@ -1644,6 +1717,72 @@ export async function applyProjectBusinessProfileFeishuSync(maxRecords?: number)
   const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuSyncResponse>>(
     '/api/data-steward/projects/business-profiles/feishu-sync/apply',
     { maxRecords, confirmed: true }
+  );
+  return data.data;
+}
+
+export async function previewBoundProjectBusinessProfileFeishuSync(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuSyncResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:preview-sync',
+    { maxRecords }
+  );
+  return data.data;
+}
+
+export async function applyBoundProjectBusinessProfileFeishuSync(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuSyncResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:sync',
+    { maxRecords, confirmed: true }
+  );
+  return data.data;
+}
+
+export async function previewBoundProjectBusinessProfileFeishuWriteback(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuWritebackResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:preview-push',
+    { maxRecords }
+  );
+  return data.data;
+}
+
+export async function applyBoundProjectBusinessProfileFeishuWriteback(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuWritebackResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:push',
+    { maxRecords, confirmed: true }
+  );
+  return data.data;
+}
+
+export async function fetchProjectBusinessProfileFeishuPaymentRisks() {
+  const { data } = await http.get<ApiResponse<ProjectBusinessProfilePaymentRiskReminder[]>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/payment-risks'
+  );
+  return data.data;
+}
+
+export async function fetchProjectBusinessProfileFeishuBindings(maxRecords?: number) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuBindingListResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings',
+    { maxRecords }
+  );
+  return data.data;
+}
+
+export async function bindProjectBusinessProfileFeishuRecord(payload: {
+  feishuRecordId: string;
+  projectId: number;
+}) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuBindingResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:bind',
+    { ...payload, confirmed: true }
+  );
+  return data.data;
+}
+
+export async function unbindProjectBusinessProfileFeishuRecord(feishuRecordId: string) {
+  const { data } = await http.post<ApiResponse<ProjectBusinessProfileFeishuBindingResponse>>(
+    '/api/data-steward/projects/business-profiles/feishu-sync/bindings:unbind',
+    { feishuRecordId, confirmed: true }
   );
   return data.data;
 }
