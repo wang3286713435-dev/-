@@ -431,7 +431,8 @@ export async function fetchLightweightJob(projectId: number, jobId: string) {
 export async function issueLightweightViewerTicket(projectId: number, jobId: string) {
   const { data } = await http.post<ApiResponse<LightweightViewerTicketResponse>>(
     `/api/visualization-adapter/projects/${projectId}/lightweight-jobs/${jobId}:viewer-ticket`,
-    {}
+    {},
+    { timeout: 30000 }
   );
   return data.data;
 }

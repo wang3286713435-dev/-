@@ -61,6 +61,8 @@ public class SecurityConfig {
                     "/api/core/system/health",
                     "/api/data-steward/assets/file-access/**",
                     "/api/visualization-adapter/glandar/static/**",
+                    "/api/visualization-adapter/glandar/model-output/**",
+                    "/Tools/output/model/**",
                     "/actuator/health",
                     "/swagger-ui.html",
                     "/swagger-ui/**",

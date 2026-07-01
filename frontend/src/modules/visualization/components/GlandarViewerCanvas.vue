@@ -437,16 +437,17 @@ async function loadViewer() {
     viewerRef.value && (viewerRef.value.innerHTML = '');
     await ensureProjectContext(props.projectId);
     const nextTicket = await issueLightweightViewerTicket(props.projectId, props.jobId);
-    ticket.value = nextTicket;
-    emit('ticketChange', nextTicket);
+    const browserTicket = withPlatformModelOutput(nextTicket);
+    ticket.value = browserTicket;
+    emit('ticketChange', browserTicket);
     postViewerCapabilities();
-    if (!nextTicket.viewerAvailable || !nextTicket.modelAccessAddress || !nextTicket.engineStaticBase) {
-      errorMessage.value = nextTicket.blockedReason || '模型仍在转换中，暂时无法打开 Viewer。';
+    if (!browserTicket.viewerAvailable || !browserTicket.modelAccessAddress || !browserTicket.engineStaticBase) {
+      errorMessage.value = browserTicket.blockedReason || '模型仍在转换中，暂时无法打开 Viewer。';
       return;
     }
-    await assertModelAccessAddress(nextTicket.modelAccessAddress);
-    await loadEngineScript(nextTicket.engineStaticBase);
-    await mountModel(nextTicket);
+    await assertModelAccessAddress(browserTicket.modelAccessAddress);
+    await loadEngineScript(browserTicket.engineStaticBase);
+    await mountModel(browserTicket);
     viewerReady.value = true;
     emit('readyChange', true);
     postViewerEvent('ready', { ready: true, jobId: props.jobId });
@@ -597,7 +598,7 @@ async function ensureProjectContext(targetProjectId: number) {
 
 async function assertModelAccessAddress(modelAccessAddress: string) {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 5000);
+  const timer = window.setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(modelAccessAddress, {
       cache: 'no-store',
@@ -1886,10 +1887,44 @@ function platformEngineStaticBase(value: string) {
   return normalized;
 }
 
+function withPlatformModelOutput(ticketResponse: LightweightViewerTicketResponse): LightweightViewerTicketResponse {
+  if (!ticketResponse.modelAccessAddress) return ticketResponse;
+  return {
+    ...ticketResponse,
+    launchUrl: platformModelAccessAddress(ticketResponse.modelAccessAddress, ticketResponse.lightweightName),
+    modelAccessAddress: platformModelAccessAddress(ticketResponse.modelAccessAddress, ticketResponse.lightweightName)
+  };
+}
+
+function platformModelAccessAddress(modelAccessAddress: string, lightweightName: string | null) {
+  const parsed = parseGlandarModelOutput(modelAccessAddress);
+  const outputName = parsed?.lightweightName || lightweightName;
+  const fileName = parsed?.fileName || 'root.glt';
+  if (!outputName || !/^[A-Za-z0-9._-]+$/.test(outputName) || !/^[A-Za-z0-9._-]+$/.test(fileName)) {
+    return modelAccessAddress;
+  }
+  return `${window.location.origin}/Tools/output/model/${encodeURIComponent(outputName)}/${encodeURIComponent(fileName)}`;
+}
+
+function parseGlandarModelOutput(modelAccessAddress: string) {
+  try {
+    const url = new URL(modelAccessAddress, window.location.origin);
+    const segments = url.pathname.split('/').filter(Boolean);
+    const modelIndex = segments.findIndex((segment, index) => segment === 'model' && segments[index - 1] === 'output');
+    if (modelIndex < 0 || !segments[modelIndex + 1]) return null;
+    return {
+      lightweightName: decodeURIComponent(segments[modelIndex + 1]),
+      fileName: decodeURIComponent(segments[modelIndex + 2] || 'root.glt')
+    };
+  } catch {
+    return null;
+  }
+}
+
 function resolveEngineSitePath(engineStaticBase: string) {
   const normalized = normalizeEngineStaticBase(engineStaticBase);
   if (props.embedded || normalized.includes('/static/ThreeJsEngine')) {
-    return `${window.location.origin}/glandar-engine/`;
+    return `${window.location.origin}/api/visualization-adapter/glandar/static/ThreeJsEngine/`;
   }
   return `${normalized.replace(/\/$/, '')}/`;
 }
@@ -1920,7 +1955,7 @@ function rewriteGlandarWorkerUrl(scriptURL: string | URL) {
   ].find((name) => urlText.includes(name));
   if (!workerName) return scriptURL;
   const workerFolder = urlText.includes('/third/worker/') ? 'third/worker' : 'worker';
-  return `${window.location.origin}/glandar-engine/${workerFolder}/${workerName}`;
+  return `${window.location.origin}/api/visualization-adapter/glandar/static/ThreeJsEngine/${workerFolder}/${workerName}`;
 }
 
 function viewerBackgroundColor() {

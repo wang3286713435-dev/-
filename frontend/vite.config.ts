@@ -22,6 +22,10 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: apiProxyTarget,
           changeOrigin: true
+        },
+        '/Tools/output/model': {
+          target: apiProxyTarget,
+          changeOrigin: true
         }
       }
     }

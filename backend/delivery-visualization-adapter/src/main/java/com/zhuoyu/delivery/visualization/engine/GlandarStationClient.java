@@ -253,6 +253,38 @@ public class GlandarStationClient {
         }
     }
 
+    public ModelOutputAssetResult fetchModelOutputAsset(String lightweightName, String fileName) {
+        String safeLightweightName = safeModelOutputSegment(lightweightName, "lightweightName");
+        String safeFileName = safeModelOutputPath(fileName);
+        String url = trimTrailingSlash(settings.stationApiBase()) + "/Tools/output/model/"
+            + URLEncoder.encode(safeLightweightName, StandardCharsets.UTF_8).replace("+", "%20")
+            + "/"
+            + encodePath(safeFileName);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+            .timeout(Duration.ofSeconds(30))
+            .GET()
+            .build();
+        try {
+            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            String contentType = response.headers().firstValue("content-type").orElse(contentTypeForPath(safeFileName));
+            if (response.statusCode() < 200 || response.statusCode() >= 300 || response.body() == null
+                || contentType.toLowerCase(Locale.ROOT).contains("text/html")) {
+                throw new BusinessException("GLANDAR_MODEL_OUTPUT_UNREACHABLE",
+                    "葛兰岱尔模型输出文件不可用：HTTP " + response.statusCode(), HttpStatus.BAD_GATEWAY);
+            }
+            return new ModelOutputAssetResult(safeLightweightName, safeFileName, contentType, response.body());
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (IOException exception) {
+            throw new BusinessException("GLANDAR_MODEL_OUTPUT_UNREACHABLE",
+                "葛兰岱尔模型输出服务不可达", HttpStatus.BAD_GATEWAY);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("GLANDAR_MODEL_OUTPUT_UNREACHABLE",
+                "葛兰岱尔模型输出读取被中断", HttpStatus.BAD_GATEWAY);
+        }
+    }
+
     private String postMultipart(String fileName, int chunk, int chunks, String inputJson, byte[] fileBytes) {
         String boundary = "----delivery-glandar-" + UUID.randomUUID();
         byte[] body = multipartBody(boundary, fileName, chunk, chunks, inputJson, fileBytes);
@@ -483,6 +515,42 @@ public class GlandarStationClient {
         return value;
     }
 
+    private String safeModelOutputSegment(String value, String fieldName) {
+        String segment = value == null ? "" : value.trim();
+        if (!hasText(segment) || segment.contains("/") || segment.contains("\\") || segment.contains("..")
+            || !segment.matches("[A-Za-z0-9._-]+")) {
+            throw new BusinessException("GLANDAR_MODEL_OUTPUT_PATH_FORBIDDEN",
+                "葛兰岱尔模型输出路径不允许访问：" + fieldName, HttpStatus.BAD_REQUEST);
+        }
+        return segment;
+    }
+
+    private String safeModelOutputPath(String value) {
+        String path = value == null ? "" : value.trim().replace('\\', '/');
+        while (path.startsWith("/")) {
+            path = path.substring(1);
+        }
+        if (!hasText(path) || path.contains("..") || path.contains("//")) {
+            throw new BusinessException("GLANDAR_MODEL_OUTPUT_PATH_FORBIDDEN",
+                "葛兰岱尔模型输出路径不允许访问：fileName", HttpStatus.BAD_REQUEST);
+        }
+        for (String segment : path.split("/")) {
+            if (segment.isBlank() || !segment.matches("[A-Za-z0-9._-]+")) {
+                throw new BusinessException("GLANDAR_MODEL_OUTPUT_PATH_FORBIDDEN",
+                    "葛兰岱尔模型输出路径不允许访问：fileName", HttpStatus.BAD_REQUEST);
+            }
+        }
+        return path;
+    }
+
+    private String trimTrailingSlash(String value) {
+        String result = defaultText(value, "");
+        while (result.endsWith("/")) {
+            result = result.substring(0, result.length() - 1);
+        }
+        return result;
+    }
+
     private String stationStaticRoot(String stationWebBase) {
         String root = stationWebBase;
         while (root.endsWith("/")) {
@@ -584,6 +652,14 @@ public class GlandarStationClient {
 
     public record StaticAssetResult(
         String relativePath,
+        String contentType,
+        byte[] body
+    ) {
+    }
+
+    public record ModelOutputAssetResult(
+        String lightweightName,
+        String fileName,
         String contentType,
         byte[] body
     ) {
