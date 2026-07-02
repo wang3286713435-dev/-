@@ -14,8 +14,8 @@
         </div>
         <div class="project-workbench-identity__status">
           <el-tag :type="projectPrimaryStatusTag" effect="plain">{{ projectPrimaryStatusLabel }}</el-tag>
-          <el-tag :type="masterDataReady ? 'success' : 'warning'" effect="plain">
-            {{ masterDataReady ? '工程主数据已就绪' : '工程主数据待确认' }}
+          <el-tag :type="masterDataStatusTag" effect="plain">
+            {{ masterDataStatusLabel }}
           </el-tag>
           <el-tag type="info" effect="plain">当前项目</el-tag>
         </div>
@@ -35,7 +35,7 @@
 
     <nav class="project-primary-tabs" aria-label="项目内一级导航">
       <button
-        v-for="item in projectWorkspaceTabs"
+        v-for="item in visibleProjectWorkspaceTabs"
         :key="item.key"
         type="button"
         :class="{ 'is-active': item.key === activeWorkspaceTabKey }"
@@ -91,7 +91,7 @@
               <div>
                 <span>今日建议 / 下一步行动</span>
                 <strong>{{ nextActionHeadline }}</strong>
-                <p>{{ nextActionHelper }}</p>
+                <p v-if="nextActionHelper">{{ nextActionHelper }}</p>
               </div>
               <el-button type="primary" @click="openWorkspaceTab(nextActionTab)">
                 {{ nextActionButtonText }}
@@ -221,7 +221,7 @@
                 <div>
                   <strong>项目健康度</strong>
                 </div>
-                <el-button text @click="openWorkspaceTab({ key: 'master-data', label: '工程主数据', tab: 'master-data' })">详情</el-button>
+                <el-button text @click="openWorkspaceTab(healthDetailTab)">详情</el-button>
               </div>
               <div class="workspace-health-grid">
                 <WorkspaceMetricCard
@@ -1337,6 +1337,7 @@ import {
   fetchGlandarModelFiles,
   type GlandarModelFile
 } from '@/modules/visualization/api/visualization';
+import { resolveProjectGovernanceMode } from '@/modules/data-steward/utils/projectGovernanceMode';
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 
 const route = useRoute();
@@ -1569,6 +1570,22 @@ const activeFileSubtabKey = computed<FileWorkspaceSubtabKey>(() => {
 const masterDataReady = computed(() =>
   Boolean(initializationStatus.value?.ready || initializationStatus.value?.standardStatus?.deliverableStandardReady)
 );
+const projectGovernanceMode = computed(() =>
+  resolveProjectGovernanceMode(project.value, Number(statistics.value?.fileCount ?? 0))
+);
+const legacyProjectMode = computed(() => projectGovernanceMode.value === 'LEGACY_ASSET_ONLY');
+const masterDataStatusTag = computed(() => {
+  if (legacyProjectMode.value) return 'info';
+  return masterDataReady.value ? 'success' : 'warning';
+});
+const masterDataStatusLabel = computed(() => {
+  if (legacyProjectMode.value) return '历史项目';
+  return masterDataReady.value ? '工程主数据已就绪' : '工程主数据待确认';
+});
+const visibleProjectWorkspaceTabs = computed(() => {
+  if (!legacyProjectMode.value) return projectWorkspaceTabs;
+  return projectWorkspaceTabs.filter((item) => ['dashboard', 'files', 'bim'].includes(item.key));
+});
 const projectRootLabel = computed(() => project.value?.name ?? `项目 ${projectId.value}`);
 const detailTitle = computed(() => selectedFile.value ? `${selectedFile.value.fileName} - 文件详情` : '文件详情');
 const currentPreview = computed(() => {
@@ -1694,53 +1711,86 @@ const masterDataCompletion = computed(() => {
   const done = checks.filter(Boolean).length;
   return Math.round((done / checks.length) * 100);
 });
-const workflowStepCards = computed(() => [
-  {
-    key: 'assets',
-    index: '1',
-    title: '资产接入',
-    status: Number(statistics.value?.fileCount ?? 0) > 0 ? '已完成' : '待登记',
-    done: Number(statistics.value?.fileCount ?? 0) > 0,
-    current: Number(statistics.value?.fileCount ?? 0) === 0,
-    locked: false
-  },
-  {
-    key: 'master-data',
-    index: '2',
-    title: '工程主数据',
-    status: masterDataReady.value ? '已就绪' : '进行中',
-    done: masterDataReady.value,
-    current: Number(statistics.value?.fileCount ?? 0) > 0 && !masterDataReady.value,
-    locked: Number(statistics.value?.fileCount ?? 0) === 0
-  },
-  {
-    key: 'delivery',
-    index: '3',
-    title: '交付闭环',
-    status: masterDataReady.value ? '可进入' : '待主数据',
-    done: false,
-    current: masterDataReady.value,
-    locked: !masterDataReady.value
-  },
-  {
-    key: 'bim',
-    index: '4',
-    title: 'BIM 协同',
-    status: bimReady.value ? 'READY' : '待接入',
-    done: bimReady.value,
-    current: false,
-    locked: Number(statistics.value?.modelFileCount ?? 0) === 0
-  },
-  {
-    key: 'archive',
-    index: '5',
-    title: '档案目录',
-    status: '草案',
-    done: false,
-    current: false,
-    locked: !masterDataReady.value
+const workflowStepCards = computed(() => {
+  if (legacyProjectMode.value) {
+    return [
+      {
+        key: 'files',
+        index: '1',
+        title: '文件',
+        status: Number(statistics.value?.fileCount ?? 0) > 0 ? '已登记' : '待登记',
+        done: Number(statistics.value?.fileCount ?? 0) > 0,
+        current: Number(statistics.value?.fileCount ?? 0) === 0,
+        locked: false
+      },
+      {
+        key: 'bim',
+        index: '2',
+        title: 'BIM',
+        status: bimReady.value ? '可查看' : '待轻量化',
+        done: bimReady.value,
+        current: Number(statistics.value?.modelFileCount ?? 0) > 0 && !bimReady.value,
+        locked: Number(statistics.value?.modelFileCount ?? 0) === 0
+      },
+      {
+        key: 'quality',
+        index: '3',
+        title: '治理',
+        status: riskSignalCount.value > 0 ? '待处理' : '稳定',
+        done: riskSignalCount.value === 0,
+        current: riskSignalCount.value > 0,
+        locked: false
+      }
+    ];
   }
-]);
+  return [
+    {
+      key: 'assets',
+      index: '1',
+      title: '资产接入',
+      status: Number(statistics.value?.fileCount ?? 0) > 0 ? '已完成' : '待登记',
+      done: Number(statistics.value?.fileCount ?? 0) > 0,
+      current: Number(statistics.value?.fileCount ?? 0) === 0,
+      locked: false
+    },
+    {
+      key: 'master-data',
+      index: '2',
+      title: '工程主数据',
+      status: masterDataReady.value ? '已就绪' : '进行中',
+      done: masterDataReady.value,
+      current: Number(statistics.value?.fileCount ?? 0) > 0 && !masterDataReady.value,
+      locked: Number(statistics.value?.fileCount ?? 0) === 0
+    },
+    {
+      key: 'delivery',
+      index: '3',
+      title: '交付闭环',
+      status: masterDataReady.value ? '可进入' : '待主数据',
+      done: false,
+      current: masterDataReady.value,
+      locked: !masterDataReady.value
+    },
+    {
+      key: 'bim',
+      index: '4',
+      title: 'BIM 协同',
+      status: bimReady.value ? 'READY' : '待接入',
+      done: bimReady.value,
+      current: false,
+      locked: Number(statistics.value?.modelFileCount ?? 0) === 0
+    },
+    {
+      key: 'archive',
+      index: '5',
+      title: '档案目录',
+      status: '草案',
+      done: false,
+      current: false,
+      locked: !masterDataReady.value
+    }
+  ];
+});
 type WorkflowStepCard = (typeof workflowStepCards)['value'][number];
 
 function workflowStepState(item: WorkflowStepCard) {
@@ -1791,8 +1841,12 @@ const projectSnapshotTiles = computed(() => [
 ]);
 
 function openWorkflowStep(item: WorkflowStepCard) {
-  if (item.key === 'assets') {
+  if (item.key === 'assets' || item.key === 'files') {
     openWorkspaceTab({ key: 'files', label: '文件管理', tab: 'files' });
+    return;
+  }
+  if (item.key === 'quality') {
+    openFileWorkspaceSubtab('quality');
     return;
   }
   if (item.key === 'master-data') {
@@ -1810,56 +1864,114 @@ function openWorkflowStep(item: WorkflowStepCard) {
   openWorkspaceTab({ key: 'archive', label: '档案目录', tab: 'archive' });
 }
 
-const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => [
-  {
-    key: 'files',
-    label: '文件管理',
-    value: formatCount(statistics.value?.fileCount),
-    helper: `${formatBytes(statistics.value?.totalSizeBytes)} 已登记`,
-    tab: 'files'
-  },
-  {
-    key: 'master-data',
-    label: '工程主数据',
-    value: `${masterDataCompletion.value}%`,
-    helper: masterDataReady.value ? '规则底座已就绪' : '仍需确认规则',
-    tab: 'master-data'
-  },
-  {
-    key: 'delivery',
-    label: '交付状态',
-    value: masterDataReady.value ? '可进入' : '待主数据',
-    helper: '查看缺失项、审核和预检查',
-    tab: 'delivery'
+const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => {
+  if (legacyProjectMode.value) {
+    return [
+      {
+        key: 'files',
+        label: '文件管理',
+        value: formatCount(statistics.value?.fileCount),
+        helper: formatBytes(statistics.value?.totalSizeBytes),
+        tab: 'files'
+      },
+      {
+        key: 'bim',
+        label: 'BIM 协同',
+        value: formatCount(statistics.value?.modelFileCount),
+        helper: bimReady.value ? '可查看' : '待轻量化',
+        tab: 'bim'
+      },
+      {
+        key: 'quality',
+        label: '质量异常',
+        value: formatCount(riskSignalCount.value),
+        helper: riskSignalCount.value > 0 ? '待处理' : '稳定',
+        tab: 'files'
+      }
+    ];
   }
-]);
-const healthTiles = computed(() => [
-  { label: '总体进度', value: `${Math.min(96, Math.max(18, masterDataCompletion.value + 18))}%`, helper: masterDataReady.value ? '可推进交付' : '主数据待确认', tone: masterDataReady.value ? 'success' : 'warning' },
-  { label: '数据质量', value: `${riskSignalCount.value > 0 ? 72 : 88}%`, helper: riskSignalCount.value > 0 ? '存在待治理项' : '暂无明显风险', tone: riskSignalCount.value > 0 ? 'warning' : 'success' },
-  { label: '合规性', value: masterDataReady.value ? '92%' : '64%', helper: masterDataReady.value ? '规则已建立' : '规则未完成', tone: masterDataReady.value ? 'success' : 'warning' },
-  { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: `${formatCount(businessSummary.value.membersSummary.projectAdminCount)} 名管理员`, tone: 'accent' }
-]);
+  return [
+    {
+      key: 'files',
+      label: '文件管理',
+      value: formatCount(statistics.value?.fileCount),
+      helper: `${formatBytes(statistics.value?.totalSizeBytes)} 已登记`,
+      tab: 'files'
+    },
+    {
+      key: 'master-data',
+      label: '工程主数据',
+      value: `${masterDataCompletion.value}%`,
+      helper: masterDataReady.value ? '规则底座已就绪' : '仍需确认规则',
+      tab: 'master-data'
+    },
+    {
+      key: 'delivery',
+      label: '交付状态',
+      value: masterDataReady.value ? '可进入' : '待主数据',
+      helper: '查看缺失项、审核和预检查',
+      tab: 'delivery'
+    }
+  ];
+});
+const healthTiles = computed(() => {
+  if (legacyProjectMode.value) {
+    return [
+      { label: '文件', value: formatCount(statistics.value?.fileCount), helper: formatBytes(statistics.value?.totalSizeBytes), tone: 'accent' },
+      { label: '数据质量', value: `${riskSignalCount.value > 0 ? 72 : 88}%`, helper: riskSignalCount.value > 0 ? '待治理' : '稳定', tone: riskSignalCount.value > 0 ? 'warning' : 'success' },
+      { label: '对象存储', value: '受控', helper: '按文件状态读取', tone: 'success' },
+      { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: `${formatCount(businessSummary.value.membersSummary.projectAdminCount)} 名管理员`, tone: 'accent' }
+    ];
+  }
+  return [
+    { label: '总体进度', value: `${Math.min(96, Math.max(18, masterDataCompletion.value + 18))}%`, helper: masterDataReady.value ? '可推进交付' : '主数据待确认', tone: masterDataReady.value ? 'success' : 'warning' },
+    { label: '数据质量', value: `${riskSignalCount.value > 0 ? 72 : 88}%`, helper: riskSignalCount.value > 0 ? '存在待治理项' : '暂无明显风险', tone: riskSignalCount.value > 0 ? 'warning' : 'success' },
+    { label: '合规性', value: masterDataReady.value ? '92%' : '64%', helper: masterDataReady.value ? '规则已建立' : '规则未完成', tone: masterDataReady.value ? 'success' : 'warning' },
+    { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: `${formatCount(businessSummary.value.membersSummary.projectAdminCount)} 名管理员`, tone: 'accent' }
+  ];
+});
 const riskReminderRows = computed(() => riskCards.value.slice(0, 3));
 const nextActionTab = computed<ProjectWorkspaceTab>(() => {
+  if (legacyProjectMode.value) {
+    if (riskSignalCount.value > 0) return { key: 'files', label: '文件管理', tab: 'files' };
+    if (bimReady.value) return { key: 'bim', label: 'BIM 协同', tab: 'bim' };
+    return { key: 'files', label: '文件管理', tab: 'files' };
+  }
   if (!masterDataReady.value) return { key: 'master-data', label: '工程主数据', tab: 'master-data' };
   if (riskSignalCount.value > 0) return { key: 'files', label: '文件管理', tab: 'files' };
   return { key: 'delivery', label: '交付闭环', tab: 'delivery' };
 });
 const nextActionHeadline = computed(() => {
+  if (legacyProjectMode.value) {
+    if (riskSignalCount.value > 0) return '处理文件质量异常';
+    if (bimReady.value) return '查看 BIM 协同';
+    return '进入文件管理';
+  }
   if (!masterDataReady.value) return '确认工程主数据，再进入交付闭环';
   if (riskSignalCount.value > 0) return '先处理文件治理风险';
   return '进入交付中心，检查缺失项和预检查';
 });
 const nextActionHelper = computed(() => {
+  if (legacyProjectMode.value) return '';
   if (!masterDataReady.value) return '部位树、节点类型和交付物标准会影响缺失项计算，建议先完成确认。';
   if (riskSignalCount.value > 0) return '文件指纹、专业、置信度等治理项会影响后续审核和归档质量。';
   return '当前项目底座已具备，可以进入文档/图纸交付和档案目录 dry-run。';
 });
 const nextActionButtonText = computed(() => {
+  if (legacyProjectMode.value) {
+    if (riskSignalCount.value > 0) return '查看异常';
+    if (bimReady.value) return '进入 BIM';
+    return '打开文件';
+  }
   if (!masterDataReady.value) return '确认主数据';
   if (riskSignalCount.value > 0) return '处理文件治理';
   return '进入交付闭环';
 });
+const healthDetailTab = computed<ProjectWorkspaceTab>(() => (
+  legacyProjectMode.value
+    ? { key: 'files', label: '文件管理', tab: 'files' }
+    : { key: 'master-data', label: '工程主数据', tab: 'master-data' }
+));
 const masterDataSteps = computed(() => [
   {
     index: '1',
@@ -2152,6 +2264,15 @@ async function loadPage() {
     recentFiles.value = recentFilesResult.status === 'fulfilled' ? recentFilesResult.value.rows : [];
     initializationStatus.value = initStatusResult.status === 'fulfilled' ? initStatusResult.value : null;
     businessProfile.value = businessProfileResult.status === 'fulfilled' ? businessProfileResult.value : null;
+    const allowedTab = ensureAllowedWorkspaceTab(activeTab.value);
+    if (allowedTab !== activeTab.value) {
+      activeTab.value = allowedTab;
+      void router.replace({
+        name: 'data-steward-asset-detail',
+        params: { projectId: projectId.value },
+        query: { ...route.query, tab: allowedTab }
+      });
+    }
     void loadSupplementalProjectData(requestId);
     void loadChecksumJobs(false);
   } catch (error) {
@@ -2901,6 +3022,10 @@ function directoryFromModelPathHint(item: BimModelRow) {
 
 function openWorkspaceTab(item: ProjectWorkspaceTab) {
   const tab = item.tab ?? item.key;
+  if (!isWorkspaceTabAllowed(tab)) {
+    openAssetTab('files');
+    return;
+  }
   if (tab === 'delivery' || tab === 'archive') {
     if (!masterDataReady.value) {
       ElMessage.warning('请先确认工程主数据；交付页面会继续保留阻塞提示。');
@@ -2910,7 +3035,7 @@ function openWorkspaceTab(item: ProjectWorkspaceTab) {
 }
 
 function openAssetTab(tab: string) {
-  const nextTab = normalizeWorkspaceTab(tab);
+  const nextTab = ensureAllowedWorkspaceTab(tab);
   activeTab.value = nextTab;
   void router.replace({
     name: 'data-steward-asset-detail',
@@ -2938,6 +3063,10 @@ function openFileWorkspaceSubtab(key: FileWorkspaceSubtabKey) {
 }
 
 function openMasterDataWorkspaceSubtab(key: MasterDataWorkspaceSubtabKey) {
+  if (legacyProjectMode.value) {
+    openAssetTab('files');
+    return;
+  }
   const routeNames: Record<Exclude<MasterDataWorkspaceSubtabKey, 'tree'>, string> = {
     onboarding: 'project-master-data-initialization',
     sections: 'project-master-data-sections',
@@ -2955,6 +3084,10 @@ function openMasterDataWorkspaceSubtab(key: MasterDataWorkspaceSubtabKey) {
 }
 
 function openOwnershipNodeFromFile(nodePath: string) {
+  if (legacyProjectMode.value) {
+    openAssetTab('files');
+    return;
+  }
   ownershipFocusNodePath.value = nodePath;
   activeTab.value = 'master-data';
   const { qualityIssue: _qualityIssue, ...nextQuery } = route.query;
@@ -3069,6 +3202,18 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
     return value;
   }
   return 'dashboard';
+}
+
+function isWorkspaceTabAllowed(value: string | null | undefined) {
+  const nextTab = normalizeWorkspaceTab(value);
+  if (!legacyProjectMode.value) return true;
+  return ['dashboard', 'files', 'bim'].includes(nextTab);
+}
+
+function ensureAllowedWorkspaceTab(value: string | null | undefined) {
+  const nextTab = normalizeWorkspaceTab(value);
+  if (isWorkspaceTabAllowed(nextTab)) return nextTab;
+  return 'files';
 }
 
 function projectSourceLabel(row: AssetProject) {

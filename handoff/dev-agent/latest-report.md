@@ -1,3 +1,46 @@
+# 开发 Agent 最新报告：MD-GATE 历史项目工程主数据降噪
+
+## 1. 本轮目标
+
+避免既有历史 NAS 项目继续被引导到不适合当前阶段的“工程主数据 / 交付闭环”流程里。新项目和已确认工程主数据的项目保持原逻辑；历史项目默认聚焦文件管理、BIM 协同和质量治理。
+
+## 2. 完成内容
+
+- 新增项目治理模式判断：
+  - `STANDARD`：新项目或已初始化工程主数据项目。
+  - `LEGACY_ASSET_ONLY`：真实 NAS 历史项目，已有文件资产，但尚未建立工程主数据。
+- 项目工作台按模式展示入口：
+  - 历史项目隐藏“工程主数据 / 交付闭环 / 档案目录”一级入口。
+  - 历史项目首页进度改为“文件 / BIM / 治理”。
+  - 历史项目不再显示“工程主数据待确认”作为主状态。
+- 直接访问旧链接时增加保护：
+  - 历史项目若从旧链接进入 `master-data / delivery / archive`，会自动回到文件管理。
+- 新增专项检查脚本：
+  - `scripts/dev/check-md-gate-project-governance-mode.sh`
+
+## 3. 验证结果
+
+```text
+MD-GATE 专项脚本                         PASS=8 FAIL=0
+前端构建                                  PASS
+后端健康检查                              PASS {"status":"UP"}
+M3G-8 对象优先读取回归                     PASS=7 FAIL=0
+Phase2 Batch4 file-access 回归（503/506）  PASS=18 FAIL=0
+git diff --check                          PASS
+```
+
+补充说明：`check-phase2-batch4-file-access.sh` 默认项目 1/2 在当前库中不适用，本轮按真实项目 `503/506` 运行并通过；同时按脚本预期恢复了本地测试账号 `delivery.engineer` 的 ACTIVE 状态。
+
+## 4. 当前状态
+
+- 本轮只改前端和专项脚本。
+- 未修改后端、数据库迁移或 `docs/**`。
+- 未触碰真实 NAS 文件。
+- 未新增 Hermes、BIM、parser 或 indexing 能力。
+- 后端和前端保持运行：
+  - 后端：`http://127.0.0.1:8080`
+  - 前端：`http://127.0.0.1:5173`
+
 # 开发 Agent 最新报告：UI-TIMEOUT-F1 全局超时弹窗与对象化慢请求修复
 
 ## 1. 本轮目标
