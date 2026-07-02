@@ -613,7 +613,7 @@ public class ProjectBusinessProfileFeishuSyncApplicationService {
             profile.paymentStatus(),
             level,
             message,
-            "通知占位：后续可自动提醒项目管理员；当前仅生成风险提示，不自动发送消息。"
+            "通知中心：回款临期或逾期时会自动提醒项目管理员。"
         );
     }
 

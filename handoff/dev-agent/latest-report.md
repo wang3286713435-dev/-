@@ -1,3 +1,57 @@
+# 开发 Agent 最新报告：NOTIF-2 角色定向站内通知接入
+
+## 1. 本轮目标
+
+把之前预留在平台里的可接入提醒真正接入通知中心。重点先落地两类确定可用、不会扰民的提醒：
+
+- 项目回款临期或逾期：推送给对应项目的项目管理员。
+- 对象化后台队列失败：推送给超级管理员。
+
+这批仍然只做站内通知，不接飞书、短信、邮件或外部机器人。
+
+## 2. 完成内容
+
+- 扩展通知服务：
+  - 支持按项目角色发送通知，例如只发给某项目的 `PROJECT_ADMIN`。
+  - 支持按通知 code 前缀自动收起已恢复的提醒，避免同类消息长期挂在通知中心。
+- 新增系统提醒刷新服务：
+  - 后台默认每小时刷新一次。
+  - 超级管理员可手动调用 `POST /api/data-steward/notifications/system:refresh` 立即刷新。
+- 接入项目回款提醒：
+  - 项目经营台账里 `expected_payment_date` 距今天 3 天内且未完成回款时，通知项目管理员。
+  - 已逾期时升级为 `CRITICAL`。
+  - 回款完成后，同项目催款通知会自动收起。
+- 接入对象化失败提醒：
+  - 后台对象化队列存在 `FAILED` 文件时，通知超级管理员进入对象存储控制台处理。
+  - 失败项清空后，同类通知会自动收起。
+- 修正文案：
+  - 飞书回填里的“催款提醒”不再写“后续占位”，改为“通知中心会自动提醒项目管理员”。
+- 新增专项脚本：
+  - `scripts/dev/check-notif2-role-notifications.sh`
+
+## 3. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+NOTIF-2 角色定向通知专项                       PASS=7 FAIL=0
+NOTIF-1 站内通知回归                           PASS=6 FAIL=0
+M3G-8 对象优先读取回归                         PASS=7 FAIL=0
+Phase2 Batch4 file-access 回归（503/506）      PASS=18 FAIL=0
+git diff --check / staged diff check            PASS
+```
+
+## 4. 边界确认
+
+- 没有新增数据库表；复用 `core_notifications`。
+- 没有读取文件正文，没有触发 Hermes 正文问答、BIM 解析、parser 或 indexing。
+- 没有移动、删除、重命名或覆盖真实 NAS 文件。
+- 通知响应未暴露真实 NAS 路径、bucket、object key、storage_uri、SQL、raw row、token 或 secret。
+- 当前服务保持运行：
+  - 后端：`http://127.0.0.1:8080`
+  - 前端：`http://127.0.0.1:5173`
+
 # 开发 Agent 最新报告：NOTIF-1 站内通知后端接口与 NAS 挂载提醒
 
 ## 1. 本轮目标

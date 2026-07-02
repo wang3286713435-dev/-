@@ -8,8 +8,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -159,6 +161,96 @@ public class NotificationApplicationService {
     }
 
     @Transactional
+    public int notifyProjectRoleUsers(
+        Long projectId,
+        Set<String> roleCodes,
+        String codePrefix,
+        String type,
+        String severity,
+        String title,
+        String message,
+        String sourceModule,
+        String sourceRefType,
+        String sourceRefId,
+        String actionLabel,
+        String actionUrl
+    ) {
+        if (projectId == null || roleCodes == null || roleCodes.isEmpty()) {
+            return 0;
+        }
+        List<Long> userIds = jdbcTemplate.query("""
+            SELECT DISTINCT u.id
+            FROM core_user_project_roles upr
+            JOIN core_roles r ON r.id = upr.role_id
+                AND r.deleted = 0
+            JOIN core_users u ON u.id = upr.user_id
+                AND u.deleted = 0
+                AND u.status = 'ACTIVE'
+            WHERE upr.project_id = :projectId
+              AND upr.deleted = 0
+              AND r.code IN (:roleCodes)
+            ORDER BY u.id
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleCodes", roleCodes), (rs, rowNum) -> rs.getLong("id"));
+        int count = 0;
+        for (Long userId : userIds) {
+            upsertSystemNotification(
+                userId,
+                codePrefix + ":USER:" + userId,
+                type,
+                severity,
+                title,
+                message,
+                sourceModule,
+                sourceRefType,
+                sourceRefId,
+                actionLabel,
+                actionUrl,
+                Map.of()
+            );
+            count++;
+        }
+        return count;
+    }
+
+    @Transactional
+    public void resolveNotificationsByCodePrefix(String codePrefix) {
+        jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET active = 0,
+                resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE notification_code LIKE :codePattern
+              AND deleted = 0
+              AND active = 1
+            """, new MapSqlParameterSource("codePattern", codePrefix + ":%"));
+    }
+
+    @Transactional
+    public void resolveNotificationsExceptPrefixes(String rootPrefix, Collection<String> activePrefixes) {
+        if (rootPrefix == null || rootPrefix.isBlank()) {
+            return;
+        }
+        if (activePrefixes == null || activePrefixes.isEmpty()) {
+            resolveNotificationsByCodePrefix(rootPrefix);
+            return;
+        }
+        jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET active = 0,
+                resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE notification_code LIKE :rootPattern
+              AND deleted = 0
+              AND active = 1
+              AND NOT (
+                """ + activePrefixPredicate(activePrefixes.size()) + """
+              )
+            """, exceptionResolveParams(rootPrefix, activePrefixes));
+    }
+
+    @Transactional
     public void upsertSystemNotification(
         Long recipientUserId,
         String notificationCode,
@@ -262,6 +354,27 @@ public class NotificationApplicationService {
             .addValue("actionLabel", blankToNull(actionLabel))
             .addValue("actionUrl", blankToNull(actionUrl))
             .addValue("metadataJson", metadata == null || metadata.isEmpty() ? null : metadata.toString());
+    }
+
+    private static String activePrefixPredicate(int size) {
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < size; i++) {
+            if (i > 0) {
+                builder.append(" OR ");
+            }
+            builder.append("notification_code LIKE :activePattern").append(i);
+        }
+        return builder.toString();
+    }
+
+    private static MapSqlParameterSource exceptionResolveParams(String rootPrefix, Collection<String> activePrefixes) {
+        MapSqlParameterSource params = new MapSqlParameterSource("rootPattern", rootPrefix + ":%");
+        int index = 0;
+        for (String prefix : activePrefixes) {
+            params.addValue("activePattern" + index, prefix + ":%");
+            index++;
+        }
+        return params;
     }
 
     private static NotificationItemResponse mapNotification(ResultSet rs, int rowNum) throws SQLException {
