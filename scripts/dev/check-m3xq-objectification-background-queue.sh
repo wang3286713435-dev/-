@@ -486,6 +486,39 @@ else
   fail "对象化后台队列总览异常：${overview_response}"
 fi
 
+stale_canceled_pending="$(mysql_exec "SELECT COUNT(1)
+FROM data_objectification_job_items i
+JOIN data_objectification_jobs j ON j.id = i.job_id
+WHERE i.deleted = 0
+  AND j.deleted = 0
+  AND j.job_status = 'CANCELED'
+  AND i.item_status IN ('PENDING', 'RUNNING');" 2>/dev/null)"
+if [[ "${stale_canceled_pending}" == "0" ]]; then
+  pass "已取消任务不会残留待处理项污染队列状态"
+else
+  fail "已取消任务仍有待处理残留项：${stale_canceled_pending}"
+fi
+
+failure_pool_projects="$(mysql_exec "SELECT COUNT(DISTINCT i.project_id)
+FROM data_objectification_job_items i
+JOIN data_objectification_jobs j ON j.id = i.job_id
+WHERE i.deleted = 0
+  AND j.deleted = 0
+  AND j.job_status <> 'CANCELED'
+  AND i.item_status = 'FAILED';" 2>/dev/null)"
+if [[ "${failure_pool_projects}" -gt 0 ]]; then
+  run_projects_response="$(api_get "/api/data-steward/storage-objectification-run/projects")"
+  assert_ok "${run_projects_response}"
+  assert_no_forbidden "objectification run projects failure pool" "${run_projects_response}"
+  if [[ "$(json_expr "${run_projects_response}" "not any(project.get('queueReason') == 'HAS_FAILED_MIGRATION' for project in data['data'].get('projects', []))")" == "true" ]]; then
+    pass "失败池项目不再因单个失败项阻断全项目对象化"
+  else
+    fail "仍有项目因 HAS_FAILED_MIGRATION 被整体阻断：${run_projects_response}"
+  fi
+else
+  pass "当前没有失败池项目，跳过失败池阻断检查"
+fi
+
 readiness_response="$(api_get "/api/data-steward/storage-provider-readiness")"
 assert_ok "${readiness_response}"
 assert_no_forbidden "storage readiness" "${readiness_response}"

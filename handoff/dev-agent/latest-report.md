@@ -1,3 +1,52 @@
+# 开发 Agent 最新报告：M3X-Q-F2 对象化队列失败池与不中断推进修复
+
+## 1. 本轮目标
+
+修复对象化后台队列“某个文件失败后可能拖住后续对象化”的问题。新口径是：单个文件失败只进入失败池，后台队列继续处理后面的文件；已取消任务中的历史残留待处理项不再污染队列状态。
+
+## 2. 完成内容
+
+- 后端队列处理：
+  - `processQueueJob` 不再因为某个 item 失败就把整个 job 标记为 `FAILED` 并停止。
+  - 失败文件仍保留为 item 级 `FAILED`，进入失败池，后续可用现有“重试失败项”能力单独处理。
+  - `continueOnFailure` 字段继续兼容旧请求，但后台 worker 现在默认按“失败不中断”口径推进。
+- 历史残留清理：
+  - 新增取消任务归一化：`CANCELED` job 下残留的 `PENDING / RUNNING` item 会自动转为 `SKIPPED`。
+  - 队列总览、任务列表、任务详情和 worker 轮询都会先做这一步轻量清理。
+- 队列展示口径：
+  - 队列项目进度不再把已取消任务的残留项算入 queued/running/failed。
+  - 项目存在失败池时，不再以 `HAS_FAILED_MIGRATION` 阻断整个项目继续对象化；可读的剩余文件仍显示为可继续。
+  - 队列提示文案补充“单个文件失败会进入失败池，不会阻断后续文件继续对象化”。
+- 专项脚本增强：
+  - `scripts/dev/check-m3xq-objectification-background-queue.sh` 增加断言：
+    - 已取消任务不会残留待处理项污染队列状态。
+    - 失败池项目不再因单个失败项阻断全项目对象化。
+
+## 3. 验证结果
+
+```text
+后端构建                                      PASS
+后端健康检查                                  PASS {"status":"UP"}
+M3X-Q 对象化后台队列专项                       PASS=43 FAIL=0
+M3G-8 对象优先读取回归                         PASS=7 FAIL=0
+Phase2 Batch4 file-access 回归（503/506）      PASS=18 FAIL=0
+git diff --check                              PASS
+```
+
+## 4. 当前状态
+
+- 旧取消任务残留待处理项已自动清理为 0。
+- 当前失败池项目不会阻断整体对象化：
+  - C塔：`READY_WITH_FAILURE_POOL`
+  - 福城南产业片区 11-20-02 宗地：`READY_WITH_FAILURE_POOL`
+  - 香港项目：`READY_WITH_FAILURE_POOL`
+- 本轮没有移动、删除、重命名或覆盖真实 NAS 文件。
+- 没有读取文件正文，没有触发 Hermes、BIM、parser 或 indexing。
+- 没有修改 `docs/**`。
+- 当前服务保持运行：
+  - 后端：`http://127.0.0.1:8080`
+  - 前端：`http://127.0.0.1:5173`
+
 # 开发 Agent 最新报告：AUTH-2 项目权限矩阵与经营数据可见性收口
 
 ## 1. 本轮目标

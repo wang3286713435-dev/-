@@ -1570,6 +1570,7 @@ public class StorageMigrationApplicationService {
 
     public StorageObjectificationQueueOverviewResponse objectificationQueueOverview(Long userId) {
         requireSuperAdminForQueue(userId);
+        normalizeCanceledQueueItems();
         StorageObjectificationRunOverviewResponse runOverview = objectificationRunOverview(userId);
         QueueStatusCounts counts = queueStatusCounts();
         return new StorageObjectificationQueueOverviewResponse(
@@ -1675,11 +1676,13 @@ public class StorageMigrationApplicationService {
 
     public List<StorageObjectificationQueueJobSummary> listObjectificationQueueJobs(Long userId) {
         requireSuperAdminForQueue(userId);
+        normalizeCanceledQueueItems();
         return recentQueueJobs(50);
     }
 
     public StorageObjectificationQueueJobDetailResponse objectificationQueueJobDetail(Long userId, Long jobId) {
         requireSuperAdminForQueue(userId);
+        normalizeCanceledQueueItems();
         StorageObjectificationQueueJobSummary job = queueJobSummary(jobId);
         return new StorageObjectificationQueueJobDetailResponse(
             job,
@@ -1787,6 +1790,7 @@ public class StorageMigrationApplicationService {
     }
 
     public void pollObjectificationQueue() {
+        normalizeCanceledQueueItems();
         recoverStaleQueueItems();
         QueueJobWorkRow job = leaseNextQueueJob();
         if (job == null) {
@@ -2266,16 +2270,6 @@ public class StorageMigrationApplicationService {
                 break;
             }
             processQueueItem(job, item);
-            if (!job.continueOnFailure() && isQueueItemFailed(item.itemId())) {
-                jdbcTemplate.update("""
-                    UPDATE data_objectification_jobs
-                    SET job_status = 'FAILED',
-                        worker_lease_until = NULL,
-                        finished_at = CURRENT_TIMESTAMP
-                    WHERE id = :jobId
-                    """, new MapSqlParameterSource("jobId", job.jobId()));
-                break;
-            }
         }
         refreshQueueJobProgress(job.jobId(), null);
         finalizeQueueJobIfDone(job.jobId());
@@ -2404,6 +2398,35 @@ public class StorageMigrationApplicationService {
               AND i.updated_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 MINUTE)
               AND j.job_status = 'RUNNING'
             """, new MapSqlParameterSource());
+    }
+
+    private void normalizeCanceledQueueItems() {
+        List<Long> jobIds = jdbcTemplate.query("""
+            SELECT DISTINCT j.id
+            FROM data_objectification_jobs j
+            JOIN data_objectification_job_items i ON i.job_id = j.id
+            WHERE j.deleted = 0
+              AND i.deleted = 0
+              AND j.job_status = 'CANCELED'
+              AND i.item_status IN ('PENDING', 'RUNNING')
+            """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
+        if (jobIds.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.update("""
+            UPDATE data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id
+            SET i.item_status = 'SKIPPED',
+                i.failure_reason = COALESCE(NULLIF(i.failure_reason, ''), 'JOB_CANCELED:任务已取消，未处理项跳过。'),
+                i.completed_at = COALESCE(i.completed_at, CURRENT_TIMESTAMP)
+            WHERE i.deleted = 0
+              AND j.deleted = 0
+              AND j.job_status = 'CANCELED'
+              AND i.item_status IN ('PENDING', 'RUNNING')
+            """, new MapSqlParameterSource());
+        for (Long jobId : jobIds) {
+            refreshQueueJobProgress(jobId, "CANCELED");
+        }
     }
 
     private void refreshQueueJobProgress(Long jobId, String forcedStatus) {
@@ -2583,17 +2606,6 @@ public class StorageMigrationApplicationService {
         return running != null && running > 0;
     }
 
-    private boolean isQueueItemFailed(Long itemId) {
-        Integer failed = jdbcTemplate.queryForObject("""
-            SELECT COUNT(1)
-            FROM data_objectification_job_items
-            WHERE id = :itemId
-              AND deleted = 0
-              AND item_status = 'FAILED'
-            """, new MapSqlParameterSource("itemId", itemId), Integer.class);
-        return failed != null && failed > 0;
-    }
-
     private QueueItemCounts queueItemCounts(Long jobId) {
         return jdbcTemplate.queryForObject("""
             SELECT
@@ -2704,6 +2716,7 @@ public class StorageMigrationApplicationService {
 
     private List<StorageObjectificationQueueJobItemResponse> queueItems(Long jobId, boolean failedOnly, int limit) {
         String jobFilter = jobId == null ? "" : " AND i.job_id = :jobId\n";
+        String canceledFilter = jobId == null ? " AND j.job_status <> 'CANCELED'\n" : "";
         String failedFilter = failedOnly ? " AND i.item_status = 'FAILED'\n" : "";
         MapSqlParameterSource params = new MapSqlParameterSource("limit", limit);
         if (jobId != null) {
@@ -2723,8 +2736,11 @@ public class StorageMigrationApplicationService {
              AND fov.active = 1
              AND fov.deleted = 0
              AND fov.storage_state = 'OBJECT_STORED'
+            JOIN data_objectification_jobs j
+              ON j.id = i.job_id
+             AND j.deleted = 0
             WHERE i.deleted = 0
-            """ + jobFilter + failedFilter + """
+            """ + jobFilter + canceledFilter + failedFilter + """
             ORDER BY i.updated_at DESC, i.id DESC
             LIMIT :limit
             """, params, (rs, rowNum) -> new StorageObjectificationQueueJobItemResponse(
@@ -2776,13 +2792,17 @@ public class StorageMigrationApplicationService {
 
     private Map<Long, QueueProjectCounts> queueProjectCounts() {
         List<QueueProjectCountRow> rows = jdbcTemplate.query("""
-            SELECT project_id,
-                   SUM(CASE WHEN item_status = 'PENDING' THEN 1 ELSE 0 END) AS queued_files,
-                   SUM(CASE WHEN item_status = 'RUNNING' THEN 1 ELSE 0 END) AS running_files,
-                   SUM(CASE WHEN item_status = 'FAILED' THEN 1 ELSE 0 END) AS failed_files
-            FROM data_objectification_job_items
-            WHERE deleted = 0
-            GROUP BY project_id
+            SELECT i.project_id,
+                   SUM(CASE WHEN i.item_status = 'PENDING' THEN 1 ELSE 0 END) AS queued_files,
+                   SUM(CASE WHEN i.item_status = 'RUNNING' THEN 1 ELSE 0 END) AS running_files,
+                   SUM(CASE WHEN i.item_status = 'FAILED' THEN 1 ELSE 0 END) AS failed_files
+            FROM data_objectification_job_items i
+            JOIN data_objectification_jobs j
+              ON j.id = i.job_id
+             AND j.deleted = 0
+             AND j.job_status <> 'CANCELED'
+            WHERE i.deleted = 0
+            GROUP BY i.project_id
             """, new MapSqlParameterSource(), (rs, rowNum) -> new QueueProjectCountRow(
             rs.getLong("project_id"),
             rs.getLong("queued_files"),
@@ -2888,6 +2908,7 @@ public class StorageMigrationApplicationService {
         List<String> warnings = new ArrayList<>(List.of(
             "后台队列只复制对象存储副本，不移动、不删除、不重命名、不覆盖 NAS 原文件。",
             "worker 每个 tick 按文件数、容量和单文件大小硬上限慢速推进。",
+            "单个文件失败会进入失败池，不会阻断后续文件继续对象化。",
             "本批不读取文件正文，不写语义索引，不触发 Hermes 或 BIM 解析。"
         ));
         NasLedgerHealthSnapshot nasHealth = nasLedgerHealthSnapshot();
@@ -3428,6 +3449,9 @@ public class StorageMigrationApplicationService {
 
     private RunQueue runQueue(ProjectStorageObjectificationInventoryResponse row, NasLedgerProjectHealthSnapshot nasHealth) {
         String code = row.projectCode() == null ? "" : row.projectCode().trim();
+        long nasOnlyFiles = nullToZero(row.nasOnlyFiles());
+        long unreadablePathFiles = nullToZero(row.unreadablePathFiles());
+        long migrationFailedFiles = nullToZero(row.migrationFailedFiles());
         if (!Boolean.TRUE.equals(row.realNasProject())) {
             return new RunQueue("SKIPPED", "NON_REAL_NAS_PROJECT", "非真实 NAS 项目，跳过跑批。");
         }
@@ -3440,23 +3464,30 @@ public class StorageMigrationApplicationService {
         if (nullToZero(row.totalFiles()) == 0) {
             return new RunQueue("SKIPPED", "NO_REGISTERED_FILES", "没有已登记文件，跳过跑批。");
         }
-        if (nullToZero(row.nasOnlyFiles()) > 0 && nasHealth != null && nasHealth.mappingCount() > 0
+        if (nasOnlyFiles > 0 && nasHealth != null && nasHealth.mappingCount() > 0
             && nasHealth.reachableMappingCount() == 0) {
             return new RunQueue("GOVERNANCE_REQUIRED", "NAS_SOURCE_UNAVAILABLE",
                 "项目 NAS 映射目录当前不可达，需先挂载 NAS 或修正路径映射。");
         }
-        if (nullToZero(row.nasOnlyFiles()) > 0 && nasHealth != null && nasHealth.unreachableMappingCount() > 0) {
+        if (nasOnlyFiles > 0 && nasHealth != null && nasHealth.unreachableMappingCount() > 0) {
             return new RunQueue("GOVERNANCE_REQUIRED", "NAS_SOURCE_PARTIALLY_UNAVAILABLE",
                 "项目存在不可达 NAS 映射目录，需先做台账对账。");
         }
-        if (nullToZero(row.unreadablePathFiles()) > 0) {
-            return new RunQueue("GOVERNANCE_REQUIRED", "SOURCE_REFERENCE_REVIEW_REQUIRED", "存在缺少受控存储引用或路径不可读文件，需治理。");
-        }
-        if (nullToZero(row.migrationFailedFiles()) > 0) {
-            return new RunQueue("GOVERNANCE_REQUIRED", "HAS_FAILED_MIGRATION", "存在历史迁移失败项，需重试或人工治理。");
-        }
-        if (nullToZero(row.nasOnlyFiles()) == 0) {
+        long readableNasOnlyFiles = Math.max(0L, nasOnlyFiles - unreadablePathFiles);
+        if (nasOnlyFiles == 0 && migrationFailedFiles == 0) {
             return new RunQueue("COMPLETED", "ALL_OBJECT_STORED", "项目已完成对象化或当前无待对象化文件。");
+        }
+        if (nasOnlyFiles == 0 && migrationFailedFiles > 0) {
+            return new RunQueue("EXECUTABLE", "FAILED_POOL_RETRY_AVAILABLE",
+                "项目只剩对象化失败池项目，可单独重试失败项，不影响其他项目继续。");
+        }
+        if (unreadablePathFiles > 0 && readableNasOnlyFiles == 0 && migrationFailedFiles == 0) {
+            return new RunQueue("GOVERNANCE_REQUIRED", "SOURCE_REFERENCE_REVIEW_REQUIRED",
+                "当前剩余 NAS_ONLY 文件均缺少受控存储引用或路径不可读，需人工治理。");
+        }
+        if (unreadablePathFiles > 0 || migrationFailedFiles > 0) {
+            return new RunQueue("EXECUTABLE", "READY_WITH_FAILURE_POOL",
+                "项目存在失败池或不可读文件，但不阻塞其他可读文件继续对象化。");
         }
         return new RunQueue("EXECUTABLE", "READY", "项目可进入全项目对象化受控跑批。");
     }
