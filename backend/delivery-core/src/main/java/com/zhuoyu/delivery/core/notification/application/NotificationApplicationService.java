@@ -1,0 +1,318 @@
+package com.zhuoyu.delivery.core.notification.application;
+
+import com.zhuoyu.delivery.core.notification.dto.NotificationDtos.NotificationItemResponse;
+import com.zhuoyu.delivery.core.notification.dto.NotificationDtos.NotificationListResponse;
+import com.zhuoyu.delivery.core.notification.dto.NotificationDtos.NotificationUnreadCountResponse;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class NotificationApplicationService {
+
+    private static final RowMapper<NotificationItemResponse> NOTIFICATION_ROW_MAPPER =
+        NotificationApplicationService::mapNotification;
+
+    private final NamedParameterJdbcTemplate jdbcTemplate;
+
+    public NotificationApplicationService(NamedParameterJdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public NotificationListResponse listMyNotifications(Long userId, boolean unreadOnly, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        String unreadClause = unreadOnly ? "AND read_at IS NULL" : "";
+        String sql = """
+            SELECT id, notification_code, notification_type, severity, title, message,
+                   source_module, action_label, action_url, active, read_at, resolved_at,
+                   created_at, updated_at
+            FROM core_notifications
+            WHERE recipient_user_id = :userId
+              AND deleted = 0
+              AND active = 1
+              %s
+            ORDER BY CASE severity
+                WHEN 'CRITICAL' THEN 0
+                WHEN 'WARNING' THEN 1
+                ELSE 2
+              END,
+              read_at IS NOT NULL,
+              created_at DESC
+            LIMIT :limit
+            """.formatted(unreadClause);
+        List<NotificationItemResponse> items = jdbcTemplate.query(
+            sql,
+            new MapSqlParameterSource()
+                .addValue("userId", userId)
+                .addValue("limit", safeLimit),
+            NOTIFICATION_ROW_MAPPER
+        );
+        return new NotificationListResponse(items, unreadCount(userId).unreadCount());
+    }
+
+    public NotificationUnreadCountResponse unreadCount(Long userId) {
+        Long count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM core_notifications
+            WHERE recipient_user_id = :userId
+              AND deleted = 0
+              AND active = 1
+              AND read_at IS NULL
+            """, new MapSqlParameterSource("userId", userId), Long.class);
+        return new NotificationUnreadCountResponse(count == null ? 0L : count);
+    }
+
+    @Transactional
+    public void markRead(Long userId, Long notificationId) {
+        int updated = jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+              AND recipient_user_id = :userId
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("id", notificationId)
+            .addValue("userId", userId));
+        if (updated == 0) {
+            throw new BusinessException("CORE_NOTIFICATION_NOT_FOUND", "通知不存在或无权访问", HttpStatus.NOT_FOUND);
+        }
+    }
+
+    @Transactional
+    public void markAllRead(Long userId) {
+        jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE recipient_user_id = :userId
+              AND deleted = 0
+              AND active = 1
+              AND read_at IS NULL
+            """, new MapSqlParameterSource("userId", userId));
+    }
+
+    @Transactional
+    public void notifySuperAdmins(
+        String codePrefix,
+        String type,
+        String severity,
+        String title,
+        String message,
+        String sourceModule,
+        String sourceRefType,
+        String sourceRefId,
+        String actionLabel,
+        String actionUrl
+    ) {
+        List<Long> adminIds = jdbcTemplate.query("""
+            SELECT id
+            FROM core_users
+            WHERE deleted = 0
+              AND status = 'ACTIVE'
+              AND LOWER(username) IN ('admin', 'platform.admin')
+            ORDER BY CASE LOWER(username)
+                WHEN 'admin' THEN 0
+                WHEN 'platform.admin' THEN 1
+                ELSE 2
+              END
+            """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
+        for (Long adminId : adminIds) {
+            upsertSystemNotification(
+                adminId,
+                codePrefix + ":USER:" + adminId,
+                type,
+                severity,
+                title,
+                message,
+                sourceModule,
+                sourceRefType,
+                sourceRefId,
+                actionLabel,
+                actionUrl,
+                Map.of()
+            );
+        }
+    }
+
+    @Transactional
+    public void resolveSuperAdminNotifications(String codePrefix) {
+        jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET active = 0,
+                resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE notification_code LIKE :codePattern
+              AND deleted = 0
+              AND active = 1
+            """, new MapSqlParameterSource("codePattern", codePrefix + ":%"));
+    }
+
+    @Transactional
+    public void upsertSystemNotification(
+        Long recipientUserId,
+        String notificationCode,
+        String type,
+        String severity,
+        String title,
+        String message,
+        String sourceModule,
+        String sourceRefType,
+        String sourceRefId,
+        String actionLabel,
+        String actionUrl,
+        Map<String, Object> metadata
+    ) {
+        String normalizedSeverity = normalizeSeverity(severity);
+        int updated = jdbcTemplate.update("""
+            UPDATE core_notifications
+            SET notification_type = :type,
+                severity = :severity,
+                title = :title,
+                message = :message,
+                source_module = :sourceModule,
+                source_ref_type = :sourceRefType,
+                source_ref_id = :sourceRefId,
+                action_label = :actionLabel,
+                action_url = :actionUrl,
+                active = 1,
+                resolved_at = NULL,
+                metadata_json = :metadataJson,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE notification_code = :notificationCode
+              AND recipient_user_id = :recipientUserId
+              AND deleted = 0
+            """, notificationParams(
+            recipientUserId,
+            notificationCode,
+            type,
+            normalizedSeverity,
+            title,
+            message,
+            sourceModule,
+            sourceRefType,
+            sourceRefId,
+            actionLabel,
+            actionUrl,
+            metadata
+        ));
+        if (updated > 0) {
+            return;
+        }
+        jdbcTemplate.update("""
+            INSERT INTO core_notifications (
+                notification_code, recipient_user_id, notification_type, severity, title, message,
+                source_module, source_ref_type, source_ref_id, action_label, action_url,
+                active, metadata_json, deleted, created_at, updated_at
+            ) VALUES (
+                :notificationCode, :recipientUserId, :type, :severity, :title, :message,
+                :sourceModule, :sourceRefType, :sourceRefId, :actionLabel, :actionUrl,
+                1, :metadataJson, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            )
+            """, notificationParams(
+            recipientUserId,
+            notificationCode,
+            type,
+            normalizedSeverity,
+            title,
+            message,
+            sourceModule,
+            sourceRefType,
+            sourceRefId,
+            actionLabel,
+            actionUrl,
+            metadata
+        ));
+    }
+
+    private MapSqlParameterSource notificationParams(
+        Long recipientUserId,
+        String notificationCode,
+        String type,
+        String severity,
+        String title,
+        String message,
+        String sourceModule,
+        String sourceRefType,
+        String sourceRefId,
+        String actionLabel,
+        String actionUrl,
+        Map<String, Object> metadata
+    ) {
+        return new MapSqlParameterSource()
+            .addValue("recipientUserId", recipientUserId)
+            .addValue("notificationCode", notificationCode)
+            .addValue("type", type)
+            .addValue("severity", severity)
+            .addValue("title", trimToLimit(title, 160))
+            .addValue("message", trimToLimit(message, 1000))
+            .addValue("sourceModule", blankToDefault(sourceModule, "SYSTEM"))
+            .addValue("sourceRefType", blankToNull(sourceRefType))
+            .addValue("sourceRefId", blankToNull(sourceRefId))
+            .addValue("actionLabel", blankToNull(actionLabel))
+            .addValue("actionUrl", blankToNull(actionUrl))
+            .addValue("metadataJson", metadata == null || metadata.isEmpty() ? null : metadata.toString());
+    }
+
+    private static NotificationItemResponse mapNotification(ResultSet rs, int rowNum) throws SQLException {
+        Instant readAt = toInstant(rs.getTimestamp("read_at"));
+        return new NotificationItemResponse(
+            rs.getLong("id"),
+            rs.getString("notification_code"),
+            rs.getString("notification_type"),
+            rs.getString("severity"),
+            rs.getString("title"),
+            rs.getString("message"),
+            rs.getString("source_module"),
+            rs.getString("action_label"),
+            rs.getString("action_url"),
+            rs.getBoolean("active"),
+            readAt != null,
+            toInstant(rs.getTimestamp("created_at")),
+            toInstant(rs.getTimestamp("updated_at")),
+            readAt,
+            toInstant(rs.getTimestamp("resolved_at"))
+        );
+    }
+
+    private static Instant toInstant(Timestamp timestamp) {
+        return timestamp == null ? null : timestamp.toInstant();
+    }
+
+    private static String normalizeSeverity(String severity) {
+        if (severity == null || severity.isBlank()) {
+            return "INFO";
+        }
+        String normalized = severity.trim().toUpperCase();
+        return switch (normalized) {
+            case "CRITICAL", "WARNING", "INFO" -> normalized;
+            default -> "INFO";
+        };
+    }
+
+    private static String trimToLimit(String value, int limit) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.length() <= limit) {
+            return normalized;
+        }
+        return normalized.substring(0, limit);
+    }
+
+    private static String blankToDefault(String value, String defaultValue) {
+        return value == null || value.isBlank() ? defaultValue : value.trim();
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+}

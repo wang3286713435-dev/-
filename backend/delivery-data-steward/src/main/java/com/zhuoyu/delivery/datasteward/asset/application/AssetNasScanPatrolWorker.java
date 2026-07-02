@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
+import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetScanTaskRepository;
@@ -22,10 +23,12 @@ import org.springframework.stereotype.Component;
 public class AssetNasScanPatrolWorker {
 
     private static final Logger log = LoggerFactory.getLogger(AssetNasScanPatrolWorker.class);
+    private static final String NAS_MOUNT_NOTIFICATION_CODE = "NAS_MOUNT_UNAVAILABLE";
 
     private final AssetPathMappingRepository pathMappingRepository;
     private final AssetScanTaskRepository scanTaskRepository;
     private final AssetApplicationService assetApplicationService;
+    private final NotificationApplicationService notificationApplicationService;
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
@@ -42,11 +45,13 @@ public class AssetNasScanPatrolWorker {
         AssetPathMappingRepository pathMappingRepository,
         AssetScanTaskRepository scanTaskRepository,
         AssetApplicationService assetApplicationService,
+        NotificationApplicationService notificationApplicationService,
         NamedParameterJdbcTemplate jdbcTemplate
     ) {
         this.pathMappingRepository = pathMappingRepository;
         this.scanTaskRepository = scanTaskRepository;
         this.assetApplicationService = assetApplicationService;
+        this.notificationApplicationService = notificationApplicationService;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -75,6 +80,7 @@ public class AssetNasScanPatrolWorker {
             List<PathMappingResponse> candidates = pathMappingRepository.listEnabledPatrolMappings(candidateLimit);
 
             int started = 0;
+            int unreachable = 0;
             for (PathMappingResponse mapping : candidates) {
                 if (started >= hardLimit) {
                     break;
@@ -83,6 +89,7 @@ public class AssetNasScanPatrolWorker {
                     continue;
                 }
                 if (!isReachableDirectory(mapping.nasPath())) {
+                    unreachable++;
                     log.warn("NAS scan patrol skipped unreachable mapping for projectId={} mappingId={}",
                         mapping.projectId(), mapping.id());
                     continue;
@@ -100,6 +107,22 @@ public class AssetNasScanPatrolWorker {
             }
             if (started > 0) {
                 log.info("NAS scan patrol started {} scan task(s)", started);
+            }
+            if (unreachable > 0) {
+                notificationApplicationService.notifySuperAdmins(
+                    NAS_MOUNT_NOTIFICATION_CODE,
+                    "NAS_MOUNT_UNAVAILABLE",
+                    "CRITICAL",
+                    "NAS 共享盘不可达",
+                    "平台当前无法访问部分 NAS 映射目录，对象化、巡检和文件读取会暂停相关文件。请检查共享盘挂载或路径映射。",
+                    "data-steward",
+                    "NAS_LEDGER",
+                    "mount",
+                    "查看对象存储",
+                    "/data-steward/file-service"
+                );
+            } else {
+                notificationApplicationService.resolveSuperAdminNotifications(NAS_MOUNT_NOTIFICATION_CODE);
             }
         } finally {
             running.set(false);

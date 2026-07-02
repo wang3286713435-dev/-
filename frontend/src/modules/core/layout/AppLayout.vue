@@ -125,9 +125,58 @@
               </div>
             </section>
           </div>
-          <el-tooltip content="通知中心占位">
-            <el-button circle text :icon="Bell" aria-label="通知中心" />
-          </el-tooltip>
+          <el-popover
+            v-model:visible="notificationPopoverVisible"
+            popper-class="app-notification-popover"
+            trigger="click"
+            :width="360"
+            @show="loadNotifications"
+          >
+            <template #reference>
+              <el-badge :value="notificationUnreadCount" :hidden="notificationUnreadCount <= 0" :max="99">
+                <el-button circle text :icon="Bell" aria-label="通知中心" />
+              </el-badge>
+            </template>
+            <section class="notification-panel">
+              <header class="notification-panel__header">
+                <div>
+                  <strong>通知中心</strong>
+                  <span>{{ notificationUnreadCount }} 条未读</span>
+                </div>
+                <el-button
+                  v-if="notificationUnreadCount > 0"
+                  text
+                  type="primary"
+                  size="small"
+                  @click="handleMarkAllNotificationsRead"
+                >
+                  全部已读
+                </el-button>
+              </header>
+              <div v-if="notificationLoading" class="notification-panel__empty">正在加载通知...</div>
+              <div v-else-if="!notifications.length" class="notification-panel__empty">暂无通知</div>
+              <div v-else class="notification-list">
+                <article
+                  v-for="item in notifications"
+                  :key="item.id"
+                  class="notification-item"
+                  :class="[`is-${item.severity.toLowerCase()}`, { 'is-read': item.read }]"
+                >
+                  <button class="notification-item__body" type="button" @click="openNotification(item)">
+                    <span class="notification-item__dot" aria-hidden="true"></span>
+                    <span>
+                      <strong>{{ item.title }}</strong>
+                      <small>{{ item.message }}</small>
+                      <em>{{ formatNotificationTime(item.createdAt) }}</em>
+                    </span>
+                  </button>
+                  <button v-if="!item.read" class="notification-item__read" type="button" @click="handleMarkNotificationRead(item.id)">
+                    已读
+                  </button>
+                </article>
+              </div>
+            </section>
+          </el-popover>
           <el-tooltip content="帮助中心占位">
             <el-button circle text :icon="QuestionFilled" aria-label="帮助中心" @click="router.push({ name: 'home' })" />
           </el-tooltip>
@@ -200,6 +249,13 @@ import { fetchAssetProjects, type AssetProject } from '@/modules/data-steward/ap
 import { useProjectWorkspaceContext } from '@/modules/core/composables/useProjectWorkspaceContext';
 import type { MenuItem } from '@/modules/core/api/types';
 import { fetchGlobalSearch, type GlobalSearchGroup, type GlobalSearchItem } from '@/modules/core/api/search';
+import {
+  fetchNotifications,
+  fetchNotificationUnreadCount,
+  markAllNotificationsRead,
+  markNotificationRead,
+  type NotificationItem
+} from '@/modules/core/api/notifications';
 import { useAuthStore } from '@/stores/auth';
 
 const authStore = useAuthStore();
@@ -214,8 +270,13 @@ const globalSearchResult = ref<Awaited<ReturnType<typeof fetchGlobalSearch>> | n
 const globalSearchShellRef = ref<HTMLElement | null>(null);
 const globalSearchInputRef = ref<HTMLInputElement | null>(null);
 const favoriteProjects = ref<AssetProject[]>([]);
+const notifications = ref<NotificationItem[]>([]);
+const notificationUnreadCount = ref(0);
+const notificationLoading = ref(false);
+const notificationPopoverVisible = ref(false);
 let globalSearchTimer: ReturnType<typeof window.setTimeout> | null = null;
 let globalSearchRequestSeq = 0;
+let notificationTimer: ReturnType<typeof window.setInterval> | null = null;
 
 type BreadcrumbItem = {
   label: string;
@@ -323,6 +384,7 @@ watch(
   () => authStore.currentUser?.userId,
   () => {
     void loadFavoriteProjects();
+    void loadNotificationUnreadCount();
   },
   { immediate: true }
 );
@@ -672,6 +734,78 @@ async function loadFavoriteProjects() {
   }
 }
 
+async function loadNotificationUnreadCount() {
+  if (!authStore.currentUser) {
+    notificationUnreadCount.value = 0;
+    return;
+  }
+  try {
+    const result = await fetchNotificationUnreadCount();
+    notificationUnreadCount.value = result.unreadCount;
+  } catch {
+    notificationUnreadCount.value = 0;
+  }
+}
+
+async function loadNotifications() {
+  if (!authStore.currentUser) {
+    notifications.value = [];
+    notificationUnreadCount.value = 0;
+    return;
+  }
+  notificationLoading.value = true;
+  try {
+    const result = await fetchNotifications({ limit: 20 });
+    notifications.value = result.items;
+    notificationUnreadCount.value = result.unreadCount;
+  } catch (error) {
+    notifications.value = [];
+    ElMessage.error(error instanceof Error ? error.message : '通知加载失败');
+  } finally {
+    notificationLoading.value = false;
+  }
+}
+
+async function handleMarkNotificationRead(notificationId: number) {
+  try {
+    await markNotificationRead(notificationId);
+    await loadNotifications();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '标记已读失败');
+  }
+}
+
+async function handleMarkAllNotificationsRead() {
+  try {
+    await markAllNotificationsRead();
+    await loadNotifications();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '标记全部已读失败');
+  }
+}
+
+async function openNotification(item: NotificationItem) {
+  if (!item.read) {
+    await handleMarkNotificationRead(item.id);
+  }
+  if (item.actionUrl) {
+    notificationPopoverVisible.value = false;
+    router.push(item.actionUrl);
+  }
+}
+
+function formatNotificationTime(value: string | null) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
 function handleProjectFavoritesUpdated() {
   void loadFavoriteProjects();
 }
@@ -682,10 +816,14 @@ onMounted(() => {
   window.addEventListener('keydown', handleGlobalSearchShortcut);
   window.addEventListener('mousedown', handleGlobalSearchOutside);
   window.addEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
+  notificationTimer = window.setInterval(() => {
+    void loadNotificationUnreadCount();
+  }, 60_000);
 });
 
 onBeforeUnmount(() => {
   if (globalSearchTimer) window.clearTimeout(globalSearchTimer);
+  if (notificationTimer) window.clearInterval(notificationTimer);
   window.removeEventListener('keydown', handleGlobalSearchShortcut);
   window.removeEventListener('mousedown', handleGlobalSearchOutside);
   window.removeEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
@@ -896,6 +1034,137 @@ function hasEmployeeManagementPermission() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:global(.app-notification-popover) {
+  border: 1px solid rgba(148, 163, 184, 0.24) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 22px 60px rgba(15, 23, 42, 0.16) !important;
+  padding: 0 !important;
+}
+
+:global(.notification-panel) {
+  display: grid;
+  gap: 0;
+  max-height: 460px;
+  overflow: hidden;
+}
+
+:global(.notification-panel__header) {
+  align-items: center;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: space-between;
+  padding: 14px 16px 12px;
+}
+
+:global(.notification-panel__header div) {
+  display: grid;
+  gap: 2px;
+}
+
+:global(.notification-panel__header strong) {
+  color: #0f172a;
+  font-size: 15px;
+}
+
+:global(.notification-panel__header span) {
+  color: #64748b;
+  font-size: 12px;
+}
+
+:global(.notification-panel__empty) {
+  color: #64748b;
+  font-size: 13px;
+  padding: 34px 16px;
+  text-align: center;
+}
+
+:global(.notification-list) {
+  max-height: 380px;
+  overflow: auto;
+  padding: 6px;
+}
+
+:global(.notification-item) {
+  align-items: flex-start;
+  border-radius: 14px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 8px;
+}
+
+:global(.notification-item:hover) {
+  background: #f8fafc;
+}
+
+:global(.notification-item__body) {
+  align-items: flex-start;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 0;
+  text-align: left;
+}
+
+:global(.notification-item__dot) {
+  background: #2563eb;
+  border-radius: 999px;
+  height: 8px;
+  margin-top: 7px;
+  width: 8px;
+}
+
+:global(.notification-item.is-warning .notification-item__dot) {
+  background: #f59e0b;
+}
+
+:global(.notification-item.is-critical .notification-item__dot) {
+  background: #ef4444;
+}
+
+:global(.notification-item.is-read .notification-item__dot) {
+  background: #cbd5e1;
+}
+
+:global(.notification-item__body span:last-child) {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+:global(.notification-item__body strong) {
+  color: #0f172a;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+:global(.notification-item__body small) {
+  color: #475569;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+:global(.notification-item__body em) {
+  color: #94a3b8;
+  font-size: 11px;
+  font-style: normal;
+}
+
+:global(.notification-item__read) {
+  background: #eff6ff;
+  border: 0;
+  border-radius: 999px;
+  color: #2563eb;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 22px;
+  padding: 0 9px;
 }
 
 .hermes-global-entry {

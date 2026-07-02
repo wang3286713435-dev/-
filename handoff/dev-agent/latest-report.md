@@ -1,3 +1,56 @@
+# 开发 Agent 最新报告：NOTIF-1 站内通知后端接口与 NAS 挂载提醒
+
+## 1. 本轮目标
+
+把当前占位的通知入口落成可用的站内通知能力，并让 NAS 挂载/映射不可达这类问题能进入通知中心，后续不再只靠人工发现。
+
+## 2. 完成内容
+
+- 新增通知表迁移：
+  - `V41__notif1_core_notifications.sql`
+  - 记录接收人、通知类型、级别、标题、正文、动作入口、已读时间、恢复时间。
+- 新增通知后端接口：
+  - `GET /api/core/notifications`
+  - `GET /api/core/notifications/unread-count`
+  - `PATCH /api/core/notifications/{notificationId}:read`
+  - `PATCH /api/core/notifications:read-all`
+- 新增通知服务：
+  - 支持查询我的通知、未读数、单条已读、全部已读。
+  - 支持后台按稳定 code 更新系统提醒，避免同一类 NAS 告警反复刷屏。
+- 接入 NAS 巡检：
+  - 巡检发现 NAS 映射目录不可达时，向超级管理员生成 `NAS_MOUNT_UNAVAILABLE` 通知。
+  - 巡检恢复可达时，会把同类超级管理员通知标记为已恢复。
+  - 通知内容只描述业务状态，不返回真实 NAS 路径。
+- 前端顶部铃铛改为真实通知入口：
+  - 显示未读角标。
+  - 展示最近通知。
+  - 支持单条已读和全部已读。
+  - 支持点击通知跳转到对应页面。
+- 新增专项脚本：
+  - `scripts/dev/check-notif1-core-notifications.sh`
+
+## 3. 验证结果
+
+```text
+后端构建                                      PASS
+前端构建                                      PASS（仅既有 Vite chunk warning）
+后端健康检查                                  PASS {"status":"UP"}
+NOTIF-1 站内通知专项                          PASS=6 FAIL=0
+M3X-SCAN NAS 台账健康回归                     PASS=7 FAIL=0
+Phase2 Batch4 file-access 回归（503/506）      PASS=18 FAIL=0
+git diff --check                               PASS
+```
+
+## 4. 边界确认
+
+- 未发送飞书、短信、邮件或外部推送；当前只做站内通知。
+- 未暴露真实 NAS 路径、bucket、object key、storage_uri、SQL、raw row、token 或 secret。
+- 未移动、删除、重命名或覆盖真实 NAS 文件。
+- 未触发对象化迁移、Hermes 正文问答、BIM 解析、parser 或 indexing。
+- 后端和前端服务仍保持运行：
+  - 后端：`http://127.0.0.1:8080`
+  - 前端：`http://127.0.0.1:5173`
+
 # 开发 Agent 最新报告：M3X-SCAN NAS 台账对账与巡检修复
 
 ## 1. 本轮目标
