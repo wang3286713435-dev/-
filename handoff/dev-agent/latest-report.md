@@ -1,3 +1,45 @@
+# 开发 Agent 最新报告：UI-TIMEOUT-F1 全局超时弹窗与对象化慢请求修复
+
+## 1. 本轮目标
+
+定位并修复平台频繁弹出 `timeout of 10000ms exceeded` 的问题。根因是前端全局 Axios 超时仍为 10 秒，且响应拦截器会把 Axios 原始英文错误直接透传给页面；对象化覆盖率、文件服务、后台队列等较重请求也还在共用普通 10 秒等待时间。
+
+## 2. 完成内容
+
+- 全局请求层：
+  - `frontend/src/app/http.ts` 增加统一超时识别。
+  - 对 `ECONNABORTED`、`timeout`、`exceeded` 等 Axios 超时错误，统一转换为中文业务提示。
+  - 页面不再直接弹出裸英文 `timeout of 10000ms exceeded`。
+- 数据管家对象化接口：
+  - `frontend/src/modules/data-steward/api/dataSteward.ts` 为对象化、覆盖率、盘点、队列、NAS 台账健康等慢接口增加专用 timeout。
+  - 只读状态类接口使用 `45s`。
+  - 控制类 / dry-run / 创建任务 / 暂停继续重试类接口使用 `120s`。
+  - 全站默认请求仍保持 `10s`，没有粗暴放大全局超时时间。
+- 新增自检脚本：
+  - `scripts/dev/check-ui-timeout-handling.sh`
+  - 检查全局超时提示是否业务化，以及对象化慢接口是否覆盖专用 timeout。
+
+## 3. 验证结果
+
+```text
+UI timeout 自检脚本                         PASS=8 FAIL=0
+前端构建                                    PASS
+后端健康检查                                PASS {"status":"UP"}
+M3G-8 对象优先读取回归                       PASS=7 FAIL=0
+git diff --check                            PASS
+```
+
+补充说明：额外运行 `M3X-Q` 队列脚本时，当前真实后台 worker 正在持续对象化文件，导致脚本中“dry-run 期间对象数不能变化”的断言被并发任务打断。已确认队列处于 `RUNNING`，全平台对象化率约 `20.48%`，本轮未暂停后台对象化。
+
+## 4. 当前状态
+
+- 本轮未修改后端、数据库迁移或 `docs/**`。
+- 未触碰真实 NAS 文件。
+- 未触发 Hermes、BIM、parser 或 indexing。
+- 后端和前端保持运行：
+  - 后端：`http://127.0.0.1:8080`
+  - 前端：`http://127.0.0.1:5173`
+
 # 开发 Agent 最新报告：M3X-Q-F2 对象化队列失败池与不中断推进修复
 
 ## 1. 本轮目标

@@ -1,6 +1,11 @@
 import { http } from '@/app/http';
 import type { ApiResponse } from '@/modules/core/api/types';
 
+const OBJECTIFICATION_READ_TIMEOUT_MS = 45_000;
+const OBJECTIFICATION_WRITE_TIMEOUT_MS = 120_000;
+const objectificationReadRequest = { timeout: OBJECTIFICATION_READ_TIMEOUT_MS };
+const objectificationWriteRequest = { timeout: OBJECTIFICATION_WRITE_TIMEOUT_MS };
+
 export interface FileResource {
   id: number;
   assetUuid: string;
@@ -1924,7 +1929,8 @@ export async function fetchStorageMigrationSummary(projectId: number) {
 
 export async function fetchStorageProviderReadiness() {
   const { data } = await http.get<ApiResponse<StorageProviderReadiness>>(
-    '/api/data-steward/storage-provider-readiness'
+    '/api/data-steward/storage-provider-readiness',
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -1938,13 +1944,14 @@ export async function fetchStorageObjectificationInventory(projectId?: number) {
   const url = projectId
     ? `/api/data-steward/projects/${projectId}/storage-objectification-inventory`
     : '/api/data-steward/storage-objectification-inventory';
-  const { data } = await http.get<ApiResponse<StorageObjectificationInventory>>(url);
+  const { data } = await http.get<ApiResponse<StorageObjectificationInventory>>(url, objectificationReadRequest);
   return data.data;
 }
 
 export async function fetchStorageObjectificationCoverage() {
   const { data } = await http.get<ApiResponse<StorageObjectificationCoverageReport>>(
-    '/api/data-steward/storage-objectification-coverage'
+    '/api/data-steward/storage-objectification-coverage',
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -1955,7 +1962,8 @@ export async function dryRunStorageObjectificationPlan(
 ) {
   const { data } = await http.post<ApiResponse<StorageObjectificationDryRun>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-plans:dry-run`,
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -1966,14 +1974,16 @@ export async function fetchStorageObjectificationFullPlan(
 ) {
   const { data } = await http.post<ApiResponse<StorageObjectificationFullPlan>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-full-plan`,
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationLongRun(projectId: number) {
   const { data } = await http.get<ApiResponse<StorageObjectificationLongRun>>(
-    `/api/data-steward/projects/${projectId}/storage-objectification-long-run`
+    `/api/data-steward/projects/${projectId}/storage-objectification-long-run`,
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -1984,7 +1994,8 @@ export async function startStorageObjectificationLongRun(
 ) {
   const { data } = await http.post<ApiResponse<StorageObjectificationLongRun>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-long-run:start`,
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -1992,7 +2003,8 @@ export async function startStorageObjectificationLongRun(
 export async function pauseStorageObjectificationLongRun(projectId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationLongRun>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-long-run:pause`,
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2003,7 +2015,8 @@ export async function resumeStorageObjectificationLongRun(
 ) {
   const { data } = await http.post<ApiResponse<StorageObjectificationLongRun>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-long-run:resume`,
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2014,7 +2027,8 @@ export async function retryStorageObjectificationLongRunFailures(
 ) {
   const { data } = await http.post<ApiResponse<StorageObjectificationLongRun>>(
     `/api/data-steward/projects/${projectId}/storage-objectification-long-run:retry-failures`,
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2024,7 +2038,8 @@ export async function dryRunMultiProjectStorageObjectificationPlan(
 ) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationDryRun>>(
     '/api/data-steward/storage-objectification-plans:dry-run',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2034,14 +2049,16 @@ export async function executeMultiProjectStorageObjectificationPlan(
 ) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationExecuteResult>>(
     '/api/data-steward/storage-objectification-plans:execute',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationWaveCandidates() {
   const { data } = await http.get<ApiResponse<StorageObjectificationWaveCandidates>>(
-    '/api/data-steward/storage-objectification-wave/candidates'
+    '/api/data-steward/storage-objectification-wave/candidates',
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -2051,7 +2068,8 @@ export async function dryRunStorageObjectificationWave(
 ) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationDryRun>>(
     '/api/data-steward/storage-objectification-wave:dry-run',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2061,28 +2079,32 @@ export async function executeStorageObjectificationWave(
 ) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationExecuteResult>>(
     '/api/data-steward/storage-objectification-wave:execute',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationWaveReports() {
   const { data } = await http.get<ApiResponse<StorageObjectificationWaveReports>>(
-    '/api/data-steward/storage-objectification-wave/reports'
+    '/api/data-steward/storage-objectification-wave/reports',
+    objectificationReadRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationRunOverview() {
   const { data } = await http.get<ApiResponse<StorageObjectificationRunOverview>>(
-    '/api/data-steward/storage-objectification-run/overview'
+    '/api/data-steward/storage-objectification-run/overview',
+    objectificationReadRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationRunProjects() {
   const { data } = await http.get<ApiResponse<StorageObjectificationRunProjects>>(
-    '/api/data-steward/storage-objectification-run/projects'
+    '/api/data-steward/storage-objectification-run/projects',
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -2090,7 +2112,8 @@ export async function fetchStorageObjectificationRunProjects() {
 export async function dryRunStorageObjectificationRun(payload: StorageObjectificationRunPayload) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationDryRun>>(
     '/api/data-steward/storage-objectification-run:dry-run',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2098,7 +2121,8 @@ export async function dryRunStorageObjectificationRun(payload: StorageObjectific
 export async function startStorageObjectificationRun(payload: StorageObjectificationRunPayload) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationExecuteResult>>(
     '/api/data-steward/storage-objectification-run:start',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2106,7 +2130,8 @@ export async function startStorageObjectificationRun(payload: StorageObjectifica
 export async function continueStorageObjectificationRun(payload: StorageObjectificationRunPayload) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationExecuteResult>>(
     '/api/data-steward/storage-objectification-run:continue',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2114,7 +2139,8 @@ export async function continueStorageObjectificationRun(payload: StorageObjectif
 export async function pauseStorageObjectificationRun() {
   const { data } = await http.post<ApiResponse<StorageObjectificationRunOverview>>(
     '/api/data-steward/storage-objectification-run:pause',
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2122,21 +2148,24 @@ export async function pauseStorageObjectificationRun() {
 export async function retryFailedStorageObjectificationRun(payload: StorageObjectificationRunPayload) {
   const { data } = await http.post<ApiResponse<MultiProjectStorageObjectificationExecuteResult>>(
     '/api/data-steward/storage-objectification-run/retry-failed',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
 
 export async function fetchStorageObjectificationQueueOverview() {
   const { data } = await http.get<ApiResponse<StorageObjectificationQueueOverview>>(
-    '/api/data-steward/storage-objectification-queue/overview'
+    '/api/data-steward/storage-objectification-queue/overview',
+    objectificationReadRequest
   );
   return data.data;
 }
 
 export async function fetchNasLedgerHealth() {
   const { data } = await http.get<ApiResponse<NasLedgerHealth>>(
-    '/api/data-steward/nas-ledger/health'
+    '/api/data-steward/nas-ledger/health',
+    objectificationReadRequest
   );
   return data.data;
 }
@@ -2144,7 +2173,8 @@ export async function fetchNasLedgerHealth() {
 export async function dryRunStorageObjectificationQueueJob(payload: StorageObjectificationQueueJobPayload) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueDryRun>>(
     '/api/data-steward/storage-objectification-queue/jobs:dry-run',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2152,7 +2182,8 @@ export async function dryRunStorageObjectificationQueueJob(payload: StorageObjec
 export async function createStorageObjectificationQueueJob(payload: StorageObjectificationQueueJobPayload) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     '/api/data-steward/storage-objectification-queue/jobs',
-    payload
+    payload,
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2160,7 +2191,8 @@ export async function createStorageObjectificationQueueJob(payload: StorageObjec
 export async function pauseStorageObjectificationQueueJob(jobId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     `/api/data-steward/storage-objectification-queue/jobs/${jobId}:pause`,
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2168,7 +2200,8 @@ export async function pauseStorageObjectificationQueueJob(jobId: number) {
 export async function resumeStorageObjectificationQueueJob(jobId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     `/api/data-steward/storage-objectification-queue/jobs/${jobId}:resume`,
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2176,7 +2209,8 @@ export async function resumeStorageObjectificationQueueJob(jobId: number) {
 export async function retryFailedStorageObjectificationQueueJob(jobId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     `/api/data-steward/storage-objectification-queue/jobs/${jobId}:retry-failed`,
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
@@ -2184,7 +2218,8 @@ export async function retryFailedStorageObjectificationQueueJob(jobId: number) {
 export async function cancelStorageObjectificationQueueJob(jobId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     `/api/data-steward/storage-objectification-queue/jobs/${jobId}:cancel`,
-    {}
+    {},
+    objectificationWriteRequest
   );
   return data.data;
 }
