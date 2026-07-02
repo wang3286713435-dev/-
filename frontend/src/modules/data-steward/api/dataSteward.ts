@@ -174,6 +174,7 @@ export interface ProjectBusinessProfileSummary {
   currencyCode: string | null;
   profileSource: string | null;
   lastSyncedAt: string | null;
+  financialVisible: boolean;
 }
 
 export interface ProjectMembersSummary {
@@ -209,6 +210,7 @@ export interface ProjectBusinessProfile {
   lastSyncedAt: string | null;
   membersSummary: ProjectMembersSummary;
   editable: boolean;
+  financialVisible: boolean;
 }
 
 export interface ProjectBusinessProfilePayload {

@@ -176,8 +176,14 @@ public class BimAssetRepository {
                    COALESCE(ms.delivery_engineer_count, 0) AS delivery_engineer_count,
                    COALESCE(ms.viewer_count, 0) AS viewer_count,
                    CASE WHEN fav.id IS NULL THEN 0 ELSE 1 END AS favorite,
+                   cu.username AS current_username,
+                   cr.code AS current_role_code,
                    p.updated_at AS project_updated_at
             FROM core_user_project_roles upr
+            JOIN core_users cu ON cu.id = upr.user_id
+                AND cu.deleted = 0
+                AND cu.status = 'ACTIVE'
+            JOIN core_roles cr ON cr.id = upr.role_id AND cr.deleted = 0
             JOIN core_projects p ON p.id = upr.project_id
                 AND p.deleted = 0
                 AND p.status = 'ACTIVE'
@@ -678,9 +684,10 @@ public class BimAssetRepository {
         Timestamp lastAssetVerifiedAt = rs.getTimestamp("last_asset_verified_at");
         Timestamp lastScanAt = rs.getTimestamp("last_scan_at");
         Timestamp projectUpdatedAt = rs.getTimestamp("project_updated_at");
-        BigDecimal budgetAmount = rs.getBigDecimal("budget_amount");
-        BigDecimal contractAmount = rs.getBigDecimal("contract_amount");
-        BigDecimal receivedAmount = rs.getBigDecimal("received_amount");
+        boolean financialVisible = isFinancialVisible(rs);
+        BigDecimal budgetAmount = financialVisible ? rs.getBigDecimal("budget_amount") : null;
+        BigDecimal contractAmount = financialVisible ? rs.getBigDecimal("contract_amount") : null;
+        BigDecimal receivedAmount = financialVisible ? rs.getBigDecimal("received_amount") : null;
         String assetSource = rs.getString("asset_source");
         String confidentialityLevel = projectConfidentialityLevel(assetSource);
         String indexEligibility = projectIndexEligibility(assetSource);
@@ -726,15 +733,16 @@ public class BimAssetRepository {
                 budgetAmount,
                 contractAmount,
                 receivedAmount,
-                paymentProgressPercent(receivedAmount, contractAmount),
-                rs.getString("contract_client_name"),
+                financialVisible ? paymentProgressPercent(receivedAmount, contractAmount) : null,
+                financialVisible ? rs.getString("contract_client_name") : null,
                 rs.getBigDecimal("project_progress_percent"),
-                rs.getBigDecimal("source_payment_progress_percent"),
-                rs.getString("payment_status"),
+                financialVisible ? rs.getBigDecimal("source_payment_progress_percent") : null,
+                financialVisible ? rs.getString("payment_status") : "UNSET",
                 localDate(rs, "planned_delivery_date"),
                 rs.getString("currency_code"),
                 rs.getString("profile_source"),
-                localDateTime(rs, "last_synced_at")
+                localDateTime(rs, "last_synced_at"),
+                financialVisible
             ),
             new ProjectMembersSummaryResponse(
                 rs.getInt("member_count"),
@@ -744,6 +752,12 @@ public class BimAssetRepository {
             ),
             rs.getInt("favorite") > 0
         );
+    }
+
+    private static boolean isFinancialVisible(ResultSet rs) throws SQLException {
+        String roleCode = rs.getString("current_role_code");
+        String username = rs.getString("current_username");
+        return "PROJECT_ADMIN".equals(roleCode) || "admin".equalsIgnoreCase(username);
     }
 
     private static LocalDate localDate(ResultSet rs, String column) throws SQLException {

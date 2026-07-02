@@ -52,7 +52,7 @@ public class ProjectBusinessProfileApplicationService {
         ProfileRow profile = findProfile(projectId);
         ProjectMembersSummaryResponse membersSummary = membersSummary(userId, projectId);
         boolean editable = canEditProject(userId, projectId);
-        return response(project, profile, membersSummary, editable);
+        return response(project, profile, membersSummary, editable, canViewFinancialProfile(userId, projectId));
     }
 
     public ProjectMembersSummaryResponse membersSummary(Long userId, Long projectId) {
@@ -167,7 +167,7 @@ public class ProjectBusinessProfileApplicationService {
             .addValue("operatorId", userId));
         auditLogApplicationService.record(projectId, MODULE_CODE, "project.business-profile.update",
             "PROJECT_BUSINESS_PROFILE", String.valueOf(projectId), userId, auditDetails(normalized));
-        return response(project, findProfile(projectId), membersSummary(userId, projectId), true);
+        return response(project, findProfile(projectId), membersSummary(userId, projectId), true, true);
     }
 
     private ProjectBusinessProfileImportResponse buildBusinessProfileImport(
@@ -779,36 +779,38 @@ public class ProjectBusinessProfileApplicationService {
         ProjectCore project,
         ProfileRow profile,
         ProjectMembersSummaryResponse membersSummary,
-        boolean editable
+        boolean editable,
+        boolean financialVisible
     ) {
-        BigDecimal receivedAmount = profile == null ? null : profile.receivedAmount();
-        BigDecimal contractAmount = profile == null ? null : profile.contractAmount();
+        BigDecimal receivedAmount = financialVisible && profile != null ? profile.receivedAmount() : null;
+        BigDecimal contractAmount = financialVisible && profile != null ? profile.contractAmount() : null;
         return new ProjectBusinessProfileResponse(
             project.projectId(),
             project.projectCode(),
             project.projectName(),
-            profile == null ? null : profile.budgetAmount(),
+            financialVisible && profile != null ? profile.budgetAmount() : null,
             contractAmount,
             receivedAmount,
-            paymentProgressPercent(receivedAmount, contractAmount),
-            profile == null ? null : profile.contractClientName(),
+            financialVisible ? paymentProgressPercent(receivedAmount, contractAmount) : null,
+            financialVisible && profile != null ? profile.contractClientName() : null,
             profile == null ? null : profile.projectProgressPercent(),
-            profile == null ? null : profile.sourcePaymentProgressPercent(),
-            profile == null ? "UNSET" : profile.paymentStatus(),
-            profile == null ? null : profile.expectedPaymentDate(),
+            financialVisible && profile != null ? profile.sourcePaymentProgressPercent() : null,
+            financialVisible && profile != null ? profile.paymentStatus() : "UNSET",
+            financialVisible && profile != null ? profile.expectedPaymentDate() : null,
             profile == null ? null : profile.plannedStartDate(),
             profile == null ? null : profile.plannedDeliveryDate(),
             profile == null ? null : profile.actualDeliveryDate(),
             profile == null ? "CNY" : profile.currencyCode(),
-            profile == null ? null : profile.businessRemark(),
-            profile == null ? null : profile.stagePaymentSummaryJson(),
-            profile == null ? null : profile.feishuRecordId(),
-            profile == null ? null : profile.feishuLastModifiedAt(),
+            financialVisible && profile != null ? profile.businessRemark() : null,
+            financialVisible && profile != null ? profile.stagePaymentSummaryJson() : null,
+            financialVisible && profile != null ? profile.feishuRecordId() : null,
+            financialVisible && profile != null ? profile.feishuLastModifiedAt() : null,
             profile == null ? "PLATFORM" : profile.profileSource(),
             profile == null ? null : profile.lastSyncDirection(),
             profile == null ? null : profile.lastSyncedAt(),
             membersSummary,
-            editable
+            editable,
+            financialVisible
         );
     }
 
@@ -887,6 +889,10 @@ public class ProjectBusinessProfileApplicationService {
 
     private boolean canEditProject(Long userId, Long projectId) {
         return isSuperAdmin(userId) || hasProjectRole(userId, projectId, "PROJECT_ADMIN");
+    }
+
+    private boolean canViewFinancialProfile(Long userId, Long projectId) {
+        return canEditProject(userId, projectId);
     }
 
     private boolean hasProjectRole(Long userId, Long projectId, String roleCode) {

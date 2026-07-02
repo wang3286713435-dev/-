@@ -132,7 +132,7 @@
                   </span>
                 </el-tooltip>
               </div>
-              <div class="project-business-grid">
+              <div v-if="canViewBusinessFinancials" class="project-business-grid">
                 <article>
                   <span>合同金额</span>
                   <strong>{{ formatMoney(businessSummary.contractAmount, businessSummary.currencyCode) }}</strong>
@@ -154,8 +154,32 @@
                   <em>{{ formatCount(businessSummary.membersSummary.projectAdminCount) }} 管理员 / {{ formatCount(businessSummary.membersSummary.deliveryEngineerCount) }} 工程师</em>
                 </article>
               </div>
+              <div v-else class="project-business-grid">
+                <article>
+                  <span>项目进度</span>
+                  <strong>{{ paymentProgressText(businessSummary.projectProgressPercent) }}</strong>
+                  <em>经营金额仅管理角色可见</em>
+                </article>
+                <article>
+                  <span>计划交付</span>
+                  <strong>{{ formatDateOnly(businessSummary.plannedDeliveryDate) }}</strong>
+                  <em>用于交付排期</em>
+                </article>
+                <article>
+                  <span>项目成员</span>
+                  <strong>{{ formatCount(businessSummary.membersSummary.memberCount) }} 人</strong>
+                  <em>{{ formatCount(businessSummary.membersSummary.projectAdminCount) }} 管理 / {{ formatCount(businessSummary.membersSummary.deliveryEngineerCount) }} 参与</em>
+                </article>
+                <article>
+                  <span>项目文件</span>
+                  <strong>{{ formatCount(statistics?.fileCount) }}</strong>
+                  <em>{{ formatBytes(statistics?.totalSizeBytes) }}</em>
+                </article>
+              </div>
               <p class="project-business-remark">
-                {{ businessSummary.businessRemark || '经营备注待维护。这里仅记录项目级台账信息，不管理合同附件、发票或收款流水。' }}
+                {{ canViewBusinessFinancials
+                  ? (businessSummary.businessRemark || '经营备注待维护。这里仅记录项目级台账信息，不管理合同附件、发票或收款流水。')
+                  : '合同额、已回款和回款进度只对项目管理角色开放。' }}
               </p>
             </section>
 
@@ -1493,6 +1517,9 @@ const canEditBusinessProfile = computed(() =>
     || authStore.currentUser?.username?.toLowerCase() === 'admin'
     || currentUserProject.value?.roleCode === 'PROJECT_ADMIN'
 );
+const canViewBusinessFinancials = computed(() =>
+  Boolean(businessProfile.value?.financialVisible ?? project.value?.businessProfile?.financialVisible ?? canEditBusinessProfile.value)
+);
 const businessSummary = computed(() => {
   const detail = businessProfile.value;
   const summary = project.value?.businessProfile;
@@ -1508,6 +1535,7 @@ const businessSummary = computed(() => {
     receivedAmount: detail?.receivedAmount ?? summary?.receivedAmount ?? null,
     paymentProgressPercent: detail?.paymentProgressPercent ?? summary?.paymentProgressPercent ?? 0,
     paymentStatus: detail?.paymentStatus ?? summary?.paymentStatus ?? 'UNSET',
+    projectProgressPercent: detail?.projectProgressPercent ?? summary?.projectProgressPercent ?? 0,
     expectedPaymentDate: detail?.expectedPaymentDate ?? null,
     plannedStartDate: detail?.plannedStartDate ?? null,
     plannedDeliveryDate: detail?.plannedDeliveryDate ?? summary?.plannedDeliveryDate ?? null,
@@ -1747,9 +1775,13 @@ const projectSnapshotTiles = computed(() => [
     helper: bimReady.value ? '已有可用 Viewer' : '等待轻量化'
   },
   {
-    label: '回款进度',
-    value: paymentProgressText(businessSummary.value.paymentProgressPercent),
-    helper: paymentStatusLabel(businessSummary.value.paymentStatus)
+    label: canViewBusinessFinancials.value ? '回款进度' : '项目进度',
+    value: canViewBusinessFinancials.value
+      ? paymentProgressText(businessSummary.value.paymentProgressPercent)
+      : paymentProgressText(businessSummary.value.projectProgressPercent),
+    helper: canViewBusinessFinancials.value
+      ? paymentStatusLabel(businessSummary.value.paymentStatus)
+      : '经营金额仅管理可见'
   },
   {
     label: '治理风险',

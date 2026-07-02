@@ -33,9 +33,9 @@
         <em>会出现在左侧“我的项目”</em>
       </article>
       <article>
-        <span>合同总额</span>
+        <span>可见合同总额</span>
         <strong>{{ formatMoney(totalContractAmount) }}</strong>
-        <em>来自平台项目属性</em>
+        <em>仅统计当前账号可见金额</em>
       </article>
       <article>
         <span>平均进度</span>
@@ -91,16 +91,16 @@
               </div>
               <dl class="project-card__metrics">
                 <div>
-                  <dt>合同额</dt>
+                  <dt>{{ canViewFinancialProfile(project) ? '合同额' : '计划交付' }}</dt>
                   <dd>{{ primaryAmountText(project) }}</dd>
                 </div>
                 <div>
-                  <dt>回款</dt>
-                  <dd>{{ paymentProgressText(project) }}</dd>
+                  <dt>{{ canViewFinancialProfile(project) ? '回款' : '项目文件' }}</dt>
+                  <dd>{{ paymentOrFileText(project) }}</dd>
                 </div>
                 <div>
-                  <dt>甲方</dt>
-                  <dd>{{ clientNameText(project) }}</dd>
+                  <dt>{{ canViewFinancialProfile(project) ? '甲方' : '项目进度' }}</dt>
+                  <dd>{{ clientOrProgressText(project) }}</dd>
                 </div>
                 <div>
                   <dt>成员</dt>
@@ -108,7 +108,7 @@
                 </div>
               </dl>
               <div class="project-card__progress">
-                <span>回款进度</span>
+                <span>{{ canViewFinancialProfile(project) ? '回款进度' : '项目进度' }}</span>
                 <strong>{{ paymentProgressText(project) }}</strong>
                 <div><i :style="{ width: `${paymentProgressValue(project)}%` }"></i></div>
               </div>
@@ -159,20 +159,20 @@
             </div>
             <dl class="project-detail-list">
               <div>
-                <dt>合同甲方</dt>
+                <dt>{{ canViewFinancialProfile(activeProject) ? '合同甲方' : '计划交付' }}</dt>
                 <dd>{{ clientNameText(activeProject) }}</dd>
               </div>
               <div>
-                <dt>合同金额</dt>
+                <dt>{{ canViewFinancialProfile(activeProject) ? '合同金额' : '项目进度' }}</dt>
                 <dd>{{ primaryAmountText(activeProject) }}</dd>
               </div>
               <div>
-                <dt>已回款</dt>
-                <dd>{{ formatMoney(activeProject.businessProfile?.receivedAmount) }}</dd>
+                <dt>{{ canViewFinancialProfile(activeProject) ? '已回款' : '成员' }}</dt>
+                <dd>{{ receivedOrMemberText(activeProject) }}</dd>
               </div>
               <div>
-                <dt>回款进度</dt>
-                <dd>{{ paymentProgressText(activeProject) }}</dd>
+                <dt>{{ canViewFinancialProfile(activeProject) ? '回款进度' : '数据权限' }}</dt>
+                <dd>{{ paymentOrPermissionText(activeProject) }}</dd>
               </div>
               <div>
                 <dt>计划交付</dt>
@@ -184,7 +184,7 @@
               </div>
             </dl>
             <div class="project-detail-progress">
-              <span>回款进度</span>
+              <span>{{ canViewFinancialProfile(activeProject) ? '回款进度' : '项目进度' }}</span>
               <strong>{{ paymentProgressText(activeProject) }}</strong>
               <div><i :style="{ width: `${paymentProgressValue(activeProject)}%` }"></i></div>
             </div>
@@ -699,6 +699,7 @@ const activeProject = computed(() => (
   ?? null
 ));
 const totalContractAmount = computed(() => projects.value.reduce((sum, item) => {
+  if (!canViewFinancialProfile(item)) return sum;
   const profile = item.businessProfile;
   return sum + Number(profile?.contractAmount ?? profile?.budgetAmount ?? 0);
 }, 0));
@@ -1160,6 +1161,9 @@ function projectProgress(project: AssetProject) {
 }
 
 function paymentProgressText(project: AssetProject) {
+  if (!canViewFinancialProfile(project)) {
+    return `${projectProgress(project)}%`;
+  }
   const percent = paymentProgressValue(project);
   const status = project.businessProfile?.paymentStatus || 'UNSET';
   if (status === 'UNSET' && percent === 0) return '待维护';
@@ -1167,17 +1171,54 @@ function paymentProgressText(project: AssetProject) {
 }
 
 function paymentProgressValue(project: AssetProject) {
+  if (!canViewFinancialProfile(project)) {
+    return projectProgress(project);
+  }
   const percent = Number(project.businessProfile?.paymentProgressPercent ?? 0);
   return Math.min(Math.max(Number.isFinite(percent) ? percent : 0, 0), 100);
 }
 
 function primaryAmountText(project: AssetProject) {
+  if (!canViewFinancialProfile(project)) {
+    return formatDateOnly(project.businessProfile?.plannedDeliveryDate);
+  }
   const profile = project.businessProfile;
   return formatMoney(profile?.contractAmount ?? profile?.budgetAmount, profile?.currencyCode || 'CNY');
 }
 
 function clientNameText(project: AssetProject) {
+  if (!canViewFinancialProfile(project)) {
+    return formatDateOnly(project.businessProfile?.plannedDeliveryDate);
+  }
   return project.businessProfile?.contractClientName || '待维护';
+}
+
+function canViewFinancialProfile(project: AssetProject | null | undefined) {
+  return project?.businessProfile?.financialVisible === true;
+}
+
+function paymentOrFileText(project: AssetProject) {
+  return canViewFinancialProfile(project)
+    ? paymentProgressText(project)
+    : `${formatCount(project.fileCount)} 份`;
+}
+
+function clientOrProgressText(project: AssetProject) {
+  return canViewFinancialProfile(project)
+    ? clientNameText(project)
+    : `${projectProgress(project)}%`;
+}
+
+function receivedOrMemberText(project: AssetProject) {
+  return canViewFinancialProfile(project)
+    ? formatMoney(project.businessProfile?.receivedAmount)
+    : `${formatCount(project.membersSummary?.memberCount)} 人`;
+}
+
+function paymentOrPermissionText(project: AssetProject) {
+  return canViewFinancialProfile(project)
+    ? paymentProgressText(project)
+    : '仅管理可见';
 }
 
 function paymentStatusLabel(value: string | null | undefined) {

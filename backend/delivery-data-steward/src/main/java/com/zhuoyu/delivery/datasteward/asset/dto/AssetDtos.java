@@ -165,7 +165,8 @@ public final class AssetDtos {
         LocalDate plannedDeliveryDate,
         String currencyCode,
         String profileSource,
-        LocalDateTime lastSyncedAt
+        LocalDateTime lastSyncedAt,
+        Boolean financialVisible
     ) {
     }
 
@@ -202,7 +203,8 @@ public final class AssetDtos {
         String lastSyncDirection,
         LocalDateTime lastSyncedAt,
         ProjectMembersSummaryResponse membersSummary,
-        Boolean editable
+        Boolean editable,
+        Boolean financialVisible
     ) {
     }
 

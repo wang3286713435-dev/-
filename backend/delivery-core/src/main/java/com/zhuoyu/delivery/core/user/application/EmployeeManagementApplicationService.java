@@ -174,9 +174,9 @@ public class EmployeeManagementApplicationService {
     public List<ProjectRoleOptionResponse> listProjectRoleOptions(Long operatorId) {
         requireManagementPermission(operatorId);
         return List.of(
-            new ProjectRoleOptionResponse("PROJECT_VIEWER", "查看者", "只读查看项目、目录和交付状态"),
-            new ProjectRoleOptionResponse("DELIVERY_ENGINEER", "交付工程师", "可参与交付，并维护真实 NAS 文件资源目录"),
-            new ProjectRoleOptionResponse("PROJECT_ADMIN", "项目管理员", "可管理项目数据和真实 NAS 资产，不包含员工账号权限")
+            new ProjectRoleOptionResponse("PROJECT_VIEWER", "只读", "可查看项目、文件、交付状态和公开项目数据"),
+            new ProjectRoleOptionResponse("DELIVERY_ENGINEER", "参与", "可参与交付协作和文件治理，不能查看或修改经营金额"),
+            new ProjectRoleOptionResponse("PROJECT_ADMIN", "管理", "可管理项目主数据、文件治理和项目经营属性")
         );
     }
 

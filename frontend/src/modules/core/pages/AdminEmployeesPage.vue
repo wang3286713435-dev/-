@@ -115,40 +115,88 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <div class="employee-drawer__toolbar">
-          <strong>项目授权</strong>
-          <el-button type="primary" :icon="Plus" @click="addAssignment">添加项目</el-button>
+        <section class="permission-overview">
+          <article>
+            <span>可见项目</span>
+            <strong>{{ permissionStats.visible }}</strong>
+          </article>
+          <article>
+            <span>只读</span>
+            <strong>{{ permissionStats.viewer }}</strong>
+          </article>
+          <article>
+            <span>参与</span>
+            <strong>{{ permissionStats.participant }}</strong>
+          </article>
+          <article>
+            <span>管理</span>
+            <strong>{{ permissionStats.manager }}</strong>
+          </article>
+        </section>
+
+        <div class="permission-batchbar">
+          <div>
+            <strong>项目权限矩阵</strong>
+            <span>无权限的项目不会出现在员工项目列表；经营金额只对“管理”开放。</span>
+          </div>
+          <div class="permission-batchbar__controls">
+            <el-select
+              v-model="selectedProjectIds"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              filterable
+              placeholder="多选项目"
+              class="permission-project-picker"
+            >
+              <el-option
+                v-for="project in assignableProjects"
+                :key="project.id"
+                :label="`${project.code} ${project.name}`"
+                :value="project.id"
+              />
+            </el-select>
+            <el-select v-model="batchRole" class="permission-role-picker">
+              <el-option
+                v-for="option in permissionLevelOptions"
+                :key="option.code"
+                :label="option.name"
+                :value="option.code"
+              />
+            </el-select>
+            <el-button :disabled="!selectedProjectIds.length" @click="applyBatchRole">批量应用</el-button>
+          </div>
         </div>
 
-        <el-table :data="assignmentDrafts" class="master-table" empty-text="暂无项目授权">
-          <el-table-column label="项目" min-width="260">
-            <template #default="{ row, $index }">
-              <el-select v-model="row.projectId" filterable placeholder="选择项目" class="employee-project-select">
-                <el-option
-                  v-for="project in assignableProjects"
-                  :key="project.id"
-                  :label="`${project.code} ${project.name}`"
-                  :value="project.id"
-                  :disabled="isProjectSelected(project.id, $index)"
-                />
-              </el-select>
-            </template>
-          </el-table-column>
-          <el-table-column label="角色" min-width="180">
+        <el-table :data="assignableProjects" class="master-table permission-matrix-table" empty-text="暂无可授权项目">
+          <el-table-column label="项目" min-width="260" show-overflow-tooltip>
             <template #default="{ row }">
-              <el-select v-model="row.roleCode" placeholder="选择角色" class="employee-role-select">
-                <el-option
-                  v-for="role in roleOptions"
-                  :key="role.code"
-                  :label="`${role.name}：${role.description}`"
-                  :value="role.code"
-                />
-              </el-select>
+              <div class="permission-project-cell">
+                <strong>{{ row.name }}</strong>
+                <span>{{ row.code }} · {{ row.industryType || '项目类型待维护' }}</span>
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="100" fixed="right">
-            <template #default="{ $index }">
-              <el-button text type="danger" :icon="Delete" @click="removeAssignment($index)">删除</el-button>
+          <el-table-column label="权限级别" min-width="360">
+            <template #default="{ row }">
+              <el-radio-group
+                :model-value="roleForProject(row.id)"
+                class="permission-level-group"
+                @change="(value) => onProjectRoleChange(row.id, value)"
+              >
+                <el-radio-button
+                  v-for="option in permissionLevelOptions"
+                  :key="option.code"
+                  :label="option.code"
+                >
+                  {{ option.name }}
+                </el-radio-button>
+              </el-radio-group>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ permissionDescription(roleForProject(row.id)) }}
             </template>
           </el-table-column>
         </el-table>
@@ -187,6 +235,7 @@ import { useAuthStore } from '@/stores/auth';
 
 type EmployeeStatus = 'ACTIVE' | 'DISABLED';
 type ProjectRoleCode = ProjectRoleOption['code'];
+type PermissionLevelCode = ProjectRoleCode | 'NONE';
 
 interface AssignmentDraft {
   projectId: number | null;
@@ -209,6 +258,8 @@ const detail = ref<EmployeeDetail | null>(null);
 const assignableProjects = ref<AssignableProject[]>([]);
 const roleOptions = ref<ProjectRoleOption[]>([]);
 const assignmentDrafts = ref<AssignmentDraft[]>([]);
+const selectedProjectIds = ref<number[]>([]);
+const batchRole = ref<PermissionLevelCode>('PROJECT_VIEWER');
 const createForm = reactive({
   username: '',
   phoneNumber: '',
@@ -217,9 +268,22 @@ const createForm = reactive({
   password: ''
 });
 
-const firstAvailableProject = computed(() => {
-  const selected = new Set(assignmentDrafts.value.map((item) => item.projectId).filter(Boolean));
-  return assignableProjects.value.find((project) => !selected.has(project.id)) ?? null;
+const permissionLevelOptions = computed(() => [
+  { code: 'NONE' as const, name: '无权限', description: '员工看不到这个项目，也不能访问项目接口' },
+  ...roleOptions.value
+]);
+
+const permissionStats = computed(() => {
+  const roleCounts = assignmentDrafts.value.reduce((counts, item) => {
+    if (item.roleCode === 'PROJECT_VIEWER') counts.viewer += 1;
+    if (item.roleCode === 'DELIVERY_ENGINEER') counts.participant += 1;
+    if (item.roleCode === 'PROJECT_ADMIN') counts.manager += 1;
+    return counts;
+  }, { viewer: 0, participant: 0, manager: 0 });
+  return {
+    visible: assignmentDrafts.value.length,
+    ...roleCounts
+  };
 });
 
 onMounted(async () => {
@@ -257,6 +321,8 @@ async function openEmployee(userId: number) {
       projectId: item.projectId,
       roleCode: item.roleCode
     }));
+    selectedProjectIds.value = [];
+    batchRole.value = 'PROJECT_VIEWER';
     drawerVisible.value = true;
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '员工详情加载失败');
@@ -309,26 +375,6 @@ async function createAccount() {
   }
 }
 
-function addAssignment() {
-  const project = firstAvailableProject.value;
-  if (!project) {
-    ElMessage.info('没有更多可授权项目');
-    return;
-  }
-  assignmentDrafts.value.push({
-    projectId: project.id,
-    roleCode: 'PROJECT_VIEWER'
-  });
-}
-
-function removeAssignment(index: number) {
-  assignmentDrafts.value.splice(index, 1);
-}
-
-function isProjectSelected(projectId: number, rowIndex: number) {
-  return assignmentDrafts.value.some((item, index) => index !== rowIndex && item.projectId === projectId);
-}
-
 async function saveAssignments() {
   if (!detail.value) return;
   const invalid = assignmentDrafts.value.find((item) => !item.projectId || !item.roleCode);
@@ -356,6 +402,41 @@ async function saveAssignments() {
   } finally {
     saving.value = false;
   }
+}
+
+function roleForProject(projectId: number): PermissionLevelCode {
+  return assignmentDrafts.value.find((item) => item.projectId === projectId)?.roleCode ?? 'NONE';
+}
+
+function setProjectRole(projectId: number, roleCode: PermissionLevelCode) {
+  const index = assignmentDrafts.value.findIndex((item) => item.projectId === projectId);
+  if (roleCode === 'NONE') {
+    if (index >= 0) {
+      assignmentDrafts.value.splice(index, 1);
+    }
+    return;
+  }
+  if (index >= 0) {
+    assignmentDrafts.value[index].roleCode = roleCode;
+    return;
+  }
+  assignmentDrafts.value.push({ projectId, roleCode });
+}
+
+function onProjectRoleChange(projectId: number, value: string | number | boolean | undefined) {
+  setProjectRole(projectId, String(value || 'NONE') as PermissionLevelCode);
+}
+
+function applyBatchRole() {
+  selectedProjectIds.value.forEach((projectId) => setProjectRole(projectId, batchRole.value));
+  ElMessage.success('已应用到所选项目，点击保存后生效');
+}
+
+function permissionDescription(roleCode: PermissionLevelCode) {
+  if (roleCode === 'NONE') {
+    return '不出现在员工项目列表';
+  }
+  return roleOptions.value.find((role) => role.code === roleCode)?.description ?? '项目权限';
 }
 
 async function toggleStatus(row: EmployeeSummary) {
@@ -438,5 +519,109 @@ function formatDate(value: string | null) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.permission-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.permission-overview article {
+  border: 1px solid var(--zy-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--zy-surface);
+}
+
+.permission-overview span,
+.permission-project-cell span,
+.permission-batchbar span {
+  color: var(--zy-text-muted);
+  font-size: var(--zy-fs-xs);
+}
+
+.permission-overview strong {
+  display: block;
+  margin-top: 4px;
+  color: var(--zy-text-strong);
+  font-size: 22px;
+  font-weight: var(--zy-fw-bold);
+}
+
+.permission-batchbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+  padding: 14px;
+  border: 1px solid var(--zy-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--zy-primary) 5%, var(--zy-surface));
+}
+
+.permission-batchbar strong,
+.permission-project-cell strong {
+  display: block;
+  color: var(--zy-text-strong);
+  font-weight: var(--zy-fw-semi);
+}
+
+.permission-batchbar__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.permission-project-picker {
+  width: 260px;
+}
+
+.permission-role-picker {
+  width: 120px;
+}
+
+.permission-project-cell {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.permission-level-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.permission-level-group :deep(.el-radio-button__inner) {
+  border-radius: 999px;
+  border-left: 1px solid var(--el-border-color);
+  min-width: 72px;
+}
+
+.permission-level-group :deep(.el-radio-button:first-child .el-radio-button__inner),
+.permission-level-group :deep(.el-radio-button:last-child .el-radio-button__inner) {
+  border-radius: 999px;
+}
+
+@media (max-width: 900px) {
+  .permission-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .permission-batchbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .permission-batchbar__controls,
+  .permission-project-picker,
+  .permission-role-picker {
+    width: 100%;
+  }
 }
 </style>
