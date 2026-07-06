@@ -571,6 +571,8 @@ import {
   restoreNasQuarantine,
   uploadNasFile,
   type CatalogDirectory,
+  type CatalogDirectoryChildrenQuery,
+  type CatalogDirectoryChildrenResult,
   type CatalogFile,
   type AssetDiscipline,
   type FileAccessTicket,
@@ -623,6 +625,9 @@ const MIN_TREE_WIDTH = 240;
 const MIN_TABLE_WIDTH = 560;
 const MAX_TREE_WIDTH = 640;
 const DEFAULT_PAGE_SIZE = 50;
+const DIRECTORY_CHILDREN_CACHE_TTL_MS = 60_000;
+const MAX_DIRECTORY_CHILDREN_CACHE_SIZE = 80;
+const DIRECTORY_PREFETCH_LIMIT = 4;
 const PAGE_SIZE_OPTIONS = new Set([20, 50, 100, 200]);
 const QUERY_KEYS = [
   'tab',
@@ -702,6 +707,14 @@ let directoryRequestId = 0;
 let fileRequestId = 0;
 let applyingSavedState = false;
 let stateReady = false;
+
+type DirectoryChildrenCacheEntry = {
+  updatedAt: number;
+  result: CatalogDirectoryChildrenResult;
+};
+
+const directoryChildrenCache = new Map<string, DirectoryChildrenCacheEntry>();
+const directoryChildrenPrefetching = new Set<string>();
 
 const filters = reactive({
   keyword: '',
@@ -1017,6 +1030,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => buildContextMenuItems
 watch(
   () => [props.projectId, props.initialQualityIssue] as const,
   () => {
+    invalidateDirectoryChildrenCache();
     initializeBrowserState();
     glandarModelFiles.value = [];
     glandarModelFilesLoaded.value = false;
@@ -1246,6 +1260,7 @@ function syncBrowserStateToRoute(state: FileBrowserState) {
 }
 
 function resetViewState() {
+  invalidateDirectoryChildrenCache();
   activeDir.value = '';
   filters.keyword = '';
   filters.searchCurrentFolderOnly = false;
@@ -1493,9 +1508,116 @@ async function loadDirectories() {
   }
 }
 
+function getDirectoryChildrenQuery(
+  directoryPath = activeDir.value,
+  page = pagination.page,
+  pageSize = pagination.pageSize
+): CatalogDirectoryChildrenQuery {
+  return {
+    projectId: props.projectId,
+    directoryPath: directoryPath || undefined,
+    directOnly: true,
+    fileKind: filters.fileKind === 'ALL' ? undefined : filters.fileKind,
+    disciplineCode: filters.disciplineCode || undefined,
+    fileExt: normalizeExt(filters.fileExt),
+    qualityIssue: filters.qualityIssue === 'ALL' ? undefined : filters.qualityIssue,
+    ownershipStatus: filters.ownershipStatus === 'ALL' ? undefined : filters.ownershipStatus,
+    page,
+    pageSize
+  };
+}
+
+function getDirectoryChildrenCacheKey(params: CatalogDirectoryChildrenQuery) {
+  return JSON.stringify({
+    projectId: params.projectId,
+    directoryPath: normalizeProjectDirectoryPath(params.directoryPath || ''),
+    directOnly: params.directOnly === true,
+    fileKind: params.fileKind || '',
+    disciplineCode: params.disciplineCode || '',
+    fileExt: params.fileExt || '',
+    qualityIssue: params.qualityIssue || '',
+    ownershipStatus: params.ownershipStatus || '',
+    page: params.page || 1,
+    pageSize: params.pageSize || DEFAULT_PAGE_SIZE
+  });
+}
+
+function getFreshDirectoryChildrenCache(cacheKey: string) {
+  const cached = directoryChildrenCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - cached.updatedAt > DIRECTORY_CHILDREN_CACHE_TTL_MS) {
+    directoryChildrenCache.delete(cacheKey);
+    return null;
+  }
+  return cached.result;
+}
+
+function storeDirectoryChildrenCache(cacheKey: string, result: CatalogDirectoryChildrenResult) {
+  directoryChildrenCache.set(cacheKey, {
+    updatedAt: Date.now(),
+    result
+  });
+  while (directoryChildrenCache.size > MAX_DIRECTORY_CHILDREN_CACHE_SIZE) {
+    const firstKey = directoryChildrenCache.keys().next().value;
+    if (!firstKey) break;
+    directoryChildrenCache.delete(firstKey);
+  }
+}
+
+function applyDirectoryChildrenResult(result: CatalogDirectoryChildrenResult) {
+  const resultDirectory = normalizeProjectDirectoryPath(result.directoryPath || activeDir.value);
+  directDirectories.value = result.directories;
+  directories.value = mergeDirectories(directories.value, result.directories, resultDirectory);
+  files.value = result.files.rows;
+  pagination.page = result.files.page;
+  pagination.pageSize = result.files.pageSize;
+  pagination.total = result.files.total;
+  scheduleTableLayout();
+}
+
+function applyDirectoryChildrenCache(cacheKey: string) {
+  const result = getFreshDirectoryChildrenCache(cacheKey);
+  if (!result) return false;
+  applyDirectoryChildrenResult(result);
+  return true;
+}
+
+function invalidateDirectoryChildrenCache() {
+  directoryChildrenCache.clear();
+  directoryChildrenPrefetching.clear();
+}
+
+async function prefetchDirectoryChildren(dirPath: string) {
+  if (!Number.isFinite(props.projectId)) return;
+  const params = getDirectoryChildrenQuery(dirPath, 1, pagination.pageSize);
+  const cacheKey = getDirectoryChildrenCacheKey(params);
+  if (getFreshDirectoryChildrenCache(cacheKey) || directoryChildrenPrefetching.has(cacheKey)) return;
+  directoryChildrenPrefetching.add(cacheKey);
+  try {
+    const result = await fetchCatalogDirectoryChildren(params);
+    storeDirectoryChildrenCache(cacheKey, result);
+    directories.value = mergeDirectories(directories.value, result.directories, dirPath);
+  } catch {
+    // Background preload should never interrupt the active folder view.
+  } finally {
+    directoryChildrenPrefetching.delete(cacheKey);
+  }
+}
+
+async function prefetchLikelyDirectories() {
+  if (filters.keyword.trim()) return;
+  const candidates = directDirectories.value
+    .map((item) => normalizeProjectDirectoryPath(item.directoryPath || ''))
+    .filter((path) => path && path !== activeDir.value)
+    .slice(0, DIRECTORY_PREFETCH_LIMIT);
+  if (!candidates.length) return;
+  await Promise.allSettled(candidates.map((path) => prefetchDirectoryChildren(path)));
+}
+
 async function loadFiles() {
   if (!Number.isFinite(props.projectId)) return;
   const requestId = ++fileRequestId;
+  let cacheHit = false;
   fileLoading.value = true;
   try {
     const keyword = filters.keyword.trim();
@@ -1527,21 +1649,20 @@ async function loadFiles() {
       return;
     }
 
-    const result = await fetchCatalogDirectoryChildren({
-      ...commonParams,
-      directoryPath: activeDir.value || undefined,
-      directOnly: true
-    });
+    const params = getDirectoryChildrenQuery();
+    const cacheKey = getDirectoryChildrenCacheKey(params);
+    cacheHit = applyDirectoryChildrenCache(cacheKey);
+    if (cacheHit) {
+      fileLoading.value = false;
+    }
+    const result = await fetchCatalogDirectoryChildren(params);
     if (requestId === fileRequestId) {
-      directDirectories.value = result.directories;
-      directories.value = mergeDirectories(directories.value, result.directories, activeDir.value);
-      files.value = result.files.rows;
-      pagination.page = result.files.page;
-      pagination.pageSize = result.files.pageSize;
-      pagination.total = result.files.total;
+      storeDirectoryChildrenCache(cacheKey, result);
+      applyDirectoryChildrenResult(result);
+      void prefetchLikelyDirectories();
     }
   } catch (error) {
-    if (requestId === fileRequestId) {
+    if (requestId === fileRequestId && !cacheHit) {
       ElMessage.error(error instanceof Error ? error.message : '文件资产加载失败');
     }
   } finally {
@@ -1574,13 +1695,16 @@ async function ensureGlandarModelFilesLoaded() {
 
 async function loadDirectoryChildrenForTree(dirPath: string) {
   if (!Number.isFinite(props.projectId)) return;
+  const params = getDirectoryChildrenQuery(dirPath, 1, 1);
+  const cacheKey = getDirectoryChildrenCacheKey(params);
+  const cached = getFreshDirectoryChildrenCache(cacheKey);
+  if (cached) {
+    directories.value = mergeDirectories(directories.value, cached.directories, dirPath);
+    return;
+  }
   try {
-    const result = await fetchCatalogDirectoryChildren({
-      projectId: props.projectId,
-      directoryPath: dirPath || undefined,
-      page: 1,
-      pageSize: 1
-    });
+    const result = await fetchCatalogDirectoryChildren(params);
+    storeDirectoryChildrenCache(cacheKey, result);
     directories.value = mergeDirectories(directories.value, result.directories, dirPath);
   } catch {
     // The right-hand list still loads independently; keep tree expansion lightweight.
@@ -1588,6 +1712,7 @@ async function loadDirectoryChildrenForTree(dirPath: string) {
 }
 
 async function refreshBrowserViews(showSuccess = false) {
+  invalidateDirectoryChildrenCache();
   const loaders: Promise<unknown>[] = [
     loadNasWriteTrialStatus(),
     loadDirectories(),
@@ -1608,6 +1733,7 @@ async function runNasOperation(action: () => Promise<{ operationId: number; mess
     const result = await action();
     const storageText = result.storageStatus === 'OBJECT_STORED' ? '，存储：对象存储' : '';
     ElMessage.success(`${result.message}${storageText}。操作编号 ${result.operationId}，traceId ${result.traceId}`);
+    invalidateDirectoryChildrenCache();
     await refreshBrowserViews();
     return true;
   } catch (error) {
@@ -2586,6 +2712,7 @@ async function runBatchNasOperation(
       skippedCount: rows.filter((item) => item.status === 'SKIPPED').length
     };
     batchResultDialogVisible.value = true;
+    invalidateDirectoryChildrenCache();
     await refreshBrowserViews();
     pruneSelection();
   } finally {
