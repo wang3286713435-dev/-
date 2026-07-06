@@ -23,8 +23,10 @@ tmp/remote-demo-1/zhuoyu-datahub-remote-demo.tar.gz
 ```bash
 cp remote-demo.env.example remote-demo.env
 vi remote-demo.env
-bash install-cloud-gateway.sh
+bash install-cloud-nginx-gateway.sh
 ```
+
+补充说明：仓库同时保留 Caddy 版脚本，但当前 `134.175.238.186` 已有 Nginx 和多个站点，正式建议使用 Nginx 版脚本，避免占用已有 `80/443` 配置。
 
 ## 需要人工提供的信息
 
