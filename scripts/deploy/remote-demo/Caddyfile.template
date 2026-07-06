@@ -1,0 +1,20 @@
+{$REMOTE_DEMO_DOMAIN:datahub.zhuoyusmart.top} {
+	root * {$REMOTE_DEMO_WEB_ROOT:/opt/zhuoyu-datahub/frontend}
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	@backend path /api/* /Tools/output/model/*
+	reverse_proxy @backend {$REMOTE_DEMO_LOCAL_BACKEND:http://100.64.0.1:8080} {
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 60s
+		}
+	}
+
+	try_files {path} /index.html
+	file_server
+}

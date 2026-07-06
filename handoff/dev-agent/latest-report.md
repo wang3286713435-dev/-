@@ -1,3 +1,45 @@
+# 开发 Agent 最新报告：REMOTE-DEMO-1 外网模型演示网关准备
+
+## 1. 本轮目标
+
+为 `https://datahub.zhuoyusmart.top` 准备外网模型演示入口。云服务器只作为 HTTPS 展示网关；本地后端继续访问本地 MySQL、NAS MinIO 和葛兰岱尔 Station。
+
+## 2. 完成内容
+
+- 新增远程演示部署包脚本：
+  - `scripts/deploy/remote-demo/build-remote-demo-bundle.sh`
+  - `scripts/deploy/remote-demo/install-cloud-gateway.sh`
+  - `scripts/deploy/remote-demo/check-remote-demo.sh`
+- 新增 Caddy 网关模板：
+  - 前端静态文件由云服务器托管。
+  - `/api/*` 代理到本地后端 Tailscale 地址。
+  - `/Tools/output/model/*` 代理到本地后端，保证 Viewer 模型输出走同源公网地址。
+  - `/api/visualization-adapter/glandar/static/*` 代理到本地后端，保证葛兰岱尔引擎脚本走同源公网地址。
+- 新增交接说明：
+  - `handoff/main-agent/remote-demo-1/README.md`
+- 已生成一次部署包：
+  - `tmp/remote-demo-1/zhuoyu-datahub-remote-demo.tar.gz`
+
+## 3. 验证结果
+
+```text
+本地后端健康检查              PASS {"status":"UP"}
+本地前端访问                  PASS
+远程部署脚本语法检查          PASS
+git diff --check              PASS
+前端构建并生成部署包          PASS
+部署包内容检查                PASS
+```
+
+补充说明：当前本机未安装 Tailscale，所以下一步需要先完成本机和云服务器的 Tailscale 组网，再把 `remote-demo.env` 里的后端目标改成真实 Tailscale 地址。
+
+## 4. 待用户提供
+
+- 云服务器公网 IP。
+- 云服务器 SSH 登录方式。
+- `datahub.zhuoyusmart.top` 的 DNS A 记录配置权限，或由用户按云服务器公网 IP 添加。
+- 本机安装并登录 Tailscale 后生成的 Tailscale IP / MagicDNS 名称。
+
 # 开发 Agent 最新报告：FM-PERF-1 文件管理目录缓存与后台预加载
 
 ## 1. 本轮目标
