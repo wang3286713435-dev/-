@@ -808,6 +808,14 @@
                     >
                       {{ item.viewerAvailable ? '打开 Viewer' : '提交轻量化' }}
                     </el-button>
+                    <el-button
+                      v-if="!item.empty && isBimModelLargeDownloadCandidate(item)"
+                      size="small"
+                      :loading="accessActionLoading === 'DOWNLOAD'"
+                      @click.stop="downloadBimModel(item)"
+                    >
+                      加速下载
+                    </el-button>
                   </div>
                 </article>
               </div>
@@ -1280,6 +1288,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { ChatDotRound, Close, Refresh, Star, StarFilled, View } from '@element-plus/icons-vue';
 
 import {
+  createAcceleratedDownloadTicket,
   createChecksumJob,
   createBatchChecksumJobs,
   fetchAssetDisciplines,
@@ -1294,6 +1303,7 @@ import {
   fetchCatalogFiles,
   fetchFileAsset,
   fetchFilePreview,
+  fetchFileDownloadStrategy,
   preparePreviewArtifact,
   createFileAccessTicket,
   retryAssetJob,
@@ -1339,6 +1349,8 @@ import {
 } from '@/modules/visualization/api/visualization';
 import { resolveProjectGovernanceMode } from '@/modules/data-steward/utils/projectGovernanceMode';
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
+
+const ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50 * 1024 * 1024;
 
 const route = useRoute();
 const router = useRouter();
@@ -1477,6 +1489,7 @@ type BimModelRow = {
   latestJobId: string | null;
   relativePathHint: string | null;
   fileName: string;
+  sizeBytes: number;
   empty?: boolean;
 };
 const projectWorkspaceTabs: ProjectWorkspaceTab[] = [
@@ -2139,7 +2152,8 @@ const bimModelRows = computed<BimModelRow[]>(() => {
       viewerAvailable: item.viewerAvailable,
       latestJobId: item.latestJobId,
       relativePathHint: item.relativePathHint,
-      fileName: item.fileName
+      fileName: item.fileName,
+      sizeBytes: Number(item.sizeBytes ?? 0)
     }));
   }
   const rows = recentFiles.value.filter((item) => item.fileKind === 'MODEL').slice(0, 4);
@@ -2156,7 +2170,8 @@ const bimModelRows = computed<BimModelRow[]>(() => {
       viewerAvailable: false,
       latestJobId: null,
       relativePathHint: item.logicalPath ?? null,
-      fileName: item.fileName
+      fileName: item.fileName,
+      sizeBytes: Number(item.sizeBytes ?? 0)
     }));
   }
   return [{
@@ -2172,6 +2187,7 @@ const bimModelRows = computed<BimModelRow[]>(() => {
     latestJobId: null,
     relativePathHint: null,
     fileName: '',
+    sizeBytes: 0,
     empty: true
   }];
 });
@@ -2637,13 +2653,56 @@ async function openFileAccess(action: 'PREVIEW' | 'DOWNLOAD', fileId?: number) {
     if (action === 'PREVIEW') {
       await preparePreviewArtifact(targetFileId);
     }
-    const ticket = await createFileAccessTicket(preview.fileId, action);
+    const ticket = action === 'DOWNLOAD'
+      ? await createDownloadTicketForFile(preview.fileId)
+      : await createFileAccessTicket(preview.fileId, action);
     if (popup) {
       popup.location.href = ticket.accessUrl;
     } else {
       window.open(ticket.accessUrl, '_blank', 'noopener');
     }
-    ElMessage.success(action === 'PREVIEW' ? '预览入口已打开' : '下载入口已打开');
+    ElMessage.success(action === 'PREVIEW' ? '预览入口已打开' : downloadTicketMessage(ticket));
+  } catch (error) {
+    popup?.close();
+    ElMessage.error(normalizeFileAccessError(error));
+  } finally {
+    accessActionLoading.value = null;
+  }
+}
+
+async function createDownloadTicketForFile(fileId: number) {
+  const strategy = await fetchFileDownloadStrategy(fileId);
+  if (strategy?.acceleratedDownloadCandidate) {
+    return createAcceleratedDownloadTicket(fileId);
+  }
+  return createFileAccessTicket(fileId, 'DOWNLOAD');
+}
+
+function downloadTicketMessage(ticket: FileAccessTicket) {
+  return ticket.acceleratedDownloadCandidate || ticket.recommendedDownloadMethod === 'ACCELERATED_DOWNLOAD_CANDIDATE'
+    ? '加速下载入口已打开'
+    : '下载入口已打开';
+}
+
+function isBimModelLargeDownloadCandidate(item: BimModelRow) {
+  return Boolean(item.fileId) && Number(item.sizeBytes || 0) >= ACCELERATED_DOWNLOAD_THRESHOLD_BYTES;
+}
+
+async function downloadBimModel(item: BimModelRow) {
+  if (!item.fileId) {
+    ElMessage.warning('该模型尚未登记为平台文件，无法创建下载入口');
+    return;
+  }
+  const popup = window.open('', '_blank', 'noopener');
+  accessActionLoading.value = 'DOWNLOAD';
+  try {
+    const ticket = await createDownloadTicketForFile(item.fileId);
+    if (popup) {
+      popup.location.href = ticket.accessUrl;
+    } else {
+      window.open(ticket.accessUrl, '_blank', 'noopener');
+    }
+    ElMessage.success(downloadTicketMessage(ticket));
   } catch (error) {
     popup?.close();
     ElMessage.error(normalizeFileAccessError(error));
