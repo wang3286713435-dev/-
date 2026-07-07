@@ -14,6 +14,14 @@
 
 Tailscale 已安装到本机，但 macOS Tailscale App 当前报本地服务异常，未成功加入 tailnet。
 
+2026-07-07 复查结论：
+
+- 云服务器 Tailscale 正常，能看到自身 tailnet 节点。
+- 本机 Tailscale 网络扩展显示已启用，但 CLI 返回 `Tailscale.CLIError error 1`。
+- 本机 GUI 显示空账号状态，执行添加账号时提示 `Unable to add a new user`。
+- 本机没有拿到 `100.x` 的 Tailscale 地址。
+- 因此故障点在本机 Tailscale App / macOS Network Extension 的本地服务状态，不在平台后端、云服务器 Nginx 或域名解析。
+
 为了不阻塞外出演示，当前启用临时安全通道：
 
 - 本机 LaunchAgent：`com.zhuoyu.datahub.remote-demo-tunnel`
