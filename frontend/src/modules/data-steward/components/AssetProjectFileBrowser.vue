@@ -553,11 +553,13 @@ import { ArrowDown, Document, Folder, FolderAdd, MoreFilled, Refresh, Search, Up
 import { useRoute, useRouter } from 'vue-router';
 
 import {
+  createAcceleratedDownloadTicket,
   createFileAccessTicket,
   createNasDirectory,
   fetchCatalogDirectories,
   fetchCatalogDirectoryChildren,
   fetchCatalogFiles,
+  fetchFileDownloadStrategy,
   fetchNasWriteTrialStatus,
   fetchNasOperations,
   fetchNasQuarantine,
@@ -596,6 +598,8 @@ import {
   type LightweightJobCreateResponse
 } from '@/modules/visualization/api/visualization';
 import { useAuthStore } from '@/stores/auth';
+
+const ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50 * 1024 * 1024;
 
 const props = defineProps<{
   projectId: number;
@@ -999,6 +1003,11 @@ const selectionSummary = computed(() => {
 
 const batchDownloadActionTip = computed(() => {
   if (selectedRegisteredFileEntries.value.length) {
+    if (selectedRegisteredFileEntries.value.some((entry) => isLargeDownloadCandidate(entry.file))) {
+      return selectedDirectoryEntries.value.length
+        ? '大文件将创建加速下载入口，普通文件继续普通下载；文件夹会跳过，本批不生成 ZIP。'
+        : '大文件将创建加速下载入口，普通文件继续普通下载；本批不生成 ZIP。';
+    }
     return selectedDirectoryEntries.value.length
       ? '将为已选文件创建下载入口，文件夹会跳过；本批不生成 ZIP。'
       : '将为已选文件逐个创建平台下载入口；本批不生成 ZIP。';
@@ -1886,7 +1895,13 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
       reason: adminReason || unregisteredReason || undefined,
       danger: true
     },
-    { command: 'download', label: '下载', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined, divided: true }
+    {
+      command: 'download',
+      label: isLargeDownloadCandidate(entry.file) ? '加速下载' : '下载',
+      disabled: Boolean(unregisteredReason),
+      reason: unregisteredReason || (isLargeDownloadCandidate(entry.file) ? '大文件将先创建平台加速下载票据，仍会校验权限并记录审计' : undefined),
+      divided: true
+    }
   ];
 }
 
@@ -2130,7 +2145,12 @@ async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'D
   let popup = tryOpenBlankPopup();
   fileAccessOpening.value = true;
   try {
-    const ticket = await createFileAccessTicket(row.fileId, action);
+    if (action === 'DOWNLOAD' && isLargeDownloadCandidate(row)) {
+      ElMessage.info('正在创建加速下载入口；平台会先校验权限并记录审计。');
+    }
+    const ticket = action === 'DOWNLOAD'
+      ? await createDownloadAccessTicket(row)
+      : await createFileAccessTicket(row.fileId, action);
     if (openAccessTicket(ticket, popup)) {
       ElMessage.success(fileAccessTicketMessage(ticket, action));
       return;
@@ -2140,19 +2160,45 @@ async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'D
   } catch (error) {
     closePopupQuietly(popup);
     if (!isUserCancel(error)) {
-      ElMessage.error(toUserErrorMessage(error, '文件访问票据创建失败，平台未执行任何写操作'));
+      ElMessage.error(toUserErrorMessage(error, '文件访问入口创建失败，请稍后重试；平台未执行任何写操作，也未暴露底层存储地址'));
     }
   } finally {
     fileAccessOpening.value = false;
   }
 }
 
-function fileAccessTicketMessage(ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string }, action: 'PREVIEW' | 'DOWNLOAD') {
-  const actionLabel = action === 'PREVIEW' ? '预览入口已打开' : '下载入口已打开';
+async function createDownloadAccessTicket(row: CatalogFile) {
+  if (row.fileId == null) {
+    throw new Error('未登记文件需先扫描入库后才能创建下载入口。');
+  }
+  const strategy = await fetchFileDownloadStrategy(row.fileId);
+  if (strategy?.acceleratedDownloadCandidate) {
+    return createAcceleratedDownloadTicket(row.fileId);
+  }
+  return createFileAccessTicket(row.fileId, 'DOWNLOAD');
+}
+
+function isLargeDownloadCandidate(row: CatalogFile) {
+  return Number(row.sizeBytes || 0) >= ACCELERATED_DOWNLOAD_THRESHOLD_BYTES;
+}
+
+function isAcceleratedTicket(ticket: Pick<FileAccessTicket, 'recommendedDownloadMethod' | 'acceleratedDownloadCandidate'>) {
+  return ticket.recommendedDownloadMethod === 'ACCELERATED_DOWNLOAD_CANDIDATE' || Boolean(ticket.acceleratedDownloadCandidate);
+}
+
+function fileAccessTicketMessage(
+  ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string; recommendedDownloadMethod?: string; acceleratedDownloadCandidate?: boolean },
+  action: 'PREVIEW' | 'DOWNLOAD'
+) {
+  const actionLabel = action === 'PREVIEW'
+    ? '预览入口已打开'
+    : isAcceleratedTicket(ticket as FileAccessTicket)
+      ? '加速下载入口已打开'
+      : '下载入口已打开';
   const source = (ticket.readSource || '').toUpperCase();
   if (ticket.fallbackUsed) return `${actionLabel}，本次使用 NAS fallback，已记录审计。`;
-  if (source === 'OBJECT_STORAGE') return `${actionLabel}，本次从对象存储读取。`;
-  if (source === 'LEGACY_NAS') return `${actionLabel}，本次按历史 NAS 受控读取。`;
+  if (source === 'OBJECT_STORAGE') return `${actionLabel}，本次从对象存储读取；底层对象地址不会暴露。`;
+  if (source === 'LEGACY_NAS') return `${actionLabel}，本次按历史 NAS 受控读取；原始路径不会暴露。`;
   return ticket.userMessage || actionLabel;
 }
 
@@ -2583,15 +2629,15 @@ async function createBatchDownloadTickets() {
       key: entry.key,
       name: entry.file.fileName,
       status: 'FAILED',
-      message: '正在创建平台下载入口'
+      message: isLargeDownloadCandidate(entry.file) ? '正在创建平台加速下载入口' : '正在创建平台下载入口'
     };
     batchDownloadRows.value = [...batchDownloadRows.value, row];
     try {
-      const ticket = await createFileAccessTicket(entry.file.fileId!, 'DOWNLOAD');
+      const ticket = await createDownloadAccessTicket(entry.file);
       Object.assign(row, ticketToDownloadRow(entry, ticket));
     } catch (error) {
       row.status = 'FAILED';
-      row.message = error instanceof Error ? error.message : '下载入口创建失败';
+      row.message = toUserErrorMessage(error, '下载入口创建失败，请稍后重试；平台未执行任何写操作');
     }
     batchDownloadRows.value = [...batchDownloadRows.value];
   }
@@ -2603,7 +2649,7 @@ function ticketToDownloadRow(entry: FileBrowserEntry, ticket: FileAccessTicket):
     key: entry.key,
     name: ticket.fileName || entry.file.fileName,
     status: 'SUCCESS',
-    message: `下载入口已创建，有效期至 ${formatDate(ticket.expiresAt)}。`,
+    message: `${isAcceleratedTicket(ticket) ? '加速下载入口' : '下载入口'}已创建，有效期至 ${formatDate(ticket.expiresAt)}。`,
     accessUrl: ticket.accessUrl
   };
 }

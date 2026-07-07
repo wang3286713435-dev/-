@@ -20,10 +20,14 @@ public class FileAccessTicketRepository {
     }
 
     public Long insert(String ticket, Long fileId, Long projectId, Long userId,
-                        String action, Instant expiresAt) {
+                        String action, String traceId, String downloadMode, Instant expiresAt) {
         String sql = """
-            INSERT INTO data_file_access_tickets (ticket, file_id, project_id, user_id, action, status, expires_at)
-            VALUES (:ticket, :fileId, :projectId, :userId, :action, 'ACTIVE', :expiresAt)
+            INSERT INTO data_file_access_tickets (
+                ticket, file_id, project_id, user_id, action, trace_id, download_mode, status, expires_at
+            )
+            VALUES (
+                :ticket, :fileId, :projectId, :userId, :action, :traceId, :downloadMode, 'ACTIVE', :expiresAt
+            )
             """;
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(sql, new MapSqlParameterSource()
@@ -32,13 +36,15 @@ public class FileAccessTicketRepository {
             .addValue("projectId", projectId)
             .addValue("userId", userId)
             .addValue("action", action)
+            .addValue("traceId", traceId)
+            .addValue("downloadMode", downloadMode)
             .addValue("expiresAt", Timestamp.from(expiresAt)), keyHolder);
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
 
     public Optional<AccessTicketRow> findByTicket(String ticket) {
         var rows = jdbcTemplate.query("""
-            SELECT id, ticket, file_id, project_id, user_id, action, status, expires_at, used_at, created_at
+            SELECT id, ticket, file_id, project_id, user_id, action, trace_id, download_mode, status, expires_at, used_at, created_at
             FROM data_file_access_tickets
             WHERE ticket = :ticket
             """, new MapSqlParameterSource("ticket", ticket), (rs, rowNum) -> {
@@ -52,6 +58,8 @@ public class FileAccessTicketRepository {
                     rs.getLong("project_id"),
                     rs.getLong("user_id"),
                     rs.getString("action"),
+                    rs.getString("trace_id"),
+                    rs.getString("download_mode"),
                     rs.getString("status"),
                     expiresAt == null ? null : expiresAt.toInstant(),
                     usedAt == null ? null : usedAt.toInstant(),
@@ -84,6 +92,8 @@ public class FileAccessTicketRepository {
         Long projectId,
         Long userId,
         String action,
+        String traceId,
+        String downloadMode,
         String status,
         Instant expiresAt,
         Instant usedAt,

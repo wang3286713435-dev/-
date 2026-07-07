@@ -1,19 +1,23 @@
-# 测试 Agent 最新报告：PLM-3B 飞书直读与导入轻量验收
+# 测试 Agent 最新报告：REMOTE-DEMO-2 外出员工大文件下载加速基础能力验收
 
 ## 1. 测试结论
 
 结论：通过。
 
-本轮按用户要求只做轻量验收，重点覆盖：
+本轮按用户要求做轻量验收，不做全量浏览器逐页测试。重点覆盖：
 
-- 飞书未配置时安全降级。
-- 普通用户访问飞书直读接口返回 HTTP 403。
-- CSV / XLSX 导入链路不回归。
-- 响应不泄露 token / secret / raw path / storage 字段。
+- 后端构建、前端构建、健康检查。
+- REMOTE-DEMO-2 加速下载专项脚本。
+- 503 / 506 file-access 回归。
+- 小文件普通受控 file-access、大文件 `ACCELERATED_DOWNLOAD_CANDIDATE`。
+- 加速票据 5 分钟有效，绑定 `userId / projectId / fileId / action / traceId / downloadMode`。
+- Range 请求返回 `206`、`Accept-Ranges`、`Content-Range`。
+- 无下载权限用户无法创建加速票据。
+- 响应与前端可见文本不泄露 NAS 路径、bucket、object key、`storage_uri`、token、secret。
+- 文件管理器大文件右键显示“加速下载”，小文件仍显示普通“下载”。
+- 本批新增迁移和脚本已纳入 Git，不存在运行期 `??` 文件。
 
-当前未发现 P0 / P1 / P2。建议主 agent 可进入 PLM-3B 收口判断。
-
-说明：`handoff/test-agent/current-prompt.md` 当前仍停留在 PLM-2，开发交付报告已更新为 PLM-3B；本轮按用户最新口径和 `handoff/dev-agent/latest-report.md` 的 PLM-3B 范围执行。
+当前未发现 P0 / P1 / P2。建议主 agent 进入 REMOTE-DEMO-2 收口判断。
 
 ## 2. 执行命令与结果
 
@@ -26,8 +30,8 @@ cd /Users/vc/Documents/数字化交付平台/backend
 cd /Users/vc/Documents/数字化交付平台
 corepack pnpm --dir frontend build
 curl -fsS http://127.0.0.1:8080/actuator/health
-bash scripts/dev/check-plm3b-feishu-bitable-direct-sync.sh
-bash scripts/dev/check-feishu-project-business-profile-import.sh
+bash scripts/dev/check-remote-demo2-accelerated-download.sh http://127.0.0.1:8080 admin 123456 503
+bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
 git diff --check
 git diff --cached --check
 ```
@@ -37,57 +41,65 @@ git diff --cached --check
 - 后端构建：PASS。
 - 前端构建：PASS，仅保留既有 Vite chunk size warning。
 - 后端健康检查：PASS，返回 `{"status":"UP"}`。
-- `check-plm3b-feishu-bitable-direct-sync.sh`：PASS=7 FAIL=0。
-- `check-feishu-project-business-profile-import.sh`：PASS=10 FAIL=0。
+- `check-remote-demo2-accelerated-download.sh`：PASS=15 FAIL=0。
+- `check-phase2-batch4-file-access.sh`：PASS=18 FAIL=0。
 - `git diff --check`：PASS。
 - `git diff --cached --check`：PASS。
 
-## 3. 飞书未配置安全降级
+## 3. REMOTE-DEMO-2 专项结果
 
-验收结果：通过。
+专项脚本实测通过：
 
-专项脚本确认：
+- 小文件策略为 `STANDARD_FILE_ACCESS`。
+- 大文件策略为 `ACCELERATED_DOWNLOAD_CANDIDATE`。
+- 小文件普通下载可用。
+- 大文件加速下载票据可创建。
+- 加速票据响应未泄露 raw path / bucket / object key / secret。
+- Range 分段读取通过，脚本验证 `Range: bytes=0-15` 返回 `206`，并包含 `Accept-Ranges: bytes` 与 `Content-Range: bytes 0-15/...`。
+- 无下载权限查看者创建加速票据被拒绝，错误码为 `ASSET_FILE_DOWNLOAD_FORBIDDEN`。
+- 下载策略、普通下载、加速下载相关动作有审计记录。
 
-- 超级管理员可查询飞书直读健康状态。
-- 当前未配置飞书时，健康状态为 `DISABLED`。
-- 未确认 apply 被拒绝，不会读取飞书，也不会写平台。
-- 未配置飞书时 preview 返回受控业务错误 `FEISHU_BITABLE_NOT_CONFIGURED`，不是 500。
-- 响应已脱敏，未返回飞书 App Secret、tenant token、access token、底层表格 token 等敏感信息。
+## 4. 票据绑定与有效期补查
 
-## 4. 普通用户 403
+代码与迁移补查通过：
 
-验收结果：通过。
+- `V42__remote_demo2_accelerated_download_tickets.sql` 给 `data_file_access_tickets` 新增 `trace_id` 和 `download_mode`。
+- `FileAccessTicketRepository.insert(...)` 写入 `ticket / file_id / project_id / user_id / action / trace_id / download_mode / status / expires_at`。
+- `AssetApplicationService.createFileAccessTicket(...)` 中 `expiresAt = Instant.now().plus(5, ChronoUnit.MINUTES)`。
+- 加速下载票据使用 `action=DOWNLOAD`、`downloadMode=ACCELERATED`，并返回 `traceId`。
+- 打开票据时会重新按票据中的 `userId / fileId` 校验文件权限和生命周期。
 
-除专项脚本的非 OK 断言外，本轮额外抽查了 HTTP 状态码：
+## 5. 503 / 506 file-access 回归
 
-- 普通用户 `GET /api/data-steward/projects/business-profiles/feishu-sync/health`：HTTP 403。
-- 普通用户 `POST /api/data-steward/projects/business-profiles/feishu-sync/preview`：HTTP 403。
-- 普通用户 `POST /api/data-steward/projects/business-profiles/feishu-sync/apply`：HTTP 403。
+`check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506` 通过：
 
-响应均带 `traceId`，且未发现 token / secret / path 泄露。
+- 管理员预览、下载通过。
+- 查看者可预览但不能下载。
+- 交付工程师可预览和下载。
+- 无项目权限用户不能创建跨项目访问票据。
+- catalog 详情和列表不暴露真实 NAS 路径。
+- 路径失效文件不能创建访问票据且错误清晰。
+- OpenAPI 包含文件访问票据接口。
+- 预览、下载、拒绝、失败动作均有审计。
 
-## 5. CSV / XLSX 导入回归
+## 6. 前端轻量验收
 
-验收结果：通过。
+已做一次轻量浏览器验收，不做全量逐页测试：
 
-CSV：
+- 登录 `admin / 123456`。
+- 打开 `http://127.0.0.1:5173/data-steward/assets/503?tab=files`。
+- 创建两条临时文件资源用于 UI 检查：
+  - 大文件：60 MB。
+  - 小文件：30 B。
+- 搜索 `REMOTE-DEMO-2-UI` 后页面只显示两条临时测试文件。
+- 大文件右键菜单显示“加速下载”，并提示“仍会校验权限并记录审计”。
+- 小文件右键菜单显示普通“下载”，未误导成“加速下载”。
+- 页面可见文本未出现真实 NAS 路径、bucket、object key、`storage_uri`、token、secret。
+- 测试结束后已删除两条临时文件资源并清理 `/tmp` 样本文件。
 
-- `check-feishu-project-business-profile-import.sh` 通过，PASS=10 FAIL=0。
-- 覆盖临时项目创建、CSV 预览、预览阶段不写库、`confirmed=false` 拒绝、`confirmed=true` 只写匹配项目、普通用户导入被拒绝、审计日志存在、禁出字段扫描。
+## 7. 禁出字段与安全边界
 
-XLSX：
-
-- 额外创建 `/tmp` 临时 XLSX 文件并通过 multipart 上传。
-- `POST /api/data-steward/projects/business-profiles/import-preview`：PASS。
-- `POST /api/data-steward/projects/business-profiles/import-apply` 且 `confirmed=true`：PASS。
-- XLSX 导入后临时项目经营台账写入合同金额、已回款、回款状态、合同甲方和 `profileSource=FEISHU`。
-- 测试结束后已归档临时项目，不污染真实项目。
-
-## 6. 禁出字段检查
-
-验收结果：通过。
-
-本轮对飞书 health / preview / apply、普通用户 403 响应、CSV 导入响应、XLSX 导入响应做了禁出字段扫描，未发现：
+专项脚本对接口响应做了禁出字段扫描，未发现：
 
 - `/Volumes`
 - `smb://`
@@ -100,33 +112,39 @@ XLSX：
 - `objectKey`
 - `bucket`
 - `SQL`
-- `raw row`
-- `tenant_access_token`
-- `app_secret`
-- `access_token`
-- `Authorization`
-- `Bearer`
-- `token`
-- `secret`
 - `password`
+- `secret`
 
-## 7. 边界确认
+前端轻量页面检查未发现真实底层路径或密钥值泄露。
 
-- 未配置飞书时只返回安全降级结果，没有真实调用外部飞书。
-- 前端没有直连飞书，本轮只验证后端受控接口。
-- CSV / XLSX 导入只作用于临时项目，未修改真实项目数据。
-- 未触碰 NAS 文件。
-- 未引入 Hermes / BIM / parser / indexing。
-- 未修改 `docs/**`。
+说明：构建产物中存在正常代码标识，例如登录模块内部变量 `token`、脱敏规则中的 `storage_uri` 字符串和安全提示文案；这些不是敏感值泄露。本轮按“接口响应和用户可见内容是否暴露真实路径或密钥值”判定。
 
-## 8. P0 / P1 / P2
+## 8. Git 范围检查
+
+本批关键新增文件已纳入 Git：
+
+- `A  backend/delivery-app/src/main/resources/db/migration/V42__remote_demo2_accelerated_download_tickets.sql`
+- `A  scripts/dev/check-remote-demo2-accelerated-download.sh`
+
+本批运行期文件为已跟踪修改：
+
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/application/AssetApplicationService.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/controller/AssetController.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/dto/AssetDtos.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/repository/FileAccessTicketRepository.java`
+- `frontend/src/modules/data-steward/api/dataSteward.ts`
+- `frontend/src/modules/data-steward/components/AssetProjectFileBrowser.vue`
+
+`git status --short | awk '$1 == "??" {print}'` 无输出，未发现运行期 `??` 文件。
+
+## 9. P0 / P1 / P2
 
 - P0：无。
 - P1：无。
 - P2：无。
 
-## 9. 收口建议
+## 10. 收口建议
 
-建议主 agent 收口 PLM-3B。
+建议主 agent 收口 REMOTE-DEMO-2。
 
-收口前提醒：当前工作区仍存在其他批次 / 历史并行改动，提交时应按 PLM-3B 范围归类，避免混入无关 Glandar / 可视化等文件。
+本批当前能力定位清楚：这是“下载策略判断 + 加速下载票据 + 平台受控 Range 下载代理”的基础能力，不是生产级云侧下载加速 CDN / 专用大文件代理最终形态。后续若继续优化外网下载速度，应在不绕过权限、审计、票据和脱敏边界的前提下单开批次。

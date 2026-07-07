@@ -1708,10 +1708,16 @@ public final class AssetDtos {
         String accessUrl,
         java.time.Instant expiresAt,
         String action,
+        String traceId,
         Long fileId,
         String fileName,
+        Long fileSizeBytes,
+        Long largeFileThresholdBytes,
         Boolean previewable,
         Boolean downloadable,
+        Boolean acceleratedDownloadCandidate,
+        String recommendedDownloadMethod,
+        String downloadProxyMode,
         String storageStatus,
         String readSource,
         Boolean fallbackUsed,
@@ -1719,6 +1725,23 @@ public final class AssetDtos {
         String storageHealth,
         Boolean objectReadable,
         String userMessage,
+        String message
+    ) {
+    }
+
+    public record FileDownloadStrategyResponse(
+        Long fileId,
+        String fileName,
+        Long fileSizeBytes,
+        Long largeFileThresholdBytes,
+        String storageStatus,
+        String readSource,
+        Boolean objectReadable,
+        Boolean downloadable,
+        Boolean acceleratedDownloadCandidate,
+        String recommendedDownloadMethod,
+        String downloadProxyMode,
+        String traceId,
         String message
     ) {
     }

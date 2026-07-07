@@ -14,6 +14,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectUpdateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.DisciplineResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetMetadataUpdateRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileDownloadStrategyResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FilePreviewResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileStorageStatusResponse;
@@ -35,14 +36,18 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ScanReportResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ScanTaskResponse;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.api.PageResponse;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import jakarta.validation.Valid;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.core.io.Resource;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.apache.poi.ss.usermodel.Cell;
@@ -56,6 +61,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -394,24 +400,152 @@ public class AssetController {
         return ApiResponse.success(assetApplicationService.createFileAccessTicket(currentUserId(), fileId, request));
     }
 
+    @GetMapping("/files/{fileId}/download-strategy")
+    public ApiResponse<FileDownloadStrategyResponse> getFileDownloadStrategy(@PathVariable Long fileId) {
+        return ApiResponse.success(assetApplicationService.getFileDownloadStrategy(currentUserId(), fileId));
+    }
+
+    @PostMapping("/files/{fileId}/accelerated-download-tickets")
+    public ApiResponse<AccessTicketResponse> createAcceleratedDownloadTicket(@PathVariable Long fileId) {
+        return ApiResponse.success(assetApplicationService.createAcceleratedDownloadTicket(currentUserId(), fileId));
+    }
+
     @GetMapping("/file-access/{ticket}")
-    public ResponseEntity<Resource> openFileAccess(@PathVariable String ticket) {
+    public ResponseEntity<Resource> openFileAccess(
+        @PathVariable String ticket,
+        @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader
+    ) {
         FileAccessResource access = assetApplicationService.openFileAccessTicket(ticket);
         ContentDisposition disposition = ContentDisposition
             .builder(access.dispositionType())
             .filename(access.fileName(), StandardCharsets.UTF_8)
             .build();
+        HttpHeaders headers = fileAccessHeaders(access, disposition);
+        ByteRange range = parseSingleByteRange(rangeHeader, access.contentLength());
+        if (range != null) {
+            headers.set(HttpHeaders.CONTENT_RANGE,
+                "bytes " + range.start() + "-" + range.end() + "/" + access.contentLength());
+            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                .headers(headers)
+                .contentType(MediaType.parseMediaType(access.contentType()))
+                .contentLength(range.length())
+                .body(rangeResource(access.resource(), range));
+        }
         return ResponseEntity.ok()
+            .headers(headers)
             .contentType(MediaType.parseMediaType(access.contentType()))
             .contentLength(access.contentLength())
-            .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
-            .header("X-Delivery-Storage-Status", safeHeader(access.storageStatus()))
-            .header("X-Delivery-Read-Source", safeHeader(access.readSource()))
-            .header("X-Delivery-Fallback-Used", String.valueOf(Boolean.TRUE.equals(access.fallbackUsed())))
-            .header("X-Delivery-Fallback-Reason", safeHeader(access.fallbackReason()))
-            .header("X-Delivery-Storage-Health", safeHeader(access.storageHealth()))
-            .header("X-Delivery-Object-Readable", String.valueOf(Boolean.TRUE.equals(access.objectReadable())))
             .body(access.resource());
+    }
+
+    private HttpHeaders fileAccessHeaders(FileAccessResource access, ContentDisposition disposition) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.CONTENT_DISPOSITION, disposition.toString());
+        headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
+        headers.set("X-Delivery-Storage-Status", safeHeader(access.storageStatus()));
+        headers.set("X-Delivery-Read-Source", safeHeader(access.readSource()));
+        headers.set("X-Delivery-Fallback-Used", String.valueOf(Boolean.TRUE.equals(access.fallbackUsed())));
+        headers.set("X-Delivery-Fallback-Reason", safeHeader(access.fallbackReason()));
+        headers.set("X-Delivery-Storage-Health", safeHeader(access.storageHealth()));
+        headers.set("X-Delivery-Object-Readable", String.valueOf(Boolean.TRUE.equals(access.objectReadable())));
+        headers.set("X-Delivery-Download-Mode", safeHeader(access.downloadMode()));
+        headers.set("X-Delivery-Download-Proxy", "PLATFORM_CONTROLLED_RANGE_PROXY");
+        headers.set("X-Delivery-Ticket-Trace", safeHeader(access.traceId()));
+        return headers;
+    }
+
+    private ByteRange parseSingleByteRange(String rangeHeader, Long contentLength) {
+        if (rangeHeader == null || contentLength == null || contentLength <= 0) {
+            return null;
+        }
+        String value = rangeHeader.trim();
+        if (!value.startsWith("bytes=") || value.contains(",")) {
+            return null;
+        }
+        String spec = value.substring("bytes=".length()).trim();
+        if (spec.isBlank()) {
+            return null;
+        }
+        try {
+            long start;
+            long end;
+            if (spec.startsWith("-")) {
+                long suffixLength = Long.parseLong(spec.substring(1));
+                if (suffixLength <= 0) {
+                    return null;
+                }
+                start = Math.max(0, contentLength - suffixLength);
+                end = contentLength - 1;
+            } else {
+                String[] parts = spec.split("-", 2);
+                start = Long.parseLong(parts[0]);
+                end = parts.length > 1 && !parts[1].isBlank() ? Long.parseLong(parts[1]) : contentLength - 1;
+                end = Math.min(end, contentLength - 1);
+            }
+            if (start < 0 || end < start || start >= contentLength) {
+                return null;
+            }
+            return new ByteRange(start, end);
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    private Resource rangeResource(Resource source, ByteRange range) {
+        try {
+            InputStream input = source.getInputStream();
+            input.skipNBytes(range.start());
+            return new InputStreamResource(new BoundedInputStream(input, range.length()));
+        } catch (IOException exception) {
+            throw new BusinessException("ASSET_FILE_RANGE_NOT_READABLE",
+                "文件分段读取失败，请稍后重试；平台未暴露底层存储地址。", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    private record ByteRange(long start, long end) {
+        long length() {
+            return end - start + 1;
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream delegate;
+        private long remaining;
+
+        private BoundedInputStream(InputStream delegate, long remaining) {
+            this.delegate = delegate;
+            this.remaining = remaining;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) {
+                return -1;
+            }
+            int value = delegate.read();
+            if (value != -1) {
+                remaining--;
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (remaining <= 0) {
+                return -1;
+            }
+            int readLength = (int) Math.min(length, remaining);
+            int read = delegate.read(buffer, offset, readLength);
+            if (read > 0) {
+                remaining -= read;
+            }
+            return read;
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 
     @PatchMapping("/files/{fileId}/metadata")

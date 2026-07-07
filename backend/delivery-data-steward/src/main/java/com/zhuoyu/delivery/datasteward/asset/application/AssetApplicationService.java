@@ -16,6 +16,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.DisciplineResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetMetadataUpdateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FilePreviewResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileDownloadStrategyResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileStorageStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ImportResultResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ImportRowError;
@@ -48,6 +49,7 @@ import com.zhuoyu.delivery.shared.api.PageResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.shared.preview.FilePreviewPolicy;
 import com.zhuoyu.delivery.shared.preview.PreviewDecision;
+import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -79,6 +81,10 @@ public class AssetApplicationService {
     private static final String MODULE_CODE = "data-steward";
     private static final String PERMISSION_FILE_PREVIEW = "DATA_STEWARD_FILE_PREVIEW";
     private static final String PERMISSION_FILE_DOWNLOAD = "DATA_STEWARD_FILE_DOWNLOAD";
+    private static final long ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50L * 1024L * 1024L;
+    private static final String DOWNLOAD_METHOD_STANDARD = "STANDARD_FILE_ACCESS";
+    private static final String DOWNLOAD_METHOD_ACCELERATED = "ACCELERATED_DOWNLOAD_CANDIDATE";
+    private static final String DOWNLOAD_PROXY_CONTROLLED = "PLATFORM_CONTROLLED_RANGE_PROXY";
     private static final String DEFAULT_SCAN_EXTENSIONS = ".rvt,.dwg,.ifc,.nwd,.nwc,.dxf,.pdf,.doc,.docx,.wps,.xls,.xlsx,.ppt,.pptx,.glb,.gltf,.zip,.rar";
     private static final List<String> DEFAULT_SKIP_DIRECTORY_KEYWORDS = List.of(
         ".git", ".svn", ".hg", ".idea", ".vscode", "node_modules",
@@ -1088,8 +1094,57 @@ public class AssetApplicationService {
         );
     }
 
+    public FileDownloadStrategyResponse getFileDownloadStrategy(Long userId, Long fileId) {
+        FileAssetResponse file = getFileById(userId, fileId);
+        boolean downloadable = hasFilePermission(userId, file.projectId(), PERMISSION_FILE_DOWNLOAD);
+        validateFileLifecycle(file);
+        if (!downloadable) {
+            recordFileAccessAudit(file, "asset.file.download_strategy.denied", userId, "DOWNLOAD_FORBIDDEN");
+            throw new BusinessException("ASSET_FILE_DOWNLOAD_FORBIDDEN", "当前账号没有下载该文件的权限", HttpStatus.FORBIDDEN);
+        }
+        StorageService.ReadDecision readDecision;
+        try {
+            readDecision = storageService.ensureReadable(file);
+        } catch (BusinessException exception) {
+            recordFileAccessAudit(file, "asset.file.download_strategy.failed", userId, exception.getCode());
+            throw exception;
+        }
+        boolean accelerated = isAcceleratedDownloadCandidate(file);
+        return new FileDownloadStrategyResponse(
+            file.fileId(),
+            file.fileName(),
+            safeSizeBytes(file),
+            ACCELERATED_DOWNLOAD_THRESHOLD_BYTES,
+            readDecision.storageStatus(),
+            readDecision.readSource(),
+            readDecision.objectReadable(),
+            downloadable,
+            accelerated,
+            recommendedDownloadMethod(accelerated),
+            DOWNLOAD_PROXY_CONTROLLED,
+            currentTraceId(),
+            accelerated
+                ? "该文件体积较大，建议使用加速下载入口；仍由平台校验权限并记录审计。"
+                : "该文件体积较小，继续使用普通受控 file-access 下载。"
+        );
+    }
+
     public AccessTicketResponse createFileAccessTicket(Long userId, Long fileId, AccessTicketCreateRequest request) {
         String action = normalizeAccessAction(request == null ? null : request.action());
+        return createFileAccessTicket(userId, fileId, action, "STANDARD", false);
+    }
+
+    public AccessTicketResponse createAcceleratedDownloadTicket(Long userId, Long fileId) {
+        return createFileAccessTicket(userId, fileId, "DOWNLOAD", "ACCELERATED", true);
+    }
+
+    private AccessTicketResponse createFileAccessTicket(
+        Long userId,
+        Long fileId,
+        String action,
+        String downloadMode,
+        boolean requireAcceleratedCandidate
+    ) {
         FileAssetResponse file = getFileById(userId, fileId);
         boolean previewable = isBrowserNativePreview(file);
         boolean downloadable = hasFilePermission(userId, file.projectId(), PERMISSION_FILE_DOWNLOAD);
@@ -1112,6 +1167,12 @@ public class AssetApplicationService {
             recordFileAccessAudit(file, "asset.file.access.denied", userId, "DOWNLOAD_FORBIDDEN");
             throw new BusinessException("ASSET_FILE_DOWNLOAD_FORBIDDEN", "当前账号没有下载该文件的权限", HttpStatus.FORBIDDEN);
         }
+        boolean acceleratedCandidate = isAcceleratedDownloadCandidate(file);
+        if (requireAcceleratedCandidate && !acceleratedCandidate) {
+            recordFileAccessAudit(file, "asset.file.accelerated_download.denied", userId, "NOT_LARGE_FILE");
+            throw new BusinessException("ASSET_ACCELERATED_DOWNLOAD_NOT_REQUIRED",
+                "当前文件不属于大文件下载候选，请使用普通受控下载。", HttpStatus.PRECONDITION_FAILED);
+        }
 
         StorageService.ReadDecision readDecision;
         try {
@@ -1123,9 +1184,11 @@ public class AssetApplicationService {
 
         Instant expiresAt = Instant.now().plus(5, ChronoUnit.MINUTES);
         String ticket = UUID.randomUUID().toString().replace("-", "");
-        Long ticketId = fileAccessTicketRepository.insert(ticket, file.fileId(), file.projectId(), userId, action, expiresAt);
+        String traceId = currentTraceId();
+        Long ticketId = fileAccessTicketRepository.insert(ticket, file.fileId(), file.projectId(), userId, action,
+            traceId, downloadMode, expiresAt);
         recordFileAccessAudit(file,
-            "PREVIEW".equals(action) ? "asset.file.preview.ticket.create" : "asset.file.download.ticket.create",
+            ticketActionCode(action, downloadMode),
             userId, "ticket=" + ticketId, readDecision);
         return new AccessTicketResponse(
             ticketId,
@@ -1133,10 +1196,16 @@ public class AssetApplicationService {
             "/api/data-steward/assets/file-access/" + ticket,
             expiresAt,
             action,
+            traceId,
             file.fileId(),
             file.fileName(),
+            safeSizeBytes(file),
+            ACCELERATED_DOWNLOAD_THRESHOLD_BYTES,
             previewable,
             downloadable,
+            acceleratedCandidate,
+            "DOWNLOAD".equals(action) ? recommendedDownloadMethod(acceleratedCandidate) : DOWNLOAD_METHOD_STANDARD,
+            DOWNLOAD_PROXY_CONTROLLED,
             readDecision.storageStatus(),
             readDecision.readSource(),
             readDecision.fallbackUsed(),
@@ -1144,7 +1213,7 @@ public class AssetApplicationService {
             readDecision.storageHealth(),
             readDecision.objectReadable(),
             readDecision.userMessage(),
-            "PREVIEW".equals(action) ? "预览票据已创建，5分钟内有效。" : "下载票据已创建，5分钟内有效。"
+            ticketMessage(action, downloadMode)
         );
     }
 
@@ -1180,7 +1249,7 @@ public class AssetApplicationService {
             throw exception;
         }
         fileAccessTicketRepository.markUsed(row.id());
-        String actionCode = "PREVIEW".equalsIgnoreCase(row.action()) ? "asset.file.preview.open" : "asset.file.download.open";
+        String actionCode = accessOpenActionCode(row.action(), row.downloadMode());
         recordFileAccessAudit(file, actionCode, row.userId(), "ticket=" + row.id(), storedResource);
         return new FileAccessResource(
             storedResource.resource(),
@@ -1188,6 +1257,8 @@ public class AssetApplicationService {
             "PREVIEW".equalsIgnoreCase(row.action()) ? "inline" : "attachment",
             file.fileName(),
             storedResource.contentLength(),
+            row.traceId(),
+            row.downloadMode(),
             storedResource.storageStatus(),
             storedResource.readSource(),
             storedResource.fallbackUsed(),
@@ -1742,6 +1813,54 @@ public class AssetApplicationService {
         return normalized;
     }
 
+    private boolean isAcceleratedDownloadCandidate(FileAssetResponse file) {
+        Long sizeBytes = safeSizeBytes(file);
+        return sizeBytes != null && sizeBytes >= ACCELERATED_DOWNLOAD_THRESHOLD_BYTES;
+    }
+
+    private Long safeSizeBytes(FileAssetResponse file) {
+        return file == null || file.sizeBytes() == null ? 0L : file.sizeBytes();
+    }
+
+    private String recommendedDownloadMethod(boolean acceleratedCandidate) {
+        return acceleratedCandidate ? DOWNLOAD_METHOD_ACCELERATED : DOWNLOAD_METHOD_STANDARD;
+    }
+
+    private String ticketActionCode(String action, String downloadMode) {
+        if ("PREVIEW".equals(action)) {
+            return "asset.file.preview.ticket.create";
+        }
+        if ("ACCELERATED".equalsIgnoreCase(downloadMode)) {
+            return "asset.file.accelerated_download.ticket.create";
+        }
+        return "asset.file.download.ticket.create";
+    }
+
+    private String ticketMessage(String action, String downloadMode) {
+        if ("PREVIEW".equals(action)) {
+            return "预览票据已创建，5分钟内有效。";
+        }
+        if ("ACCELERATED".equalsIgnoreCase(downloadMode)) {
+            return "加速下载票据已创建，5分钟内有效；下载仍通过平台受控代理，不暴露 NAS 或对象存储地址。";
+        }
+        return "下载票据已创建，5分钟内有效。";
+    }
+
+    private String accessOpenActionCode(String action, String downloadMode) {
+        if ("PREVIEW".equalsIgnoreCase(action)) {
+            return "asset.file.preview.open";
+        }
+        if ("ACCELERATED".equalsIgnoreCase(downloadMode)) {
+            return "asset.file.accelerated_download.open";
+        }
+        return "asset.file.download.open";
+    }
+
+    private String currentTraceId() {
+        String traceId = TraceIdHolder.getTraceId();
+        return traceId == null || traceId.isBlank() ? UUID.randomUUID().toString().replace("-", "") : traceId;
+    }
+
     private boolean isBrowserNativePreview(FileAssetResponse file) {
         return FilePreviewPolicy.isBrowserNative(normalizePreviewExt(file.fileExt(), file.fileName()));
     }
@@ -2115,6 +2234,8 @@ public class AssetApplicationService {
         String dispositionType,
         String fileName,
         Long contentLength,
+        String traceId,
+        String downloadMode,
         String storageStatus,
         String readSource,
         Boolean fallbackUsed,

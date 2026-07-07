@@ -619,10 +619,16 @@ export interface FileAccessTicket {
   accessUrl: string;
   expiresAt: string;
   action: 'PREVIEW' | 'DOWNLOAD';
+  traceId: string;
   fileId: number;
   fileName: string;
+  fileSizeBytes: number;
+  largeFileThresholdBytes: number;
   previewable: boolean;
   downloadable: boolean;
+  acceleratedDownloadCandidate: boolean;
+  recommendedDownloadMethod: 'STANDARD_FILE_ACCESS' | 'ACCELERATED_DOWNLOAD_CANDIDATE' | string;
+  downloadProxyMode: string;
   storageStatus: string;
   readSource: string;
   fallbackUsed: boolean;
@@ -630,6 +636,22 @@ export interface FileAccessTicket {
   storageHealth: string;
   objectReadable: boolean;
   userMessage: string;
+  message: string;
+}
+
+export interface FileDownloadStrategy {
+  fileId: number;
+  fileName: string;
+  fileSizeBytes: number;
+  largeFileThresholdBytes: number;
+  storageStatus: string;
+  readSource: string;
+  objectReadable: boolean;
+  downloadable: boolean;
+  acceleratedDownloadCandidate: boolean;
+  recommendedDownloadMethod: 'STANDARD_FILE_ACCESS' | 'ACCELERATED_DOWNLOAD_CANDIDATE' | string;
+  downloadProxyMode: string;
+  traceId: string;
   message: string;
 }
 
@@ -1964,6 +1986,20 @@ export async function createFileAccessTicket(fileId: number, action: 'PREVIEW' |
   const { data } = await http.post<ApiResponse<FileAccessTicket>>(
     `/api/data-steward/assets/files/${fileId}/access-tickets`,
     { action }
+  );
+  return data.data;
+}
+
+export async function fetchFileDownloadStrategy(fileId: number) {
+  const { data } = await http.get<ApiResponse<FileDownloadStrategy>>(
+    `/api/data-steward/assets/files/${fileId}/download-strategy`
+  );
+  return data.data;
+}
+
+export async function createAcceleratedDownloadTicket(fileId: number) {
+  const { data } = await http.post<ApiResponse<FileAccessTicket>>(
+    `/api/data-steward/assets/files/${fileId}/accelerated-download-tickets`
   );
   return data.data;
 }
