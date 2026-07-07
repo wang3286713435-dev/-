@@ -38,6 +38,22 @@ Tailscale 已安装到本机，但 macOS Tailscale App 当前报本地服务异�
 - 未登录访问后端用户接口仍返回 401，后端权限边界仍生效。
 - 云服务器可通过反向通道访问本机 `/actuator/health`。
 
+## 2026-07-07 登录 403 修复
+
+现象：外网登录页提示 `Request failed with status code 403`。
+
+原因：本机后端 CORS 白名单没有包含 `https://datahub.zhuoyusmart.top`，浏览器登录请求携带该 Origin 后被后端拦截为 `Invalid CORS request`。
+
+处理：已在本机 NAS-MinIO 启动脚本生成的私有配置中追加：
+
+- `delivery.cors.allowed-origins=https://datahub.zhuoyusmart.top`
+
+验证：
+
+- 本机后端带公网 Origin 登录请求返回 200。
+- 云服务器 Nginx 反代带公网 Origin 登录请求返回 200。
+- 未登录接口仍返回 401，权限边界未放宽。
+
 ## 后续建议
 
 1. 继续修复 Tailscale 本机 App 的网络扩展异常，成功后再切回 Tailscale 通道。
