@@ -7,7 +7,7 @@ export const REQUEST_TIMEOUT_MESSAGE = '请求处理时间较长，平台已停�
 
 export const http = axios.create({
   baseURL: '/',
-  timeout: 10000
+  timeout: 25000
 });
 
 http.interceptors.request.use((config) => {

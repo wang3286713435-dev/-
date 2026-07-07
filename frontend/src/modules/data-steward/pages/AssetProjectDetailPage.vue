@@ -2197,20 +2197,20 @@ const archiveSummaryRows = computed(() => [
 ]);
 
 watch(
-  () => [route.params.projectId, route.query.qualityIssue, route.query.fileView, route.query.tab, route.query.ownershipNode],
+  () => route.params.projectId,
   () => {
-    const nextTab = queryString(route.query.tab);
-    if (nextTab && assetTabs.has(nextTab)) {
-      activeTab.value = normalizeWorkspaceTab(nextTab);
-    }
-    ownershipFocusNodePath.value = queryString(route.query.ownershipNode) ?? '';
-    if (catalogInitialQualityIssue.value && catalogInitialQualityIssue.value !== 'ALL') {
-      activeTab.value = 'files';
-    }
+    syncWorkspaceRouteState();
     resetProjectData();
     void loadPage();
   },
   { immediate: true }
+);
+
+watch(
+  () => [route.query.qualityIssue, route.query.fileView, route.query.tab, route.query.ownershipNode],
+  () => {
+    syncWorkspaceRouteState();
+  }
 );
 
 watch(
@@ -2237,19 +2237,11 @@ async function loadPage() {
     const [
       projectsResult,
       statisticsResult,
-      qualityResult,
-      disciplinesResult,
-      recentFilesResult,
-      initStatusResult,
       businessProfileResult
     ] =
       await Promise.allSettled([
       fetchAssetProjects(),
       fetchAssetStatistics(projectId.value),
-      fetchAssetQualityOverview(projectId.value),
-      fetchAssetDisciplines(projectId.value),
-      fetchCatalogFiles({ projectId: projectId.value, page: 1, pageSize: 6 }),
-      fetchInitializationStatus(projectId.value),
       fetchProjectBusinessProfile(projectId.value)
     ]);
     if (requestId !== pageLoadRequestId) return;
@@ -2259,10 +2251,6 @@ async function loadPage() {
     const projects = projectsResult.value;
     project.value = projects.find((item) => item.projectId === projectId.value) ?? null;
     statistics.value = statisticsResult.value;
-    qualityOverview.value = qualityResult.status === 'fulfilled' ? qualityResult.value : null;
-    disciplineOptions.value = disciplinesResult.status === 'fulfilled' ? disciplinesResult.value : [];
-    recentFiles.value = recentFilesResult.status === 'fulfilled' ? recentFilesResult.value.rows : [];
-    initializationStatus.value = initStatusResult.status === 'fulfilled' ? initStatusResult.value : null;
     businessProfile.value = businessProfileResult.status === 'fulfilled' ? businessProfileResult.value : null;
     const allowedTab = ensureAllowedWorkspaceTab(activeTab.value);
     if (allowedTab !== activeTab.value) {
@@ -2273,6 +2261,7 @@ async function loadPage() {
         query: { ...route.query, tab: allowedTab }
       });
     }
+    void loadDeferredProjectData(requestId);
     void loadSupplementalProjectData(requestId);
     void loadChecksumJobs(false);
   } catch (error) {
@@ -2281,6 +2270,17 @@ async function loadPage() {
     if (requestId === pageLoadRequestId) {
       loading.value = false;
     }
+  }
+}
+
+function syncWorkspaceRouteState() {
+  const nextTab = queryString(route.query.tab);
+  if (nextTab && assetTabs.has(nextTab)) {
+    activeTab.value = normalizeWorkspaceTab(nextTab);
+  }
+  ownershipFocusNodePath.value = queryString(route.query.ownershipNode) ?? '';
+  if (catalogInitialQualityIssue.value && catalogInitialQualityIssue.value !== 'ALL') {
+    activeTab.value = 'files';
   }
 }
 
@@ -2306,6 +2306,20 @@ async function loadSupplementalProjectData(requestId: number) {
   scanTasks.value = scansResult.status === 'fulfilled' ? scansResult.value : [];
   pathMappings.value = mappingsResult.status === 'fulfilled' ? mappingsResult.value : [];
   glandarModelFiles.value = glandarModelsResult.status === 'fulfilled' ? glandarModelsResult.value : [];
+}
+
+async function loadDeferredProjectData(requestId: number) {
+  const [qualityResult, disciplinesResult, recentFilesResult, initStatusResult] = await Promise.allSettled([
+    fetchAssetQualityOverview(projectId.value),
+    fetchAssetDisciplines(projectId.value),
+    fetchCatalogFiles({ projectId: projectId.value, page: 1, pageSize: 6 }),
+    fetchInitializationStatus(projectId.value)
+  ]);
+  if (requestId !== pageLoadRequestId) return;
+  qualityOverview.value = qualityResult.status === 'fulfilled' ? qualityResult.value : null;
+  disciplineOptions.value = disciplinesResult.status === 'fulfilled' ? disciplinesResult.value : [];
+  recentFiles.value = recentFilesResult.status === 'fulfilled' ? recentFilesResult.value.rows : [];
+  initializationStatus.value = initStatusResult.status === 'fulfilled' ? initStatusResult.value : null;
 }
 
 async function loadQualityFiles() {

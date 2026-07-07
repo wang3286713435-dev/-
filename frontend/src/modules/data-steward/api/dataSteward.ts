@@ -1,10 +1,19 @@
 import { http } from '@/app/http';
+import { readSession } from '@/app/session';
 import type { ApiResponse } from '@/modules/core/api/types';
 
 const OBJECTIFICATION_READ_TIMEOUT_MS = 45_000;
 const OBJECTIFICATION_WRITE_TIMEOUT_MS = 120_000;
 const objectificationReadRequest = { timeout: OBJECTIFICATION_READ_TIMEOUT_MS };
 const objectificationWriteRequest = { timeout: OBJECTIFICATION_WRITE_TIMEOUT_MS };
+const ASSET_PROJECTS_CACHE_TTL_MS = 60_000;
+
+let assetProjectsCache: {
+  key: string;
+  expiresAt: number;
+  rows?: AssetProject[];
+  inFlight?: Promise<AssetProject[]>;
+} | null = null;
 
 export interface FileResource {
   id: number;
@@ -1652,14 +1661,46 @@ export async function deleteManagedObject(projectId: number, objectId: number) {
   await http.delete<ApiResponse<null>>(`/api/data-steward/projects/${projectId}/managed-objects/${objectId}`);
 }
 
+function assetProjectsCacheKey(keyword?: string, assetSource?: string) {
+  const token = readSession()?.accessToken ?? '';
+  return JSON.stringify({
+    token,
+    keyword: keyword ?? '',
+    assetSource: assetSource ?? ''
+  });
+}
+
+export function invalidateAssetProjectsCache() {
+  assetProjectsCache = null;
+}
+
 export async function fetchAssetProjects(keyword?: string, assetSource?: string) {
-  const { data } = await http.get<ApiResponse<AssetProject[]>>('/api/data-steward/assets/projects', {
+  const key = assetProjectsCacheKey(keyword, assetSource);
+  const now = Date.now();
+  if (assetProjectsCache?.key === key && assetProjectsCache.expiresAt > now) {
+    if (assetProjectsCache.rows) return assetProjectsCache.rows;
+    if (assetProjectsCache.inFlight) return assetProjectsCache.inFlight;
+  }
+  const inFlight = http.get<ApiResponse<AssetProject[]>>('/api/data-steward/assets/projects', {
     params: {
       ...(keyword ? { keyword } : {}),
       ...(assetSource ? { assetSource } : {})
     }
-  });
-  return data.data;
+  }).then(({ data }) => data.data ?? []);
+  assetProjectsCache = {
+    key,
+    expiresAt: now + ASSET_PROJECTS_CACHE_TTL_MS,
+    inFlight
+  };
+  const rows = await inFlight;
+  if (assetProjectsCache?.key === key) {
+    assetProjectsCache = {
+      key,
+      expiresAt: Date.now() + ASSET_PROJECTS_CACHE_TTL_MS,
+      rows
+    };
+  }
+  return rows;
 }
 
 export async function createLifecycleProject(payload: AssetProjectCreatePayload) {
@@ -1667,6 +1708,7 @@ export async function createLifecycleProject(payload: AssetProjectCreatePayload)
     '/api/data-steward/assets/projects:lifecycle-create',
     payload
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1675,6 +1717,7 @@ export async function archiveAssetProject(projectId: number, payload: AssetProje
     `/api/data-steward/assets/projects/${projectId}:archive`,
     payload
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1683,6 +1726,7 @@ export async function setAssetProjectFavorite(projectId: number, favorite: boole
     `/api/data-steward/assets/projects/${projectId}:favorite`,
     { favorite }
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1698,6 +1742,7 @@ export async function updateProjectBusinessProfile(projectId: number, payload: P
     `/api/data-steward/projects/${projectId}/business-profile`,
     payload
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1733,6 +1778,7 @@ export async function applyProjectBusinessProfileImport(payload: ProjectBusiness
     body,
     payload.file ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1756,6 +1802,7 @@ export async function applyProjectBusinessProfileFeishuSync(maxRecords?: number)
     '/api/data-steward/projects/business-profiles/feishu-sync/apply',
     { maxRecords, confirmed: true }
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
@@ -1772,6 +1819,7 @@ export async function applyBoundProjectBusinessProfileFeishuSync(maxRecords?: nu
     '/api/data-steward/projects/business-profiles/feishu-sync/bindings:sync',
     { maxRecords, confirmed: true }
   );
+  invalidateAssetProjectsCache();
   return data.data;
 }
 
