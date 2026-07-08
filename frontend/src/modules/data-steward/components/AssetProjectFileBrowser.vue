@@ -578,6 +578,7 @@ import {
   type CatalogFile,
   type AssetDiscipline,
   type FileAccessTicket,
+  type FileDownloadStrategy,
   type NasOperationRecord,
   type NasQuarantineRecord,
   type NasWriteTrialStatus,
@@ -598,8 +599,6 @@ import {
   type LightweightJobCreateResponse
 } from '@/modules/visualization/api/visualization';
 import { useAuthStore } from '@/stores/auth';
-
-const ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50 * 1024 * 1024;
 
 const props = defineProps<{
   projectId: number;
@@ -703,6 +702,8 @@ const glandarOpeningFileId = ref<number | null>(null);
 const batchDownloadDialogVisible = ref(false);
 const batchDownloadLoading = ref(false);
 const batchDownloadRows = ref<BatchDownloadRow[]>([]);
+const downloadStrategies = ref<Record<number, FileDownloadStrategy>>({});
+const downloadStrategyLoadingIds = ref<Set<number>>(new Set());
 const batchResultDialogVisible = ref(false);
 const batchOperationResult = ref<BatchOperationResult | null>(null);
 let resizePointerId: number | null = null;
@@ -1003,10 +1004,10 @@ const selectionSummary = computed(() => {
 
 const batchDownloadActionTip = computed(() => {
   if (selectedRegisteredFileEntries.value.length) {
-    if (selectedRegisteredFileEntries.value.some((entry) => isLargeDownloadCandidate(entry.file))) {
+    if (selectedRegisteredFileEntries.value.some((entry) => isCloudCachedDownload(entry.file))) {
       return selectedDirectoryEntries.value.length
-        ? '大文件将创建加速下载入口，普通文件继续普通下载；文件夹会跳过，本批不生成 ZIP。'
-        : '大文件将创建加速下载入口，普通文件继续普通下载；本批不生成 ZIP。';
+        ? '已缓存文件可高速下载，其余文件正常下载；文件夹会跳过，本批不生成 ZIP。'
+        : '已缓存文件可高速下载，其余文件正常下载；本批不生成 ZIP。';
     }
     return selectedDirectoryEntries.value.length
       ? '将为已选文件创建下载入口，文件夹会跳过；本批不生成 ZIP。'
@@ -1582,6 +1583,7 @@ function applyDirectoryChildrenResult(result: CatalogDirectoryChildrenResult) {
   pagination.pageSize = result.files.pageSize;
   pagination.total = result.files.total;
   scheduleTableLayout();
+  void preloadDownloadStrategiesForVisibleFiles();
 }
 
 function applyDirectoryChildrenCache(cacheKey: string) {
@@ -1654,6 +1656,7 @@ async function loadFiles() {
         pagination.page = result.page;
         pagination.pageSize = result.pageSize;
         pagination.total = result.total;
+        void preloadDownloadStrategiesForVisibleFiles();
       }
       return;
     }
@@ -1897,9 +1900,9 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
     },
     {
       command: 'download',
-      label: isLargeDownloadCandidate(entry.file) ? '加速下载' : '下载',
+      label: downloadActionLabel(entry.file),
       disabled: Boolean(unregisteredReason),
-      reason: unregisteredReason || (isLargeDownloadCandidate(entry.file) ? '大文件将先创建平台加速下载票据，仍会校验权限并记录审计' : undefined),
+      reason: unregisteredReason || undefined,
       divided: true
     }
   ];
@@ -2145,9 +2148,6 @@ async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'D
   let popup = tryOpenBlankPopup();
   fileAccessOpening.value = true;
   try {
-    if (action === 'DOWNLOAD' && isLargeDownloadCandidate(row)) {
-      ElMessage.info('正在创建加速下载入口；平台会先校验权限并记录审计。');
-    }
     const ticket = action === 'DOWNLOAD'
       ? await createDownloadAccessTicket(row)
       : await createFileAccessTicket(row.fileId, action);
@@ -2171,29 +2171,64 @@ async function createDownloadAccessTicket(row: CatalogFile) {
   if (row.fileId == null) {
     throw new Error('未登记文件需先扫描入库后才能创建下载入口。');
   }
-  const strategy = await fetchFileDownloadStrategy(row.fileId);
-  if (strategy?.acceleratedDownloadCandidate) {
+  const strategy = await loadDownloadStrategy(row);
+  if (strategy?.cloudCacheHit || strategy?.acceleratedDownloadCandidate) {
     return createAcceleratedDownloadTicket(row.fileId);
   }
   return createFileAccessTicket(row.fileId, 'DOWNLOAD');
 }
 
-function isLargeDownloadCandidate(row: CatalogFile) {
-  return Number(row.sizeBytes || 0) >= ACCELERATED_DOWNLOAD_THRESHOLD_BYTES;
+async function preloadDownloadStrategiesForVisibleFiles() {
+  const targets = files.value
+    .filter((file) => isRegisteredFile(file) && file.fileId != null)
+    .slice(0, pagination.pageSize);
+  if (!targets.length) return;
+  await Promise.allSettled(targets.map((file) => loadDownloadStrategy(file, false)));
 }
 
-function isAcceleratedTicket(ticket: Pick<FileAccessTicket, 'recommendedDownloadMethod' | 'acceleratedDownloadCandidate'>) {
-  return ticket.recommendedDownloadMethod === 'ACCELERATED_DOWNLOAD_CANDIDATE' || Boolean(ticket.acceleratedDownloadCandidate);
+async function loadDownloadStrategy(row: CatalogFile, showError = true) {
+  if (!isRegisteredFile(row) || row.fileId == null) return null;
+  const fileId = row.fileId;
+  const cached = downloadStrategies.value[fileId];
+  if (cached) return cached;
+  if (downloadStrategyLoadingIds.value.has(fileId) && !showError) return null;
+  downloadStrategyLoadingIds.value = new Set([...downloadStrategyLoadingIds.value, fileId]);
+  try {
+    const strategy = await fetchFileDownloadStrategy(fileId);
+    downloadStrategies.value = {
+      ...downloadStrategies.value,
+      [fileId]: strategy
+    };
+    return strategy;
+  } catch (error) {
+    if (showError) {
+      ElMessage.error(toUserErrorMessage(error, '下载状态读取失败，请稍后重试'));
+    }
+    return null;
+  } finally {
+    const next = new Set(downloadStrategyLoadingIds.value);
+    next.delete(fileId);
+    downloadStrategyLoadingIds.value = next;
+  }
+}
+
+function isCloudCachedDownload(row: CatalogFile) {
+  if (!isRegisteredFile(row) || row.fileId == null) return false;
+  return Boolean(downloadStrategies.value[row.fileId]?.cloudCacheHit);
+}
+
+function downloadActionLabel(row: CatalogFile) {
+  return isCloudCachedDownload(row) ? '高速下载' : '下载';
 }
 
 function fileAccessTicketMessage(
-  ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string; recommendedDownloadMethod?: string; acceleratedDownloadCandidate?: boolean },
+  ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string; cloudCacheHit?: boolean },
   action: 'PREVIEW' | 'DOWNLOAD'
 ) {
   const actionLabel = action === 'PREVIEW'
     ? '预览入口已打开'
-    : isAcceleratedTicket(ticket as FileAccessTicket)
-      ? '加速下载入口已打开'
+    : Boolean(ticket.cloudCacheHit)
+      ? '高速下载已打开'
       : '下载入口已打开';
   const source = (ticket.readSource || '').toUpperCase();
   if (ticket.fallbackUsed) return `${actionLabel}，本次使用 NAS fallback，已记录审计。`;
@@ -2629,7 +2664,7 @@ async function createBatchDownloadTickets() {
       key: entry.key,
       name: entry.file.fileName,
       status: 'FAILED',
-      message: isLargeDownloadCandidate(entry.file) ? '正在创建平台加速下载入口' : '正在创建平台下载入口'
+      message: isCloudCachedDownload(entry.file) ? '正在创建高速下载入口' : '正在创建下载入口'
     };
     batchDownloadRows.value = [...batchDownloadRows.value, row];
     try {
@@ -2649,7 +2684,7 @@ function ticketToDownloadRow(entry: FileBrowserEntry, ticket: FileAccessTicket):
     key: entry.key,
     name: ticket.fileName || entry.file.fileName,
     status: 'SUCCESS',
-    message: `${isAcceleratedTicket(ticket) ? '加速下载入口' : '下载入口'}已创建，有效期至 ${formatDate(ticket.expiresAt)}。`,
+    message: `${ticket.cloudCacheHit ? '高速下载入口' : '下载入口'}已创建，有效期至 ${formatDate(ticket.expiresAt)}。`,
     accessUrl: ticket.accessUrl
   };
 }

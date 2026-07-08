@@ -138,6 +138,15 @@ api_post() {
     -d "${body}"
 }
 
+download_target_url() {
+  local access_url="$1"
+  if [[ "${access_url}" == http://* || "${access_url}" == https://* ]]; then
+    printf '%s\n' "${access_url}"
+  else
+    printf '%s%s\n' "${BASE_URL}" "${access_url}"
+  fi
+}
+
 echo "=== REMOTE-DEMO-2 accelerated download smoke ==="
 
 small_file="${TMP_DIR}/remote-demo2-small.txt"
@@ -196,7 +205,7 @@ small_ticket="$(api_post "${ADMIN_TOKEN}" "/api/data-steward/assets/files/${SMAL
 assert_ok "${small_ticket}"
 assert_no_forbidden "small ticket" "${small_ticket}"
 small_url="$(parse_json 'import json,sys; print(json.load(sys.stdin)["data"]["accessUrl"])' <<< "${small_ticket}")"
-small_body="$(curl -fsS "${BASE_URL}${small_url}")"
+small_body="$(curl -fsS "$(download_target_url "${small_url}")")"
 if [[ "${small_body}" == *"REMOTE-DEMO-2 small download sample"* ]]; then
   pass "小文件普通下载可用"
 else
@@ -220,7 +229,7 @@ pass "大文件加速下载票据已绑定 traceId / user / project / file / act
 large_url="$(parse_json 'import json,sys; print(json.load(sys.stdin)["data"]["accessUrl"])' <<< "${large_ticket}")"
 range_headers="${TMP_DIR}/range.headers"
 range_body="${TMP_DIR}/range.body"
-range_code="$(curl -sS -r 0-15 -D "${range_headers}" -o "${range_body}" -w '%{http_code}' "${BASE_URL}${large_url}")"
+range_code="$(curl -sS -r 0-15 -D "${range_headers}" -o "${range_body}" -w '%{http_code}' "$(download_target_url "${large_url}")")"
 range_bytes="$(wc -c <"${range_body}" | tr -d ' ')"
 if [[ "${range_code}" == "206" ]] && [[ "${range_bytes}" == "16" ]] \
   && grep -qi 'accept-ranges: bytes' "${range_headers}" \

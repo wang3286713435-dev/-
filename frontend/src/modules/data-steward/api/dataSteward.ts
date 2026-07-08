@@ -629,6 +629,7 @@ export interface FileAccessTicket {
   acceleratedDownloadCandidate: boolean;
   recommendedDownloadMethod: 'STANDARD_FILE_ACCESS' | 'ACCELERATED_DOWNLOAD_CANDIDATE' | string;
   downloadProxyMode: string;
+  cloudCacheHit?: boolean;
   storageStatus: string;
   readSource: string;
   fallbackUsed: boolean;
@@ -651,6 +652,7 @@ export interface FileDownloadStrategy {
   acceleratedDownloadCandidate: boolean;
   recommendedDownloadMethod: 'STANDARD_FILE_ACCESS' | 'ACCELERATED_DOWNLOAD_CANDIDATE' | string;
   downloadProxyMode: string;
+  cloudCacheHit?: boolean;
   traceId: string;
   message: string;
 }

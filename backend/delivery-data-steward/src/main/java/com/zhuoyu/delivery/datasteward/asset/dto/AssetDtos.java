@@ -1718,6 +1718,7 @@ public final class AssetDtos {
         Boolean acceleratedDownloadCandidate,
         String recommendedDownloadMethod,
         String downloadProxyMode,
+        Boolean cloudCacheHit,
         String storageStatus,
         String readSource,
         Boolean fallbackUsed,
@@ -1741,6 +1742,7 @@ public final class AssetDtos {
         Boolean acceleratedDownloadCandidate,
         String recommendedDownloadMethod,
         String downloadProxyMode,
+        Boolean cloudCacheHit,
         String traceId,
         String message
     ) {

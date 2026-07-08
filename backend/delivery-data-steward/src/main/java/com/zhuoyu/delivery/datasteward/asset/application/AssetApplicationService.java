@@ -53,11 +53,14 @@ import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.util.Base64;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -69,6 +72,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -84,7 +89,9 @@ public class AssetApplicationService {
     private static final long ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50L * 1024L * 1024L;
     private static final String DOWNLOAD_METHOD_STANDARD = "STANDARD_FILE_ACCESS";
     private static final String DOWNLOAD_METHOD_ACCELERATED = "ACCELERATED_DOWNLOAD_CANDIDATE";
+    private static final String DOWNLOAD_METHOD_CLOUD_CACHE = "CLOUD_CACHE_DOWNLOAD";
     private static final String DOWNLOAD_PROXY_CONTROLLED = "PLATFORM_CONTROLLED_RANGE_PROXY";
+    private static final String DOWNLOAD_PROXY_CLOUD_CACHE = "CLOUD_EDGE_CACHE";
     private static final String DEFAULT_SCAN_EXTENSIONS = ".rvt,.dwg,.ifc,.nwd,.nwc,.dxf,.pdf,.doc,.docx,.wps,.xls,.xlsx,.ppt,.pptx,.glb,.gltf,.zip,.rar";
     private static final List<String> DEFAULT_SKIP_DIRECTORY_KEYWORDS = List.of(
         ".git", ".svn", ".hg", ".idea", ".vscode", "node_modules",
@@ -122,6 +129,25 @@ public class AssetApplicationService {
     private final ProjectContextApplicationService projectContextApplicationService;
     private final EventApplicationService eventApplicationService;
     private final StorageService storageService;
+    private final Environment environment;
+
+    @Value("${delivery.remote-download.enabled:false}")
+    private boolean remoteDownloadEnabled;
+
+    @Value("${delivery.remote-download.base-url:}")
+    private String remoteDownloadBaseUrl;
+
+    @Value("${delivery.remote-download.cache-secret:}")
+    private String remoteDownloadCacheSecret;
+
+    @Value("${delivery.remote-download.cache-public-prefix:/cache/files}")
+    private String remoteDownloadCachePublicPrefix;
+
+    @Value("${delivery.remote-download.cache-url-ttl-seconds:300}")
+    private long remoteDownloadCacheUrlTtlSeconds;
+
+    @Value("${delivery.remote-download.cache-head-timeout-ms:800}")
+    private int remoteDownloadCacheHeadTimeoutMs;
 
     public AssetApplicationService(
         BimAssetRepository bimAssetRepository,
@@ -140,7 +166,8 @@ public class AssetApplicationService {
         SecurityPrincipalAccessor securityPrincipalAccessor,
         ProjectContextApplicationService projectContextApplicationService,
         EventApplicationService eventApplicationService,
-        StorageService storageService
+        StorageService storageService,
+        Environment environment
     ) {
         this.bimAssetRepository = bimAssetRepository;
         this.pathMappingRepository = pathMappingRepository;
@@ -159,6 +186,7 @@ public class AssetApplicationService {
         this.projectContextApplicationService = projectContextApplicationService;
         this.eventApplicationService = eventApplicationService;
         this.storageService = storageService;
+        this.environment = environment;
     }
 
     // ===== disciplines =====
@@ -1110,6 +1138,8 @@ public class AssetApplicationService {
             throw exception;
         }
         boolean accelerated = isAcceleratedDownloadCandidate(file);
+        CloudCacheLink cloudCacheLink = resolveCloudCacheLink(file);
+        boolean cloudCacheHit = cloudCacheLink.hit();
         return new FileDownloadStrategyResponse(
             file.fileId(),
             file.fileName(),
@@ -1120,12 +1150,11 @@ public class AssetApplicationService {
             readDecision.objectReadable(),
             downloadable,
             accelerated,
-            recommendedDownloadMethod(accelerated),
-            DOWNLOAD_PROXY_CONTROLLED,
+            cloudCacheHit ? DOWNLOAD_METHOD_CLOUD_CACHE : recommendedDownloadMethod(accelerated),
+            cloudCacheHit ? DOWNLOAD_PROXY_CLOUD_CACHE : DOWNLOAD_PROXY_CONTROLLED,
+            cloudCacheHit,
             currentTraceId(),
-            accelerated
-                ? "该文件体积较大，建议使用加速下载入口；仍由平台校验权限并记录审计。"
-                : "该文件体积较小，继续使用普通受控 file-access 下载。"
+            cloudCacheHit ? "该文件已有云端缓存，可使用高速下载。" : "该文件走平台受控下载。"
         );
     }
 
@@ -1168,7 +1197,11 @@ public class AssetApplicationService {
             throw new BusinessException("ASSET_FILE_DOWNLOAD_FORBIDDEN", "当前账号没有下载该文件的权限", HttpStatus.FORBIDDEN);
         }
         boolean acceleratedCandidate = isAcceleratedDownloadCandidate(file);
-        if (requireAcceleratedCandidate && !acceleratedCandidate) {
+        CloudCacheLink cloudCacheLink = "DOWNLOAD".equals(action) && "ACCELERATED".equalsIgnoreCase(downloadMode)
+            ? resolveCloudCacheLink(file)
+            : CloudCacheLink.miss();
+        boolean cloudCacheHit = cloudCacheLink.hit();
+        if (requireAcceleratedCandidate && !acceleratedCandidate && !cloudCacheHit) {
             recordFileAccessAudit(file, "asset.file.accelerated_download.denied", userId, "NOT_LARGE_FILE");
             throw new BusinessException("ASSET_ACCELERATED_DOWNLOAD_NOT_REQUIRED",
                 "当前文件不属于大文件下载候选，请使用普通受控下载。", HttpStatus.PRECONDITION_FAILED);
@@ -1188,12 +1221,12 @@ public class AssetApplicationService {
         Long ticketId = fileAccessTicketRepository.insert(ticket, file.fileId(), file.projectId(), userId, action,
             traceId, downloadMode, expiresAt);
         recordFileAccessAudit(file,
-            ticketActionCode(action, downloadMode),
+            cloudCacheHit ? "asset.file.cloud_cache_download.ticket.create" : ticketActionCode(action, downloadMode),
             userId, "ticket=" + ticketId, readDecision);
         return new AccessTicketResponse(
             ticketId,
             ticket,
-            "/api/data-steward/assets/file-access/" + ticket,
+            cloudCacheHit ? cloudCacheLink.url() : ticketAccessUrl(ticket, downloadMode),
             expiresAt,
             action,
             traceId,
@@ -1204,8 +1237,9 @@ public class AssetApplicationService {
             previewable,
             downloadable,
             acceleratedCandidate,
-            "DOWNLOAD".equals(action) ? recommendedDownloadMethod(acceleratedCandidate) : DOWNLOAD_METHOD_STANDARD,
-            DOWNLOAD_PROXY_CONTROLLED,
+            cloudCacheHit ? DOWNLOAD_METHOD_CLOUD_CACHE : ("DOWNLOAD".equals(action) ? recommendedDownloadMethod(acceleratedCandidate) : DOWNLOAD_METHOD_STANDARD),
+            cloudCacheHit ? DOWNLOAD_PROXY_CLOUD_CACHE : DOWNLOAD_PROXY_CONTROLLED,
+            cloudCacheHit,
             readDecision.storageStatus(),
             readDecision.readSource(),
             readDecision.fallbackUsed(),
@@ -1213,7 +1247,7 @@ public class AssetApplicationService {
             readDecision.storageHealth(),
             readDecision.objectReadable(),
             readDecision.userMessage(),
-            ticketMessage(action, downloadMode)
+            cloudCacheHit ? "高速下载票据已创建，5分钟内有效。" : ticketMessage(action, downloadMode)
         );
     }
 
@@ -1826,6 +1860,15 @@ public class AssetApplicationService {
         return acceleratedCandidate ? DOWNLOAD_METHOD_ACCELERATED : DOWNLOAD_METHOD_STANDARD;
     }
 
+    private String ticketAccessUrl(String ticket, String downloadMode) {
+        String path = "/api/data-steward/assets/file-access/" + ticket;
+        String baseUrl = effectiveRemoteDownloadBaseUrl();
+        if ("ACCELERATED".equalsIgnoreCase(downloadMode) && hasText(baseUrl)) {
+            return trimTrailingSlash(baseUrl) + path;
+        }
+        return path;
+    }
+
     private String ticketActionCode(String action, String downloadMode) {
         if ("PREVIEW".equals(action)) {
             return "asset.file.preview.ticket.create";
@@ -1859,6 +1902,151 @@ public class AssetApplicationService {
     private String currentTraceId() {
         String traceId = TraceIdHolder.getTraceId();
         return traceId == null || traceId.isBlank() ? UUID.randomUUID().toString().replace("-", "") : traceId;
+    }
+
+    private CloudCacheLink resolveCloudCacheLink(FileAssetResponse file) {
+        if (!isRemoteDownloadConfigured() || file == null || file.fileId() == null) {
+            return CloudCacheLink.miss();
+        }
+        String path = cloudCachePath(file);
+        String url = signedCloudCacheUrl(path);
+        if (!cloudCacheExists(url)) {
+            return CloudCacheLink.miss();
+        }
+        return new CloudCacheLink(true, url);
+    }
+
+    private boolean isRemoteDownloadConfigured() {
+        return hasText(effectiveRemoteDownloadBaseUrl()) && hasText(effectiveRemoteDownloadCacheSecret());
+    }
+
+    private String cloudCachePath(FileAssetResponse file) {
+        String prefix = effectiveRemoteDownloadCachePublicPrefix();
+        prefix = "/" + trimSlashes(prefix);
+        return prefix + "/" + file.fileId() + "/" + cloudCacheFileName(file);
+    }
+
+    private String cloudCacheFileName(FileAssetResponse file) {
+        String ext = normalizePreviewExt(file.fileExt(), file.fileName());
+        if (hasText(ext) && ext.startsWith(".")) {
+            ext = ext.substring(1);
+        }
+        String suffix = hasText(ext) ? "." + ext.toLowerCase() : ".bin";
+        return "file-" + file.fileId() + suffix;
+    }
+
+    private String signedCloudCacheUrl(String path) {
+        long expires = Instant.now().plus(Math.max(60L, effectiveRemoteDownloadCacheUrlTtlSeconds()), ChronoUnit.SECONDS).getEpochSecond();
+        String signature = secureLinkSignature(path, expires);
+        return trimTrailingSlash(effectiveRemoteDownloadBaseUrl()) + path + "?e=" + expires + "&st=" + signature;
+    }
+
+    private String secureLinkSignature(String path, long expires) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            byte[] raw = digest.digest((expires + path + " " + effectiveRemoteDownloadCacheSecret()).getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new BusinessException("REMOTE_DOWNLOAD_SIGNATURE_UNAVAILABLE", "高速下载签名不可用", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private boolean cloudCacheExists(String signedUrl) {
+        if (cloudCacheRequestAvailable(signedUrl, "HEAD")) {
+            return true;
+        }
+        return cloudCacheRequestAvailable(signedUrl, "GET");
+    }
+
+    private boolean cloudCacheRequestAvailable(String signedUrl, String method) {
+        try {
+            HttpURLConnection connection = (HttpURLConnection) URI.create(signedUrl).toURL().openConnection();
+            connection.setRequestMethod(method);
+            if ("GET".equals(method)) {
+                connection.setRequestProperty("Range", "bytes=0-0");
+            }
+            int timeout = Math.max(200, effectiveRemoteDownloadCacheHeadTimeoutMs());
+            connection.setConnectTimeout(timeout);
+            connection.setReadTimeout(timeout);
+            connection.setInstanceFollowRedirects(false);
+            int status = connection.getResponseCode();
+            return status >= 200 && status < 300;
+        } catch (IOException | IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private String trimTrailingSlash(String value) {
+        String normalized = value == null ? "" : value.trim();
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
+    private boolean effectiveRemoteDownloadEnabled() {
+        return remoteDownloadEnabled || Boolean.parseBoolean(environment.getProperty("delivery.remote-download.enabled", "false"));
+    }
+
+    private String effectiveRemoteDownloadBaseUrl() {
+        return firstNonBlank(remoteDownloadBaseUrl, environment.getProperty("delivery.remote-download.base-url", ""));
+    }
+
+    private String effectiveRemoteDownloadCacheSecret() {
+        return firstNonBlank(remoteDownloadCacheSecret, environment.getProperty("delivery.remote-download.cache-secret", ""));
+    }
+
+    private String effectiveRemoteDownloadCachePublicPrefix() {
+        return firstNonBlank(remoteDownloadCachePublicPrefix, environment.getProperty("delivery.remote-download.cache-public-prefix", "/cache/files"));
+    }
+
+    private long effectiveRemoteDownloadCacheUrlTtlSeconds() {
+        String configured = environment.getProperty("delivery.remote-download.cache-url-ttl-seconds");
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return Long.parseLong(configured.trim());
+            } catch (NumberFormatException ignored) {
+                return remoteDownloadCacheUrlTtlSeconds;
+            }
+        }
+        return remoteDownloadCacheUrlTtlSeconds;
+    }
+
+    private int effectiveRemoteDownloadCacheHeadTimeoutMs() {
+        String configured = environment.getProperty("delivery.remote-download.cache-head-timeout-ms");
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return Integer.parseInt(configured.trim());
+            } catch (NumberFormatException ignored) {
+                return remoteDownloadCacheHeadTimeoutMs;
+            }
+        }
+        return remoteDownloadCacheHeadTimeoutMs;
+    }
+
+    private String firstNonBlank(String first, String second) {
+        return hasText(first) ? first : second;
+    }
+
+    private String trimSlashes(String value) {
+        String normalized = value == null ? "" : value.trim();
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private record CloudCacheLink(boolean hit, String url) {
+        static CloudCacheLink miss() {
+            return new CloudCacheLink(false, null);
+        }
     }
 
     private boolean isBrowserNativePreview(FileAssetResponse file) {
