@@ -9,11 +9,11 @@
       <button type="button" :disabled="!viewerReady" @click="runViewerAction('main')">主视角</button>
       <button
         type="button"
-        :disabled="!viewerReady || !componentInteractionAvailable"
-        :title="componentInteractionUnavailableReason"
-        @click="runViewerAction('blow', { mode: 'SPHERE', amount: 0.45 })"
+        :disabled="!viewerReady || !componentInteractionAvailable || blowBusy"
+        :title="blowButtonTitle"
+        @click="runViewerAction('blow', { mode: 'SPHERE', amount: blowActive ? 0 : 0.45 })"
       >
-        爆炸
+        {{ blowButtonText }}
       </button>
       <button type="button" :disabled="!viewerReady" @click="runViewerAction('model-visible-toggle')">显示</button>
       <button type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" :title="componentInteractionUnavailableReason" @click="runViewerAction('feature-visible-toggle')">隐藏</button>
@@ -351,6 +351,14 @@ const selectedFeaturePropertyCountText = computed(() => {
     ? `${selectedFeatureProperties.value.propertyCount} 项`
     : '无属性';
 });
+const blowBusy = ref(false);
+const blowActive = ref(false);
+const blowButtonText = computed(() => (blowActive.value ? '复原' : '爆炸'));
+const blowButtonTitle = computed(() => {
+  if (!componentInteractionAvailable.value) return componentInteractionUnavailableReason.value;
+  if (blowBusy.value) return '模型爆炸状态切换中';
+  return blowActive.value ? '复原模型爆炸状态' : '应用模型爆炸';
+});
 const lastMeasurementText = ref('');
 let viewerApi: GlendaleApi | null = null;
 let currentModelTag = '';
@@ -360,6 +368,7 @@ let disposeViewerInteraction: (() => void) | null = null;
 let autoRotateFrame = 0;
 let autoRotatePausedUntil = 0;
 let blowAnimationFrame = 0;
+let blowAnimationRunId = 0;
 let currentBlowAmount = 0;
 let currentBlowMode: 'SPHERE' | 'LINEAR' = 'SPHERE';
 let roamRunning = false;
@@ -432,6 +441,8 @@ async function loadViewer() {
     engineComponentApiReady.value = false;
     currentBlowAmount = 0;
     currentBlowMode = 'SPHERE';
+    blowBusy.value = false;
+    blowActive.value = false;
     modelVisible = true;
     setSelectedFeature(null);
     viewerRef.value && (viewerRef.value.innerHTML = '');
@@ -1294,6 +1305,7 @@ function stopBlowAnimation() {
   if (!blowAnimationFrame) return;
   window.cancelAnimationFrame(blowAnimationFrame);
   blowAnimationFrame = 0;
+  blowAnimationRunId += 1;
 }
 
 async function applyModelBlow(mode: 'SPHERE' | 'LINEAR', amount: number) {
@@ -1348,7 +1360,12 @@ function animateModelBlow(options: { mode: 'SPHERE' | 'LINEAR'; amount: number; 
   const durationMs = Math.max(120, options.durationMs || 720);
   const from = currentBlowAmount;
   const to = options.amount;
+  if (to <= 0) {
+    return resetModelBlow(options.mode);
+  }
   stopBlowAnimation();
+  const runId = ++blowAnimationRunId;
+  blowBusy.value = true;
   return new Promise<void>((resolve, reject) => {
     const startedAt = performance.now();
     if (currentBlowMode !== options.mode && currentBlowAmount > 0) {
@@ -1356,19 +1373,36 @@ function animateModelBlow(options: { mode: 'SPHERE' | 'LINEAR'; amount: number; 
     }
     currentBlowMode = options.mode;
     const tick = async (time: number) => {
+      if (runId !== blowAnimationRunId) {
+        resolve();
+        return;
+      }
       const progress = Math.min((time - startedAt) / durationMs, 1);
       const nextAmount = from + (to - from) * easeInOutCubic(progress);
       try {
         await applyModelBlow(options.mode, nextAmount);
       } catch (error) {
-        blowAnimationFrame = 0;
-        reject(error);
+        if (runId === blowAnimationRunId) {
+          blowAnimationFrame = 0;
+          blowBusy.value = false;
+          blowActive.value = currentBlowAmount > 0.01;
+          reject(error);
+        } else {
+          resolve();
+        }
+        return;
+      }
+      if (runId !== blowAnimationRunId) {
+        resolve();
         return;
       }
       currentBlowAmount = nextAmount;
+      blowActive.value = nextAmount > 0.01;
       if (progress >= 1) {
         blowAnimationFrame = 0;
         currentBlowAmount = to;
+        blowBusy.value = false;
+        blowActive.value = to > 0.01;
         ElMessage.success(to > 0 ? '已应用模型爆炸' : '模型爆炸已复原');
         postViewerEvent('blow', { mode: options.mode, amount: to });
         resolve();
@@ -1382,6 +1416,27 @@ function animateModelBlow(options: { mode: 'SPHERE' | 'LINEAR'; amount: number; 
       void tick(nextTime);
     });
   });
+}
+
+async function resetModelBlow(mode: 'SPHERE' | 'LINEAR') {
+  stopBlowAnimation();
+  const runId = ++blowAnimationRunId;
+  blowBusy.value = true;
+  currentBlowMode = mode;
+  try {
+    await applyModelBlow(mode, 0);
+    if (runId !== blowAnimationRunId) return;
+    currentBlowAmount = 0;
+    blowActive.value = false;
+    requestViewerRender();
+    ElMessage.success('模型爆炸已复原');
+    postViewerEvent('blow', { mode, amount: 0 });
+  } finally {
+    if (runId === blowAnimationRunId) {
+      blowAnimationFrame = 0;
+      blowBusy.value = false;
+    }
+  }
 }
 
 async function locateSelectedFeature() {
