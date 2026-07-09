@@ -1650,4 +1650,23 @@
   .sc-bim-stack {
     grid-template-columns: 1fr;
   }
+
+  .sc-bim-layout {
+    grid-template-rows: auto minmax(520px, 68vh) auto auto;
+  }
+
+  .sc-bim-window button,
+  .sc-bim-window a {
+    min-height: 44px;
+  }
+
+  .sc-bim-stage {
+    min-height: 520px;
+  }
+
+  .sc-bim-toolbar,
+  .sc-bim-carousel {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
 }

@@ -1622,3 +1622,114 @@ a:hover {
     width: 100%;
   }
 }
+
+@media (max-width: 1180px) {
+  :root {
+    --zy-content-pad: 16px;
+  }
+
+  .app-layout {
+    display: block;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .app-layout__sidebar {
+    display: none;
+  }
+
+  .app-layout__main {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .app-layout__header {
+    align-items: center;
+    flex-direction: row;
+    justify-content: space-between;
+    min-height: 58px;
+    padding: 8px var(--zy-content-pad);
+    position: sticky;
+  }
+
+  .app-layout__header-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .app-layout__breadcrumbs {
+    gap: 6px;
+    max-width: min(56vw, 520px);
+  }
+
+  .app-layout__breadcrumbs button,
+  .app-layout__breadcrumbs strong {
+    max-width: 34vw;
+  }
+
+  .app-layout__toolbar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+
+  .app-layout__project-select {
+    display: none;
+  }
+
+  .app-layout__search-entry {
+    min-width: 38px;
+    width: 38px;
+    height: 38px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .app-layout__search-entry span,
+  .app-layout__search-entry kbd,
+  .app-layout__user-button div,
+  .app-layout__user-button > .el-icon {
+    display: none;
+  }
+
+  .app-layout__user-button {
+    height: 38px;
+    padding: 2px;
+  }
+
+  .app-layout__content {
+    min-height: calc(100dvh - 58px);
+    overflow: visible;
+    padding: 0 var(--zy-content-pad) calc(88px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 767px) {
+  .login-shell {
+    align-items: start;
+    min-height: 100dvh;
+    padding: 22px 14px;
+  }
+
+  .login-panel {
+    border-radius: 18px;
+    gap: var(--zy-sp-4);
+    margin-top: min(8dvh, 48px);
+    padding: 22px 18px;
+  }
+
+  .login-brand h1 {
+    font-size: var(--zy-fs-3xl);
+  }
+
+  .login-panel .el-button {
+    min-height: 44px;
+  }
+
+  .app-layout__breadcrumbs {
+    max-width: 46vw;
+  }
+}

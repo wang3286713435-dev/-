@@ -87,7 +87,17 @@
           </article>
         </section>
 
-        <section class="launchpad-filters" aria-label="项目筛选">
+        <button
+          class="launchpad-filter-toggle"
+          type="button"
+          :aria-expanded="mobileFiltersOpen"
+          @click="mobileFiltersOpen = !mobileFiltersOpen"
+        >
+          <span>筛选项目</span>
+          <strong>{{ mobileFiltersOpen ? '收起' : '展开' }}</strong>
+        </button>
+
+        <section class="launchpad-filters" :class="{ 'is-open': mobileFiltersOpen }" aria-label="项目筛选">
           <label>
             <span>项目状态</span>
             <el-select v-model="onboardingFilter" placeholder="全部">
@@ -235,6 +245,35 @@
               </template>
             </el-table-column>
           </el-table>
+
+          <div v-loading="loading" class="launchpad-mobile-projects">
+            <button
+              v-for="row in pagedProjects"
+              :key="`mobile-project-${row.projectId}`"
+              class="launchpad-mobile-project-card"
+              type="button"
+              @click="openDetail(row)"
+            >
+              <header>
+                <span>{{ row.code }}</span>
+                <strong>{{ row.name }}</strong>
+              </header>
+              <div class="launchpad-mobile-project-card__meta">
+                <span>{{ projectPaymentProgressText(row) }}</span>
+                <span>{{ formatCount(row.fileCount) }} 份文件</span>
+                <span>{{ formatCount(row.modelCount) }} 个模型</span>
+                <span>{{ governanceStage(row).shortLabel }}</span>
+              </div>
+              <div class="launchpad-mobile-project-card__progress">
+                <span :style="{ width: `${projectProgress(row)}%` }"></span>
+              </div>
+              <footer>
+                <em :class="`is-${projectRisk(row).level}`">{{ projectRisk(row).label }}风险</em>
+                <b>进入项目</b>
+              </footer>
+            </button>
+            <el-empty v-if="!loading && !pagedProjects.length" description="暂无可进入项目" :image-size="64" />
+          </div>
 
           <div class="launchpad-pagination">
             <span>共 {{ formatCount(sortedProjects.length) }} 条</span>
@@ -421,6 +460,7 @@ const onboardingFilter = ref('ALL');
 const managerFilter = ref('ALL');
 const projectSortOrder = ref<'ASC' | 'DESC'>('ASC');
 const updatedRange = ref<[string, string] | null>(null);
+const mobileFiltersOpen = ref(false);
 const projects = ref<AssetProject[]>([]);
 const statistics = ref<AssetStatistics | null>(null);
 const qualityOverview = ref<AssetQualityOverview | null>(null);
@@ -1390,6 +1430,11 @@ function noticeTitle(actionCode: string, summary: string | null) {
   box-shadow: var(--ux4-shadow-card);
 }
 
+.launchpad-filter-toggle,
+.launchpad-mobile-projects {
+  display: none;
+}
+
 .launchpad-filters label {
   display: grid;
   gap: 7px;
@@ -1442,6 +1487,108 @@ function noticeTitle(actionCode: string, summary: string | null) {
   --el-table-row-hover-bg-color: oklch(0.972 0.018 255);
   border: none;
   box-shadow: none;
+}
+
+.launchpad-mobile-project-card {
+  appearance: none;
+  border: 1px solid var(--ux4-border-soft);
+  border-radius: 14px;
+  background: var(--ux4-surface);
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 12px;
+  min-height: 154px;
+  padding: 15px;
+  text-align: left;
+  width: 100%;
+}
+
+.launchpad-mobile-project-card header {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.launchpad-mobile-project-card header span {
+  color: var(--ux4-blue);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.launchpad-mobile-project-card header strong {
+  color: var(--ux4-text-strong);
+  font-size: 16px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.launchpad-mobile-project-card__meta {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.launchpad-mobile-project-card__meta span {
+  border-radius: 999px;
+  background: oklch(0.972 0.018 255);
+  color: var(--ux4-text);
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launchpad-mobile-project-card__progress {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: oklch(0.91 0.018 255);
+}
+
+.launchpad-mobile-project-card__progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, oklch(0.55 0.18 257), oklch(0.62 0.15 257));
+}
+
+.launchpad-mobile-project-card footer {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.launchpad-mobile-project-card footer em,
+.launchpad-mobile-project-card footer b {
+  border-radius: 999px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 750;
+  padding: 6px 10px;
+}
+
+.launchpad-mobile-project-card footer em.is-high {
+  background: var(--ux4-red-soft);
+  color: oklch(0.58 0.18 25);
+}
+
+.launchpad-mobile-project-card footer em.is-medium {
+  background: var(--ux4-amber-soft);
+  color: oklch(0.58 0.14 75);
+}
+
+.launchpad-mobile-project-card footer em.is-low {
+  background: var(--ux4-green-soft);
+  color: oklch(0.48 0.13 155);
+}
+
+.launchpad-mobile-project-card footer b {
+  background: var(--ux4-blue);
+  color: white;
 }
 
 .launchpad-table :deep(.el-table__row td:first-child::before) {
@@ -1845,6 +1992,92 @@ function noticeTitle(actionCode: string, summary: string | null) {
   .launchpad-pagination {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 767px) {
+  .launchpad-page {
+    gap: 14px;
+  }
+
+  .launchpad-page__header {
+    padding-top: 12px;
+  }
+
+  .launchpad-page__header h1 {
+    font-size: 24px;
+  }
+
+  .launchpad-hero-grid {
+    gap: 12px;
+  }
+
+  .launchpad-todo__grid,
+  .launchpad-recommend__meta,
+  .launchpad-sidebar {
+    grid-template-columns: 1fr;
+  }
+
+  .launchpad-filter-toggle {
+    align-items: center;
+    appearance: none;
+    background: var(--ux4-surface);
+    border: 1px solid var(--ux4-border-soft);
+    border-radius: 12px;
+    color: var(--ux4-text);
+    cursor: pointer;
+    display: flex;
+    font-family: inherit;
+    justify-content: space-between;
+    min-height: 46px;
+    padding: 0 14px;
+  }
+
+  .launchpad-filter-toggle span {
+    font-weight: 750;
+  }
+
+  .launchpad-filter-toggle strong {
+    color: var(--ux4-blue);
+    font-size: 13px;
+  }
+
+  .launchpad-filters {
+    display: none;
+    grid-template-columns: 1fr;
+  }
+
+  .launchpad-filters.is-open {
+    display: grid;
+  }
+
+  .launchpad-projects__header {
+    align-items: flex-start;
+    display: grid;
+  }
+
+  .launchpad-projects__header p {
+    display: none;
+  }
+
+  .launchpad-table {
+    display: none;
+  }
+
+  .launchpad-mobile-projects {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .launchpad-pagination :deep(.el-pagination__sizes),
+  .launchpad-pagination :deep(.el-pagination__jump) {
+    display: none;
+  }
+
+  .launchpad-donut-wrap {
+    grid-template-columns: 1fr;
+    justify-items: center;
   }
 }
 

@@ -23,7 +23,71 @@
       :closable="false"
     />
 
-    <el-empty v-if="!loading && !dashboard && !errorMessage" description="请选择项目后查看 BIM 协同窗口" />
+    <section v-if="!projectId && !errorMessage" class="bim-ready-catalog" aria-label="已轻量化模型目录">
+      <div class="bim-ready-catalog__head">
+        <div>
+          <span>READY MODEL CATALOG</span>
+          <h2>已轻量化模型</h2>
+          <p>未选择项目时，先按项目查看可预览模型；点击模型进入受控 Viewer。</p>
+        </div>
+        <el-button :loading="readyCatalogLoading" @click="loadReadyModelCatalog(true)">刷新目录</el-button>
+      </div>
+
+      <el-alert
+        v-if="readyCatalogError"
+        :title="readyCatalogError"
+        type="warning"
+        show-icon
+        :closable="false"
+      />
+
+      <el-skeleton v-if="readyCatalogLoading && !readyModelGroups.length" :rows="6" animated />
+
+      <template v-else-if="readyModelGroups.length">
+        <div class="bim-ready-catalog__summary">
+          <article>
+            <span>可预览模型</span>
+            <strong>{{ formatCount(readyModelTotal) }}</strong>
+          </article>
+          <article>
+            <span>覆盖项目</span>
+            <strong>{{ formatCount(readyModelGroups.length) }}</strong>
+          </article>
+          <article>
+            <span>打开方式</span>
+            <strong>受控 Viewer</strong>
+          </article>
+        </div>
+
+        <div class="bim-ready-catalog__groups">
+          <article v-for="group in readyModelGroups" :key="group.projectId" class="bim-ready-project">
+            <header>
+              <div>
+                <span>{{ group.projectCode }}</span>
+                <strong>{{ group.projectName }}</strong>
+                <em>{{ group.roleName || '项目成员' }} · {{ formatCount(group.readyModelCount) }} 个 READY 模型</em>
+              </div>
+              <el-button size="small" @click="openReadyProject(group.projectId)">进入项目 BIM</el-button>
+            </header>
+            <div class="bim-ready-project__models">
+              <button
+                v-for="model in group.models"
+                :key="`${group.projectId}-${model.fileId}-${model.latestJobId}`"
+                class="bim-ready-model"
+                type="button"
+                @click="openReadyModel(group.projectId, model)"
+              >
+                <span>{{ model.extension || 'MODEL' }}</span>
+                <strong>{{ model.fileName }}</strong>
+                <em>{{ formatBytes(model.sizeBytes) }}</em>
+              </button>
+            </div>
+          </article>
+        </div>
+      </template>
+
+      <el-empty v-else description="当前可访问项目暂无 READY 轻量化模型" />
+    </section>
 
     <template v-if="dashboard && bimData">
       <main class="bim-collab-window-card" v-loading="loading" aria-label="平台内 BIM 协同窗口">
@@ -48,7 +112,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Refresh } from '@element-plus/icons-vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
@@ -58,7 +122,9 @@ import type { BimLightweightSummary, BimMetric, BimThemeMode } from '@/modules/v
 import {
   fetchDigitalTwinDashboard,
   fetchGlandarModelFiles,
+  fetchGlandarReadyModelCatalog,
   type GlandarModelFile,
+  type GlandarReadyModelProject,
   type DigitalTwinDashboard
 } from '@/modules/visualization/api/visualization';
 import type { BimEmbeddedPreviewModel } from '@/modules/visualization/bim-collab/types';
@@ -80,9 +146,14 @@ const THEME_STORAGE_KEY = 'delivery:bim-collab-theme';
 
 const authStore = useAuthStore();
 const route = useRoute();
+const router = useRouter();
 const loading = ref(false);
 const dashboard = ref<DigitalTwinDashboard | null>(null);
 const modelFiles = ref<GlandarModelFile[]>([]);
+const readyCatalog = ref<GlandarReadyModelProject[]>([]);
+const readyCatalogLoading = ref(false);
+const readyCatalogError = ref('');
+const readyCatalogLoaded = ref(false);
 const standardStatus = ref<StandardStatus | null>(null);
 const sectionTree = ref<SectionNode[]>([]);
 const ownershipCoverage = ref<FileOwnershipCoverage | null>(null);
@@ -99,7 +170,7 @@ const projectId = computed(() => {
   if (Number.isFinite(routeId) && routeId > 0) return routeId;
   const queryId = routeQueryProjectId.value;
   if (Number.isFinite(queryId) && queryId > 0) return queryId;
-  return authStore.currentProjectId;
+  return null;
 });
 
 const themeMode = computed<BimThemeMode>(() => (darkThemeEnabled.value ? 'dark' : 'light'));
@@ -117,6 +188,10 @@ const sortedModelFiles = computed(() => (
     return (left.fileId ?? 0) - (right.fileId ?? 0);
   })
 ));
+const readyModelGroups = computed(() => readyCatalog.value.filter((group) => group.models.length > 0));
+const readyModelTotal = computed(() =>
+  readyModelGroups.value.reduce((total, group) => total + group.readyModelCount, 0)
+);
 const embeddedPreviewModels = computed<BimEmbeddedPreviewModel[]>(() => {
   const currentProjectId = projectId.value;
   if (!currentProjectId) return [];
@@ -198,7 +273,9 @@ async function loadPage() {
   const targetProjectId = projectId.value;
   if (!targetProjectId) {
     dashboard.value = null;
+    modelFiles.value = [];
     renderBimWindow();
+    void loadReadyModelCatalog(false);
     return;
   }
   loading.value = true;
@@ -227,6 +304,39 @@ async function loadPage() {
   }
 }
 
+async function loadReadyModelCatalog(force: boolean) {
+  if (projectId.value) return;
+  if (readyCatalogLoading.value || (readyCatalogLoaded.value && !force)) return;
+  readyCatalogLoading.value = true;
+  readyCatalogError.value = '';
+  try {
+    readyCatalog.value = await fetchGlandarReadyModelCatalog();
+    readyCatalogLoaded.value = true;
+  } catch (error) {
+    readyCatalogError.value = error instanceof Error ? error.message : '已轻量化模型目录加载失败';
+  } finally {
+    readyCatalogLoading.value = false;
+  }
+}
+
+async function openReadyProject(targetProjectId: number) {
+  if (!(await ensureProjectContext(targetProjectId))) return;
+  await router.push({ name: 'bim-collaboration', query: { projectId: targetProjectId } });
+}
+
+function openReadyModel(targetProjectId: number, model: GlandarModelFile) {
+  if (!model.latestJobId) return;
+  router.push({
+    name: 'glandar-model-preview',
+    query: {
+      projectId: targetProjectId,
+      jobId: model.latestJobId,
+      fileName: model.fileName,
+      modelFileId: model.fileId
+    }
+  });
+}
+
 async function ensureProjectContext(targetProjectId: number) {
   if (authStore.currentProjectId === targetProjectId) return true;
   try {
@@ -239,12 +349,13 @@ async function ensureProjectContext(targetProjectId: number) {
 }
 
 async function loadModelFiles() {
-  if (!projectId.value) {
+  const targetProjectId = projectId.value;
+  if (!targetProjectId) {
     modelFiles.value = [];
     return;
   }
   try {
-    modelFiles.value = await fetchGlandarModelFiles(projectId.value);
+    modelFiles.value = await fetchGlandarModelFiles(targetProjectId);
     renderBimWindow();
   } catch {
     modelFiles.value = [];
@@ -536,6 +647,149 @@ function engineModeLabel(value: string | null | undefined) {
   overflow: hidden;
 }
 
+.bim-ready-catalog {
+  background: var(--bim-panel);
+  border: 1px solid var(--bim-line);
+  border-radius: var(--zy-radius-base);
+  display: grid;
+  gap: var(--zy-sp-4);
+  min-width: 0;
+  padding: var(--zy-sp-4);
+}
+
+.bim-ready-catalog__head,
+.bim-ready-project header {
+  align-items: flex-start;
+  display: flex;
+  gap: var(--zy-sp-3);
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.bim-ready-catalog__head > div,
+.bim-ready-project header > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bim-ready-catalog__head span,
+.bim-ready-project header span {
+  color: var(--bim-accent);
+  font-size: var(--zy-fs-xs);
+  font-weight: var(--zy-fw-semi);
+}
+
+.bim-ready-catalog__head h2 {
+  color: var(--bim-text);
+  font-size: var(--zy-fs-2xl);
+  line-height: 1.2;
+  margin: 0;
+}
+
+.bim-ready-catalog__head p,
+.bim-ready-project header em,
+.bim-ready-model em {
+  color: var(--bim-muted);
+  font-size: var(--zy-fs-xs);
+  font-style: normal;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.bim-ready-catalog__summary {
+  display: grid;
+  gap: var(--zy-sp-3);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.bim-ready-catalog__summary article {
+  background: color-mix(in srgb, var(--zy-blue-50) 52%, var(--bim-panel));
+  border: 1px solid color-mix(in srgb, var(--zy-blue-500) 16%, transparent);
+  border-radius: 12px;
+  display: grid;
+  gap: 6px;
+  min-height: 76px;
+  padding: var(--zy-sp-3);
+}
+
+.bim-ready-catalog__summary span {
+  color: var(--bim-muted);
+  font-size: var(--zy-fs-xs);
+}
+
+.bim-ready-catalog__summary strong {
+  color: var(--bim-text);
+  font-size: var(--zy-fs-xl);
+  line-height: 1.15;
+}
+
+.bim-ready-catalog__groups {
+  display: grid;
+  gap: var(--zy-sp-3);
+}
+
+.bim-ready-project {
+  border: 1px solid var(--bim-line);
+  border-radius: 12px;
+  display: grid;
+  gap: var(--zy-sp-3);
+  padding: var(--zy-sp-3);
+}
+
+.bim-ready-project header strong {
+  color: var(--bim-text);
+  font-size: var(--zy-fs-lg);
+  line-height: 1.25;
+}
+
+.bim-ready-project__models {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.bim-ready-model {
+  background: color-mix(in srgb, var(--bim-bg) 42%, var(--bim-panel));
+  border: 1px solid var(--bim-line);
+  border-radius: 10px;
+  color: var(--bim-text);
+  cursor: pointer;
+  display: grid;
+  gap: 6px;
+  min-height: 104px;
+  padding: 12px;
+  text-align: left;
+}
+
+.bim-ready-model:hover,
+.bim-ready-model:focus-visible {
+  border-color: color-mix(in srgb, var(--zy-blue-500) 42%, transparent);
+  box-shadow: var(--zy-shadow-sm);
+  outline: none;
+}
+
+.bim-ready-model span {
+  align-self: start;
+  background: color-mix(in srgb, var(--zy-blue-500) 10%, var(--bim-panel));
+  border-radius: 999px;
+  color: var(--bim-accent);
+  font-size: var(--zy-fs-xs);
+  font-weight: var(--zy-fw-semi);
+  justify-self: start;
+  line-height: 1;
+  padding: 5px 8px;
+}
+
+.bim-ready-model strong {
+  color: var(--bim-text);
+  font-size: var(--zy-fs-sm);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 1280px) {
   .bim-collab-window-card {
     min-height: 960px;
@@ -552,5 +806,18 @@ function engineModeLabel(value: string | null | undefined) {
     justify-content: flex-start;
   }
 
+  .bim-ready-catalog__head,
+  .bim-ready-project header {
+    display: grid;
+  }
+
+  .bim-ready-catalog__summary,
+  .bim-ready-project__models {
+    grid-template-columns: 1fr;
+  }
+
+  .bim-collab-page {
+    padding: var(--zy-sp-3);
+  }
 }
 </style>

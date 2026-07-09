@@ -60,7 +60,7 @@
             class="project-card"
             :class="{ 'is-active': activeProject?.projectId === project.projectId }"
             tabindex="0"
-            @click="selectProject(project)"
+            @click="handleProjectCardClick(project)"
             @dblclick="openProject(project)"
             @keyup.enter="openProject(project)"
           >
@@ -88,6 +88,11 @@
                 <el-tag v-if="project.businessProfile?.profileSource === 'FEISHU'" size="small" type="primary" effect="plain">
                   飞书已同步
                 </el-tag>
+              </div>
+              <div class="project-card__mobile-status">
+                <span>{{ formatCount(project.fileCount) }} 份文件</span>
+                <span>{{ formatCount(project.modelCount) }} 个模型</span>
+                <span>{{ governanceStage(project).label }}</span>
               </div>
               <dl class="project-card__metrics">
                 <div>
@@ -747,6 +752,14 @@ function syncActiveProject() {
 
 function selectProject(project: AssetProject) {
   activeProjectId.value = project.projectId;
+}
+
+function handleProjectCardClick(project: AssetProject) {
+  if (window.matchMedia('(max-width: 767px)').matches) {
+    openProject(project);
+    return;
+  }
+  selectProject(project);
 }
 
 async function toggleFavorite(project: AssetProject) {
@@ -1768,6 +1781,10 @@ function formatDateOnly(value: string | null | undefined) {
   align-items: center;
 }
 
+.project-card__mobile-status {
+  display: none;
+}
+
 .project-card__metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2153,6 +2170,82 @@ function formatDateOnly(value: string | null | undefined) {
   .project-table-panel__header {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+@media (max-width: 767px) {
+  .project-management-topbar {
+    gap: 12px;
+    padding-top: 12px;
+  }
+
+  .project-management-topbar h1 {
+    font-size: 24px;
+  }
+
+  .project-management-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .project-management-kpis article {
+    min-height: 92px;
+    padding: 12px;
+  }
+
+  .project-management-kpis strong {
+    font-size: 22px;
+  }
+
+  .project-card-grid {
+    gap: 12px;
+  }
+
+  .project-card__cover {
+    min-height: 118px;
+    padding: 14px;
+  }
+
+  .project-card__cover strong {
+    font-size: 17px;
+  }
+
+  .project-card__body {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .project-card__mobile-status {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .project-card__mobile-status span {
+    background: oklch(0.972 0.018 255);
+    border-radius: 999px;
+    color: var(--ux4-text);
+    font-size: 12px;
+    overflow: hidden;
+    padding: 6px 8px;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .project-card__metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .project-management-rail {
+    display: none;
+  }
+
+  .project-management-pagination {
+    overflow-x: auto;
+  }
+
+  .project-management-pagination :deep(.el-pagination__sizes) {
+    display: none;
   }
 }
 </style>

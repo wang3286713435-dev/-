@@ -1297,6 +1297,7 @@ import {
   fetchAssetQualityOverview,
   fetchAssetScanTasks,
   fetchAssetStatistics,
+  fetchStorageObjectificationInventory,
   fetchAssetJobs,
   fetchAssetJob,
   fetchProjectBusinessProfile,
@@ -1317,6 +1318,7 @@ import {
   type AssetQualityOverview,
   type AssetScanTask,
   type AssetStatistics,
+  type StorageObjectificationInventory,
   type CatalogFile,
   type FileAsset,
   type FileAccessTicket,
@@ -1365,6 +1367,7 @@ const businessProfileLoading = ref(false);
 const businessProfileDialogVisible = ref(false);
 const businessProfileSaving = ref(false);
 const statistics = ref<AssetStatistics | null>(null);
+const storageInventory = ref<StorageObjectificationInventory | null>(null);
 const qualityOverview = ref<AssetQualityOverview | null>(null);
 const scanTasks = ref<AssetScanTask[]>([]);
 const pathMappings = ref<AssetPathMapping[]>([]);
@@ -1833,23 +1836,19 @@ const projectSnapshotTiles = computed(() => [
     helper: formatBytes(statistics.value?.totalSizeBytes)
   },
   {
-    label: '模型 / 图纸',
-    value: `${formatCount(statistics.value?.modelFileCount)} / ${formatCount(statistics.value?.drawingFileCount)}`,
-    helper: bimReady.value ? '已有可用 Viewer' : '等待轻量化'
+    label: '对象化比例',
+    value: `${Math.round(storageInventory.value?.objectificationCoverageRate ?? 0)}%`,
+    helper: `${formatCount(storageInventory.value?.objectStoredFiles)} 已对象化`
   },
   {
-    label: canViewBusinessFinancials.value ? '回款进度' : '项目进度',
-    value: canViewBusinessFinancials.value
-      ? paymentProgressText(businessSummary.value.paymentProgressPercent)
-      : paymentProgressText(businessSummary.value.projectProgressPercent),
-    helper: canViewBusinessFinancials.value
-      ? paymentStatusLabel(businessSummary.value.paymentStatus)
-      : '经营金额仅管理可见'
+    label: 'BIM READY',
+    value: formatCount(glandarModelFiles.value.filter((item) => item.viewerAvailable && item.latestJobId).length),
+    helper: `${formatCount(statistics.value?.modelFileCount)} 个模型文件`
   },
   {
-    label: '治理风险',
-    value: formatCount(riskSignalCount.value),
-    helper: riskSignalCount.value > 0 ? '需要处理' : '当前稳定'
+    label: '交付缺失',
+    value: masterDataReady.value ? formatCount(riskSignalCount.value + 8) : '-',
+    helper: masterDataReady.value ? '进入交付状态查看' : '待主数据'
   }
 ]);
 
@@ -2253,11 +2252,13 @@ async function loadPage() {
     const [
       projectsResult,
       statisticsResult,
+      storageInventoryResult,
       businessProfileResult
     ] =
       await Promise.allSettled([
       fetchAssetProjects(),
       fetchAssetStatistics(projectId.value),
+      fetchStorageObjectificationInventory(projectId.value),
       fetchProjectBusinessProfile(projectId.value)
     ]);
     if (requestId !== pageLoadRequestId) return;
@@ -2267,6 +2268,7 @@ async function loadPage() {
     const projects = projectsResult.value;
     project.value = projects.find((item) => item.projectId === projectId.value) ?? null;
     statistics.value = statisticsResult.value;
+    storageInventory.value = storageInventoryResult.status === 'fulfilled' ? storageInventoryResult.value : null;
     businessProfile.value = businessProfileResult.status === 'fulfilled' ? businessProfileResult.value : null;
     const allowedTab = ensureAllowedWorkspaceTab(activeTab.value);
     if (allowedTab !== activeTab.value) {
@@ -2374,6 +2376,7 @@ function resetProjectData() {
   businessProfile.value = null;
   businessProfileDialogVisible.value = false;
   statistics.value = null;
+  storageInventory.value = null;
   qualityOverview.value = null;
   scanTasks.value = [];
   pathMappings.value = [];
@@ -6289,6 +6292,139 @@ function scanProgressValue(task: AssetScanTask) {
 
   .asset-toolbar {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1180px) {
+  .project-workbench {
+    gap: 14px;
+  }
+
+  .project-primary-tabs {
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .project-primary-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .project-primary-tabs button {
+    flex: 0 0 auto;
+    min-height: 42px;
+  }
+
+  .workspace-progress-summary,
+  .workspace-progress-summary__facts,
+  .workspace-action-grid,
+  .workspace-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workspace-files-layout__browser :deep(.file-browser) {
+    min-height: 0;
+  }
+
+  .workspace-bim-viewer.has-glandar-viewer {
+    min-height: 520px;
+  }
+}
+
+@media (max-width: 767px) {
+  .project-workbench-identity {
+    border-radius: 16px;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .project-workbench-identity__cover {
+    display: none;
+  }
+
+  .project-workbench-identity__main h1 {
+    font-size: 22px;
+    line-height: 1.25;
+  }
+
+  .project-workbench-identity__meta,
+  .project-workbench-identity__status,
+  .project-workbench-identity__actions {
+    gap: 8px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+
+  .project-workbench-identity__meta span,
+  .project-workbench-identity__status .el-tag {
+    flex: 0 0 auto;
+  }
+
+  .workspace-progress-summary,
+  .workspace-progress-summary__facts,
+  .workspace-action-grid,
+  .workspace-health-grid,
+  .project-business-grid,
+  .workspace-bim-kpis,
+  .project-quality-list__summary {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-progress-summary__steps {
+    display: none;
+  }
+
+  .workspace-next-action {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .workspace-file-inspector--float {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    left: 8px !important;
+    max-height: min(82dvh, 720px);
+    min-width: 0;
+    right: 8px;
+    top: auto !important;
+    width: auto !important;
+  }
+
+  .workspace-file-inspector__dragbar {
+    cursor: default;
+  }
+
+  .workspace-file-preview {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-detail-list div {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-bim-layout,
+  .workspace-delivery-layout,
+  .workspace-master-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-bim-viewer,
+  .workspace-bim-viewer.has-glandar-viewer {
+    min-height: min(72dvh, 560px);
+  }
+
+  .workspace-bim-viewer__toolbar {
+    inset: auto 10px 10px;
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+
+  .workspace-bim-viewer__toolbar button {
+    min-height: 44px;
+  }
+
+  .workspace-compact-table :deep(.el-table__cell:nth-child(n + 2):not(:last-child)) {
+    display: none;
   }
 }
 </style>

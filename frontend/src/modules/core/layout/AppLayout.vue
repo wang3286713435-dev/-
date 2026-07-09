@@ -22,6 +22,14 @@
       <header class="app-layout__header">
         <div class="app-layout__header-left">
           <button
+            class="app-layout__mobile-menu-button"
+            type="button"
+            aria-label="打开导航菜单"
+            @click="mobileMenuVisible = true"
+          >
+            <el-icon><MenuIcon /></el-icon>
+          </button>
+          <button
             v-if="showBreadcrumbBack"
             class="app-layout__breadcrumb-back"
             type="button"
@@ -208,6 +216,44 @@
       </main>
     </div>
 
+    <div
+      v-if="mobileMenuVisible"
+      class="app-layout__mobile-drawer-backdrop"
+      @click="mobileMenuVisible = false"
+    >
+      <aside class="app-layout__mobile-drawer" aria-label="移动端导航菜单" @click.stop>
+        <div class="app-layout__brand app-layout__mobile-brand">
+          <span class="app-layout__brand-mark" aria-hidden="true"></span>
+          <div>
+            <strong>卓羽智能</strong>
+            <span>ZHUOYU · DATA HUB</span>
+          </div>
+        </div>
+        <div class="app-layout__mobile-context">
+          <span>当前位置</span>
+          <strong>{{ shellProject?.name || shellCurrentLabel }}</strong>
+          <small>{{ shellProject ? shellCurrentLabel : '请选择项目或功能入口' }}</small>
+        </div>
+        <div class="app-layout__mobile-menu" @click="handleMobileDrawerClick">
+          <SidebarMenu :menus="primaryMenus" />
+          <SidebarMenu :menus="supportMenus" />
+        </div>
+      </aside>
+    </div>
+
+    <nav class="app-layout__mobile-bottom-nav" aria-label="移动端主导航">
+      <button
+        v-for="item in mobileNavItems"
+        :key="item.key"
+        type="button"
+        :class="{ 'is-active': item.active }"
+        @click="openMobileNavItem(item)"
+      >
+        <el-icon><component :is="item.icon" /></el-icon>
+        <span>{{ item.label }}</span>
+      </button>
+    </nav>
+
     <el-button
       v-if="showHermesEntry"
       class="hermes-global-entry"
@@ -238,7 +284,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
-import { ArrowDown, Back, Bell, ChatDotRound, QuestionFilled, Search } from '@element-plus/icons-vue';
+import {
+  ArrowDown,
+  Back,
+  Bell,
+  ChatDotRound,
+  FolderOpened,
+  Menu as MenuIcon,
+  Monitor,
+  OfficeBuilding,
+  QuestionFilled,
+  Search,
+  User
+} from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 
 import DataStewardPanel from '@/modules/data-steward/components/DataStewardPanel.vue';
@@ -263,6 +321,7 @@ const route = useRoute();
 const router = useRouter();
 const hermesDrawerVisible = ref(false);
 const globalSearchVisible = ref(false);
+const mobileMenuVisible = ref(false);
 const globalSearchKeyword = ref('');
 const globalSearchLoading = ref(false);
 const globalSearchError = ref('');
@@ -578,6 +637,44 @@ const visibleGlobalSearchGroups = computed<GlobalSearchGroup[]>(() =>
   (globalSearchResult.value?.groups ?? []).filter((group) => group.count > 0)
 );
 
+const mobileNavItems = computed(() => {
+  const projectId = shellProjectId.value ?? routeProjectId.value;
+  return [
+    {
+      key: 'projects',
+      label: '项目',
+      icon: OfficeBuilding,
+      to: { name: 'data-steward-catalog' },
+      active: routeName.value === 'data-steward-catalog' || routeName.value === 'data-steward-assets'
+    },
+    {
+      key: 'files',
+      label: '文件',
+      icon: FolderOpened,
+      to: projectId
+        ? { name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'files' } }
+        : { name: 'data-steward-catalog', query: { selectProject: '1' } },
+      active: routeName.value === 'data-steward-asset-detail' && route.query.tab === 'files'
+    },
+    {
+      key: 'bim',
+      label: 'BIM',
+      icon: Monitor,
+      to: projectId
+        ? { name: 'bim-collaboration', query: { projectId } }
+        : { name: 'bim-collaboration' },
+      active: routeName.value === 'bim-collaboration' || routeName.value === 'glandar-model-preview'
+    },
+    {
+      key: 'me',
+      label: '我的',
+      icon: User,
+      to: { name: 'user-profile' },
+      active: routeName.value === 'user-profile'
+    }
+  ];
+});
+
 async function handleLogout() {
   await authStore.signOut();
   router.replace({ name: 'login' });
@@ -690,6 +787,18 @@ function openGlobalSearchItem(item: GlobalSearchItem) {
     params: item.routeParams ?? {},
     query: item.routeQuery ?? {}
   });
+}
+
+function openMobileNavItem(item: { to: RouteLocationRaw }) {
+  mobileMenuVisible.value = false;
+  router.push(item.to);
+}
+
+function handleMobileDrawerClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('.el-menu-item')) {
+    mobileMenuVisible.value = false;
+  }
 }
 
 function globalSearchTypeLabel(type: GlobalSearchItem['type']) {
@@ -1167,6 +1276,98 @@ function hasEmployeeManagementPermission() {
   padding: 0 9px;
 }
 
+.app-layout__mobile-menu-button,
+.app-layout__mobile-bottom-nav,
+.app-layout__mobile-drawer-backdrop {
+  display: none;
+}
+
+.app-layout__mobile-drawer {
+  background: #fff;
+  box-shadow: 24px 0 60px rgba(15, 23, 42, 0.22);
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100%;
+  max-width: 88vw;
+  overflow: hidden;
+  width: 320px;
+}
+
+.app-layout__mobile-brand {
+  min-height: 70px;
+}
+
+.app-layout__mobile-context {
+  border-bottom: 1px solid #e2e8f0;
+  display: grid;
+  gap: 3px;
+  padding: 14px 18px;
+}
+
+.app-layout__mobile-context span,
+.app-layout__mobile-context small {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.app-layout__mobile-context strong {
+  color: #0f172a;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-layout__mobile-menu {
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 16px;
+}
+
+.app-layout__mobile-menu :global(.sidebar-menu) {
+  padding: 10px;
+}
+
+.app-layout__mobile-bottom-nav {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 20px 20px 0 0;
+  bottom: 0;
+  box-shadow: 0 -16px 40px rgba(15, 23, 42, 0.12);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  left: 0;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  position: fixed;
+  right: 0;
+  z-index: 42;
+}
+
+.app-layout__mobile-bottom-nav button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 14px;
+  color: #64748b;
+  cursor: pointer;
+  display: grid;
+  font-family: inherit;
+  font-size: 12px;
+  gap: 3px;
+  justify-items: center;
+  min-height: 52px;
+  padding: 5px 4px;
+}
+
+.app-layout__mobile-bottom-nav button.is-active {
+  background: #eff6ff;
+  color: #2563eb;
+  font-weight: 700;
+}
+
+.app-layout__mobile-bottom-nav .el-icon {
+  font-size: 19px;
+}
+
 .hermes-global-entry {
   align-items: center;
   bottom: 24px;
@@ -1208,10 +1409,15 @@ function hasEmployeeManagementPermission() {
 
 @media (max-width: 720px) {
   .global-search-panel {
-    left: auto;
+    border-radius: 20px 20px 0 0;
+    bottom: 0;
+    left: 0;
+    max-height: 82dvh;
+    position: fixed;
     right: 0;
+    top: auto;
     transform: none;
-    width: min(92vw, 520px);
+    width: 100vw;
   }
 
   .global-search-panel__meta small {
@@ -1219,12 +1425,40 @@ function hasEmployeeManagementPermission() {
   }
 
   .hermes-global-entry {
-    bottom: 14px;
-    right: 14px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    height: 42px;
+    right: 12px;
   }
 
   .hermes-global-entry small {
     display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .app-layout__mobile-menu-button {
+    align-items: center;
+    background: #eff6ff;
+    border: 1px solid rgba(37, 99, 235, 0.18);
+    border-radius: 999px;
+    color: #2563eb;
+    cursor: pointer;
+    display: inline-flex;
+    height: 38px;
+    justify-content: center;
+    width: 38px;
+  }
+
+  .app-layout__mobile-drawer-backdrop {
+    background: rgba(15, 23, 42, 0.38);
+    display: block;
+    inset: 0;
+    position: fixed;
+    z-index: 70;
+  }
+
+  .app-layout__mobile-bottom-nav {
+    display: grid;
   }
 }
 </style>

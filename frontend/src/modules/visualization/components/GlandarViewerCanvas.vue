@@ -2412,4 +2412,92 @@ function viewerBackgroundNumber() {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+@media (max-width: 767px) {
+  .glandar-viewer,
+  .glandar-viewer:fullscreen,
+  .glandar-viewer.is-app-fullscreen {
+    border-radius: 0;
+    gap: 0;
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) auto;
+    height: 100dvh;
+    min-height: 100dvh;
+    padding: 0;
+  }
+
+  .glandar-viewer:not(.is-app-fullscreen):not(:fullscreen) {
+    border-radius: 14px;
+    height: min(74dvh, 620px);
+    min-height: min(74dvh, 620px);
+  }
+
+  .glandar-viewer__canvas-card {
+    border-radius: 0;
+    min-height: 0;
+  }
+
+  .glandar-viewer:not(.is-app-fullscreen):not(:fullscreen) .glandar-viewer__canvas-card {
+    border-radius: 14px;
+  }
+
+  .glandar-viewer__toolbar {
+    align-items: center;
+    background: rgba(255, 255, 255, 0.96);
+    border-top: 1px solid rgba(148, 163, 184, 0.24);
+    bottom: 0;
+    display: flex;
+    gap: 8px;
+    left: 0;
+    overflow-x: auto;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    position: absolute;
+    right: 0;
+    z-index: 6;
+  }
+
+  .glandar-viewer__toolbar button {
+    flex: 0 0 auto;
+    min-height: 44px;
+    min-width: 58px;
+    padding: 0 12px;
+  }
+
+  .glandar-viewer__feature-popover {
+    border-radius: 18px 18px 0 0;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    left: 0;
+    max-height: 48dvh;
+    max-width: none;
+    overflow: auto;
+    right: 0;
+  }
+
+  .glandar-viewer__feature-popover dl,
+  .glandar-viewer__feature-properties article dl div {
+    grid-template-columns: 1fr;
+  }
+
+  .glandar-viewer__feature-popover button,
+  .glandar-viewer__feature-actions button {
+    min-height: 44px;
+  }
+
+  .glandar-viewer__measurement {
+    left: 10px;
+    right: 10px;
+    top: 10px;
+  }
+
+  .glandar-viewer__capability-note {
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    left: 10px;
+    max-width: calc(100% - 20px);
+    right: 10px;
+  }
+
+  .glandar-viewer__info {
+    display: none;
+  }
+}
 </style>

@@ -40,6 +40,9 @@
       <div class="file-browser__actionbar">
         <div class="file-browser__safe-actions">
           <input ref="uploadInputRef" class="file-browser__upload-input" type="file" @change="handleUploadFilePicked" />
+          <el-button class="file-browser__mobile-dir-button" :icon="Folder" @click="mobileDirectoryDrawerVisible = true">
+            目录
+          </el-button>
           <el-tooltip :content="nasWriteActionTip" placement="top">
             <span>
               <el-button type="primary" :disabled="!canWriteNas || nasBusy" :loading="uploadingNasFile" :icon="Upload" @click="openUploadPicker">
@@ -386,6 +389,31 @@
       </div>
     </section>
 
+    <el-drawer
+      v-model="mobileDirectoryDrawerVisible"
+      class="file-browser__mobile-directory-drawer"
+      title="项目目录"
+      direction="ltr"
+      size="86%"
+    >
+      <div v-if="dirLoadFailed" class="file-browser__tree-error">
+        <p>目录结构加载失败，请稍后重试；右侧文件列表仍可使用。</p>
+        <el-button size="small" type="primary" :loading="dirLoading" @click="loadDirectories()">重试目录加载</el-button>
+      </div>
+      <DirectoryTreePanel
+        v-else
+        :directories="directories"
+        :active-path="activeDir"
+        :expanded-paths="expandedDirs"
+        :root-label="rootLabel"
+        :loading="dirLoading"
+        empty-description="暂无可浏览目录"
+        @select="selectDirFromMobileDrawer"
+        @enter="enterDirFromMobileDrawer"
+        @toggle-expand="toggleExpandedDir"
+      />
+    </el-drawer>
+
     <div
       v-if="contextMenu.visible"
       ref="contextMenuRef"
@@ -674,6 +702,7 @@ const nasBusy = ref(false);
 const uploadingNasFile = ref(false);
 const operationsDrawerVisible = ref(false);
 const quarantineDrawerVisible = ref(false);
+const mobileDirectoryDrawerVisible = ref(false);
 const operationsLoading = ref(false);
 const quarantineLoading = ref(false);
 const nasTrialLoading = ref(false);
@@ -2977,6 +3006,16 @@ function enterDir(dirPath: string) {
   selectDir(dirPath);
 }
 
+function selectDirFromMobileDrawer(dirPath: string) {
+  selectDir(dirPath);
+  mobileDirectoryDrawerVisible.value = false;
+}
+
+function enterDirFromMobileDrawer(dirPath: string) {
+  enterDir(dirPath);
+  mobileDirectoryDrawerVisible.value = false;
+}
+
 function startTreeResize(event: PointerEvent) {
   if (event.button !== 0) return;
   resizingTree.value = true;
@@ -3487,6 +3526,10 @@ function formatDate(value: string | null | undefined) {
 }
 
 .file-browser__upload-input {
+  display: none;
+}
+
+.file-browser__mobile-dir-button {
   display: none;
 }
 
@@ -4019,8 +4062,16 @@ function formatDate(value: string | null | undefined) {
     grid-template-columns: 1fr;
   }
 
+  .file-browser__tree-pane {
+    display: none;
+  }
+
   .file-browser__resize-handle {
     display: none;
+  }
+
+  .file-browser__mobile-dir-button {
+    display: inline-flex;
   }
 
   .file-browser__search {
@@ -4051,6 +4102,104 @@ function formatDate(value: string | null | undefined) {
 
   .file-browser__batch-item {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 767px) {
+  .file-browser {
+    min-height: 0;
+  }
+
+  .file-browser__actionbar {
+    display: grid;
+    gap: 10px;
+  }
+
+  .file-browser__safe-actions,
+  .file-browser__search {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .file-browser__safe-actions :deep(.el-button),
+  .file-browser__search :deep(.el-button) {
+    min-height: 44px;
+  }
+
+  .file-browser__safe-actions > span {
+    flex: 0 0 auto;
+  }
+
+  .file-browser__search .el-input {
+    flex: 1 0 220px;
+    width: 220px;
+  }
+
+  .file-browser__search-scope-toggle,
+  .file-browser__continuity {
+    display: none;
+  }
+
+  .file-browser__breadcrumb {
+    border-radius: 12px;
+    padding: 10px;
+  }
+
+  .file-browser__breadcrumb button {
+    min-height: 32px;
+    padding: 4px 8px;
+  }
+
+  .file-browser__selection-bar span {
+    display: none;
+  }
+
+  .file-browser__selection-actions {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+
+  .file-browser__entry-surface {
+    overflow: hidden;
+  }
+
+  .file-browser__entry-table :deep(.el-table__cell:nth-child(n + 3):not(:last-child)) {
+    display: none;
+  }
+
+  .file-browser__entry-table :deep(.el-table__cell:first-child) {
+    width: auto !important;
+  }
+
+  .file-browser__name-cell {
+    min-height: 48px;
+  }
+
+  .file-browser__name-cell strong {
+    font-size: 14px;
+    white-space: normal;
+  }
+
+  .file-browser__row-actions {
+    gap: 0;
+  }
+
+  .file-browser__pagination {
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+
+  .file-browser__pagination :deep(.el-pagination__sizes) {
+    display: none;
+  }
+
+  .file-browser__context-menu {
+    max-width: calc(100vw - 24px);
+    min-width: min(260px, calc(100vw - 24px));
   }
 }
 </style>
