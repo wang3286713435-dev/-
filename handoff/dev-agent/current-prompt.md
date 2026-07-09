@@ -1,236 +1,245 @@
-# Dev Agent 当前任务：PLM-2 项目属性与经营台账 MVP
+# Dev Agent 当前任务：MOBILE-1 手机端适配与微信小程序前置基线
 
-你是卓羽智能数据中台 v1 的开发 agent。工作目录：
+你是卓羽智能平台 v1 的开发 agent。工作目录：
 
 `/Users/vc/Documents/数字化交付平台`
 
-先阅读并遵守：
+请先阅读并遵守：
 
-- `handoff/main-agent/status.md`
-- `handoff/main-agent/development-log.md`
+- `handoff/main-agent/mobile1-mobile-web-miniapp-readiness-plan.md`
+- `docs/13-ux4-frontend-architecture-baseline.md`
 - `handoff/dev-agent/latest-report.md`
 - `handoff/test-agent/latest-report.md`
 
-不要修改 `docs/**`。
-
-## 0. 本批目标
-
-用户要求：每个项目都应该能维护不同属性值，例如预算、交付时间、项目员工、是否回款、回款进度等，方便后续做项目可视化。这些值由项目管理员填写，后续再优化员工权限设置界面。
+## 0. 批次定位
 
 本批名称：
 
-`PLM-2：项目属性与经营台账 MVP`
+`MOBILE-1：手机端适配与微信小程序前置基线`
 
 一句话目标：
 
-> 在现有项目生命周期、员工权限和项目工作台基础上，补齐项目经营信息台账，让项目管理员能维护预算、合同、交付时间、回款进度，并让项目启动台 / 项目工作台能展示这些关键指标。
+> 让员工在手机浏览器上能完成登录、选项目、查看项目状态、搜索文件、打开文件详情、预览常用文件、进入 BIM 轻量化模型入口，同时不破坏桌面端。
 
-## 1. 批次合并规则
+注意：
 
-本项目后续每个批次必须保持小步可回滚：
+- 本批不是微信小程序开发。
+- 本批是微信小程序前的移动 Web 基线。
+- 后续如要上微信小程序，会单独开 `MINIAPP-*` 批次。
 
-1. 本批只做 PLM-2，不夹带 UX、Hermes、BIM、对象化队列或无关重构。
-2. 开发完成后写清报告，不长期停在支线。
-3. 测试通过、主 agent 收口后，应由主 agent 将本批清晰提交并合并回 `main`。
-4. 不允许把非本批历史脏改动混进 PLM-2 提交。
-
-## 2. 范围边界
+## 1. 允许修改范围
 
 允许修改：
 
-- `backend/**` 中与项目属性、项目台账、权限校验、审计相关的最小代码。
-- `frontend/**` 中项目启动台、项目工作台、项目详情 / 项目属性编辑相关页面。
-- `scripts/dev/**` 新增 PLM-2 专项脚本。
-- `handoff/dev-agent/latest-report.md`。
+- `frontend/**`
+- `handoff/dev-agent/latest-report.md`
 
-不要修改：
+如确实需要新增专项脚本，可修改：
 
+- `scripts/dev/**`
+
+禁止修改：
+
+- `backend/**`
+- 数据库迁移
 - `docs/**`
+- 对象存储 / 下载加速 / NAS 写入核心逻辑
 - Hermes / Agent 能力
-- BIM / 葛兰岱尔能力
-- 对象化后台队列执行逻辑
-- NAS 文件真实增删改查逻辑
-- 交付标准、审核整改、交付包核心逻辑
+- BIM / 葛兰岱尔后端接口
+- 权限规则
 
-## 3. 后端建议
+如果认为必须修改后端或接口，立刻停止并写入报告，等待主 agent 单独授权。
 
-### A. 新增项目经营属性表
+## 2. 手机端核心路径
 
-不要把所有经营字段都塞进 `core_projects` 主表。建议新增迁移：
-
-`V35__plm2_project_business_profile.sql`
-
-建议表名：
-
-`core_project_business_profiles`
-
-建议字段：
-
-- `id`
-- `project_id`，唯一，关联 `core_projects.id`
-- `budget_amount`，预算金额
-- `contract_amount`，合同金额
-- `received_amount`，已回款金额
-- `payment_status`，回款状态：`UNSET / NOT_STARTED / PARTIAL / COMPLETED / OVERDUE`
-- `expected_payment_date`，预计回款时间
-- `planned_start_date`，计划开始时间
-- `planned_delivery_date`，计划交付时间
-- `actual_delivery_date`，实际交付时间，可为空
-- `currency_code`，默认 `CNY`
-- `business_remark`，经营备注
-- `created_by / updated_by / created_at / updated_at / deleted`
-
-说明：
-
-- 回款比例可由 `received_amount / contract_amount` 计算，不一定落库。
-- 项目员工继续复用现有 `core_user_project_roles`，本批不要新建员工关系表。
-
-### B. 新增 / 复用接口
-
-建议新增：
+手机端第一版只保核心员工路径：
 
 ```text
-GET /api/data-steward/projects/{projectId}/business-profile
-PUT /api/data-steward/projects/{projectId}/business-profile
-GET /api/data-steward/projects/{projectId}/members-summary
+登录
+-> 项目管理
+-> 选择项目
+-> 项目启动台
+-> 文件管理 / BIM 协同 / 项目详情
+-> 文件详情 / 预览 / 下载
 ```
 
-最小返回：
+不要试图把桌面端所有复杂功能完整塞进手机首屏。
 
-- 项目基础信息：projectId、projectCode、projectName
-- 经营信息：预算、合同、已回款、回款比例、回款状态、预计回款、计划交付、实际交付、备注
-- 成员摘要：成员数量、项目管理员数量、交付工程师数量、查看者数量
+## 3. 必做页面
 
-### C. 权限规则
+### 3.1 登录页
 
-- 有项目访问权限的用户可以读取项目属性。
-- 当前项目 `PROJECT_ADMIN` 可以编辑当前项目属性。
-- 超级管理员 `admin` 可以编辑所有项目属性。
-- `DELIVERY_ENGINEER / VIEWER` 只读。
-- 未授权项目必须拒绝。
-- 更新项目属性必须写审计日志。
+- 375px 宽度可用。
+- 表单不被遮挡。
+- 登录错误提示清楚。
+- 不展示演示账号密码。
 
-## 4. 前端建议
+### 3.2 AppLayout / 全局壳层
 
-### A. 项目启动台
+手机端不能继续使用固定左侧大 sidebar。
 
-在项目卡片或项目列表中展示少量关键字段：
+请实现响应式壳层：
 
-- 计划交付时间
-- 回款进度
-- 合同金额 / 预算金额，择一或折叠展示
-- 项目成员数量
+- 桌面端保持 UX4 结构。
+- 手机端 sidebar 收起为菜单抽屉或底部主导航。
+- 顶部栏更紧凑，只保留当前位置、搜索入口、用户入口。
+- 全局搜索在手机端可作为全屏搜索面板或底部弹层。
+- Hermes 入口不要遮挡底部主按钮。
 
-不要让项目列表变成财务明细表。默认只展示最关键的 2-3 个指标。
+### 3.3 项目管理
 
-### B. 项目工作台
+- 手机端项目卡片单列。
+- 过滤条件折叠，不占首屏。
+- 项目卡片只展示关键字段：
+  - 项目名称
+  - 项目编号
+  - 回款进度或项目进度
+  - 文件数量
+  - BIM / 交付状态
+- 点击项目进入项目启动台。
 
-在项目工作台增加一个清晰的 `项目属性 / 经营信息` 入口或折叠区：
+### 3.4 项目启动台
 
-- 当前预算
-- 合同金额
-- 已回款 / 回款比例
-- 计划交付时间
-- 项目成员摘要
-- `编辑项目属性` 按钮
+手机端要轻量：
 
-编辑入口仅项目管理员 / 超级管理员可用。
+- 当前项目名称。
+- 当前阶段。
+- 文件数量。
+- 对象化比例。
+- BIM READY 数量。
+- 交付缺失数量。
+- 核心入口：
+  - 文件管理
+  - BIM 协同
+  - 项目详情
+  - 交付状态
 
-### C. 项目属性编辑
+不要增加大段说明文字。
 
-使用弹窗或抽屉，不要新增复杂一级页面。
+### 3.5 文件管理
 
-字段：
+手机端文件管理必须从“三栏桌面工作台”变成“文件列表优先”：
 
-- 预算金额
-- 合同金额
-- 已回款金额
-- 回款状态
-- 预计回款日期
-- 计划开始日期
-- 计划交付日期
-- 实际交付日期
-- 经营备注
+- 默认展示当前目录文件列表。
+- 当前目录用顶部路径条展示。
+- 目录树进入抽屉，不常驻。
+- 文件详情用底部弹层或全屏详情。
+- 搜索必须可用，并且是项目全局搜索。
+- 常用操作只保留：
+  - 打开 / 预览
+  - 下载 / 高速下载
+  - 查看详情
+- 复杂操作放入更多菜单，必要时提示“建议在桌面端处理”。
 
-表单要做基本校验：
+### 3.6 BIM 协同
 
-- 金额不能为负。
-- 已回款金额不能大于合同金额；如确实允许超付，先不做。
-- 日期格式合法。
+- 不选择项目时，手机端展示已轻量化模型列表，按项目分组。
+- 选择项目后展示当前项目模型列表。
+- READY 模型可打开 Viewer。
+- Viewer 手机端优先保证：
+  - 可加载
+  - 可旋转
+  - 可缩放
+  - 可全屏
+- 构件拾取、爆炸、属性如空间不足，收进工具抽屉，不要横向挤满。
 
-### D. 员工权限界面
+### 3.7 通知 / 个人中心
 
-本批只补项目成员摘要，不重构员工权限界面。
+- 通知中心手机端可打开。
+- 个人中心手机端可打开。
+- 修改密码入口不丢失。
 
-后续另开批次优化：
+## 4. 降级规则
 
-- 项目成员列表。
-- 项目成员添加 / 移除。
-- 用户按项目授权视图。
-- 权限变更历史。
+以下功能手机端可以降级，但不能白屏：
 
-## 5. 禁止事项
+- 工程主数据复杂编辑。
+- 交付批量挂接。
+- 对象化后台队列高级诊断。
+- 员工权限复杂授权。
+- NAS 批量写入。
 
-本批严禁：
+降级方式：
 
-- 不要做完整财务系统。
-- 不要做合同附件管理。
-- 不要做发票 / 收款流水。
-- 不要自动计算利润。
-- 不要修改真实 NAS 文件。
-- 不要改对象化队列。
-- 不要引入 Hermes / BIM / parser / indexing。
-- 不要把技术字段、SQL、raw row、真实 NAS 路径、bucket、object key 暴露给前端。
+- 显示只读摘要。
+- 保留查看入口。
+- 复杂编辑提示“建议在桌面端处理”。
 
-## 6. 专项脚本
+不要堆大量说明文字。
 
-新增：
+## 5. 微信小程序前置输出
 
-`scripts/dev/check-plm2-project-business-profile.sh`
+完成后在 `handoff/dev-agent/latest-report.md` 增加“小程序迁移清单”：
 
-至少验证：
+1. 哪些页面已经完成移动 Web 基线。
+2. 哪些业务路径适合迁移到小程序。
+3. 哪些能力不适合第一版小程序，例如大文件下载、复杂 BIM Viewer、桌面三栏文件管理。
+4. 哪些 API 已经稳定。
+5. 后续 `MINIAPP-0 / MINIAPP-1` 建议。
 
-1. 管理员登录。
-2. 获取一个真实项目。
-3. `GET business-profile` 返回默认 profile。
-4. 项目管理员可更新预算、合同、回款、交付时间。
-5. `DELIVERY_ENGINEER / VIEWER` 更新被拒绝。
-6. 未授权项目读取 / 更新被拒绝。
-7. 回款比例计算正确。
-8. 已回款大于合同金额时被拒绝。
-9. 更新后项目启动台 / 项目工作台 API 字段可见。
-10. 响应不包含 raw path、bucket、object key、`storage_uri`、SQL、token、secret。
+## 6. 禁止事项
+
+严禁：
+
+- 修改后端接口。
+- 新增小程序工程。
+- 接企业微信登录。
+- 修改权限规则。
+- 修改对象存储、下载、NAS 写入逻辑。
+- 修改葛兰岱尔 Station 或 Viewer 后端接口。
+- 暴露真实 NAS 路径、bucket、object key、storage_uri、token、secret、SQL、raw row。
+- 为手机端新增大量说明书式文案。
+- 破坏桌面端 UX4。
 
 ## 7. 必跑验证
 
-```bash
-cd /Users/vc/Documents/数字化交付平台/backend
-./mvnw -pl delivery-app -am -DskipTests package
+至少执行：
 
+```bash
 cd /Users/vc/Documents/数字化交付平台
 corepack pnpm --dir frontend build
 curl -fsS http://127.0.0.1:8080/actuator/health
-bash scripts/dev/check-plm2-project-business-profile.sh
-bash scripts/dev/check-plm1-project-lifecycle.sh
-bash scripts/dev/check-m3g8-object-first-read-fallback.sh
-bash scripts/dev/check-phase2-batch4-file-access.sh http://localhost:8080 admin 123456 503 506
 git diff --check
-git diff --cached --check
 ```
 
-## 8. 报告要求
+如果新增脚本，也运行对应脚本。
+
+## 8. 浏览器验收建议
+
+用浏览器模拟至少三类手机宽度：
+
+- 375x812
+- 390x844
+- 430x932
+
+检查页面：
+
+- `/login`
+- `/data-steward/catalog`
+- `/data-steward/assets/503?tab=dashboard`
+- `/data-steward/assets/503?tab=files`
+- `/bim-collaboration`
+- 一个 READY 模型 Viewer 页面
+
+桌面回归：
+
+- 1280 宽度项目管理不乱。
+- 1440 宽度文件管理不乱。
+- 1920 宽度 BIM 协同不乱。
+
+## 9. 报告要求
 
 完成后写入：
 
 `handoff/dev-agent/latest-report.md`
 
-报告写清：
+报告必须包含：
 
 1. 改了哪些文件。
-2. 新增表 / 字段 / 接口。
-3. 权限规则如何实现。
-4. 前端展示与编辑入口在哪里。
-5. 项目成员摘要如何复用现有权限关系。
+2. 手机端壳层如何变化。
+3. 项目管理、项目启动台、文件管理、BIM 协同如何适配。
+4. 哪些复杂能力做了手机端降级。
+5. 桌面端回归情况。
 6. 必跑验证结果。
-7. 是否有未完成项。
-8. 是否存在需要主 agent 合并回 `main` 前特别确认的文件。
+7. 小程序迁移清单。
+8. 是否存在未完成项或风险。
