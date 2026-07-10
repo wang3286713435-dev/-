@@ -3,11 +3,25 @@
     ref="viewerShellRef"
     class="glandar-viewer"
     :class="{ 'is-embedded': embedded, 'is-light': theme === 'light', 'is-app-fullscreen': fullscreenActive }"
+    data-testid="glandar-viewer"
+    :data-viewer-ready="viewerReady"
+    :data-component-interaction="componentInteractionAvailable"
+    :data-touch-pointer-count="touchPointerCount"
+    :data-touch-rotate-count="touchRotateCount"
+    :data-touch-dolly-count="touchDollyCount"
+    :data-touch-truck-count="touchTruckCount"
+    :data-touch-pick-count="touchPickCount"
+    :data-mouse-pick-count="mousePickCount"
+    :data-mouse-rotate-count="mouseRotateCount"
+    :data-mouse-truck-count="mouseTruckCount"
+    :data-mouse-wheel-count="mouseWheelCount"
+    :data-camera-distance="cameraDistanceText"
     v-loading="loading"
   >
     <aside class="glandar-viewer__toolbar" aria-label="模型工具栏">
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('main')">主视角</button>
+      <button class="glandar-viewer__core-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('main')">主视角</button>
       <button
+        class="glandar-viewer__core-tool"
         type="button"
         :disabled="!viewerReady || !componentInteractionAvailable || blowBusy"
         :title="blowButtonTitle"
@@ -15,16 +29,45 @@
       >
         {{ blowButtonText }}
       </button>
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('model-visible-toggle')">显示</button>
-      <button type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" :title="componentInteractionUnavailableReason" @click="runViewerAction('feature-visible-toggle')">隐藏</button>
-      <button type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" :title="componentInteractionUnavailableReason" @click="runViewerAction('locate')">定位</button>
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('measure-distance')">距离</button>
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('measure-area')">面积</button>
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('measure-clear')">清除</button>
-      <button type="button" :disabled="!viewerReady" @click="runViewerAction('fullscreen')">
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('model-visible-toggle')">{{ modelVisible ? '隐藏模型' : '显示模型' }}</button>
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" :title="componentInteractionUnavailableReason" @click="runViewerAction('feature-visible-toggle')">隐藏构件</button>
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" :title="componentInteractionUnavailableReason" @click="runViewerAction('locate')">定位</button>
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('measure-distance')">距离</button>
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('measure-area')">面积</button>
+      <button class="glandar-viewer__secondary-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('measure-clear')">清除</button>
+      <button class="glandar-viewer__core-tool" type="button" :disabled="!viewerReady" @click="runViewerAction('fullscreen')">
         {{ fullscreenActive ? '退出' : '全屏' }}
       </button>
+      <button
+        class="glandar-viewer__mobile-more"
+        type="button"
+        :aria-expanded="mobileToolsVisible"
+        :aria-controls="mobileToolsId"
+        @click="mobileToolsVisible = !mobileToolsVisible"
+      >
+        更多
+      </button>
     </aside>
+
+    <section
+      v-if="mobileToolsVisible"
+      :id="mobileToolsId"
+      class="glandar-viewer__mobile-more-panel"
+      aria-label="更多模型工具"
+    >
+      <header>
+        <strong>更多模型工具</strong>
+        <button type="button" aria-label="关闭更多模型工具" @click="mobileToolsVisible = false">关闭</button>
+      </header>
+      <div>
+        <button type="button" :disabled="!viewerReady" @click="runMobileViewerAction('model-visible-toggle')">{{ modelVisible ? '隐藏模型' : '显示模型' }}</button>
+        <button type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" @click="runMobileViewerAction('feature-visible-toggle')">隐藏构件</button>
+        <button type="button" :disabled="!viewerReady || !componentInteractionAvailable || !selectedFeatureId" @click="runMobileViewerAction('locate')">定位构件</button>
+        <button type="button" :disabled="!viewerReady" @click="runMobileViewerAction('measure-distance')">测量距离</button>
+        <button type="button" :disabled="!viewerReady" @click="runMobileViewerAction('measure-area')">测量面积</button>
+        <button type="button" :disabled="!viewerReady" @click="runMobileViewerAction('measure-clear')">清除测量</button>
+      </div>
+    </section>
 
     <section class="glandar-viewer__canvas-card">
       <div :id="containerId" ref="viewerRef" class="glandar-viewer__canvas" />
@@ -133,6 +176,13 @@ import {
   type GlandarComponentPropertyResponse,
   type LightweightViewerTicketResponse
 } from '@/modules/visualization/api/visualization';
+import {
+  touchGestureDelta,
+  touchPairMetrics,
+  touchTapIntent,
+  type TouchPairMetrics,
+  type TouchPoint
+} from '@/modules/visualization/utils/viewerTouchGestures';
 import { useAuthStore } from '@/stores/auth';
 
 declare global {
@@ -203,6 +253,7 @@ type GlandarCameraControls = {
   _lastDistance?: number;
   _domElement?: HTMLElement;
   connect?: (element: HTMLElement) => void;
+  disconnect?: () => void;
   rotate?: (x: number, y: number, enableTransition?: boolean) => void;
   truck?: (x: number, y: number, enableTransition?: boolean) => void;
   dolly?: (distance: number, enableTransition?: boolean) => void;
@@ -229,6 +280,19 @@ type NavigationDrag = {
   startY: number;
   x: number;
   y: number;
+};
+
+type TouchGestureState = {
+  mode: 'single' | 'multi';
+  primaryPointerId: number;
+  startedAt: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  moved: boolean;
+  wasMultiTouch: boolean;
+  baseline: TouchPairMetrics | null;
 };
 
 type GlandarFeature = {
@@ -319,8 +383,20 @@ const featurePropertiesLoading = ref(false);
 const featurePropertiesError = ref('');
 const engineComponentApiReady = ref(false);
 const fullscreenActive = ref(false);
+const mobileToolsVisible = ref(false);
+const touchPointerCount = ref(0);
+const touchRotateCount = ref(0);
+const touchDollyCount = ref(0);
+const touchTruckCount = ref(0);
+const touchPickCount = ref(0);
+const mousePickCount = ref(0);
+const mouseRotateCount = ref(0);
+const mouseTruckCount = ref(0);
+const mouseWheelCount = ref(0);
+const cameraDistanceText = ref('');
 const instance = getCurrentInstance();
 const containerId = computed(() => props.containerId || `glandar-viewer-canvas-${instance?.uid ?? 'inline'}`);
+const mobileToolsId = computed(() => `${containerId.value}-mobile-tools`);
 const selectedFeatureBatchText = computed(() => {
   const batchId = selectedFeature.value?.batchId;
   if (Array.isArray(batchId)) return `批次 ${batchId.join(', ')}`;
@@ -364,6 +440,13 @@ let viewerApi: GlendaleApi | null = null;
 let currentModelTag = '';
 let modelTagAliases: string[] = [];
 let navigationDrag: NavigationDrag | null = null;
+const touchPointers = new Map<number, TouchPoint>();
+let touchGesture: TouchGestureState | null = null;
+let touchControlsPreviousEnabled = true;
+let touchControlsOwnedByPlatform = false;
+let connectedCameraControls: GlandarCameraControls | null = null;
+let connectedCameraControlsElement: HTMLElement | null = null;
+let cameraControlsReconnectTimer = 0;
 let disposeViewerInteraction: (() => void) | null = null;
 let autoRotateFrame = 0;
 let autoRotatePausedUntil = 0;
@@ -413,6 +496,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleFullscreenKeydown);
   stopAutoRotate();
   stopBlowAnimation();
+  if (cameraControlsReconnectTimer) window.clearTimeout(cameraControlsReconnectTimer);
   cleanupViewerInteraction();
   viewerApi = null;
 });
@@ -985,6 +1069,11 @@ async function runViewerAction(action: ViewerAction, payload: ViewerActionPayloa
   }
 }
 
+async function runMobileViewerAction(action: ViewerAction) {
+  mobileToolsVisible.value = false;
+  await runViewerAction(action);
+}
+
 async function clearMeasurement() {
   try {
     await viewerApi?.Measurement?.exit?.();
@@ -1032,6 +1121,7 @@ function bindViewerInteraction() {
   const element = viewerRef.value;
   if (!element) return;
   cleanupViewerInteraction();
+  const touchCaptureOptions: AddEventListenerOptions = { capture: true, passive: false };
   const preventContextMenu = (event: MouseEvent) => event.preventDefault();
   const focusCanvas = () => {
     const canvas = element.querySelector('canvas') as HTMLCanvasElement | null;
@@ -1040,6 +1130,10 @@ function bindViewerInteraction() {
   element.addEventListener('contextmenu', preventContextMenu);
   element.addEventListener('pointerdown', focusCanvas, { capture: true });
   element.addEventListener('click', stopViewerClickEvent, { capture: true });
+  element.addEventListener('pointerdown', handleViewerTouchPointerDown, touchCaptureOptions);
+  element.addEventListener('pointermove', handleViewerTouchPointerMove, touchCaptureOptions);
+  element.addEventListener('pointerup', handleViewerTouchPointerEnd, touchCaptureOptions);
+  element.addEventListener('pointercancel', handleViewerTouchPointerEnd, touchCaptureOptions);
   element.addEventListener('pointerdown', handleViewerPointerDown);
   element.addEventListener('pointermove', handleViewerPointerMove);
   element.addEventListener('pointerup', handleViewerPointerUp);
@@ -1049,6 +1143,10 @@ function bindViewerInteraction() {
     element.removeEventListener('contextmenu', preventContextMenu);
     element.removeEventListener('pointerdown', focusCanvas, { capture: true });
     element.removeEventListener('click', stopViewerClickEvent, { capture: true });
+    element.removeEventListener('pointerdown', handleViewerTouchPointerDown, touchCaptureOptions);
+    element.removeEventListener('pointermove', handleViewerTouchPointerMove, touchCaptureOptions);
+    element.removeEventListener('pointerup', handleViewerTouchPointerEnd, touchCaptureOptions);
+    element.removeEventListener('pointercancel', handleViewerTouchPointerEnd, touchCaptureOptions);
     element.removeEventListener('pointerdown', handleViewerPointerDown);
     element.removeEventListener('pointermove', handleViewerPointerMove);
     element.removeEventListener('pointerup', handleViewerPointerUp);
@@ -1059,6 +1157,10 @@ function bindViewerInteraction() {
 
 function cleanupViewerInteraction() {
   navigationDrag = null;
+  touchPointers.clear();
+  touchPointerCount.value = 0;
+  touchGesture = null;
+  releasePlatformTouchControls();
   disposeViewerInteraction?.();
   disposeViewerInteraction = null;
 }
@@ -1069,8 +1171,188 @@ function stopViewerClickEvent(event: MouseEvent) {
   event.stopPropagation();
 }
 
+function handleViewerTouchPointerDown(event: PointerEvent) {
+  if (event.pointerType !== 'touch') return;
+  if (activeInteractionMode === 'measure' || activeInteractionMode === 'roam') return;
+  if (!viewerApi || !currentModelTag) return;
+
+  takePlatformTouchControls();
+  autoRotatePausedUntil = performance.now() + 3200;
+  touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  touchPointerCount.value = touchPointers.size;
+
+  if (touchPointers.size === 1) {
+    touchGesture = {
+      mode: 'single',
+      primaryPointerId: event.pointerId,
+      startedAt: performance.now(),
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      moved: false,
+      wasMultiTouch: false,
+      baseline: null
+    };
+  } else {
+    const firstPointerId = touchPointers.keys().next().value ?? event.pointerId;
+    const firstPoint = touchPointers.get(firstPointerId) ?? { x: event.clientX, y: event.clientY };
+    touchGesture = {
+      mode: 'multi',
+      primaryPointerId: firstPointerId,
+      startedAt: touchGesture?.startedAt ?? performance.now(),
+      startX: firstPoint.x,
+      startY: firstPoint.y,
+      lastX: firstPoint.x,
+      lastY: firstPoint.y,
+      moved: true,
+      wasMultiTouch: true,
+      baseline: touchPairMetrics(touchPointers)
+    };
+  }
+
+  try {
+    viewerRef.value?.setPointerCapture?.(event.pointerId);
+  } catch (error) {
+    console.warn(error);
+  }
+  stopManagedTouchEvent(event);
+}
+
+function handleViewerTouchPointerMove(event: PointerEvent) {
+  if (event.pointerType !== 'touch' || !touchPointers.has(event.pointerId) || !touchGesture) return;
+  if (activeInteractionMode === 'measure' || activeInteractionMode === 'roam') return;
+
+  touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  const controls = getCameraControls();
+  if (!controls) {
+    stopManagedTouchEvent(event);
+    return;
+  }
+
+  let cameraChanged = false;
+  if (touchPointers.size >= 2) {
+    const current = touchPairMetrics(touchPointers);
+    const previous = touchGesture.baseline;
+    if (current && previous) {
+      const delta = touchGestureDelta(previous, current, {
+        cameraDistance: Number(controls.distance || controls._lastDistance || 100),
+        viewportWidth: viewerRef.value?.clientWidth || 1,
+        viewportHeight: viewerRef.value?.clientHeight || 1
+      });
+      if (Math.abs(delta.dolly) > 0.001 && typeof controls.dolly === 'function') {
+        controls.dolly(delta.dolly, false);
+        touchDollyCount.value += 1;
+        cameraChanged = true;
+      }
+      if ((Math.abs(delta.truckX) > 0.001 || Math.abs(delta.truckY) > 0.001) && typeof controls.truck === 'function') {
+        controls.truck(delta.truckX, delta.truckY, false);
+        touchTruckCount.value += 1;
+        cameraChanged = true;
+      }
+    }
+    touchGesture.mode = 'multi';
+    touchGesture.moved = true;
+    touchGesture.wasMultiTouch = true;
+    touchGesture.baseline = current;
+  } else if (touchGesture.primaryPointerId === event.pointerId) {
+    const dx = event.clientX - touchGesture.lastX;
+    const dy = event.clientY - touchGesture.lastY;
+    const totalDistance = Math.hypot(event.clientX - touchGesture.startX, event.clientY - touchGesture.startY);
+    touchGesture.lastX = event.clientX;
+    touchGesture.lastY = event.clientY;
+    if (totalDistance > 10) touchGesture.moved = true;
+    if (touchGesture.moved && (dx !== 0 || dy !== 0) && typeof controls.rotate === 'function') {
+      controls.rotate(-dx * 0.006, -dy * 0.006, false);
+      touchRotateCount.value += 1;
+      cameraChanged = true;
+    }
+  }
+
+  if (cameraChanged) updateCameraControls();
+  stopManagedTouchEvent(event);
+}
+
+function handleViewerTouchPointerEnd(event: PointerEvent) {
+  if (event.pointerType !== 'touch' || !touchPointers.has(event.pointerId)) return;
+  const endingGesture = touchGesture;
+  const endingPoint = { x: event.clientX, y: event.clientY };
+  touchPointers.set(event.pointerId, endingPoint);
+
+  const shouldPick = Boolean(endingGesture && endingGesture.mode === 'single' && touchPointers.size === 1 && touchTapIntent({
+    startedAt: endingGesture.startedAt,
+    endedAt: performance.now(),
+    startX: endingGesture.startX,
+    startY: endingGesture.startY,
+    endX: endingPoint.x,
+    endY: endingPoint.y,
+    moved: endingGesture.moved,
+    wasMultiTouch: endingGesture.wasMultiTouch,
+    cancelled: event.type === 'pointercancel'
+  }));
+
+  touchPointers.delete(event.pointerId);
+  touchPointerCount.value = touchPointers.size;
+  try {
+    viewerRef.value?.releasePointerCapture?.(event.pointerId);
+  } catch (error) {
+    console.warn(error);
+  }
+
+  if (touchPointers.size === 1) {
+    const [remainingPointerId, remainingPoint] = Array.from(touchPointers.entries())[0];
+    touchGesture = {
+      mode: 'single',
+      primaryPointerId: remainingPointerId,
+      startedAt: performance.now(),
+      startX: remainingPoint.x,
+      startY: remainingPoint.y,
+      lastX: remainingPoint.x,
+      lastY: remainingPoint.y,
+      moved: true,
+      wasMultiTouch: true,
+      baseline: null
+    };
+  } else if (touchPointers.size >= 2 && touchGesture) {
+    touchGesture.mode = 'multi';
+    touchGesture.moved = true;
+    touchGesture.wasMultiTouch = true;
+    touchGesture.baseline = touchPairMetrics(touchPointers);
+  } else {
+    touchGesture = null;
+    releasePlatformTouchControls();
+  }
+
+  stopManagedTouchEvent(event);
+  if (shouldPick && componentInteractionAvailable.value) {
+    void pickFeatureFromPointer(event);
+  }
+}
+
+function takePlatformTouchControls() {
+  if (touchControlsOwnedByPlatform) return;
+  const controls = getCameraControls();
+  if (!controls) return;
+  touchControlsPreviousEnabled = controls.enabled !== false;
+  controls.enabled = false;
+  touchControlsOwnedByPlatform = true;
+}
+
+function releasePlatformTouchControls() {
+  if (!touchControlsOwnedByPlatform) return;
+  const controls = getCameraControls();
+  if (controls) controls.enabled = touchControlsPreviousEnabled;
+  touchControlsOwnedByPlatform = false;
+}
+
+function stopManagedTouchEvent(event: PointerEvent) {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
 function handleViewerPointerDown(event: PointerEvent) {
   if (activeInteractionMode === 'measure' || activeInteractionMode === 'roam') return;
+  if (event.pointerType === 'touch') return;
   if (!viewerApi || !currentModelTag || (event.button !== 0 && event.button !== 2)) return;
   autoRotatePausedUntil = performance.now() + 3200;
   navigationDrag = {
@@ -1092,6 +1374,7 @@ function handleViewerPointerDown(event: PointerEvent) {
 
 function handleViewerPointerMove(event: PointerEvent) {
   if (activeInteractionMode === 'measure' || activeInteractionMode === 'roam') return;
+  if (event.pointerType === 'touch') return;
   if (!navigationDrag) return;
   if (navigationDrag.pointerId !== undefined && event.pointerId !== navigationDrag.pointerId) return;
   const controls = getCameraControls();
@@ -1108,6 +1391,7 @@ function handleViewerPointerMove(event: PointerEvent) {
 
   if (dragName === bindings.rotate && typeof controls.rotate === 'function') {
     controls.rotate(-dx * 0.006, -dy * 0.006, false);
+    mouseRotateCount.value += 1;
   } else if (dragName === bindings.move && typeof controls.truck === 'function') {
     const distance = Number(controls.distance || controls._lastDistance || 100);
     const delta = panTruckDelta({
@@ -1118,6 +1402,7 @@ function handleViewerPointerMove(event: PointerEvent) {
       height: viewerRef.value?.clientHeight || 1
     });
     controls.truck(delta.x, delta.y, false);
+    mouseTruckCount.value += 1;
   }
 
   updateCameraControls();
@@ -1126,6 +1411,7 @@ function handleViewerPointerMove(event: PointerEvent) {
 
 async function handleViewerPointerUp(event: PointerEvent) {
   if (activeInteractionMode === 'measure' || activeInteractionMode === 'roam') return;
+  if (event.pointerType === 'touch') return;
   if (!navigationDrag) return;
   if (navigationDrag.pointerId !== undefined && event.pointerId !== navigationDrag.pointerId) return;
   const drag = navigationDrag;
@@ -1160,11 +1446,17 @@ function handleViewerWheel(event: WheelEvent) {
   const distance = Number(controls.distance || controls._lastDistance || 100);
   const step = Math.max(distance * 0.0012, 0.08);
   controls.dolly(-event.deltaY * step, false);
+  mouseWheelCount.value += 1;
   updateCameraControls();
   event.preventDefault();
 }
 
 async function pickFeatureFromPointer(event: PointerEvent) {
+  if (event.pointerType === 'touch') {
+    touchPickCount.value += 1;
+  } else {
+    mousePickCount.value += 1;
+  }
   const positions = enginePickPositionCandidates(event);
   for (const position of positions) {
     const picked = await pickFeatureFromEnginePosition(position, { missToast: false });
@@ -1737,17 +2029,17 @@ function clearEngineLeftClickHandlers() {
 
 function handleFullscreenChange() {
   fullscreenActive.value = document.fullscreenElement === viewerShellRef.value;
-  window.setTimeout(() => {
-    reconnectCameraControls();
-    updateCameraControls();
-  }, 120);
+  mobileToolsVisible.value = false;
+  scheduleCameraControlsReconnect();
 }
 
 function handleFullscreenKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobileToolsVisible.value) {
+    mobileToolsVisible.value = false;
+  }
   if (event.key !== 'Escape' || !fullscreenActive.value || document.fullscreenElement) return;
   fullscreenActive.value = false;
-  reconnectCameraControls();
-  updateCameraControls();
+  scheduleCameraControlsReconnect();
 }
 
 async function toggleFullscreen() {
@@ -1757,31 +2049,35 @@ async function toggleFullscreen() {
     fullscreenActive.value = false;
     if (document.fullscreenElement === target) {
       await document.exitFullscreen?.();
+    } else {
+      scheduleCameraControlsReconnect();
     }
-    reconnectCameraControls();
-    updateCameraControls();
     return;
   }
   if (typeof target.requestFullscreen !== 'function') {
     fullscreenActive.value = true;
-    window.setTimeout(() => {
-      reconnectCameraControls();
-      updateCameraControls();
-    }, 120);
+    scheduleCameraControlsReconnect();
     return;
   }
   try {
     await target.requestFullscreen();
+    scheduleCameraControlsReconnect();
   } catch {
     fullscreenActive.value = true;
-    window.setTimeout(() => {
-      reconnectCameraControls();
-      updateCameraControls();
-    }, 120);
+    scheduleCameraControlsReconnect();
   }
 }
 
-function reconnectCameraControls() {
+function scheduleCameraControlsReconnect() {
+  if (cameraControlsReconnectTimer) window.clearTimeout(cameraControlsReconnectTimer);
+  cameraControlsReconnectTimer = window.setTimeout(() => {
+    cameraControlsReconnectTimer = 0;
+    reconnectCameraControls({ force: true });
+    updateCameraControls();
+  }, 120);
+}
+
+function reconnectCameraControls(options: { force?: boolean } = {}) {
   const controls = getCameraControls();
   if (!controls) return;
   controls.enabled = true;
@@ -1792,9 +2088,31 @@ function reconnectCameraControls() {
   }
   const canvas = viewerRef.value?.querySelector('canvas') as HTMLElement | null;
   const domElement = controls._domElement || canvas || viewerRef.value;
-  if (domElement && typeof controls.connect === 'function') {
-    controls.connect(domElement);
+  if (!domElement || typeof controls.connect !== 'function') return;
+
+  if (connectedCameraControls && connectedCameraControls !== controls) {
+    connectedCameraControls.disconnect?.();
+    connectedCameraControls = null;
+    connectedCameraControlsElement = null;
   }
+
+  const alreadyConnected = connectedCameraControls === controls
+    && connectedCameraControlsElement === domElement;
+  const engineAlreadyConnected = !connectedCameraControls && controls._domElement === domElement;
+  if (!options.force && (alreadyConnected || engineAlreadyConnected)) {
+    connectedCameraControls = controls;
+    connectedCameraControlsElement = domElement;
+    return;
+  }
+
+  if (options.force && typeof controls.disconnect !== 'function' && (alreadyConnected || engineAlreadyConnected)) {
+    return;
+  }
+
+  controls.disconnect?.();
+  controls.connect(domElement);
+  connectedCameraControls = controls;
+  connectedCameraControlsElement = domElement;
 }
 
 function getCameraControls() {
@@ -1812,6 +2130,8 @@ function requestViewerRender() {
 function updateCameraControls() {
   const controls = getCameraControls();
   controls?.update?.(0.016);
+  const distance = Number(controls?.distance ?? controls?._lastDistance);
+  cameraDistanceText.value = Number.isFinite(distance) ? distance.toFixed(4) : '';
   requestViewerRender();
 }
 
@@ -2036,6 +2356,7 @@ function viewerBackgroundNumber() {
   min-width: 0;
   overflow: hidden;
   padding: var(--zy-sp-3);
+  position: relative;
 }
 
 .glandar-viewer:fullscreen {
@@ -2334,6 +2655,11 @@ function viewerBackgroundNumber() {
   opacity: 0.45;
 }
 
+.glandar-viewer__mobile-more,
+.glandar-viewer__mobile-more-panel {
+  display: none;
+}
+
 .glandar-viewer__canvas-card {
   background:
     radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.18), transparent 30%),
@@ -2411,6 +2737,11 @@ function viewerBackgroundNumber() {
     grid-column: 1 / -1;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .glandar-viewer__toolbar button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -2446,10 +2777,10 @@ function viewerBackgroundNumber() {
     background: rgba(255, 255, 255, 0.96);
     border-top: 1px solid rgba(148, 163, 184, 0.24);
     bottom: 0;
-    display: flex;
+    display: grid;
     gap: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     left: 0;
-    overflow-x: auto;
     padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
     position: absolute;
     right: 0;
@@ -2457,10 +2788,70 @@ function viewerBackgroundNumber() {
   }
 
   .glandar-viewer__toolbar button {
-    flex: 0 0 auto;
     min-height: 44px;
-    min-width: 58px;
-    padding: 0 12px;
+    min-width: 0;
+    padding: 0 8px;
+  }
+
+  .glandar-viewer__secondary-tool {
+    display: none;
+  }
+
+  .glandar-viewer__mobile-more {
+    display: block;
+  }
+
+  .glandar-viewer__mobile-more-panel {
+    background: rgba(255, 255, 255, 0.98);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 16px 16px 0 0;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    box-shadow: 0 -14px 40px rgba(15, 23, 42, 0.2);
+    display: grid;
+    gap: 12px;
+    left: 0;
+    padding: 14px 14px 16px;
+    position: absolute;
+    right: 0;
+    z-index: 8;
+  }
+
+  .glandar-viewer__mobile-more-panel header {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .glandar-viewer__mobile-more-panel header strong {
+    color: var(--zy-ink);
+    font-size: 14px;
+  }
+
+  .glandar-viewer__mobile-more-panel header button {
+    background: transparent;
+    border: 0;
+    color: var(--zy-blue-600);
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .glandar-viewer__mobile-more-panel > div {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .glandar-viewer__mobile-more-panel > div button {
+    background: #f8fafc;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 9px;
+    color: var(--zy-ink);
+    min-height: 44px;
+  }
+
+  .glandar-viewer__mobile-more-panel button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
   }
 
   .glandar-viewer__feature-popover {

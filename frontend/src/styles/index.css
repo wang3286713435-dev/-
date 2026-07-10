@@ -51,8 +51,12 @@
 html,
 body,
 #app {
+  width: 100%;
+  max-width: 100%;
   min-height: 100%;
   margin: 0;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
 }
 
 body {
@@ -1631,6 +1635,9 @@ a:hover {
   .app-layout {
     display: block;
     height: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     min-height: 100dvh;
     overflow: visible;
   }
@@ -1641,6 +1648,9 @@ a:hover {
 
   .app-layout__main {
     height: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     min-height: 100dvh;
     overflow: visible;
   }
@@ -1701,6 +1711,9 @@ a:hover {
   }
 
   .app-layout__content {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     min-height: calc(100dvh - 58px);
     overflow: visible;
     padding: 0 var(--zy-content-pad) calc(88px + env(safe-area-inset-bottom));
@@ -1708,6 +1721,29 @@ a:hover {
 }
 
 @media (max-width: 767px) {
+  html,
+  body {
+    height: 100%;
+    max-height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    inset: 0;
+    position: fixed;
+    width: 100%;
+  }
+
+  #app {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-x: none;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .login-shell {
     align-items: start;
     min-height: 100dvh;

@@ -245,8 +245,17 @@
           </el-table-column>
           <el-table-column label="类型" width="110">
             <template #default="{ row }">
-              <el-tag v-if="row.kind === 'DIRECTORY'" type="info">文件夹</el-tag>
-              <el-tag v-else :type="fileKindTag(row.file.fileKind)">{{ row.file.fileKind }}</el-tag>
+              <el-tag v-if="row.kind === 'DIRECTORY'" class="file-browser__type-tag--desktop" type="info">文件夹</el-tag>
+              <el-tag v-else class="file-browser__type-tag--desktop" :type="fileKindTag(row.file.fileKind)">
+                {{ row.file.fileKind }}
+              </el-tag>
+              <el-tag
+                class="file-browser__type-tag--mobile"
+                :type="row.kind === 'DIRECTORY' ? 'info' : fileKindTag(row.file.fileKind)"
+                size="small"
+              >
+                {{ row.kind === 'DIRECTORY' ? '文件夹' : (row.file.fileExt || row.file.fileKind).toUpperCase() }}
+              </el-tag>
             </template>
           </el-table-column>
           <el-table-column label="版本" width="90">
@@ -3533,6 +3542,10 @@ function formatDate(value: string | null | undefined) {
   display: none;
 }
 
+.file-browser__type-tag--mobile {
+  display: none;
+}
+
 .file-browser__search {
   min-width: min(100%, 520px);
   justify-content: flex-end;
@@ -4117,10 +4130,10 @@ function formatDate(value: string | null | undefined) {
 
   .file-browser__safe-actions,
   .file-browser__search {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: flex-start;
     max-width: 100%;
-    overflow-x: auto;
+    overflow-x: visible;
     padding-bottom: 2px;
   }
 
@@ -4134,8 +4147,8 @@ function formatDate(value: string | null | undefined) {
   }
 
   .file-browser__search .el-input {
-    flex: 1 0 220px;
-    width: 220px;
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .file-browser__search-scope-toggle,
@@ -4167,12 +4180,48 @@ function formatDate(value: string | null | undefined) {
     overflow: hidden;
   }
 
+  .file-browser__entry-table :deep(.el-table__header),
+  .file-browser__entry-table :deep(.el-table__body) {
+    width: 100% !important;
+    table-layout: fixed !important;
+  }
+
+  .file-browser__entry-table :deep(col:nth-child(n + 3):not(:last-child)),
   .file-browser__entry-table :deep(.el-table__cell:nth-child(n + 3):not(:last-child)) {
     display: none;
   }
 
+  .file-browser__entry-table :deep(col:first-child) {
+    width: auto !important;
+  }
+
+  .file-browser__entry-table :deep(col:nth-child(2)) {
+    width: 84px !important;
+  }
+
+  .file-browser__entry-table :deep(col:last-child) {
+    width: 72px !important;
+  }
+
   .file-browser__entry-table :deep(.el-table__cell:first-child) {
     width: auto !important;
+  }
+
+  .file-browser__entry-table :deep(.el-table__cell:nth-child(2)) {
+    width: 84px !important;
+  }
+
+  .file-browser__entry-table :deep(.el-table__cell:last-child) {
+    width: 72px !important;
+  }
+
+  .file-browser__type-tag--desktop {
+    display: none;
+  }
+
+  .file-browser__type-tag--mobile {
+    display: inline-flex;
+    max-width: 100%;
   }
 
   .file-browser__name-cell {

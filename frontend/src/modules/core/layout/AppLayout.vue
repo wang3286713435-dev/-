@@ -1,5 +1,5 @@
 <template>
-  <div class="app-layout">
+  <div class="app-layout" :class="{ 'is-viewer-route': !showMobileBottomNav }">
     <aside class="app-layout__sidebar">
       <div class="app-layout__brand">
         <span class="app-layout__brand-mark" aria-hidden="true"></span>
@@ -241,7 +241,7 @@
       </aside>
     </div>
 
-    <nav class="app-layout__mobile-bottom-nav" aria-label="移动端主导航">
+    <nav v-if="showMobileBottomNav" class="app-layout__mobile-bottom-nav" aria-label="移动端主导航">
       <button
         v-for="item in mobileNavItems"
         :key="item.key"
@@ -475,12 +475,23 @@ const platformProjectQueryRouteNames = new Set([
 ]);
 
 const routeName = computed(() => String(route.name ?? ''));
+const showMobileBottomNav = computed(() => routeName.value !== 'glandar-model-preview');
 
 const routeQueryFileName = computed(() => {
   const raw = route.query.fileName;
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' ? value.trim() : '';
 });
+
+const viewerOrigin = computed(() => {
+  const raw = route.query.origin;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' ? value : '';
+});
+
+const viewerFromReadyModelCatalog = computed(() => (
+  routeName.value === 'glandar-model-preview' && viewerOrigin.value === 'ready-model-catalog'
+));
 
 const shellProjectId = computed(() => {
   if (routeProjectId.value) return routeProjectId.value;
@@ -592,12 +603,19 @@ const projectDashboardRoute = computed<RouteLocationRaw | null>(() => {
 });
 
 const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
+  if (viewerFromReadyModelCatalog.value) {
+    return [
+      { label: 'BIM 协同', to: { name: 'bim-collaboration' } },
+      { label: '已轻量化模型' },
+      { label: shellCurrentLabel.value, current: true }
+    ];
+  }
   if (shellProject.value) {
     const projectLabel = shellProject.value.name;
     if (routeName.value === 'glandar-model-preview') {
       return [
         { label: projectLabel, to: projectDashboardRoute.value ?? undefined },
-        { label: 'BIM 协同', to: { name: 'data-steward-asset-detail', params: { projectId: shellProject.value.id }, query: { tab: 'bim' } } },
+        { label: 'BIM 协同', to: { name: 'bim-collaboration', query: { projectId: shellProject.value.id } } },
         { label: shellCurrentLabel.value, current: true }
       ];
     }
@@ -619,6 +637,8 @@ const showBreadcrumbBack = computed(() => {
 });
 
 const breadcrumbBackLabel = computed(() => {
+  if (viewerFromReadyModelCatalog.value) return '已轻量化模型';
+  if (routeName.value === 'glandar-model-preview') return 'BIM 协同';
   if (!shellProject.value) return '项目管理';
   if (shellCurrentLabel.value === '项目启动台') return '项目管理';
   return '项目启动台';
@@ -691,6 +711,18 @@ async function handleUserCommand(command: string) {
 }
 
 function goBreadcrumbBack() {
+  if (routeName.value === 'glandar-model-preview') {
+    if (viewerFromReadyModelCatalog.value) {
+      router.push({ name: 'bim-collaboration' });
+      return;
+    }
+    const projectId = shellProjectId.value ?? routeProjectId.value;
+    router.push({
+      name: 'bim-collaboration',
+      query: projectId ? { projectId } : undefined
+    });
+    return;
+  }
   if (!shellProject.value) {
     router.push({ name: 'data-steward-catalog' });
     return;
@@ -1417,7 +1449,7 @@ function hasEmployeeManagementPermission() {
     right: 0;
     top: auto;
     transform: none;
-    width: 100vw;
+    width: 100%;
   }
 
   .global-search-panel__meta small {
@@ -1436,6 +1468,10 @@ function hasEmployeeManagementPermission() {
 }
 
 @media (max-width: 1180px) {
+  .app-layout.is-viewer-route .app-layout__content {
+    padding-bottom: 16px;
+  }
+
   .app-layout__mobile-menu-button {
     align-items: center;
     background: #eff6ff;

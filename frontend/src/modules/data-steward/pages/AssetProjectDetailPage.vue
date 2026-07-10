@@ -6351,14 +6351,31 @@ function scanProgressValue(task: AssetScanTask) {
   .project-workbench-identity__status,
   .project-workbench-identity__actions {
     gap: 8px;
-    overflow-x: auto;
-    flex-wrap: nowrap;
+    overflow-x: visible;
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
 
   .project-workbench-identity__meta span,
   .project-workbench-identity__status .el-tag {
-    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .project-primary-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 8px;
+    overflow-x: visible;
+    padding: 0;
+  }
+
+  .project-primary-tabs button {
+    min-width: 0;
+    min-height: 44px;
+    text-align: center;
+    white-space: normal;
   }
 
   .workspace-progress-summary,

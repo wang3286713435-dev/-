@@ -10,8 +10,10 @@
         <el-tag :type="viewerReady ? 'success' : 'warning'" effect="plain">
           {{ viewerReady ? '已轻量化' : '等待模型' }}
         </el-tag>
-        <el-button @click="refreshViewer">刷新 Viewer</el-button>
-        <el-button aria-label="返回 BIM 协同看板" @click="goBack">返回</el-button>
+        <el-button class="glandar-preview-page__refresh" @click="refreshViewer">刷新 Viewer</el-button>
+        <el-button class="glandar-preview-page__back" :aria-label="backAriaLabel" @click="goBack">
+          {{ backButtonLabel }}
+        </el-button>
       </div>
     </header>
 
@@ -64,9 +66,13 @@ const projectId = computed(() => Number(route.query.projectId));
 const jobId = computed(() => String(route.query.jobId || ''));
 const fileName = computed(() => String(route.query.fileName || ''));
 const modelFileId = computed(() => String(route.query.modelFileId || ''));
+const viewerOrigin = computed(() => String(route.query.origin || ''));
+const fromReadyModelCatalog = computed(() => viewerOrigin.value === 'ready-model-catalog');
 const embeddedMode = computed(() => route.query.embedded === '1' || route.query.embedded === 'true');
 const autoRotate = computed(() => route.query.autoRotate === '1' || route.query.autoRotate === 'true');
 const themeMode = computed(() => (route.query.theme === 'light' ? 'light' : 'dark'));
+const backButtonLabel = computed(() => fromReadyModelCatalog.value ? '返回已轻量化模型' : '返回 BIM 协同');
+const backAriaLabel = computed(() => fromReadyModelCatalog.value ? '返回已轻量化模型' : '返回当前项目 BIM 协同');
 const statusText = computed(() => {
   if (viewerReady.value) return '模型已在平台内通过葛兰岱尔 Viewer 加载。';
   if (ticket.value?.blockedReason) return ticket.value.blockedReason;
@@ -78,6 +84,10 @@ watch(projectId, () => {
 }, { immediate: true });
 
 function goBack() {
+  if (fromReadyModelCatalog.value) {
+    router.push({ name: 'bim-collaboration' });
+    return;
+  }
   router.push({ name: 'bim-collaboration', query: Number.isFinite(projectId.value) ? { projectId: projectId.value } : undefined });
 }
 
@@ -166,5 +176,59 @@ async function ensureProjectContext() {
   flex-wrap: wrap;
   gap: var(--zy-sp-2);
   justify-content: flex-end;
+}
+
+@media (max-width: 767px) {
+  .glandar-preview-page:not(.is-embedded) {
+    background: #f4f7fb;
+    gap: 0;
+    grid-template-rows: auto minmax(0, 1fr);
+    inset: 0;
+    overflow: hidden;
+    position: fixed;
+    z-index: 100;
+  }
+
+  .glandar-preview-page__head {
+    align-items: center;
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--zy-line) 72%, transparent);
+    border-radius: 0;
+    box-shadow: none;
+    min-width: 0;
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  }
+
+  .glandar-preview-page__head > div:first-child {
+    min-width: 0;
+  }
+
+  .glandar-preview-page__head span,
+  .glandar-preview-page__head p,
+  .glandar-preview-page__actions .el-tag,
+  .glandar-preview-page__refresh {
+    display: none;
+  }
+
+  .glandar-preview-page__head h1 {
+    font-size: 16px;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .glandar-preview-page__actions {
+    flex: 0 0 auto;
+  }
+
+  .glandar-preview-page__back {
+    min-height: 44px;
+  }
+
+  .glandar-preview-page:not(.is-embedded) :deep(.glandar-viewer) {
+    height: 100%;
+    min-height: 0;
+  }
 }
 </style>

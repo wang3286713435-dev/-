@@ -266,7 +266,8 @@ function openReadyModel(projectId: number, model: GlandarModelFile) {
       projectId,
       jobId: model.latestJobId,
       fileName: model.fileName,
-      modelFileId: model.fileId
+      modelFileId: model.fileId,
+      origin: 'ready-model-catalog'
     }
   });
 }

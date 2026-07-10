@@ -326,13 +326,15 @@ async function openReadyProject(targetProjectId: number) {
 
 function openReadyModel(targetProjectId: number, model: GlandarModelFile) {
   if (!model.latestJobId) return;
+  const origin = projectId.value ? undefined : 'ready-model-catalog';
   router.push({
     name: 'glandar-model-preview',
     query: {
       projectId: targetProjectId,
       jobId: model.latestJobId,
       fileName: model.fileName,
-      modelFileId: model.fileId
+      modelFileId: model.fileId,
+      origin
     }
   });
 }
