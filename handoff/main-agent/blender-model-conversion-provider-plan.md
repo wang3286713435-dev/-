@@ -1,10 +1,16 @@
-# Blender 模型加工与轻量预览辅助引擎待实现功能文档
+# Blender 模型加工与轻量预览辅助引擎历史方案
 
 更新时间：2026-06-17
 
 适用范围：数字化交付平台模型资产、对象存储预览产物、BIM / 3D 轻量化辅助能力
 
-状态：`待实现 / 待主 agent 裁定批次`
+状态：`已被 BIM-LW 多引擎路线替代，仅保留为历史设计输入`
+
+当前唯一执行入口：
+
+- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
+
+口径变化：葛兰岱尔已从“正式主引擎”降为 `GLANDAR_LEGACY` 历史兼容通道；Blender 的缩略图和低精度 GLB 边界继续有效，但后续实现必须服从 BIM-LW 的 profile、pipeline 和同能力回退契约。
 
 ## 1. 背景与目标
 

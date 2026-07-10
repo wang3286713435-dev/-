@@ -54,30 +54,23 @@
 - 不写 OpenSearch、Qdrant、长期 memory 或生产级 NAS 向量库。
 - 不让 Jarvis/Hermes 自动执行 DB CRUD、NAS CRUD、审批、删除、修复或扫描。
 
-## Blender 模型加工与轻量预览辅助引擎
+## BIM-LW 多引擎轻量化与可回退架构
 
-状态：进入 backlog，待主 agent 裁定批次命名和插入点。
+状态：`已启动 BIM-LW0`。
 
-来源：
+唯一任务图：
 
-- `handoff/main-agent/blender-model-conversion-provider-plan.md`
+- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
 
-目标：
+已冻结路线：
 
-1. 新增 `BLENDER` provider，作为平台免费模型加工与轻量预览辅助引擎。
-2. 支持 L0 模型缩略图生成，用于文件管理器、资产目录、模型列表快速识别。
-3. 支持 L1 小模型 / 通用模型 GLB 轻量预览产物生成。
-4. 产物统一写入 MinIO / 对象存储，MySQL 记录任务、版本、权限和审计。
-5. 前端明确区分 `缩略图`、`轻量 GLB 预览`、`正式 BIM 轻量化预览`。
+1. 葛兰岱尔降为 `GLANDAR_LEGACY`，只承担历史兼容和过渡回退。
+2. 新项目采用 IFC 优先路线；历史 RVT 逐步通过 Revit Bridge 导出 IFC。
+3. Blender 负责缩略图、通用格式转换和低精度 GLB，不承担构件级 BIM。
+4. Open IFC 路线负责 IFC 几何、构件身份、属性和空间树。
+5. 所有产物进入对象存储，平台继续负责权限、ticket、审计和敏感字段隔离。
 
-边界：
-
-- `BLENDER` 不替代 `GLANDAR` 正式 BIM 轻量化主链路。
-- 首批不把 `.rvt`、`.dwg`、`.nwd`、`.nwc` 投给 Blender。
-- Blender 低精度 GLB 预览不得包装成正式工程审查能力。
-- 不绕过 StorageService、file-access、对象存储权限和审计。
-- 不暴露真实 NAS 路径、bucket、object key、`storage_uri`、SQL、raw row、secret。
-- 不写 Hermes memory，不进入语义理解。
+当前只执行 `BIM-LW0`：建立只读能力契约和路由矩阵，不安装引擎、不创建转换任务、不新增数据库迁移。
 
 ## 下一阶段
 

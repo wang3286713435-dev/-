@@ -1,45 +1,165 @@
-# Dev Agent 当前任务：MOBILE-1-F1 验收脚本稳定性返工
+# 开发 Agent 当前任务：BIM-LW0 引擎解耦与能力契约
 
 你是卓羽智能平台 v1 的开发 agent。工作目录：
 
 `/Users/vc/Documents/数字化交付平台`
 
-本轮不是继续开发 Viewer 功能，只修复收口前的验收脚本和 Git 跟踪问题。
+当前分支为 `main`，运行期代码基线为 `9296a52`，其后只追加 BIM-LW0 交接文档。不要创建新分支，不要提交 commit；完成后由主 agent 验收并提交。
 
-## 已确认现状
+## 一、批次定位
 
-- 多指状态机、手机工具栏、全屏和上下文返回实现已存在。
-- 主 agent 已确认真实 105 READY 模型可被触摸短按拾取。
-- 但 `bash scripts/dev/check-mobile1-f1-viewer-touch.sh` 当前连续两次失败：脚本固定点击 `(190, 450)`，该点落在当前模型空洞，导致 `.glandar-viewer__feature-popover` 超时。
-- 主 agent 在同一真实模型上扫描可见实体区域后，确认其他坐标可成功拾取。因此这是脚本脆弱，不是把产品拾取链路判成失败。
-- `frontend/src/modules/visualization/utils/viewerTouchGestures.ts` 和 `scripts/dev/check-mobile1-f1-viewer-touch.sh` 当前仍是 `??` 未跟踪。
+本轮只做 `BIM-LW0`，目标是把平台的“预览档位”和“具体引擎”解耦，让后续 Blender、Open IFC、Revit Bridge 能按同一契约接入。
 
-## 必做
+本轮不是引擎安装批次，也不是转换执行批次：
 
-1. 修改 `check-mobile1-f1-viewer-touch.sh` 的拾取验证，不得依赖单个写死坐标。
-2. 推荐在 Viewer 可见模型区域使用一小组有限候选点，找到首个真实命中后断言：
-   - `data-touch-pick-count` 只增加一次；
-   - 构件信息弹层真实出现；
-   - 不得无限扫描，不得把“触发 pick 调用”冒充“实际拾取成功”。
-3. 保留原有拖动、双指、`pointercancel` 不误选断言。
-4. 增加摄像机实际变化证据：双指缩放后 `data-camera-distance` 或模型屏占比必须发生变化，不能只检查 `dolly` 调用计数。
-5. 将本批新增运行期文件和专项脚本纳入 Git 跟踪；不要纳入无关文件：
-   - `frontend/src/modules/visualization/utils/viewerTouchGestures.ts`
-   - `scripts/dev/check-mobile1-f1-viewer-touch.sh`
-6. 不要修改 `backend/**`、数据库迁移、`docs/**`、权限、存储或 Hermes。
-7. 不要纳入既有无关文件 `handoff/main-agent/平台侧Hermes智能体适配研发文档.md`。
+- 不安装、不调用 Blender。
+- 不安装、不调用 IfcOpenShell / web-ifc。
+- 不开发 Revit Bridge。
+- 不提交新的葛兰岱尔转换任务。
+- 不新增数据库迁移、worker、job 表或 artifact 表。
+- 不修改现有 Viewer 行为。
 
-## 必跑
+## 二、必须先读
+
+- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
+- `handoff/main-agent/blender-model-conversion-provider-plan.md`
+- `handoff/main-agent/lightweight-engine-integration-guide.md`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/controller/VisualizationAdapterController.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/controller/VisualizationGlobalController.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/application/VisualizationAdapterApplicationService.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/engine/GlandarEngineSettings.java`
+
+## 三、必须实现
+
+### 1. Provider-neutral 类型
+
+在 `delivery-visualization-adapter` 内新增清晰的小型 `orchestration` 或等价包，定义：
+
+- Preview profile：`THUMBNAIL`、`QUICK_3D`、`IFC_BIM`、`LEGACY_BIM`。
+- Provider ID：`NATIVE_GLTF`、`OPEN_IFC`、`BLENDER`、`REVIT_BRIDGE`、`GLANDAR_LEGACY`。
+- Provider role：`NATIVE`、`PRIMARY`、`AUXILIARY`、`BRIDGE`、`LEGACY`。
+- Implementation state：`PLANNED`、`LEGACY_CONFIGURED`、`LEGACY_NOT_CONFIGURED`。
+- Preview option availability：`PLANNED`、`LEGACY_AVAILABLE`、`LEGACY_UNAVAILABLE`、`UNSUPPORTED`。
+
+不要把 `PLANNED` 返回成 `AVAILABLE` 或 `READY`。
+
+### 2. Provider capability registry
+
+新增只读 registry，固定登记五个 provider：
+
+- `NATIVE_GLTF`：输入 GLB/GLTF；目标 `QUICK_3D`；LW0 状态为 `PLANNED`。
+- `OPEN_IFC`：输入 IFC；目标 `QUICK_3D` / `IFC_BIM`；LW0 状态为 `PLANNED`。
+- `BLENDER`：输入 GLB/GLTF/OBJ/FBX/STL；目标 `THUMBNAIL` / `QUICK_3D`；LW0 状态为 `PLANNED`。
+- `REVIT_BRIDGE`：输入 RVT；输出 IFC 中间产物；LW0 状态为 `PLANNED`。
+- `GLANDAR_LEGACY`：输入 RVT/IFC/NWD/NWC；目标 `LEGACY_BIM`；根据现有 `GlandarEngineSettings.readyForHandshake()` 返回 `LEGACY_CONFIGURED` 或 `LEGACY_NOT_CONFIGURED`。
+
+LW0 不对 Station 发网络健康请求，避免 capability 查询被外部服务拖慢。这里只表达“配置是否齐全”，不是远端实时健康。
+
+### 3. 只读 capability API
+
+新增：
+
+`GET /api/visualization-adapter/providers/capabilities`
+
+要求：
+
+- 必须登录后访问。
+- 返回五个 provider 的 ID、角色、实现状态、支持输入、目标 profile、是否是新任务默认路线、简短业务说明。
+- `GLANDAR_LEGACY.defaultForNewJobs=false`。
+- 不返回 endpoint、Station 地址、token、环境变量值或本机配置路径。
+
+### 4. 文件 preview options API
+
+新增：
+
+`GET /api/visualization-adapter/projects/{projectId}/files/{fileId}/preview-options`
+
+要求：
+
+- 复用现有登录、项目权限和文件归属校验，跨项目文件必须拒绝。
+- 只读取项目、文件扩展名和已有轻量化状态，不读取文件正文，不打开 StorageService 文件流。
+- 返回 `sourceExtension` 和可选 preview profiles。
+- 每个 option 至少包含：`profile`、`availability`、`recommended`、`pipelineProviders`、`fallbackProfile`、`componentDataExpected`、`reason`。
+
+固定路由口径：
+
+- GLB/GLTF：推荐 `QUICK_3D`，pipeline 为 `NATIVE_GLTF`，当前为 `PLANNED`；缩略图可列 `BLENDER`，当前为 `PLANNED`。
+- IFC：推荐 `IFC_BIM`，pipeline 为 `OPEN_IFC`，当前为 `PLANNED`；另列 `LEGACY_BIM -> GLANDAR_LEGACY`，按配置返回 legacy 状态。
+- OBJ/FBX/STL：推荐 `QUICK_3D -> BLENDER`，当前为 `PLANNED`，`componentDataExpected=false`。
+- RVT：推荐 `IFC_BIM`，pipeline 为 `REVIT_BRIDGE, OPEN_IFC`，当前为 `PLANNED`；另列 `LEGACY_BIM -> GLANDAR_LEGACY`。
+- NWD/NWC：只列 `LEGACY_BIM -> GLANDAR_LEGACY`，不得伪造开源主路线。
+- DWG/DXF 和其他格式：返回 `UNSUPPORTED`，说明二维 CAD 预览另行规划。
+
+有历史 READY 葛兰岱尔 job 时，可在 legacy option 中说明历史产物可用，但不得改变推荐新路线。
+
+### 5. 兼容边界
+
+- 保留现有 `/lightweight-jobs`、`/glandar/**`、Viewer ticket、构件属性接口和响应契约。
+- 不重命名数据库中的历史 `engine_provider=GLANDAR`。
+- 新 API 才使用对外口径 `GLANDAR_LEGACY`。
+- 不修改 `BIM_ENGINE_PROVIDER` 的旧兼容读取逻辑。
+- 不修改前端页面；LW1 再接新任务与通用 Viewer。
+
+## 四、专项脚本
+
+新增并纳入 Git 跟踪：
+
+`scripts/dev/check-bim-lw0-multi-provider-contract.sh`
+
+至少验证：
+
+1. 未登录 capability API 被拒绝。
+2. 登录后返回五个 provider。
+3. `GLANDAR_LEGACY` 不是新任务默认 provider。
+4. PLANNED provider 不被写成 AVAILABLE / READY。
+5. 503 项目真实 RVT 文件返回 `REVIT_BRIDGE -> OPEN_IFC` 推荐路线和独立 legacy option。
+6. 跨项目 fileId 被拒绝。
+7. 调用前后 `visualization_lightweight_jobs` 数量不变，证明只读查询没有创建转换任务。
+8. 响应禁出 `/Volumes`、`smb://`、`nas://`、`storage_uri`、bucket、object key、Station URL、token、secret、SQL、raw row。
+9. OpenAPI 包含两个新接口。
+
+脚本不得提交葛兰岱尔转换，不得写真实 NAS，不得依赖远端 Station 当前在线。
+
+## 五、允许修改
+
+- `backend/delivery-visualization-adapter/**`
+- 必要的 `scripts/dev/**`
+- `handoff/dev-agent/latest-report.md`
+
+禁止修改：
+
+- `frontend/**`
+- `backend/delivery-app/src/main/resources/db/migration/**`
+- `docs/**`
+- NAS / MinIO 原文件
+- Hermes、语义索引、下载、对象化队列和权限模型
+- `handoff/main-agent/平台侧Hermes智能体适配研发文档.md`
+
+## 六、必跑验证
 
 ```bash
+cd /Users/vc/Documents/数字化交付平台/backend
+./mvnw -pl delivery-app -am -DskipTests package
+
 cd /Users/vc/Documents/数字化交付平台
 corepack pnpm --dir frontend build
 curl -fsS http://127.0.0.1:8080/actuator/health
-bash scripts/dev/check-mobile1-f1-viewer-touch.sh
+bash scripts/dev/check-bim-lw0-multi-provider-contract.sh
+bash scripts/dev/check-8b-gd1-glandar-adapter-skeleton.sh
 bash scripts/dev/check-m3g8-object-first-read-fallback.sh
 bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
 git diff --check
-git diff --cached --check
 ```
 
-完成后更新 `handoff/dev-agent/latest-report.md`，明确说明脚本如何避免固定坐标误报，并列出已纳入 Git 跟踪的文件。不要提交 commit，交给主 agent 和测试 agent 收口。
+## 七、交付报告
+
+完成后写入 `handoff/dev-agent/latest-report.md`，至少说明：
+
+- 新增的 provider-neutral 类型和两个 API。
+- 每种格式返回的推荐 pipeline。
+- 为什么 LW0 没有安装或调用真实新引擎。
+- 旧葛兰岱尔接口如何保持兼容。
+- 全部验证结果。
+- 改动文件清单和未做事项。
+
+不要提交 commit；交给主 agent 和测试 agent 收口。
