@@ -3,15 +3,17 @@
 ## 当前状态快照
 
 - 当前分支：`main`。
-- 当前基线提交：`9296a52`。
-- 当前 active 批次：`BIM-LW0：引擎解耦与能力契约`。
-- 当前执行门禁：只实现 provider-neutral 的只读能力契约和路由矩阵；不安装新引擎、不执行真实转换、不新增数据库迁移、不改现有 Viewer。
+- 当前基线提交：`37bd2ac`。
+- 当前 active 批次：`待主 agent 启动 BIM-LW1`。
+- 当前执行门禁：BIM-LW0 已收口；Blender、Open IFC、Revit Bridge 仍为 `PLANNED`，在新 prompt 下发前不得安装、调用或表述为可用。
 - Git 状态：
-  - 本地 `main` 当前领先 `origin/main` 30 个提交；本轮 BIM-LW0 交接提交完成后再由主 agent 统一决定推送时点。
+  - 本地 `main` 当前领先 `origin/main`，且未落后；推送时点由主 agent 统一决定。
   - 已合并历史远端分支已清理。
   - 未合并的 8B/GD/数字孪生候选分支暂保留。
   - 有未跟踪内容的 `数字化交付平台-hermes` worktree 已保留，未强删。
 - 说明：
+  - 2026-07-11 `BIM-LW0-F1` 极短复验通过，旧 8B-GD1 脚本已支持 MOCK / GLANDAR 双安全分支；GLANDAR 环境任务数保持 `36 -> 36`。
+  - 2026-07-11 `BIM-LW0` 正式收口，产品提交为 `37bd2ac`；当前只完成多引擎只读能力契约，不代表任一新引擎已接通。
   - 2026-07-11 用户正式确认 `IFC 优先混合路线`：葛兰岱尔降为 `GLANDAR_LEGACY`；新项目逐步要求 RVT 同时提供 IFC；历史 RVT 在 Revit Bridge 完成前保留旧引擎兼容。
   - 2026-07-11 `BIM-LW0` 启动，唯一任务图为 `handoff/main-agent/bim-lw-multi-engine-task-graph.md`。
   - 2026-07-11 MOBILE-1-F1/F2/F3 已通过专项、构建和安全回归，并形成独立 checkpoint `9296a52`，未跟踪 Hermes 文档未纳入。

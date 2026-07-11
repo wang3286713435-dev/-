@@ -8,7 +8,7 @@
 
 当前 active 批次：
 
-`BIM-LW0：引擎解耦与能力契约`
+`待主 agent 启动 BIM-LW1`
 
 主线健康度：
 
@@ -38,7 +38,7 @@
 - `M3G-7R：全项目对象化扩大跑批` 已收口。
 - `M3G-8-F1：M3G-7R 回归脚本饱和环境修复` 已收口。
 - `M3G-8：对象优先读取与 NAS fallback 收口` 已收口。
-- 当前 active 批次为 `BIM-LW0`，唯一任务图为 `handoff/main-agent/bim-lw-multi-engine-task-graph.md`。
+- `BIM-LW0` 已收口，提交为 `37bd2ac`；下一候选批次为 `BIM-LW1：原生 GLB 与 Blender 辅助预览`。
 
 ## 当前最新裁决
 

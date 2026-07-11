@@ -2,9 +2,9 @@
 
 更新时间：2026-07-11
 
-当前状态：`BIM-LW0 进行中`
+当前状态：`BIM-LW0 已收口；BIM-LW1 待主 agent 启动`
 
-当前运行期代码基线：`main @ 9296a52`（其后只追加本任务图与 agent prompt）
+当前运行期代码基线：`main @ 37bd2ac`（BIM-LW0 多引擎只读能力契约已纳入）
 
 ## 1. 已冻结裁决
 
@@ -39,17 +39,17 @@
 
 ## 4. 批次任务图
 
-### BIM-LW0：引擎解耦与能力契约（当前）
+### BIM-LW0：引擎解耦与能力契约（已收口）
 
-- [ ] 建立 provider-neutral 的 profile、provider、能力状态和路由类型。
-- [ ] 新增只读 provider capability 接口。
-- [ ] 新增按项目文件查询 preview options 接口。
-- [ ] 返回推荐 pipeline、历史回退选项和能力边界。
-- [ ] `GLANDAR` 在新契约中只能显示为 `GLANDAR_LEGACY`。
-- [ ] 旧 `/lightweight-jobs`、READY Viewer 和构件能力不回归。
-- [ ] 不新增数据库迁移，不创建转换任务，不安装或调用新引擎。
-- [ ] 专项脚本、构建、安全回归和测试 agent 复验通过。
-- [ ] 主 agent 收口并形成独立提交。
+- [x] 建立 provider-neutral 的 profile、provider、能力状态和路由类型。
+- [x] 新增只读 provider capability 接口。
+- [x] 新增按项目文件查询 preview options 接口。
+- [x] 返回推荐 pipeline、历史回退选项和能力边界。
+- [x] `GLANDAR` 在新契约中只能显示为 `GLANDAR_LEGACY`。
+- [x] 旧 `/lightweight-jobs`、READY Viewer 和构件能力不回归。
+- [x] 不新增数据库迁移，不创建转换任务，不安装或调用新引擎。
+- [x] 专项脚本、构建、安全回归和测试 agent 复验通过。
+- [x] 主 agent 收口并形成独立提交 `37bd2ac`。
 
 ### BIM-LW1：原生 GLB 与 Blender 辅助预览
 
@@ -96,4 +96,4 @@
 
 ## 6. 本轮完成定义
 
-只有 BIM-LW0 的代码、专项测试和测试 agent 报告通过后，才勾选 LW0 并进入 LW1。禁止开发 agent 在同一批顺手安装 Blender、IfcOpenShell、web-ifc 或新增真实转换 worker。
+BIM-LW0 已满足完成定义。下一步只能由主 agent 单独启动 BIM-LW1；禁止把 LW1 的 Blender worker、通用任务表或 Viewer 开发回填进已收口的 LW0。
