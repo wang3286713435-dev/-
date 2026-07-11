@@ -5,6 +5,8 @@ import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.visualization.application.VisualizationAdapterApplicationService;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.GlandarReadyModelProjectResponse;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
+import com.zhuoyu.delivery.visualization.orchestration.ProviderCapability;
+import com.zhuoyu.delivery.visualization.orchestration.ProviderCapabilityRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -27,15 +29,24 @@ public class VisualizationGlobalController {
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final VisualizationAdapterApplicationService visualizationAdapterApplicationService;
     private final GlandarStationClient glandarStationClient;
+    private final ProviderCapabilityRegistry providerCapabilityRegistry;
 
     public VisualizationGlobalController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         VisualizationAdapterApplicationService visualizationAdapterApplicationService,
-        GlandarStationClient glandarStationClient
+        GlandarStationClient glandarStationClient,
+        ProviderCapabilityRegistry providerCapabilityRegistry
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.visualizationAdapterApplicationService = visualizationAdapterApplicationService;
         this.glandarStationClient = glandarStationClient;
+        this.providerCapabilityRegistry = providerCapabilityRegistry;
+    }
+
+    @GetMapping("/providers/capabilities")
+    public ApiResponse<List<ProviderCapability>> providerCapabilities() {
+        securityPrincipalAccessor.requireCurrentPrincipal();
+        return ApiResponse.success(providerCapabilityRegistry.capabilities());
     }
 
     @GetMapping("/glandar/ready-model-catalog")

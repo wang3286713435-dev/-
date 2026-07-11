@@ -22,6 +22,8 @@ import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.LightweightStatus
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.LightweightViewerTicketResponse;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.LocateResponse;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.VisualizationContextResponse;
+import com.zhuoyu.delivery.visualization.orchestration.PreviewOptionsResponse;
+import com.zhuoyu.delivery.visualization.orchestration.PreviewOrchestrationService;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,15 +41,28 @@ public class VisualizationAdapterController {
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final ProjectContextApplicationService projectContextApplicationService;
     private final VisualizationAdapterApplicationService visualizationAdapterApplicationService;
+    private final PreviewOrchestrationService previewOrchestrationService;
 
     public VisualizationAdapterController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         ProjectContextApplicationService projectContextApplicationService,
-        VisualizationAdapterApplicationService visualizationAdapterApplicationService
+        VisualizationAdapterApplicationService visualizationAdapterApplicationService,
+        PreviewOrchestrationService previewOrchestrationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.projectContextApplicationService = projectContextApplicationService;
         this.visualizationAdapterApplicationService = visualizationAdapterApplicationService;
+        this.previewOrchestrationService = previewOrchestrationService;
+    }
+
+    @GetMapping("/files/{fileId}/preview-options")
+    public ApiResponse<PreviewOptionsResponse> previewOptions(
+        @PathVariable Long projectId,
+        @PathVariable Long fileId
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        projectContextApplicationService.requireCurrentProject(principal, projectId);
+        return ApiResponse.success(previewOrchestrationService.previewOptions(projectId, fileId));
     }
 
     @GetMapping("/context")

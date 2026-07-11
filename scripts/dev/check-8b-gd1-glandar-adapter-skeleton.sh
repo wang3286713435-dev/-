@@ -20,6 +20,9 @@ PID=""
 MODEL_FILE_ID=""
 MODEL_INTEGRATION_ID=""
 JOB_ID=""
+ENGINE_MODE=""
+JOB_COUNT_BEFORE=""
+JOB_COUNT_AFTER=""
 
 pass() { echo "  [PASS] $1"; PASS=$((PASS + 1)); }
 fail() { echo "  [FAIL] $1"; FAIL=$((FAIL + 1)); }
@@ -29,10 +32,37 @@ mysql_exec() {
 }
 
 cleanup() {
-  mysql_exec "UPDATE data_model_integrations SET deleted=1, delete_token=id WHERE name LIKE '8B-GD1-CHECK-%';" >/dev/null 2>&1 || true
-  mysql_exec "UPDATE data_file_resources SET deleted=1, delete_token=id WHERE original_name LIKE '8B-GD1-CHECK-%';" >/dev/null 2>&1 || true
+  local cleanup_failed=0
+  if ! mysql_exec "UPDATE data_model_integrations SET deleted=1, delete_token=id WHERE name LIKE '8B-GD1-CHECK-%';" >/dev/null 2>&1; then
+    cleanup_failed=1
+  fi
+  if ! mysql_exec "UPDATE data_file_resources SET deleted=1, delete_token=id WHERE original_name LIKE '8B-GD1-CHECK-%';" >/dev/null 2>&1; then
+    cleanup_failed=1
+  fi
+  return "${cleanup_failed}"
 }
-trap cleanup EXIT
+
+cleanup_on_exit() {
+  local exit_code=$?
+  trap - EXIT
+  if ! cleanup; then
+    echo "  [FAIL] EXIT 清理测试元数据失败" >&2
+    exit_code=1
+  fi
+  exit "${exit_code}"
+}
+trap cleanup_on_exit EXIT
+
+mysql_count() {
+  local sql="$1" value
+  if ! value="$(mysql_exec "${sql}" 2>/dev/null | tr -d '[:space:]')"; then
+    return 1
+  fi
+  if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  printf '%s' "${value}"
+}
 
 api_get() {
   local url="$1"
@@ -92,7 +122,16 @@ assert_safe_payload() {
 }
 
 echo "=== 8B-GD1: Glandar lightweight adapter skeleton ==="
-cleanup
+if ! cleanup; then
+  fail "运行前清理旧测试元数据失败"
+  exit 1
+fi
+if JOB_COUNT_BEFORE="$(mysql_count "SELECT COUNT(1) FROM visualization_lightweight_jobs;")"; then
+  pass "运行前 lightweight job 数量已记录: ${JOB_COUNT_BEFORE}"
+else
+  fail "无法读取运行前 lightweight job 数量"
+  exit 1
+fi
 
 echo ""
 echo "--- 1. Login ---"
@@ -144,7 +183,14 @@ echo ""
 echo "--- 4. Existing 8A status/plan compatibility ---"
 STATUS_RESP="$(api_get "/api/visualization-adapter/projects/${PID}/model-integrations/${MODEL_INTEGRATION_ID}/lightweight-status")"
 assert_ok "${STATUS_RESP}"
-python3 -c '
+ENGINE_MODE="$(echo "${STATUS_RESP}" | json_val "engineMode")"
+if [[ "${ENGINE_MODE}" != "MOCK" && "${ENGINE_MODE}" != "GLANDAR" ]]; then
+  fail "lightweight-status 返回不支持的 engineMode: ${ENGINE_MODE}"
+  exit 1
+fi
+
+if [ "${ENGINE_MODE}" = "MOCK" ]; then
+  python3 -c '
 import json, sys
 p = json.load(sys.stdin)["data"]
 assert p["engineMode"] == "MOCK", p
@@ -154,30 +200,45 @@ assert p["conversionRequired"] is True, p
 assert "Mock" in p["actionHint"], p
 assert "CREATE_REAL_CONVERSION_TASK" in p["forbiddenOperations"], p
 ' <<< "${STATUS_RESP}" >/dev/null
-pass "lightweight-status 默认保持 MOCK 安全口径"
+  pass "lightweight-status 保持 MOCK 安全骨架口径"
+else
+  python3 -c '
+import json, sys
+p = json.load(sys.stdin)["data"]
+assert p["engineMode"] == "GLANDAR", p
+assert p["viewerAvailable"] is False, p
+assert p["taskStatus"] == "NOT_CREATED", p
+assert p["conversionRequired"] is True, p
+assert "CREATE_REAL_CONVERSION_TASK" in p["forbiddenOperations"], p
+assert "READ_MODEL_BODY" in p["forbiddenOperations"], p
+' <<< "${STATUS_RESP}" >/dev/null
+  pass "lightweight-status 保持 GLANDAR 未创建任务口径"
+fi
 assert_safe_payload "lightweight-status" "${STATUS_RESP}"
 
 PLAN_RESP="$(api_get "/api/visualization-adapter/projects/${PID}/model-integrations/${MODEL_INTEGRATION_ID}/lightweight-plan")"
 assert_ok "${PLAN_RESP}"
-python3 -c '
+ENGINE_MODE="${ENGINE_MODE}" python3 -c '
+import os
 import json, sys
 p = json.load(sys.stdin)["data"]
-assert p["engineMode"] == "MOCK", p
+assert p["engineMode"] == os.environ["ENGINE_MODE"], p
 assert p["dryRun"] is True, p
 assert p["taskCreated"] is False, p
 assert p["realConversionExecuted"] is False, p
 assert p["viewerAvailable"] is False, p
 assert "READ_MODEL_BODY" in p["forbiddenOperations"], p
 ' <<< "${PLAN_RESP}" >/dev/null
-pass "lightweight-plan 仍为 dry-run 准备检查"
+pass "lightweight-plan 在 ${ENGINE_MODE} 模式保持 dry-run 且未执行转换"
 assert_safe_payload "lightweight-plan" "${PLAN_RESP}"
 
 echo ""
 echo "--- 5. New job skeleton endpoints ---"
-CREATE_JOB_RESP="$(api_post "/api/visualization-adapter/projects/${PID}/model-integrations/${MODEL_INTEGRATION_ID}/lightweight-jobs" "{}")"
-assert_ok "${CREATE_JOB_RESP}"
-JOB_ID="$(echo "${CREATE_JOB_RESP}" | json_val "jobId")"
-python3 -c '
+if [ "${ENGINE_MODE}" = "MOCK" ]; then
+  CREATE_JOB_RESP="$(api_post "/api/visualization-adapter/projects/${PID}/model-integrations/${MODEL_INTEGRATION_ID}/lightweight-jobs" "{}")"
+  assert_ok "${CREATE_JOB_RESP}"
+  JOB_ID="$(echo "${CREATE_JOB_RESP}" | json_val "jobId")"
+  python3 -c '
 import json, sys
 p = json.load(sys.stdin)["data"]
 assert p["engineMode"] == "MOCK", p
@@ -190,12 +251,12 @@ assert p["viewerAvailable"] is False, p
 assert p["jobId"], p
 assert "CALL_STATION_SPLIT_UPLOAD" in p["forbiddenOperations"], p
 ' <<< "${CREATE_JOB_RESP}" >/dev/null
-pass "POST lightweight-jobs 返回安全骨架且不创建真实任务"
-assert_safe_payload "lightweight-jobs create" "${CREATE_JOB_RESP}"
+  pass "POST lightweight-jobs 返回安全骨架且不创建真实任务"
+  assert_safe_payload "lightweight-jobs create" "${CREATE_JOB_RESP}"
 
-JOB_RESP="$(api_get "/api/visualization-adapter/projects/${PID}/lightweight-jobs/${JOB_ID}")"
-assert_ok "${JOB_RESP}"
-python3 -c '
+  JOB_RESP="$(api_get "/api/visualization-adapter/projects/${PID}/lightweight-jobs/${JOB_ID}")"
+  assert_ok "${JOB_RESP}"
+  python3 -c '
 import json, sys
 p = json.load(sys.stdin)["data"]
 assert p["engineMode"] == "MOCK", p
@@ -205,12 +266,12 @@ assert p["viewerAvailable"] is False, p
 assert p["realUploadExecuted"] is False, p
 assert p["realConversionExecuted"] is False, p
 ' <<< "${JOB_RESP}" >/dev/null
-pass "GET lightweight-jobs/{jobId} 返回可追踪安全状态"
-assert_safe_payload "lightweight-jobs detail" "${JOB_RESP}"
+  pass "GET lightweight-jobs/{jobId} 返回可追踪安全状态"
+  assert_safe_payload "lightweight-jobs detail" "${JOB_RESP}"
 
-TICKET_RESP="$(api_post "/api/visualization-adapter/projects/${PID}/lightweight-jobs/${JOB_ID}:viewer-ticket" "{}")"
-assert_ok "${TICKET_RESP}"
-python3 -c '
+  TICKET_RESP="$(api_post "/api/visualization-adapter/projects/${PID}/lightweight-jobs/${JOB_ID}:viewer-ticket" "{}")"
+  assert_ok "${TICKET_RESP}"
+  python3 -c '
 import json, sys
 p = json.load(sys.stdin)["data"]
 assert p["engineMode"] == "MOCK", p
@@ -220,8 +281,11 @@ assert p["viewerTicket"] is None, p
 assert p["launchUrl"] is None, p
 assert "OPEN_REAL_3D_VIEWER" in p["forbiddenOperations"], p
 ' <<< "${TICKET_RESP}" >/dev/null
-pass "viewer-ticket 在骨架阶段不签发真实 Viewer 入口"
-assert_safe_payload "viewer-ticket" "${TICKET_RESP}"
+  pass "viewer-ticket 在骨架阶段不签发真实 Viewer 入口"
+  assert_safe_payload "viewer-ticket" "${TICKET_RESP}"
+else
+  pass "GLANDAR 环境采用只读兼容分支，未提交测试模型"
+fi
 
 echo ""
 echo "--- 6. OpenAPI ---"
@@ -236,13 +300,31 @@ fi
 
 echo ""
 echo "--- 7. Cleanup metadata ---"
-cleanup
-LEFT_MODEL_COUNT="$(mysql_exec "SELECT COUNT(1) FROM data_model_integrations WHERE deleted=0 AND name LIKE '8B-GD1-CHECK-%';" 2>/dev/null | tr -d '[:space:]' || echo "UNKNOWN")"
-LEFT_FILE_COUNT="$(mysql_exec "SELECT COUNT(1) FROM data_file_resources WHERE deleted=0 AND original_name LIKE '8B-GD1-CHECK-%';" 2>/dev/null | tr -d '[:space:]' || echo "UNKNOWN")"
+if cleanup; then
+  pass "测试元数据清理命令执行成功"
+else
+  fail "测试元数据清理命令失败"
+fi
+if ! LEFT_MODEL_COUNT="$(mysql_count "SELECT COUNT(1) FROM data_model_integrations WHERE deleted=0 AND name LIKE '8B-GD1-CHECK-%';")"; then
+  LEFT_MODEL_COUNT="UNKNOWN"
+fi
+if ! LEFT_FILE_COUNT="$(mysql_count "SELECT COUNT(1) FROM data_file_resources WHERE deleted=0 AND original_name LIKE '8B-GD1-CHECK-%';")"; then
+  LEFT_FILE_COUNT="UNKNOWN"
+fi
 if [ "${LEFT_MODEL_COUNT}" = "0" ] && [ "${LEFT_FILE_COUNT}" = "0" ]; then
   pass "8B-GD1 测试元数据已清理"
 else
   fail "8B-GD1 测试元数据清理异常: models=${LEFT_MODEL_COUNT} files=${LEFT_FILE_COUNT}"
+fi
+
+if JOB_COUNT_AFTER="$(mysql_count "SELECT COUNT(1) FROM visualization_lightweight_jobs;")"; then
+  if [ "${JOB_COUNT_BEFORE}" = "${JOB_COUNT_AFTER}" ]; then
+    pass "lightweight job 数量保持不变: ${JOB_COUNT_BEFORE} -> ${JOB_COUNT_AFTER}"
+  else
+    fail "脚本留下 lightweight job: ${JOB_COUNT_BEFORE} -> ${JOB_COUNT_AFTER}"
+  fi
+else
+  fail "无法读取运行后 lightweight job 数量"
 fi
 
 echo ""
