@@ -2,7 +2,7 @@
 
 更新时间：2026-07-13
 
-当前状态：`BIM-LW1A 已收口；BIM-LW1B 待用户批准启动`
+当前状态：`BIM-LW1A 已收口；BIM-LW1B 已批准并启动`
 
 当前运行期代码基线：`main @ 0d4141c`（BIM-LW1A 原生 GLB / 自包含 GLTF 预览闭环）
 
@@ -66,7 +66,7 @@
 - [x] F1 可靠性门禁通过：无效 GLB 拒绝、并发幂等、旧 ticket 不能读取新对象版本。
 - [x] 测试 agent 正式验收通过，产品提交为 `0d4141c`。
 
-#### BIM-LW1B：Blender 隔离转换 Worker（待用户批准启动）
+#### BIM-LW1B：Blender 隔离转换 Worker（当前）
 
 - [ ] 安装并健康检查 Blender CLI；路径和开关从本机安全配置注入，不写死开发机路径。
 - [ ] 实现隔离后台 worker，不在 HTTP 请求线程执行 Blender。
@@ -112,4 +112,4 @@
 
 ## 6. 本轮完成定义
 
-BIM-LW0 与 BIM-LW1A 已满足完成定义。当前可对外描述为：平台已具备对象化 GLB / 自包含 GLTF 的受控 `QUICK_3D` 预览能力。Blender、Open IFC、Revit Bridge 仍未实现；LW1B 必须经用户批准后才能启动。
+BIM-LW0 与 BIM-LW1A 已满足完成定义。当前可对外描述为：平台已具备对象化 GLB / 自包含 GLTF 的受控 `QUICK_3D` 预览能力。BIM-LW1B 已获用户批准，当前只开发 Blender 辅助转换与缩略图能力；Open IFC、Revit Bridge 仍未实现。

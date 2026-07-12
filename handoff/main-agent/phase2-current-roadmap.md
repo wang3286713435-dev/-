@@ -6,7 +6,7 @@
 
 当前分支：`main`
 
-当前 active 批次：无。`BIM-LW1A` 已收口；下一候选批次为 `BIM-LW1B`，需用户单独批准。
+当前 active 批次：`BIM-LW1B：Blender 隔离转换 Worker`。
 
 主线健康度：
 
@@ -38,7 +38,7 @@
 - `M3G-8：对象优先读取与 NAS fallback 收口` 已收口。
 - `BIM-LW0` 已收口，提交为 `37bd2ac`。
 - `BIM-LW1A` 已收口，产品提交为 `0d4141c`：已完成通用任务台账、受控 artifact ticket 与 GLB / 自包含 GLTF 原生 Viewer。
-- Blender 仍后置到 `BIM-LW1B`；未获用户批准前不启动。
+- `BIM-LW1B` 已获用户批准：复用 LW1A 任务、产物、ticket 与 Viewer，只增加 OBJ / FBX / STL 的 Blender 隔离后台转换。
 
 ## 当前最新裁决
 

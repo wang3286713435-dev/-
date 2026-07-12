@@ -4,14 +4,16 @@
 
 - 当前分支：`main`。
 - 当前基线提交：`0d4141c`。
-- 当前 active 批次：无；`BIM-LW1A` 已收口，`BIM-LW1B` 待用户批准。
-- 当前执行门禁：未获批准前不安装或调用 Blender、Open IFC、Revit Bridge，不提交 OBJ / FBX / STL 转换任务。
+- 当前 active 批次：`BIM-LW1B：Blender 隔离转换 Worker`。
+- 当前执行门禁：只允许 Blender 处理 OBJ / FBX / STL 的缩略图和低精度 GLB；不开发 Open IFC、Revit Bridge，不把 Blender 产物冒充构件级 BIM。
 - Git 状态：
   - 本地 `main` 当前领先 `origin/main`，且未落后；推送时点由主 agent 统一决定。
   - 已合并历史远端分支已清理。
   - 未合并的 8B/GD/数字孪生候选分支暂保留。
   - 有未跟踪内容的 `数字化交付平台-hermes` worktree 已保留，未强删。
 - 说明：
+  - 2026-07-13 用户批准继续下一批开发，`BIM-LW1B` 正式启动；用户人工验收可后置，但每批仍必须有自动化测试、测试 agent 和独立提交。
+  - 2026-07-13 前置环境确认本机已安装 Blender 5.1.2，但不在系统 PATH；开发必须通过本机安全配置显式注入可执行文件，不在产品代码写死开发机路径。
   - 2026-07-13 `BIM-LW1A` 正式验收并收口：原生 GLB / 自包含 GLTF 的对象存储、通用任务、artifact ticket 与 Three.js Viewer 真实闭环通过，产品提交为 `0d4141c`。
   - 2026-07-13 `BIM-LW1A-F1` 三项可靠性门禁已关闭：无效 GLB 不会冒充 READY，并发提交只保留一组任务台账，旧 ticket 不能读取新对象版本。
   - 2026-07-12 用户批准将 BIM-LW1 拆为 LW1A / LW1B；当前先做可真实打开模型的 LW1A，Blender 隔离 worker 后置到 LW1B。
