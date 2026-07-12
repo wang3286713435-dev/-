@@ -3,15 +3,17 @@
 ## 当前状态快照
 
 - 当前分支：`main`。
-- 当前基线提交：`8d815e0`。
-- 当前 active 批次：`BIM-LW1A：通用任务台账与原生 GLB 预览`。
-- 当前执行门禁：只实现 GLB / 自包含 GLTF 的受控原生预览与通用任务台账；不得安装或调用 Blender、Open IFC、Revit Bridge，不得提交 OBJ / FBX / STL 转换任务。
+- 当前基线提交：`0d4141c`。
+- 当前 active 批次：无；`BIM-LW1A` 已收口，`BIM-LW1B` 待用户批准。
+- 当前执行门禁：未获批准前不安装或调用 Blender、Open IFC、Revit Bridge，不提交 OBJ / FBX / STL 转换任务。
 - Git 状态：
   - 本地 `main` 当前领先 `origin/main`，且未落后；推送时点由主 agent 统一决定。
   - 已合并历史远端分支已清理。
   - 未合并的 8B/GD/数字孪生候选分支暂保留。
   - 有未跟踪内容的 `数字化交付平台-hermes` worktree 已保留，未强删。
 - 说明：
+  - 2026-07-13 `BIM-LW1A` 正式验收并收口：原生 GLB / 自包含 GLTF 的对象存储、通用任务、artifact ticket 与 Three.js Viewer 真实闭环通过，产品提交为 `0d4141c`。
+  - 2026-07-13 `BIM-LW1A-F1` 三项可靠性门禁已关闭：无效 GLB 不会冒充 READY，并发提交只保留一组任务台账，旧 ticket 不能读取新对象版本。
   - 2026-07-12 用户批准将 BIM-LW1 拆为 LW1A / LW1B；当前先做可真实打开模型的 LW1A，Blender 隔离 worker 后置到 LW1B。
   - 2026-07-12 LW1 前置复核通过：后端/前端构建、健康检查、BIM-LW0、M3G-8、file-access 均通过；本机尚未安装 Blender，平台暂无已登记 GLB/GLTF/OBJ/FBX/STL 样本，二者已写入分批交付门槛。
   - 2026-07-11 `BIM-LW0-F1` 极短复验通过，旧 8B-GD1 脚本已支持 MOCK / GLANDAR 双安全分支；GLANDAR 环境任务数保持 `36 -> 36`。

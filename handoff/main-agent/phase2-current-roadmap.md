@@ -1,14 +1,12 @@
 # 二期当前路线交接
 
-更新时间：2026-07-12
+更新时间：2026-07-13
 
 ## 当前主线
 
 当前分支：`main`
 
-当前 active 批次：
-
-`BIM-LW1A：通用任务台账与原生 GLB 预览`
+当前 active 批次：无。`BIM-LW1A` 已收口；下一候选批次为 `BIM-LW1B`，需用户单独批准。
 
 主线健康度：
 
@@ -39,7 +37,8 @@
 - `M3G-8-F1：M3G-7R 回归脚本饱和环境修复` 已收口。
 - `M3G-8：对象优先读取与 NAS fallback 收口` 已收口。
 - `BIM-LW0` 已收口，提交为 `37bd2ac`。
-- `BIM-LW1A` 已启动：先完成通用任务台账、受控 artifact ticket 与 GLB / 自包含 GLTF 原生 Viewer；Blender 后置到 LW1B。
+- `BIM-LW1A` 已收口，产品提交为 `0d4141c`：已完成通用任务台账、受控 artifact ticket 与 GLB / 自包含 GLTF 原生 Viewer。
+- Blender 仍后置到 `BIM-LW1B`；未获用户批准前不启动。
 
 ## 当前最新裁决
 

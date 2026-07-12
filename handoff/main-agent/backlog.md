@@ -56,7 +56,7 @@
 
 ## BIM-LW 多引擎轻量化与可回退架构
 
-状态：`BIM-LW0 已收口；BIM-LW1 已拆分；LW1A 进行中`。
+状态：`BIM-LW0 / BIM-LW1A 已收口；LW1B 待用户批准`。
 
 唯一任务图：
 
@@ -72,7 +72,7 @@
 
 `BIM-LW0` 已完成只读能力契约和路由矩阵。用户已批准将下一阶段拆为：
 
-1. `BIM-LW1A`：通用任务台账、受控 artifact ticket、GLB / 自包含 GLTF 原生 Viewer。
+1. `BIM-LW1A`（已收口）：通用任务台账、受控 artifact ticket、GLB / 自包含 GLTF 原生 Viewer。
 2. `BIM-LW1B`：Blender 隔离 worker、OBJ / FBX / STL 低精度 GLB 与缩略图。
 
 当前只执行 LW1A。切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`。

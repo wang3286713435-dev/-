@@ -1,10 +1,10 @@
 # BIM-LW 多引擎轻量化与可回退任务图
 
-更新时间：2026-07-12
+更新时间：2026-07-13
 
-当前状态：`BIM-LW1 已拆分；BIM-LW1A 进行中`
+当前状态：`BIM-LW1A 已收口；BIM-LW1B 待用户批准启动`
 
-当前运行期代码基线：`main @ 8d815e0`（BIM-LW0 产品与收口记录均已纳入）
+当前运行期代码基线：`main @ 0d4141c`（BIM-LW1A 原生 GLB / 自包含 GLTF 预览闭环）
 
 ## 1. 已冻结裁决
 
@@ -30,9 +30,9 @@
 
 | 源格式 | 新主路线 | 过渡/回退 | 当前阶段 |
 | --- | --- | --- | --- |
-| GLB / GLTF | `NATIVE_GLTF -> QUICK_3D` | Blender 生成缩略图 | LW1 实现 |
+| GLB / GLTF | `NATIVE_GLTF -> QUICK_3D` | Blender 生成缩略图 | LW1A 已可用 |
 | IFC | `OPEN_IFC -> IFC_BIM` | `OPEN_IFC -> Blender` 生成缩略图 | LW2 实现 |
-| OBJ / FBX / STL | `BLENDER -> QUICK_3D` | 无构件级承诺 | LW1 实现 |
+| OBJ / FBX / STL | `BLENDER -> QUICK_3D` | 无构件级承诺 | LW1B 待启动 |
 | RVT | `REVIT_BRIDGE -> OPEN_IFC -> IFC_BIM` | `GLANDAR_LEGACY -> LEGACY_BIM` | LW3 实现主路线 |
 | NWD / NWC | 暂无开源主路线 | `GLANDAR_LEGACY` 或明确不支持 | 不提前承诺 |
 | DWG / DXF | 独立二维 CAD 预览路线 | 不并入本轮 BIM 转换 | 后续另开批次 |
@@ -53,18 +53,20 @@
 
 ### BIM-LW1：原生 GLB 与 Blender 辅助预览（已拆分）
 
-#### BIM-LW1A：通用任务台账与原生 GLB 预览（当前）
+#### BIM-LW1A：通用任务台账与原生 GLB 预览（已收口）
 
-- [ ] 新增通用 conversion job / attempt 持久化，产物继续复用 `data_file_derivatives` 与 `data_preview_artifacts`。
-- [ ] 将任务绑定到明确的 `file_id`、`asset_uuid` 和 active object version，重复提交保持幂等。
-- [ ] 实现 `NATIVE_GLTF` 的 GLB 与自包含 GLTF 登记流程，不复制或改写原始对象。
-- [ ] 实现受项目权限保护的 artifact viewer ticket，不返回 bucket、object key 或底层路径。
-- [ ] 实现平台内 Three.js 原生 Viewer，支持旋转、缩放、重置和全屏。
-- [ ] 明确标注 `QUICK_3D` 不保证构件身份、属性或正式工程审查能力。
-- [ ] 使用有效小型模型完成非空画布、受控读取、幂等与跨项目拒绝验收。
-- [ ] 保持葛兰岱尔 READY Viewer、M3G-8 和 file-access 回归通过。
+- [x] 新增通用 conversion job / attempt 持久化，产物继续复用 `data_file_derivatives` 与 `data_preview_artifacts`。
+- [x] 将任务绑定到明确的 `file_id`、`asset_uuid` 和 active object version，重复提交保持幂等。
+- [x] 实现 `NATIVE_GLTF` 的 GLB 与自包含 GLTF 登记流程，不复制或改写原始对象。
+- [x] 实现受项目权限保护的 artifact viewer ticket，不返回 bucket、object key 或底层路径。
+- [x] 实现平台内 Three.js 原生 Viewer，支持旋转、缩放、重置和全屏。
+- [x] 明确标注 `QUICK_3D` 不保证构件身份、属性或正式工程审查能力。
+- [x] 使用有效小型模型完成非空画布、受控读取、幂等与跨项目拒绝验收。
+- [x] 保持葛兰岱尔 READY Viewer、M3G-8 和 file-access 回归通过。
+- [x] F1 可靠性门禁通过：无效 GLB 拒绝、并发幂等、旧 ticket 不能读取新对象版本。
+- [x] 测试 agent 正式验收通过，产品提交为 `0d4141c`。
 
-#### BIM-LW1B：Blender 隔离转换 Worker（待 LW1A 收口后启动）
+#### BIM-LW1B：Blender 隔离转换 Worker（待用户批准启动）
 
 - [ ] 安装并健康检查 Blender CLI；路径和开关从本机安全配置注入，不写死开发机路径。
 - [ ] 实现隔离后台 worker，不在 HTTP 请求线程执行 Blender。
@@ -110,4 +112,4 @@
 
 ## 6. 本轮完成定义
 
-BIM-LW0 已满足完成定义。BIM-LW1 已按用户批准拆为 LW1A / LW1B：当前只执行 LW1A；LW1A 收口前不得安装 Blender、提交 OBJ/FBX/STL 转换任务或提前开发 LW1B worker。
+BIM-LW0 与 BIM-LW1A 已满足完成定义。当前可对外描述为：平台已具备对象化 GLB / 自包含 GLTF 的受控 `QUICK_3D` 预览能力。Blender、Open IFC、Revit Bridge 仍未实现；LW1B 必须经用户批准后才能启动。

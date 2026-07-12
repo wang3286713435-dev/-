@@ -1,10 +1,10 @@
 # BIM-LW1 原生 GLB 与 Blender 辅助预览切分计划
 
-更新时间：2026-07-12
+更新时间：2026-07-13
 
-状态：`切分已批准；当前执行 BIM-LW1A`
+状态：`BIM-LW1A 已收口；BIM-LW1B 待用户批准`
 
-代码基线：`main @ 8d815e0`
+代码基线：`main @ 0d4141c`
 
 ## 1. 切分原因
 
@@ -88,3 +88,12 @@ Blender 始终是 `THUMBNAIL / QUICK_3D` 辅助 provider，不承担 IFC 构件�
 - 葛兰岱尔 READY Viewer、BIM-LW0、M3G-8、file-access 回归通过。
 - 响应和页面禁出真实路径、bucket、object key、token、secret、SQL 和 raw row。
 - 测试 agent 通过后，由主 agent 独立提交并勾选 LW1A；之后才能启动 LW1B。
+
+## 6. LW1A 收口结果
+
+- 产品提交：`0d4141c feat: add native GLB preview pipeline`。
+- 专项验收：`PASS=25 FAIL=0`。
+- 真实 Three.js Viewer 非空白，桌面和手机视口的基础交互通过。
+- 无效 GLB、并发重复提交、旧版本 ticket 均有明确防线。
+- V43 当前库和临时干净库通过；葛兰岱尔、M3G-8、file-access 回归通过。
+- 仅收口 GLB / 自包含 GLTF 的 `QUICK_3D`；不包含 Blender、Open IFC、Revit Bridge 或 OBJ / FBX / STL 转换。
