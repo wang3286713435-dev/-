@@ -56,7 +56,7 @@
 
 ## BIM-LW 多引擎轻量化与可回退架构
 
-状态：`BIM-LW0 已收口；BIM-LW1 待主 agent 启动`。
+状态：`BIM-LW0 已收口；BIM-LW1 已拆分；LW1A 进行中`。
 
 唯一任务图：
 
@@ -70,7 +70,12 @@
 4. Open IFC 路线负责 IFC 几何、构件身份、属性和空间树。
 5. 所有产物进入对象存储，平台继续负责权限、ticket、审计和敏感字段隔离。
 
-`BIM-LW0` 已完成只读能力契约和路由矩阵。下一候选批次为 `BIM-LW1：原生 GLB 与 Blender 辅助预览`，启动前需重新生成开发/测试 prompt。
+`BIM-LW0` 已完成只读能力契约和路由矩阵。用户已批准将下一阶段拆为：
+
+1. `BIM-LW1A`：通用任务台账、受控 artifact ticket、GLB / 自包含 GLTF 原生 Viewer。
+2. `BIM-LW1B`：Blender 隔离 worker、OBJ / FBX / STL 低精度 GLB 与缩略图。
+
+当前只执行 LW1A。切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`。
 
 ## 下一阶段
 

@@ -3,15 +3,17 @@
 ## 当前状态快照
 
 - 当前分支：`main`。
-- 当前基线提交：`37bd2ac`。
-- 当前 active 批次：`待主 agent 启动 BIM-LW1`。
-- 当前执行门禁：BIM-LW0 已收口；Blender、Open IFC、Revit Bridge 仍为 `PLANNED`，在新 prompt 下发前不得安装、调用或表述为可用。
+- 当前基线提交：`8d815e0`。
+- 当前 active 批次：`BIM-LW1A：通用任务台账与原生 GLB 预览`。
+- 当前执行门禁：只实现 GLB / 自包含 GLTF 的受控原生预览与通用任务台账；不得安装或调用 Blender、Open IFC、Revit Bridge，不得提交 OBJ / FBX / STL 转换任务。
 - Git 状态：
   - 本地 `main` 当前领先 `origin/main`，且未落后；推送时点由主 agent 统一决定。
   - 已合并历史远端分支已清理。
   - 未合并的 8B/GD/数字孪生候选分支暂保留。
   - 有未跟踪内容的 `数字化交付平台-hermes` worktree 已保留，未强删。
 - 说明：
+  - 2026-07-12 用户批准将 BIM-LW1 拆为 LW1A / LW1B；当前先做可真实打开模型的 LW1A，Blender 隔离 worker 后置到 LW1B。
+  - 2026-07-12 LW1 前置复核通过：后端/前端构建、健康检查、BIM-LW0、M3G-8、file-access 均通过；本机尚未安装 Blender，平台暂无已登记 GLB/GLTF/OBJ/FBX/STL 样本，二者已写入分批交付门槛。
   - 2026-07-11 `BIM-LW0-F1` 极短复验通过，旧 8B-GD1 脚本已支持 MOCK / GLANDAR 双安全分支；GLANDAR 环境任务数保持 `36 -> 36`。
   - 2026-07-11 `BIM-LW0` 正式收口，产品提交为 `37bd2ac`；当前只完成多引擎只读能力契约，不代表任一新引擎已接通。
   - 2026-07-11 用户正式确认 `IFC 优先混合路线`：葛兰岱尔降为 `GLANDAR_LEGACY`；新项目逐步要求 RVT 同时提供 IFC；历史 RVT 在 Revit Bridge 完成前保留旧引擎兼容。

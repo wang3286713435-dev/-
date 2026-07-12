@@ -1,10 +1,10 @@
 # BIM-LW 多引擎轻量化与可回退任务图
 
-更新时间：2026-07-11
+更新时间：2026-07-12
 
-当前状态：`BIM-LW0 已收口；BIM-LW1 待主 agent 启动`
+当前状态：`BIM-LW1 已拆分；BIM-LW1A 进行中`
 
-当前运行期代码基线：`main @ 37bd2ac`（BIM-LW0 多引擎只读能力契约已纳入）
+当前运行期代码基线：`main @ 8d815e0`（BIM-LW0 产品与收口记录均已纳入）
 
 ## 1. 已冻结裁决
 
@@ -51,14 +51,28 @@
 - [x] 专项脚本、构建、安全回归和测试 agent 复验通过。
 - [x] 主 agent 收口并形成独立提交 `37bd2ac`。
 
-### BIM-LW1：原生 GLB 与 Blender 辅助预览
+### BIM-LW1：原生 GLB 与 Blender 辅助预览（已拆分）
 
-- [ ] 新增通用 conversion job / attempt / artifact 持久化。
-- [ ] 实现 `NATIVE_GLTF` 通用 Viewer 与受控 artifact ticket。
-- [ ] 实现隔离的 Blender worker，不在 HTTP 请求线程执行 Blender。
-- [ ] 支持 GLB、GLTF、OBJ、FBX、STL 的缩略图和低精度 GLB。
-- [ ] 产物写 MinIO，临时工作区任务结束后清理。
-- [ ] 明确显示“快速预览 / 低精度”，不显示构件级承诺。
+#### BIM-LW1A：通用任务台账与原生 GLB 预览（当前）
+
+- [ ] 新增通用 conversion job / attempt 持久化，产物继续复用 `data_file_derivatives` 与 `data_preview_artifacts`。
+- [ ] 将任务绑定到明确的 `file_id`、`asset_uuid` 和 active object version，重复提交保持幂等。
+- [ ] 实现 `NATIVE_GLTF` 的 GLB 与自包含 GLTF 登记流程，不复制或改写原始对象。
+- [ ] 实现受项目权限保护的 artifact viewer ticket，不返回 bucket、object key 或底层路径。
+- [ ] 实现平台内 Three.js 原生 Viewer，支持旋转、缩放、重置和全屏。
+- [ ] 明确标注 `QUICK_3D` 不保证构件身份、属性或正式工程审查能力。
+- [ ] 使用有效小型模型完成非空画布、受控读取、幂等与跨项目拒绝验收。
+- [ ] 保持葛兰岱尔 READY Viewer、M3G-8 和 file-access 回归通过。
+
+#### BIM-LW1B：Blender 隔离转换 Worker（待 LW1A 收口后启动）
+
+- [ ] 安装并健康检查 Blender CLI；路径和开关从本机安全配置注入，不写死开发机路径。
+- [ ] 实现隔离后台 worker，不在 HTTP 请求线程执行 Blender。
+- [ ] 支持 OBJ、FBX、STL 生成低精度 GLB 与缩略图。
+- [ ] Blender 输入只来自平台授权对象副本，输出写 MinIO，临时工作区任务结束后清理。
+- [ ] 任务可重试、可失败隔离，并记录每次 attempt 的耗时和脱敏失败原因。
+- [ ] 前端明确显示“快速预览 / 低精度”，不显示构件级承诺。
+- [ ] 至少使用一个授权真实样本和一个固定测试样本完成端到端验收。
 
 ### BIM-LW2：开源 IFC 构件级预览
 
@@ -96,4 +110,4 @@
 
 ## 6. 本轮完成定义
 
-BIM-LW0 已满足完成定义。下一步只能由主 agent 单独启动 BIM-LW1；禁止把 LW1 的 Blender worker、通用任务表或 Viewer 开发回填进已收口的 LW0。
+BIM-LW0 已满足完成定义。BIM-LW1 已按用户批准拆为 LW1A / LW1B：当前只执行 LW1A；LW1A 收口前不得安装 Blender、提交 OBJ/FBX/STL 转换任务或提前开发 LW1B worker。
