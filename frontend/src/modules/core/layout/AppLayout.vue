@@ -471,11 +471,13 @@ const platformRootRouteNames = new Set([
 
 const platformProjectQueryRouteNames = new Set([
   'bim-collaboration',
-  'glandar-model-preview'
+  'glandar-model-preview',
+  'native-model-preview'
 ]);
 
 const routeName = computed(() => String(route.name ?? ''));
-const showMobileBottomNav = computed(() => routeName.value !== 'glandar-model-preview');
+const modelViewerRouteNames = new Set(['glandar-model-preview', 'native-model-preview']);
+const showMobileBottomNav = computed(() => !modelViewerRouteNames.has(routeName.value));
 
 const routeQueryFileName = computed(() => {
   const raw = route.query.fileName;
@@ -568,7 +570,7 @@ const shellTitle = computed(() => {
 });
 
 const shellCurrentLabel = computed(() => {
-  if (routeName.value === 'glandar-model-preview') {
+  if (modelViewerRouteNames.has(routeName.value)) {
     return routeQueryFileName.value || '模型预览';
   }
   if (routeName.value === 'data-steward-asset-detail') {
@@ -619,6 +621,16 @@ const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
         { label: shellCurrentLabel.value, current: true }
       ];
     }
+    if (routeName.value === 'native-model-preview') {
+      return [
+        { label: projectLabel, to: projectDashboardRoute.value ?? undefined },
+        {
+          label: 'BIM 协同 / 模型预览',
+          to: { name: 'data-steward-asset-detail', params: { projectId: shellProject.value.id }, query: { tab: 'files' } }
+        },
+        { label: shellCurrentLabel.value, current: true }
+      ];
+    }
     return [
       {
         label: projectLabel,
@@ -638,6 +650,7 @@ const showBreadcrumbBack = computed(() => {
 
 const breadcrumbBackLabel = computed(() => {
   if (viewerFromReadyModelCatalog.value) return '已轻量化模型';
+  if (routeName.value === 'native-model-preview') return '文件管理';
   if (routeName.value === 'glandar-model-preview') return 'BIM 协同';
   if (!shellProject.value) return '项目管理';
   if (shellCurrentLabel.value === '项目启动台') return '项目管理';
@@ -683,7 +696,7 @@ const mobileNavItems = computed(() => {
       to: projectId
         ? { name: 'bim-collaboration', query: { projectId } }
         : { name: 'bim-collaboration' },
-      active: routeName.value === 'bim-collaboration' || routeName.value === 'glandar-model-preview'
+      active: routeName.value === 'bim-collaboration' || modelViewerRouteNames.has(routeName.value)
     },
     {
       key: 'me',
@@ -711,6 +724,13 @@ async function handleUserCommand(command: string) {
 }
 
 function goBreadcrumbBack() {
+  if (routeName.value === 'native-model-preview') {
+    const projectId = shellProjectId.value ?? routeProjectId.value;
+    router.push(projectId
+      ? { name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'files' } }
+      : { name: 'data-steward-catalog' });
+    return;
+  }
   if (routeName.value === 'glandar-model-preview') {
     if (viewerFromReadyModelCatalog.value) {
       router.push({ name: 'bim-collaboration' });

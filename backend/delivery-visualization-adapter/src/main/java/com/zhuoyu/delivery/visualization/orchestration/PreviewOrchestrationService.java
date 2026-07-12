@@ -38,9 +38,9 @@ public class PreviewOrchestrationService {
     private List<PreviewOption> optionsFor(String extension, boolean historicalLegacyReady) {
         return switch (extension) {
             case "GLB", "GLTF" -> List.of(
-                planned(PreviewProfile.QUICK_3D, true,
+                available(PreviewProfile.QUICK_3D, true,
                     List.of(PreviewProviderId.NATIVE_GLTF), null, false,
-                    "浏览器原生快速三维路线已纳入规划，LW1 才会实现真实加载。"),
+                    "已对象化 GLB 与自包含 GLTF 可准备原生 QUICK_3D 预览。"),
                 planned(PreviewProfile.THUMBNAIL, false,
                     List.of(PreviewProviderId.BLENDER), null, false,
                     "Blender 缩略图辅助路线已规划，LW0 不安装或调用 Blender。")
@@ -80,6 +80,18 @@ public class PreviewOrchestrationService {
         String reason
     ) {
         return new PreviewOption(profile, PreviewOptionAvailability.PLANNED, recommended,
+            providers, fallbackProfile, componentDataExpected, reason);
+    }
+
+    private PreviewOption available(
+        PreviewProfile profile,
+        boolean recommended,
+        List<PreviewProviderId> providers,
+        PreviewProfile fallbackProfile,
+        boolean componentDataExpected,
+        String reason
+    ) {
+        return new PreviewOption(profile, PreviewOptionAvailability.AVAILABLE, recommended,
             providers, fallbackProfile, componentDataExpected, reason);
     }
 

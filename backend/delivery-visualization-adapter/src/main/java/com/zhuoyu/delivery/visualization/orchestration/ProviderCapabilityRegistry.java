@@ -18,11 +18,11 @@ public class ProviderCapabilityRegistry {
             new ProviderCapability(
                 PreviewProviderId.NATIVE_GLTF,
                 PreviewProviderRole.NATIVE,
-                ProviderImplementationState.PLANNED,
+                ProviderImplementationState.AVAILABLE,
                 List.of("GLB", "GLTF"),
                 List.of(PreviewProfile.QUICK_3D),
                 true,
-                "浏览器原生加载 GLB / GLTF 的快速三维预览路线，LW1 再实现。"
+                "已对象化 GLB / 自包含 GLTF 的原生 QUICK_3D 预览路线。"
             ),
             new ProviderCapability(
                 PreviewProviderId.OPEN_IFC,

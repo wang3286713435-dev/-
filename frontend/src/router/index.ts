@@ -150,6 +150,12 @@ const router = createRouter({
           meta: { requiresAuth: true }
         },
         {
+          path: 'visualization/native-model-viewer',
+          name: 'native-model-preview',
+          component: () => import('@/modules/visualization/pages/NativeModelPreviewPage.vue'),
+          meta: { requiresAuth: true }
+        },
+        {
           path: 'digital-twin',
           name: 'digital-twin',
           component: () => import('@/modules/visualization/pages/DigitalTwinPortalPage.vue'),

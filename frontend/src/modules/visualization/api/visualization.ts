@@ -260,6 +260,68 @@ export interface LightweightViewerTicketResponse {
   componentPropertyAvailable?: boolean;
 }
 
+export interface NativePreviewArtifact {
+  artifactId: number;
+  artifactType: 'QUICK_3D' | string;
+  provider: 'NATIVE_GLTF' | string;
+  previewProfile: 'QUICK_3D' | string;
+  status: string;
+  contentType: string;
+  sizeBytes: number;
+  verifiedAt: string | null;
+}
+
+export interface NativePreviewAttempt {
+  attemptId: number;
+  attemptNo: number;
+  provider: string;
+  status: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+}
+
+export interface NativePreviewJob {
+  jobId: number;
+  projectId: number;
+  fileId: number;
+  assetUuid: string;
+  fileName: string;
+  sourceExtension: 'GLB' | 'GLTF' | string;
+  sourceObjectVersionId: number;
+  previewProfile: 'QUICK_3D';
+  selectedProvider: 'NATIVE_GLTF';
+  status: string;
+  progressPercent: number;
+  reused: boolean;
+  statusLabel: string;
+  message: string;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  artifact: NativePreviewArtifact | null;
+  attempts: NativePreviewAttempt[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArtifactViewerTicket {
+  ticketId: number;
+  projectId: number;
+  fileId: number;
+  artifactId: number;
+  conversionJobId: number;
+  action: 'VIEW';
+  ticket: string;
+  traceId: string;
+  expiresAt: string;
+  accessUrl: string;
+  launchUrl: string;
+  previewProfile: 'QUICK_3D';
+  statusLabel: string;
+  message: string;
+}
+
 export interface GlandarComponentPropertyItem {
   name: string;
   value: string;
@@ -433,6 +495,28 @@ export async function issueLightweightViewerTicket(projectId: number, jobId: str
     `/api/visualization-adapter/projects/${projectId}/lightweight-jobs/${jobId}:viewer-ticket`,
     {},
     { timeout: 30000 }
+  );
+  return data.data;
+}
+
+export async function createNativePreviewJob(projectId: number, fileId: number) {
+  const { data } = await http.post<ApiResponse<NativePreviewJob>>(
+    `/api/visualization-adapter/projects/${projectId}/files/${fileId}/conversion-jobs`,
+    { confirmed: true, previewProfile: 'QUICK_3D', provider: 'NATIVE_GLTF' }
+  );
+  return data.data;
+}
+
+export async function fetchNativePreviewJob(projectId: number, jobId: number) {
+  const { data } = await http.get<ApiResponse<NativePreviewJob>>(
+    `/api/visualization-adapter/projects/${projectId}/conversion-jobs/${jobId}`
+  );
+  return data.data;
+}
+
+export async function issueArtifactViewerTicket(projectId: number, artifactId: number) {
+  const { data } = await http.post<ApiResponse<ArtifactViewerTicket>>(
+    `/api/visualization-adapter/projects/${projectId}/artifacts/${artifactId}:viewer-ticket`
   );
   return data.data;
 }

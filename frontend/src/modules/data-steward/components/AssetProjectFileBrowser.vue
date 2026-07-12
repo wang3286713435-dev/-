@@ -629,8 +629,10 @@ import {
   type PreviewStatusLike
 } from '@/modules/data-steward/utils/previewStatus';
 import {
+  createNativePreviewJob,
   createFileLightweightJob,
   fetchGlandarModelFiles,
+  issueArtifactViewerTicket,
   issueLightweightViewerTicket,
   type GlandarModelFile,
   type LightweightJobCreateResponse
@@ -2143,12 +2145,59 @@ function upsertGlandarModelStatus(file: CatalogFile, created: LightweightJobCrea
 }
 
 function handlePreparePreviewArtifact(entry: FileBrowserEntry) {
+  if (isNativeGltfEntry(entry)) {
+    runAsyncAction(() => openNativePreview(entry), '原生三维预览准备失败');
+    return;
+  }
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
     runAsyncAction(() => openGlandarPreviewOrSubmit(entry), 'BIM 轻量化状态处理失败');
     return;
   }
   runAsyncAction(() => preparePreviewArtifactForEntry(entry), '预览产物状态准备失败，平台未读取文件正文');
+}
+
+async function openNativePreview(entry: FileBrowserEntry) {
+  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
+    ElMessage.warning('未登记文件需先扫描入库后才能准备原生三维预览。');
+    return;
+  }
+  if (previewArtifactLoadingId.value != null) return;
+  let popup = tryOpenBlankPopup();
+  previewArtifactLoadingId.value = entry.file.fileId;
+  try {
+    const job = await createNativePreviewJob(props.projectId, entry.file.fileId);
+    if (job.status !== 'READY' || !job.artifact) {
+      closePopupQuietly(popup);
+      ElMessage.warning(job.lastErrorMessage || '预览尚未准备完成，请稍后重试。');
+      return;
+    }
+    const ticket = await issueArtifactViewerTicket(props.projectId, job.artifact.artifactId);
+    const routeLocation = router.resolve({
+      name: 'native-model-preview',
+      query: {
+        projectId: String(props.projectId),
+        artifactId: String(job.artifact.artifactId),
+        jobId: String(job.jobId),
+        ticket: ticket.ticket,
+        fileName: entry.file.fileName
+      }
+    });
+    if (popup && !popup.closed) {
+      popup.location.href = routeLocation.href;
+    } else {
+      popup = null;
+      window.open(routeLocation.href, '_blank', 'noopener,noreferrer');
+    }
+    ElMessage.success(job.reused ? '已复用当前对象版本的原生三维预览。' : '原生三维预览已准备完成。');
+  } catch (error) {
+    closePopupQuietly(popup);
+    if (!isUserCancel(error)) {
+      ElMessage.error(toUserErrorMessage(error, '原生三维预览准备失败，平台未修改源对象。'));
+    }
+  } finally {
+    previewArtifactLoadingId.value = null;
+  }
 }
 
 async function preparePreviewArtifactForEntry(entry: FileBrowserEntry) {
@@ -2339,6 +2388,7 @@ function previewArtifactForEntry(entry: FileBrowserEntry): PreviewArtifact | nul
 
 function previewArtifactTag(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return 'warning';
+  if (isNativeGltfEntry(entry)) return 'info';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') return glandarModelTag(entry.file);
   const artifact = previewArtifactForEntry(entry);
@@ -2356,6 +2406,7 @@ function previewArtifactTag(entry: FileBrowserEntry) {
 
 function previewArtifactLabel(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return '未登记';
+  if (isNativeGltfEntry(entry)) return '原生预览';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
     const modelStatus = glandarModelStatus(entry.file);
@@ -2385,6 +2436,7 @@ function previewArtifactLabel(entry: FileBrowserEntry) {
 
 function previewArtifactHint(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return '需扫描入库';
+  if (isNativeGltfEntry(entry)) return '已对象化后可准备 QUICK_3D；不提供构件属性';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
     const modelStatus = glandarModelStatus(entry.file);
@@ -2404,6 +2456,7 @@ function previewArtifactHint(entry: FileBrowserEntry) {
 }
 
 function previewArtifactActionLabel(entry: FileBrowserEntry) {
+  if (isNativeGltfEntry(entry)) return '准备 / 打开';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode !== 'BIM_LIGHTWEIGHT') return '准备状态';
   const modelStatus = glandarModelStatus(entry.file);
@@ -2421,6 +2474,11 @@ function previewArtifactActionLoading(entry: FileBrowserEntry) {
 
 function previewForFileEntry(entry: FileBrowserEntry): PreviewStatusLike {
   return previewFromFileName(entry.file.fileName, entry.file.fileKind);
+}
+
+function isNativeGltfEntry(entry: FileBrowserEntry) {
+  const extension = (entry.file.fileExt || entry.file.fileName.split('.').pop() || '').toUpperCase();
+  return extension === 'GLB' || extension === 'GLTF';
 }
 
 function isRegisteredFile(file: CatalogFile) {

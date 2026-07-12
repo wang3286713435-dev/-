@@ -116,13 +116,14 @@ assert set(by_id) == {
     "NATIVE_GLTF", "OPEN_IFC", "BLENDER", "REVIT_BRIDGE", "GLANDAR_LEGACY"
 }, by_id
 assert by_id["GLANDAR_LEGACY"]["defaultForNewJobs"] is False
-for provider_id in ("NATIVE_GLTF", "OPEN_IFC", "BLENDER", "REVIT_BRIDGE"):
+assert by_id["NATIVE_GLTF"]["implementationState"] == "AVAILABLE", by_id["NATIVE_GLTF"]
+for provider_id in ("OPEN_IFC", "BLENDER", "REVIT_BRIDGE"):
     state = by_id[provider_id]["implementationState"]
     assert state == "PLANNED", (provider_id, state)
     assert state not in ("AVAILABLE", "READY"), (provider_id, state)
 PY
 then
-  pass "五个 provider、legacy 默认边界及 PLANNED 状态正确"
+  pass "五个 provider、NATIVE_GLTF 可用及其余规划/legacy 边界正确"
 else
   fail "provider capability 契约不符合 LW0"
 fi

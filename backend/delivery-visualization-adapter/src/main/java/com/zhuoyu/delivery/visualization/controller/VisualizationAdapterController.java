@@ -24,6 +24,10 @@ import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.LocateResponse;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.VisualizationContextResponse;
 import com.zhuoyu.delivery.visualization.orchestration.PreviewOptionsResponse;
 import com.zhuoyu.delivery.visualization.orchestration.PreviewOrchestrationService;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewApplicationService;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ArtifactViewerTicketResponse;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobCreateRequest;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -42,17 +46,53 @@ public class VisualizationAdapterController {
     private final ProjectContextApplicationService projectContextApplicationService;
     private final VisualizationAdapterApplicationService visualizationAdapterApplicationService;
     private final PreviewOrchestrationService previewOrchestrationService;
+    private final NativePreviewApplicationService nativePreviewApplicationService;
 
     public VisualizationAdapterController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         ProjectContextApplicationService projectContextApplicationService,
         VisualizationAdapterApplicationService visualizationAdapterApplicationService,
-        PreviewOrchestrationService previewOrchestrationService
+        PreviewOrchestrationService previewOrchestrationService,
+        NativePreviewApplicationService nativePreviewApplicationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.projectContextApplicationService = projectContextApplicationService;
         this.visualizationAdapterApplicationService = visualizationAdapterApplicationService;
         this.previewOrchestrationService = previewOrchestrationService;
+        this.nativePreviewApplicationService = nativePreviewApplicationService;
+    }
+
+    @PostMapping("/files/{fileId}/conversion-jobs")
+    public ApiResponse<ConversionJobResponse> createConversionJob(
+        @PathVariable Long projectId,
+        @PathVariable Long fileId,
+        @Valid @RequestBody ConversionJobCreateRequest request
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        projectContextApplicationService.requireCurrentProject(principal, projectId);
+        return ApiResponse.success(nativePreviewApplicationService.createOrReuse(
+            principal.userId(), projectId, fileId, request));
+    }
+
+    @GetMapping("/conversion-jobs/{jobId}")
+    public ApiResponse<ConversionJobResponse> conversionJob(
+        @PathVariable Long projectId,
+        @PathVariable Long jobId
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        projectContextApplicationService.requireCurrentProject(principal, projectId);
+        return ApiResponse.success(nativePreviewApplicationService.getJob(projectId, jobId));
+    }
+
+    @PostMapping("/artifacts/{artifactId}:viewer-ticket")
+    public ApiResponse<ArtifactViewerTicketResponse> issueArtifactViewerTicket(
+        @PathVariable Long projectId,
+        @PathVariable Long artifactId
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        projectContextApplicationService.requireCurrentProject(principal, projectId);
+        return ApiResponse.success(nativePreviewApplicationService.issueViewerTicket(
+            principal.userId(), projectId, artifactId));
     }
 
     @GetMapping("/files/{fileId}/preview-options")
