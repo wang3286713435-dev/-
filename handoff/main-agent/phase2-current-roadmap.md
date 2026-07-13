@@ -6,7 +6,15 @@
 
 当前分支：`main`
 
-当前 active 批次：`BIM-LW1B：Blender 隔离转换 Worker`。
+当前 active 批次：`M3Y-1：NAS 台账只读对账与来源状态`。
+
+已冻结执行顺序：
+
+1. `BIM-LW1B` 已正式验收收口，产品提交为 `960c837`。
+2. 当前执行 `M3Y-1`，随后按 `M3Y-2 -> M3Y-3 -> M3Y-4` 推进。
+3. M3Y 整体收口后，才允许启动 `BIM-LW2：开源 IFC 构件级预览`。
+
+M3Y 是数据底座门禁，不是新的展示壳层。它要让 MySQL 台账、NAS 当前真实文件和 MinIO active object version 三者重新一致，并让后台对象化能够持续推进而不是被单个失败批次卡死。
 
 主线健康度：
 
@@ -38,7 +46,8 @@
 - `M3G-8：对象优先读取与 NAS fallback 收口` 已收口。
 - `BIM-LW0` 已收口，提交为 `37bd2ac`。
 - `BIM-LW1A` 已收口，产品提交为 `0d4141c`：已完成通用任务台账、受控 artifact ticket 与 GLB / 自包含 GLTF 原生 Viewer。
-- `BIM-LW1B` 已获用户批准：复用 LW1A 任务、产物、ticket 与 Viewer，只增加 OBJ / FBX / STL 的 Blender 隔离后台转换。
+- `BIM-LW1B` 已收口，产品提交为 `960c837`；能力边界为固定许可样本的低精度预览，不代表真实项目推广或生产级容器沙箱。
+- `M3Y` 已获用户批准并锁定为 LW1B 后的下一批：先完成台账对账、失败池、持续对象化和全项目覆盖率收口，再继续 Open IFC。
 
 ## 当前最新裁决
 

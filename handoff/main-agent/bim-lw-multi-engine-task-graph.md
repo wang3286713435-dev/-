@@ -2,9 +2,9 @@
 
 更新时间：2026-07-13
 
-当前状态：`BIM-LW1A 已收口；BIM-LW1B 已批准并启动`
+当前状态：`BIM-LW1A / BIM-LW1B 已收口；M3Y-1 已启动；LW2 保持阻塞`
 
-当前运行期代码基线：`main @ 0d4141c`（BIM-LW1A 原生 GLB / 自包含 GLTF 预览闭环）
+当前运行期代码基线：`main @ 960c837`（原生 GLB + Blender QUICK_3D 预览闭环）
 
 ## 1. 已冻结裁决
 
@@ -32,7 +32,7 @@
 | --- | --- | --- | --- |
 | GLB / GLTF | `NATIVE_GLTF -> QUICK_3D` | Blender 生成缩略图 | LW1A 已可用 |
 | IFC | `OPEN_IFC -> IFC_BIM` | `OPEN_IFC -> Blender` 生成缩略图 | LW2 实现 |
-| OBJ / FBX / STL | `BLENDER -> QUICK_3D` | 无构件级承诺 | LW1B 待启动 |
+| OBJ / FBX / STL | `BLENDER -> QUICK_3D` | 无构件级承诺 | LW1B 已可用，固定样本边界 |
 | RVT | `REVIT_BRIDGE -> OPEN_IFC -> IFC_BIM` | `GLANDAR_LEGACY -> LEGACY_BIM` | LW3 实现主路线 |
 | NWD / NWC | 暂无开源主路线 | `GLANDAR_LEGACY` 或明确不支持 | 不提前承诺 |
 | DWG / DXF | 独立二维 CAD 预览路线 | 不并入本轮 BIM 转换 | 后续另开批次 |
@@ -66,15 +66,43 @@
 - [x] F1 可靠性门禁通过：无效 GLB 拒绝、并发幂等、旧 ticket 不能读取新对象版本。
 - [x] 测试 agent 正式验收通过，产品提交为 `0d4141c`。
 
-#### BIM-LW1B：Blender 隔离转换 Worker（当前）
+#### BIM-LW1B：Blender 隔离转换 Worker（已收口）
 
-- [ ] 安装并健康检查 Blender CLI；路径和开关从本机安全配置注入，不写死开发机路径。
-- [ ] 实现隔离后台 worker，不在 HTTP 请求线程执行 Blender。
-- [ ] 支持 OBJ、FBX、STL 生成低精度 GLB 与缩略图。
-- [ ] Blender 输入只来自平台授权对象副本，输出写 MinIO，临时工作区任务结束后清理。
-- [ ] 任务可重试、可失败隔离，并记录每次 attempt 的耗时和脱敏失败原因。
-- [ ] 前端明确显示“快速预览 / 低精度”，不显示构件级承诺。
-- [ ] 至少使用一个授权真实样本和一个固定测试样本完成端到端验收。
+- [x] 安装并健康检查 Blender CLI；路径和开关从本机安全配置注入，不写死开发机路径。
+- [x] 实现隔离后台 worker，不在 HTTP 请求线程执行 Blender。
+- [x] 支持 OBJ、FBX、STL 生成低精度 GLB 与缩略图。
+- [x] Blender 输入只来自平台授权对象副本，输出写 MinIO，临时工作区任务结束后清理。
+- [x] 任务可重试、可失败隔离，并记录每次 attempt 的耗时和脱敏失败原因。
+- [x] 前端明确显示“快速预览 / 低精度”，不显示构件级承诺。
+- [x] 使用固定 CC0 OBJ / FBX / STL 样本完成端到端验收；当前真实项目没有授权样本，因此真实项目推广仍属后续边界。
+- [x] 测试 agent 验收通过，产品提交为 `960c837`。
+
+#### BIM-LW1B-F1：Worker 生命周期与隔离门禁（已收口）
+
+- [x] 后端停止、线程中断或任务取消时，Blender 子进程必须被终止并回收。
+- [x] 过期 lease 恢复时，旧 `RUNNING` attempt 必须明确关闭，不留下永久运行中的假状态。
+- [x] Blender 使用 `--disable-autoexec`、任务独立工作目录和隔离的 HOME / TMPDIR。
+- [x] OBJ 外部 `mtllib` 引用被拒绝，FBX 自动外部图片搜索被关闭。
+- [x] 隔离测试证明转换器不能读取任务目录外的外部标记文件。
+- [x] 专项脚本、构建、旧 Glandar、M3G-8 和 file-access 回归通过。
+- [x] 测试 agent 正式验收通过，`PASS=24 FAIL=0`。
+
+### M3Y：NAS 台账对账与全量对象化收口修复（LW1B 后、LW2 前）
+
+状态：`M3Y-1 已启动`。
+
+- [ ] 生成全项目只读对账报告，区分当前可读文件、历史失联台账、路径变更候选、歧义匹配和真实缺失。
+- [ ] 香港项目先执行 dry-run、回滚快照和人工确认；只软停用确认无业务引用的旧失联台账，不删除 NAS 文件。
+- [ ] NAS 巡检记录 `last_seen` / source state，连续缺失达到门槛后才进入治理池。
+- [ ] 对象化失败项进入失败池；即使整批全部失败，`continueOnFailure` 仍能继续下一批和下一项目。
+- [ ] NAS 巡检新增的有效文件自动进入对象化队列，不再长期停留 `NAS_ONLY`。
+- [ ] 对象化使用流式读写并支持至少 2GB 单文件；超大文件失败原因可解释、可重试。
+- [ ] 已对象化文件保持对象优先读取；未对象化且当前可读的文件保留受控 NAS fallback。
+- [ ] 输出全项目覆盖率、剩余可执行数、失败池、源缺失治理项和 checksum 覆盖率。
+- [ ] API 与前端不得泄露 NAS 路径、bucket、object key、storage URI、SQL、raw row、token 或 secret。
+- [ ] M3Y 专项、M3G-8、M3X-Q、file-access、前后端构建、健康检查和 `git diff --check` 通过。
+
+硬门禁：上述任务未验收收口前，不得启动 BIM-LW2、正文解析、向量索引或 Hermes 正文问答。
 
 ### BIM-LW2：开源 IFC 构件级预览
 
@@ -112,4 +140,4 @@
 
 ## 6. 本轮完成定义
 
-BIM-LW0 与 BIM-LW1A 已满足完成定义。当前可对外描述为：平台已具备对象化 GLB / 自包含 GLTF 的受控 `QUICK_3D` 预览能力。BIM-LW1B 已获用户批准，当前只开发 Blender 辅助转换与缩略图能力；Open IFC、Revit Bridge 仍未实现。
+BIM-LW0、BIM-LW1A 与 BIM-LW1B 已满足完成定义。当前可对外描述为：平台已具备对象化 GLB / 自包含 GLTF 原生预览，以及固定许可 OBJ / FBX / STL 样本的 Blender 受控 `QUICK_3D` 转换能力。不得表述为真实项目全量推广、生产级容器沙箱或构件级 BIM；Open IFC、Revit Bridge 仍未实现。当前先执行 M3Y，LW2 保持阻塞。

@@ -1,205 +1,104 @@
-# 开发 Agent 当前任务：BIM-LW1B Blender 隔离转换 Worker
+# 开发 Agent Prompt：M3Y-1 NAS 台账只读对账与来源状态
 
-工作目录：
+工作目录：`/Users/vc/Documents/数字化交付平台`
 
-`/Users/vc/Documents/数字化交付平台`
+## 1. 批次定位
 
-基线：`main @ 9eb0c1e`
+当前 active 批次为 `M3Y-1`。本批只建立安全、可解释的 NAS 台账对账基线，为后续 M3Y-2 人工确认修复提供依据。
 
-批次计划：`handoff/main-agent/bim-lw1b-blender-worker-plan.md`
+本批不得软停用、删除或合并任何 `data_file_resources`，不得创建历史对象化任务，不得触碰 NAS 原文件。
 
-唯一任务图：`handoff/main-agent/bim-lw-multi-engine-task-graph.md`
+## 2. 已确认问题
 
-## 0. 执行方式
+- 香港项目 `projectId=518` 当前约有 7,695 条有效台账。
+- 物理审计约 3,895 条当前可读、约 3,800 条旧路径失联；主要由历史目录增加编号前缀后，新路径被再次入库、旧路径没有退出造成。
+- 约 3,588 条旧记录可通过同项目文件名 + 大小唯一匹配到当前记录，其余存在歧义。
+- 旧失联记录当前没有文件归属、交付挂接、模型集成或对象版本引用，但本批仍不得自动退役。
+- NAS 巡检每小时执行；映射不可达或扫描失败时绝不能把整个项目误判为缺失。
 
-你负责实现和自测。主 agent 只做范围、契约、Git 和验收审计。
+## 3. 必须实现
 
-开发前先读：
+### 3.1 来源状态模型
 
-- `handoff/main-agent/bim-lw1b-blender-worker-plan.md`
-- `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`
-- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
-- `handoff/main-agent/bim-lw1a-native-preview-closure.md`
-- `handoff/dev-agent/latest-report.md`
-- LW1A 的 `NativePreviewApplicationService`、`NativePreviewRepository`、Viewer 和专项脚本
+追加新的 Flyway migration，禁止修改 V44 或更早迁移。复用 `data_file_resources.last_verified_at` 作为最后成功看见时间，并补齐最小来源治理字段：
 
-本批必须复用 LW1A，不得创建第二套 conversion job、artifact ticket 或 Viewer。
+- `source_state`：至少支持 `SOURCE_ACTIVE`、`SOURCE_UNREADABLE`、`SOURCE_MISSING_PENDING`、`SOURCE_MISSING_CONFIRMED`、`SOURCE_RELOCATED_CANDIDATE`、`SOURCE_RETIRED`。
+- `source_missing_count`：连续成功巡检未见次数。
+- `source_state_updated_at`。
 
-## 1. 目标
+历史数据迁移必须保守：已有 active NAS 台账默认保持 `SOURCE_ACTIVE`，不得在 migration 中批量判失联。
 
-对已对象化的 OBJ / FBX / STL 文件，由 Blender 后台 worker 真实生成：
+### 3.2 巡检状态更新
 
-- 低精度 GLB，复用 LW1A Three.js Viewer。
-- PNG 缩略图，供模型列表或详情展示。
+在现有 `AssetNasScanPatrolWorker` / 扫描入库链路上最小扩展：
 
-用户路径：
+- 成功看到且可读的当前文件：更新 `last_verified_at`、重置 missing count、状态回到 `SOURCE_ACTIVE`。
+- 只有某个路径映射完成一次完整且成功的扫描后，才允许给“本次未见”的该映射历史台账增加 missing count。
+- 第一次未见进入 `SOURCE_MISSING_PENDING`；连续 3 次成功扫描未见才进入 `SOURCE_MISSING_CONFIRMED`。
+- 映射不可达、NAS 未挂载、任务取消、扫描失败或只完成部分扫描时，不得增加 missing count，不得改变未见文件状态。
+- M3Y-1 只记录状态，不修改 `deleted`，不改项目归属，不改 `storage_uri`。
 
-```text
-对象化 OBJ / FBX / STL
--> 人工确认创建 QUICK_3D 任务
--> 请求立即返回 QUEUED
--> Blender worker 隔离执行
--> GLB + thumbnail 写入 MinIO
--> derivative / artifacts 可追溯
--> 受控 ticket
--> LW1A Viewer 打开低精度模型
-```
+### 3.3 只读对账 API
 
-## 2. Blender 配置与能力状态
+新增超级管理员专属只读接口，命名遵循现有 data-steward 风格，可参考：
 
-本机已安装 Blender 5.1.2，但不在 `PATH`。
+- `GET /api/data-steward/storage-reconciliation/overview`
+- `GET /api/data-steward/projects/{projectId}/storage-reconciliation`
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation:dry-run`
 
-必须新增安全配置，变量名优先使用：
+接口至少返回：
 
-```bash
-BIM_BLENDER_ENABLED=true
-BIM_BLENDER_EXECUTABLE=<本机注入>
-BIM_BLENDER_MAX_INPUT_BYTES=<可配置>
-BIM_BLENDER_TIMEOUT_SECONDS=<可配置>
-BIM_BLENDER_MAX_CONCURRENCY=1
-BIM_BLENDER_MAX_ATTEMPTS=<可配置>
-```
+- 台账总数、当前可读、对象化、NAS_ONLY。
+- 各 source state 数量。
+- 旧失联候选数、唯一 relocation 候选数、歧义候选数、无匹配数。
+- 有业务引用数：ownership、delivery binding、model integration、active object version。
+- dry-run 时间、扫描结果状态和是否具备进入 M3Y-2 的条件。
 
-要求：
+匹配规则只做建议：同项目、文件名、大小；可加入扩展名和相对目录线索提高置信度。不得自动改库或自动合并。
 
-- 产品代码不得写死 `/Applications/Blender.app/...`。
-- 默认 `enabled=false`，未配置时 provider 返回 `NOT_CONFIGURED`，不 500。
-- 只有 enabled、可执行文件存在且 `--version` 探测通过时，`BLENDER` 才显示可用。
-- API 和前端不得返回 Blender 路径、本机临时目录或子进程原始日志。
-- 不需要重新下载或安装 Blender。使用本机安全配置注入现有安装。
+API 不得返回真实 NAS 绝对路径、`storage_uri`、bucket、object key、SQL、raw row、token 或 secret。可返回 fileId、assetUuid、脱敏相对路径提示和摘要哈希。
 
-## 3. 通用任务扩展
+### 3.4 香港项目 dry-run 与回滚材料
 
-优先扩展现有接口：
+- 新增 `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`。
+- 脚本默认只读，不执行 UPDATE / DELETE，不创建对象化 job。
+- 对香港项目 518 输出数量摘要；精确数字允许随巡检变化，但必须能区分当前可读、失联、唯一匹配、歧义和业务引用。
+- 生成后续 M3Y-2 所需的本地回滚清单到 `tmp/m3y/`，不得纳入 Git；清单可以保存 fileId、assetUuid、摘要和必要的本机审计字段，但报告与 API 不得泄露真实路径。
+- 脚本执行前后断言：有效台账数、deleted 数、对象化 job 数、active object version 数均未因 dry-run 改变。
 
-- `POST /api/visualization-adapter/projects/{projectId}/files/{fileId}/conversion-jobs`
-- `GET /api/visualization-adapter/projects/{projectId}/conversion-jobs/{jobId}`
-- `POST /api/visualization-adapter/projects/{projectId}/artifacts/{artifactId}:viewer-ticket`
+### 3.5 前端边界
 
-允许追加最小必要接口：
+本批不新增独立页面。若需要展示，只允许在超级管理员的“资产治理 / 对象存储 / 高级诊断”中增加紧凑的只读“台账健康”摘要，不堆说明文字，不增加修复按钮。
 
-- `POST /api/visualization-adapter/projects/{projectId}/conversion-jobs/{jobId}:retry`
-- 查询某文件预览任务/产物的只读接口（只在现有响应无法承载时追加）。
+## 4. 禁止事项
 
-状态至少覆盖：
+- 不软停用、删除、移动、重命名或覆盖任何 NAS 文件和台账。
+- 不执行路径自动替换，不自动合并唯一或歧义候选。
+- 不创建对象化队列任务，不修改失败池和续批逻辑；这些属于 M3Y-2 / M3Y-3。
+- 不修改 `docs/**`。
+- 不开发 BIM-LW2、Hermes、正文解析、documents/chunks、Qdrant、OpenSearch。
+- 不把一次 NAS 断挂或扫描失败判成文件永久缺失。
 
-- `QUEUED`
-- `RUNNING`
-- `READY`
-- `FAILED`
+## 5. 验证
 
-要求：
-
-- 任务必须绑定当前 active object version。
-- 相同文件、对象版本、profile 和 provider 并发提交保持幂等。
-- 重试只新增 attempt，不制造重复 active artifact。
-- 文件对象版本更新后，旧产物和旧 ticket 不得冒充新版本。
-- 如需数据库字段，只能追加 `V44__...sql`，不得修改已执行 V43。
-
-## 4. 隔离 Worker
-
-- HTTP 请求只入队，不得等待 Blender 结束。
-- worker 必须通过原子 claim / lease 防止多实例重复处理。
-- 后端重启后过期 lease 可恢复。
-- 单个失败任务不阻塞队列。
-- 超时必须终止子进程并记录脱敏失败原因。
-- 使用 `ProcessBuilder` 或等价结构化 API，文件名不得拼接进 shell 命令。
-- 任务临时目录必须是平台管理的隔离目录；无论成功或失败都在 finally 清理。
-- 输入只能通过 StorageService 读取授权对象副本，不扫描 NAS / MinIO 底层目录。
-
-## 5. Blender 处理约定
-
-- 支持 OBJ、FBX、STL，格式与真实内容不符时明确失败。
-- 导入后对模型做基础归一化：居中、尺度安全、相机可见。
-- 应用可配置的面数压缩，但不得将源对象改写。
-- 输出必须为有效 GLB 2.0，使用与 LW1A 相同的基本 header 校验。
-- 生成 PNG 缩略图；缩略图失败不得把已成功的 GLB 冒充为全部成功，必须反映部分失败或重试语义。
-- 输出对象 key 采用不包含业务路径和文件名的 opaque 规则。
-
-## 6. 产物与 Viewer
-
-- GLB derivative / artifact 必须绑定 conversion job、attempt、source object version 和输出 storage object。
-- 缩略图产物必须可追溯到同一 job / source version。
-- 复用 LW1A artifact ticket 和 Viewer，不创建 Blender 专用 Viewer。
-- Viewer 显示 `QUICK_3D · BLENDER` 和“快速预览 / 低精度”。
-- 不展示构件属性、构件树、工程审查或 BIM 精度承诺。
-
-## 7. 前端
-
-- OBJ / FBX / STL 的 preview-options 推荐 `BLENDER -> QUICK_3D`。
-- 只有 provider 可用且用户有权限时，显示“生成快速预览”。
-- 提交后显示排队/转换中，可手动刷新状态；不做过度轮询。
-- READY 后使用现有 Viewer 打开。
-- FAILED 显示业务化原因和“重试”，不显示本地路径/堆栈/命令行。
-- 缩略图优先用于模型列表/详情，失败时回到模型类型占位，不影响主表可用性。
-
-## 8. 固定样本与测试脚本
-
-当前真实项目台账中 OBJ / FBX / STL 数量为 0。不要伪造真实项目验收。
-
-新增：
-
-`scripts/dev/check-bim-lw1b-blender-worker.sh`
-
-脚本使用隔离项目和许可边界明确的 CC0 固定样本，至少验证：
-
-1. Blender 未配置时 fail-closed，不创建假 READY。
-2. Blender 配置有效时 capability 显示可用，但不返回可执行路径。
-3. OBJ、FBX、STL 都会真实排队，worker 会产生有效 GLB 和 PNG。
-4. HTTP 创建任务在转换结束前快速返回 `QUEUED`。
-5. 重复/并发提交幂等。
-6. 无效格式、超大、超时和转换失败进入 `FAILED`，不阻塞下一任务。
-7. 重试新增 attempt，成功后只有一个 active GLB 产物和一个 active thumbnail 产物。
-8. 后端重启/过期 lease 恢复可验证。
-9. GLB 经受控 ticket 在 LW1A Viewer 中真实非空白加载。
-10. 缩略图是可解码 PNG，不是空文件。
-11. 源对象的 checksum / size / 版本未被改写。
-12. 临时目录已清理，测试元数据已清理。
-
-## 9. 必跑回归
+必须通过：
 
 ```bash
 ./backend/mvnw -f backend/pom.xml -pl delivery-app -am -DskipTests package
 corepack pnpm --dir frontend build
 curl -fsS http://127.0.0.1:8080/actuator/health
-
-bash scripts/dev/check-bim-lw1b-blender-worker.sh
-bash scripts/dev/check-bim-lw1a-native-gltf-preview.sh
-bash scripts/dev/check-bim-lw0-multi-provider-contract.sh
-bash scripts/dev/check-8b-gd1-glandar-adapter-skeleton.sh
+bash scripts/dev/check-m3y1-nas-ledger-reconciliation.sh
 bash scripts/dev/check-m3g8-object-first-read-fallback.sh
+bash scripts/dev/check-m3xq-objectification-background-queue.sh
 bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
-
 git diff --check
 ```
 
-如新增 V44，必须验证当前数据库与临时干净数据库。
+如新增 migration，必须验证当前库和临时干净库。
 
-## 10. 严禁
+## 6. 交付
 
-- 不修改 V43，不修改旧 Flyway。
-- 不开发 IFC / RVT / NWD / NWC 新转换。
-- 不开发构件属性、空间树、爆炸或正式 BIM 审查能力。
-- 不修改葛兰岱尔 READY 产物和主链路。
-- 不改 Hermes、语义索引、工程主数据、下载链路或 NAS 写能力。
-- 不移动、删除、重命名或覆盖真实 NAS / MinIO 原始文件。
-- 不返回 NAS 路径、bucket、object key、storage URI、Blender 路径、token、secret、SQL 或 raw row。
-- 不修改 `docs/**`。
-- 不提交 commit；由主 agent 验收后提交。
-
-## 11. 交付
-
-完成后覆盖写入：
-
-`handoff/dev-agent/latest-report.md`
-
-报告必须说明：
-
-- 实际 Blender 版本与配置状态（不输出路径）。
-- 真实转换的格式、输出体积、耗时和 Viewer 证据。
-- job / attempt / artifacts 追溯证据。
-- 失败隔离、重试、lease 恢复和临时清理结果。
-- 范围边界：当前是固定样本验证，不是真实项目全量推广。
-- 改动文件、验证命令、结果和未做项。
-
-新增运行期文件、V44 和专项脚本必须纳入 Git 跟踪；无关 Hermes 文档不得纳入。
+- 只暂存本批文件，不纳入无关 Hermes 文档或历史脏改动。
+- 覆盖写入 `handoff/dev-agent/latest-report.md`。
+- 报告明确：字段、接口、香港项目 dry-run 数量、零破坏断言、测试结果、未完成项和 M3Y-2 输入。
+- 不提交 commit，由主 agent 收口。

@@ -56,7 +56,7 @@
 
 ## BIM-LW 多引擎轻量化与可回退架构
 
-状态：`BIM-LW0 / BIM-LW1A 已收口；LW1B 进行中`。
+状态：`BIM-LW0 / BIM-LW1A / BIM-LW1B 已收口；M3Y-1 进行中；LW2 保持阻塞`。
 
 唯一任务图：
 
@@ -73,9 +73,19 @@
 `BIM-LW0` 已完成只读能力契约和路由矩阵。用户已批准将下一阶段拆为：
 
 1. `BIM-LW1A`（已收口）：通用任务台账、受控 artifact ticket、GLB / 自包含 GLTF 原生 Viewer。
-2. `BIM-LW1B`：Blender 隔离 worker、OBJ / FBX / STL 低精度 GLB 与缩略图。
+2. `BIM-LW1B`（已收口，`960c837`）：Blender 隔离 worker、OBJ / FBX / STL 低精度 GLB 与缩略图。
 
-当前只执行 LW1A。切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`。
+插入门禁：
+
+3. `M3Y：NAS 台账对账与全量对象化收口修复`
+   - 对账 MySQL 台账、NAS 当前文件和 MinIO active object version。
+   - 软停用已确认失联且无业务引用的历史重复台账，不删除 NAS 文件。
+   - 将单文件失败放入失败池，后台对象化继续推进后续文件和项目。
+   - 新扫描入库文件自动进入对象化队列。
+   - 支持至少 2GB 的流式对象化，并形成全项目覆盖率与治理清单。
+   - M3Y 未收口前，不启动 `BIM-LW2`、正文语义索引或其他依赖全量对象文件的大批次。
+
+当前只执行 M3Y-1。BIM-LW 切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`；M3Y 设计见 `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`。
 
 ## 下一阶段
 
