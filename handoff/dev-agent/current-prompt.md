@@ -1,108 +1,180 @@
-# 开发 Agent Prompt：M3Y-1 NAS 台账只读对账与来源状态
-
-工作目录：`/Users/vc/Documents/数字化交付平台`
+# M3Y-2A 开发 Prompt：香港项目历史台账治理草案
 
 ## 1. 批次定位
 
-当前 active 批次为 `M3Y-1`。本批只建立安全、可解释的 NAS 台账对账基线，为后续 M3Y-2 人工确认修复提供依据。
+M3Y-1 已正式收口。香港项目 `projectId=518` 当前满足 `m3y2Eligible=true`，只表示具备进入人工治理阶段的资格。
 
-用户已批准 M3Y 的最终目标为全项目对象化、MinIO 文件主存、MySQL 单可写主库与 Mac/NAS 双份可恢复备份、新文件对象优先、断点续传、衍生产物复用和原 NAS 目录退役门禁。完整设计见 `handoff/main-agent/m3y-object-storage-primary-foundation-design.md`。
+本批只实现 **M3Y-2A：可审核治理草案**。不要直接软退役历史台账，不要把约 `3,588` 条唯一候选一键处理。M3Y-2B 会在本批验收后单独启动。
 
-该终态不会扩大 M3Y-1：本批仍然只能只读对账和记录来源状态，不得提前迁移文件、切换主存、创建上传会话或配置备份任务。
+先阅读：
 
-本批不得软停用、删除或合并任何 `data_file_resources`，不得创建历史对象化任务，不得触碰 NAS 原文件。
+- `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`
+- `handoff/main-agent/m3y2-hong-kong-ledger-governance-plan.md`
+- `handoff/main-agent/m3y1-nas-ledger-reconciliation-closure.md`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/reconciliation/**`
+- `frontend/src/modules/data-steward/pages/AssetQualityOverviewPage.vue`
 
-## 2. 已确认问题
+## 2. 开发目标
 
-- 香港项目 `projectId=518` 当前约有 7,695 条有效台账。
-- 物理审计约 3,895 条当前可读、约 3,800 条旧路径失联；主要由历史目录增加编号前缀后，新路径被再次入库、旧路径没有退出造成。
-- 约 3,588 条旧记录可通过同项目文件名 + 大小唯一匹配到当前记录，其余存在歧义。
-- 旧失联记录当前没有文件归属、交付挂接、模型集成或对象版本引用，但本批仍不得自动退役。
-- NAS 巡检每小时执行；映射不可达或扫描失败时绝不能把整个项目误判为缺失。
+建立一个可复核、可分页、可审计的历史台账治理草案：管理员能看清旧记录建议对应哪条当前记录、为什么匹配、是否存在业务引用、哪些记录必须人工处理。
 
-## 3. 必须实现
+本批完成后仍然不得修改任何历史文件台账的有效状态。
 
-### 3.1 来源状态模型
+## 3. 后端实现
 
-追加新的 Flyway migration，禁止修改 V44 或更早迁移。复用 `data_file_resources.last_verified_at` 作为最后成功看见时间，并补齐最小来源治理字段：
+### 3.1 数据模型
 
-- `source_state`：至少支持 `SOURCE_ACTIVE`、`SOURCE_UNREADABLE`、`SOURCE_MISSING_PENDING`、`SOURCE_MISSING_CONFIRMED`、`SOURCE_RELOCATED_CANDIDATE`、`SOURCE_RETIRED`。
-- `source_missing_count`：连续成功巡检未见次数。
-- `source_state_updated_at`。
+新增 Flyway `V46__m3y2_reconciliation_governance_drafts.sql`，不要修改已执行的 `V45`。
 
-历史数据迁移必须保守：已有 active NAS 台账默认保持 `SOURCE_ACTIVE`，不得在 migration 中批量判失联。
+建议新增：
 
-### 3.2 巡检状态更新
+- `data_storage_reconciliation_batches`
+  - `project_id`
+  - `scan_gate_version`
+  - `scan_completed_at`
+  - `evidence_hash`
+  - `status`：`DRAFT / REVIEWING / CANCELED`
+  - total / unique / ambiguous / no-match / blocked 统计
+  - created/updated/operator/deleted 通用字段
+- `data_storage_reconciliation_items`
+  - `batch_id / project_id`
+  - `source_file_id`
+  - `candidate_file_id`（歧义或无匹配时可空）
+  - `match_status`：`UNIQUE / AMBIGUOUS / NO_MATCH`
+  - `review_status`：`PENDING / REJECTED / BLOCKED`
+  - `block_code`
+  - 四类业务引用计数
+  - `source_state_before`
+  - `evidence_hash`
+  - `row_version`
+  - created/updated/operator/deleted 通用字段
 
-在现有 `AssetNasScanPatrolWorker` / 扫描入库链路上最小扩展：
+要求：
 
-- 成功看到且可读的当前文件：更新 `last_verified_at`、重置 missing count、状态回到 `SOURCE_ACTIVE`。
-- 只有某个路径映射完成一次完整且成功的扫描后，才允许给“本次未见”的该映射历史台账增加 missing count。
-- 第一次未见进入 `SOURCE_MISSING_PENDING`；连续 3 次成功扫描未见才进入 `SOURCE_MISSING_CONFIRMED`。
-- 映射不可达、NAS 未挂载、任务取消、扫描失败或只完成部分扫描时，不得增加 missing count，不得改变未见文件状态。
-- M3Y-1 只记录状态，不修改 `deleted`，不改项目归属，不改 `storage_uri`。
+- 同一项目、同一扫描证据重复生成必须幂等复用。
+- 同一 batch 的 source file 只能有一条治理 item。
+- 不在新表保存真实 NAS 路径、`storage_uri`、bucket、object key、SQL 或 raw row。
+- 外键和索引应支持按 project、batch、match/review status 分页查询。
 
-### 3.3 只读对账 API
+### 3.2 草案生成规则
 
-新增超级管理员专属只读接口，命名遵循现有 data-steward 风格，可参考：
+复用 M3Y-1 的扫描门禁与候选识别，不在 controller/service 复制两套互相漂移的匹配逻辑。必要时先提取内部组件。
 
-- `GET /api/data-steward/storage-reconciliation/overview`
-- `GET /api/data-steward/projects/{projectId}/storage-reconciliation`
-- `POST /api/data-steward/projects/{projectId}/storage-reconciliation:dry-run`
+生成前必须逐项复核：
 
-接口至少返回：
+1. `m3y2Eligible=true`，否则返回业务错误 `STORAGE_RECONCILIATION_GATE_NOT_READY`。
+2. source file 属于当前项目、未删除、NAS 来源、处于缺失候选状态。
+3. candidate file 属于当前项目、未删除、当前可读且 `SOURCE_ACTIVE`。
+4. 唯一匹配至少满足文件名和大小；双方 checksum 都存在时必须相同。
+5. 检查 source file 的文件归属、交付挂接、模型集成和 active object version 引用。
+6. 任一业务引用存在时 item 必须为 `BLOCKED`，不得伪装成可直接处理。
+7. 歧义匹配保留完整候选 ID 列表的安全摘要，但不得自动选中一个 candidate。
 
-- 台账总数、当前可读、对象化、NAS_ONLY。
-- 各 source state 数量。
-- 旧失联候选数、唯一 relocation 候选数、歧义候选数、无匹配数。
-- 有业务引用数：ownership、delivery binding、model integration、active object version。
-- dry-run 时间、扫描结果状态和是否具备进入 M3Y-2 的条件。
+### 3.3 接口
 
-匹配规则只做建议：同项目、文件名、大小；可加入扩展名和相对目录线索提高置信度。不得自动改库或自动合并。
+沿用现有 `/api/data-steward` 风格，建议：
 
-API 不得返回真实 NAS 绝对路径、`storage_uri`、bucket、object key、SQL、raw row、token 或 secret。可返回 fileId、assetUuid、脱敏相对路径提示和摘要哈希。
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation-batches:preview`
+  - 只读计算，不持久化，不修改台账。
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation-batches`
+  - body 必须包含 `confirmed=true`。
+  - 持久化或幂等复用当前扫描证据对应草案。
+- `GET /api/data-steward/projects/{projectId}/storage-reconciliation-batches`
+- `GET /api/data-steward/storage-reconciliation-batches/{batchId}`
+- `GET /api/data-steward/storage-reconciliation-batches/{batchId}/items`
+  - 支持分页以及 `matchStatus / reviewStatus / blockedOnly` 筛选。
+- `PUT /api/data-steward/storage-reconciliation-batches/{batchId}/items/{itemId}/review`
+  - M3Y-2A 只允许 `REJECTED` 或恢复 `PENDING`，不得执行软退役。
 
-### 3.4 香港项目 dry-run 与回滚材料
+响应只返回业务字段、平台文件 ID/asset UUID、文件名、大小、路径提示和 digest，不得返回底层路径或存储定位。
 
-- 新增 `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`。
-- 脚本默认只读，不执行 UPDATE / DELETE，不创建对象化 job。
-- 对香港项目 518 输出数量摘要；精确数字允许随巡检变化，但必须能区分当前可读、失联、唯一匹配、歧义和业务引用。
-- 生成后续 M3Y-2 所需的本地回滚清单到 `tmp/m3y/`，不得纳入 Git；清单可以保存 fileId、assetUuid、摘要和必要的本机审计字段，但报告与 API 不得泄露真实路径。
-- 脚本执行前后断言：有效台账数、deleted 数、对象化 job 数、active object version 数均未因 dry-run 改变。
+所有接口必须复用现有超级管理员 `admin` 门禁；普通用户、项目管理员和交付工程师均返回 403。草案创建、取消、复核写入 `core_audit_logs`。
 
-### 3.5 前端边界
+### 3.4 明确禁止的写入
 
-本批不新增独立页面。若需要展示，只允许在超级管理员的“资产治理 / 对象存储 / 高级诊断”中增加紧凑的只读“台账健康”摘要，不堆说明文字，不增加修复按钮。
+专项测试必须证明 M3Y-2A 前后以下内容不变：
 
-## 4. 禁止事项
+- `data_file_resources.deleted`
+- `data_file_resources.storage_uri / storage_key / logical_path`
+- `data_file_resources.source_state`（草案操作不得改）
+- 文件归属、交付挂接、模型集成和 active object version
+- NAS 文件的 size / mtime
 
-- 不软停用、删除、移动、重命名或覆盖任何 NAS 文件和台账。
-- 不执行路径自动替换，不自动合并唯一或歧义候选。
-- 不创建对象化队列任务，不修改失败池和续批逻辑；这些属于 M3Y-2 / M3Y-3。
-- 不修改 `docs/**`。
-- 不开发 BIM-LW2、Hermes、正文解析、documents/chunks、Qdrant、OpenSearch。
-- 不把一次 NAS 断挂或扫描失败判成文件永久缺失。
+## 4. 前端实现
 
-## 5. 验证
+复用 `资产治理 / 数据质量` 页面，不新增一级菜单或新壳层。
 
-必须通过：
+增加仅超级管理员可见的“历史台账治理”区域：
+
+- 项目选择，默认可选择香港项目，但不得把产品逻辑写死为 518。
+- 扫描门禁状态和 unique / ambiguous / blocked / no-match 数量。
+- `预览草案`、`生成治理草案`、`刷新`。
+- 分页、筛选的治理项列表。
+- 列表优先展示文件名、大小、匹配状态、业务引用、复核状态和候选数量。
+- 技术摘要按需折叠；不要堆积大段说明。
+- M3Y-2A 不出现“执行软退役”按钮。
+
+普通用户不展示该区域，但安全边界以后端 403 为准。
+
+## 5. 专项脚本
+
+新增并纳入 Git：
+
+`scripts/dev/check-m3y2a-ledger-governance-draft.sh`
+
+必须使用隔离测试项目/测试文件验证写入契约；对真实项目 518 只允许 read-only preview，不得在脚本中创建真实治理 batch 或修改历史台账。
+
+至少验证：
+
+1. 未满足扫描门禁时拒绝生成。
+2. `confirmed=false` 拒绝持久化草案。
+3. 相同 evidence 重复提交幂等复用。
+4. unique / ambiguous / no-match 分类正确。
+5. 有四类业务引用的 source item 均被标记 blocked。
+6. 普通用户对全部新接口 403。
+7. 分页和筛选契约正确。
+8. review 只能 reject / restore pending，不能 apply。
+9. `data_file_resources` 和业务引用前后不变。
+10. 禁出字段扫描通过。
+11. 518 preview 数量守恒：`missing = unique + ambiguous + noMatch`，但不硬编码实时 exact count。
+
+## 6. 必跑验证
 
 ```bash
-./backend/mvnw -f backend/pom.xml -pl delivery-app -am -DskipTests package
+./mvnw -pl delivery-app -am -DskipTests package
 corepack pnpm --dir frontend build
 curl -fsS http://127.0.0.1:8080/actuator/health
+bash scripts/dev/check-m3y2a-ledger-governance-draft.sh
 bash scripts/dev/check-m3y1-nas-ledger-reconciliation.sh
 bash scripts/dev/check-m3g8-object-first-read-fallback.sh
 bash scripts/dev/check-m3xq-objectification-background-queue.sh
 bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
 git diff --check
+git diff --cached --check
 ```
 
-如新增 migration，必须验证当前库和临时干净库。
+Flyway 必须同时验证当前库和临时干净库。
 
-## 6. 交付
+## 7. 禁止事项
 
-- 只暂存本批文件，不纳入无关 Hermes 文档或历史脏改动。
-- 覆盖写入 `handoff/dev-agent/latest-report.md`。
-- 报告明确：字段、接口、香港项目 dry-run 数量、零破坏断言、测试结果、未完成项和 M3Y-2 输入。
-- 不提交 commit，由主 agent 收口。
+- 不执行 M3Y-2B，不软退役、删除或替换历史台账路径。
+- 不触发真实项目 518 的对象化、扫描或 NAS 写操作。
+- 不移动、删除、重命名或覆盖真实 NAS 文件。
+- 不修改 `docs/**`。
+- 不开发 BIM-LW2、Hermes、正文解析、documents/chunks、Qdrant 或 OpenSearch。
+- 不修改 M3G-8 对象优先读取语义。
+- 不提交 commit，由主 agent 在测试通过后收口。
+- 不暂存无关 Hermes 文档、其他 agent prompt 草稿或 `tmp/**`。
+
+## 8. 交付
+
+完成后覆盖写入 `handoff/dev-agent/latest-report.md`，说明：
+
+- 实际改动文件和接口。
+- 数据表、幂等与权限设计。
+- 真实 518 只读预览结果。
+- 隔离测试数据及清理结果。
+- 所有验证命令和结果。
+- 明确本批没有软退役任何历史台账。
+
+保持前后端运行，供测试 agent 复验。

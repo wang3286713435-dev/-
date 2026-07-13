@@ -56,7 +56,7 @@
 
 ## BIM-LW 多引擎轻量化与可回退架构
 
-状态：`BIM-LW0 / BIM-LW1A / BIM-LW1B / M3Y-1 已收口；M3Y-2 待启动；LW2 保持阻塞`。
+状态：`BIM-LW0 / BIM-LW1A / BIM-LW1B / M3Y-1 已收口；M3Y-2A 已启动；LW2 保持阻塞`。
 
 唯一任务图：
 
@@ -90,7 +90,7 @@
    - 原 NAS 项目目录只有在数据保护与恢复演练通过后才取得退役资格，不在 M3Y 中自动删除。
    - M3Y 未收口前，不启动 `BIM-LW2`、正文语义索引或其他依赖全量对象文件的大批次。
 
-M3Y-1 已完成只读对账与来源状态门禁；下一步是 M3Y-2 的人工确认台账修复。BIM-LW 切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`；M3Y 设计见 `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`。
+M3Y-1 已完成只读对账与来源状态门禁。M3Y-2 已按风险拆为 `M3Y-2A 治理草案` 与 `M3Y-2B 人工确认软退役`；当前执行 2A，不直接修改 518 历史台账。BIM-LW 切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`；M3Y 设计见 `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`，2A/2B 设计见 `handoff/main-agent/m3y2-hong-kong-ledger-governance-plan.md`。
 
 ## 下一阶段
 
