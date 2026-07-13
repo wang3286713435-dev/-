@@ -363,6 +363,9 @@ public class BimAssetRepository {
                     process_status = 'PROCESSED',
                     processed_at = CURRENT_TIMESTAMP,
                     last_verified_at = CURRENT_TIMESTAMP,
+                    source_state = 'SOURCE_ACTIVE',
+                    source_missing_count = 0,
+                    source_state_updated_at = CURRENT_TIMESTAMP,
                     review_status = :reviewStatus,
                     confidence_level = :confidenceLevel,
                     updated_by = :operatorId
@@ -389,12 +392,14 @@ public class BimAssetRepository {
                 asset_uuid, project_id, original_name, file_kind, mime_type, size_bytes, storage_uri,
                 storage_provider, storage_key, logical_path, source_path_digest, business_tag,
                 discipline, source_type, version_no, process_status, processed_at,
-                last_verified_at, review_status, confidence_level, created_by, updated_by
+                last_verified_at, source_state, source_missing_count, source_state_updated_at,
+                review_status, confidence_level, created_by, updated_by
             ) VALUES (
                 :assetUuid, :projectId, :originalName, :fileKind, 'application/octet-stream', :sizeBytes, :storageUri,
                 :storageProvider, :storageKey, :storageKey, :digest, :discipline,
                 :discipline, :sourceType, :versionNo, 'PROCESSED', CURRENT_TIMESTAMP,
-                CURRENT_TIMESTAMP, :reviewStatus, :confidenceLevel, :operatorId, :operatorId
+                CURRENT_TIMESTAMP, 'SOURCE_ACTIVE', 0, CURRENT_TIMESTAMP,
+                :reviewStatus, :confidenceLevel, :operatorId, :operatorId
             )
             """;
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -423,6 +428,9 @@ public class BimAssetRepository {
             SET size_bytes = :sizeBytes,
                 process_status = 'PROCESSED',
                 last_verified_at = CURRENT_TIMESTAMP,
+                source_state = 'SOURCE_ACTIVE',
+                source_missing_count = 0,
+                source_state_updated_at = CURRENT_TIMESTAMP,
                 updated_by = :operatorId
             WHERE project_id = :projectId AND storage_uri = :storageUri AND deleted = 0
             """, new MapSqlParameterSource()

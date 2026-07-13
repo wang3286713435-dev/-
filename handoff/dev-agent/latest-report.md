@@ -1,183 +1,189 @@
-# BIM-LW1B-F1 Worker 生命周期收口开发报告
+# M3Y-1-F2 动态扫描门禁验收口径纠偏报告
 
 更新时间：2026-07-13
 
 ## 1. 本轮目标与结论
 
-本报告保留 `BIM-LW1B` 原实现事实，并覆盖记录主 agent 审计后的
-`BIM-LW1B-F1 Worker 生命周期收口`。本次返工只处理三项 P1：
+M3Y-1-F1 已完成以下三个产品 P1 修复：
 
-1. 后端中断时收束 Blender 进程树。
-2. 过期 lease 恢复时关闭旧 `RUNNING attempt`。
-3. 增加最小外部引用防线。
+1. 防止同一轮扫描已经看到但不可读的文件又被覆盖成“未见”。
+2. 防止 `OBJECT_STORAGE` 原生文件和 `METADATA` 记录进入 NAS 失联及 relocation 候选。
+3. 防止 V45 前的旧 `SUCCEEDED` 扫描误开启 M3Y-2 资格。
 
-原 `BIM-LW1B` 后台隔离转换链路为：
+三个产品 P1 均已修复。本次 F2 不是第四项产品逻辑修复，只纠正专项脚本和开发报告对动态巡检状态的验收口径。
 
-`对象化源文件 -> QUICK_3D 人工确认 -> QUEUED -> lease worker -> Blender -> GLB + PNG -> derivative/artifact -> 短时 ticket -> 复用 LW1A Three.js Viewer`
+专项脚本使用隔离项目和临时目录验证状态机，完成后硬删除全部夹具。香港项目 `projectId=518` 只做只读 dry-run，当前基线为：
 
-固定 CC0 隔离样本已真实通过 Blender 5.1.2 转换。HTTP 创建任务在转换结束前返回 `QUEUED`，没有同步等待 Blender。当前仍是固定样本验证，不代表真实项目全量推广或生产 rollout。
+- 总台账：`7,695`
+- 当前可读：`3,895`
+- 失联候选：`3,800`
+- 唯一 relocation 候选：`3,588`
+- 歧义候选：`212`
+- 无匹配：`0`
+- `scan.status=COMPLETE_SUCCESS`
+- `sourceStateGateVerifiedMappingCount=1`
+- `sourceStateGateVersion=M3Y1_F1`
+- `m3y2Eligible=true`
 
-F1 专项脚本为 `PASS=24 FAIL=0`。本报告只说明开发返工及自测完成，是否进入正式测试或收口仍由主 agent 决定。
+后台每小时巡检已形成一轮带新门禁标记的完整成功证据，所以资格变为 true 是产品按设计工作的结果。它只表示允许进入后续人工对账阶段，不表示已经执行 M3Y-2，更不表示 `3,800` 条路径已经替换。
 
-## 2. 读取与复用的关键基线
+本轮未进入 M3Y-2，未替换路径、合并台账、软退役或修改真实 NAS 文件。上述数量是时间点结果，会随后续巡检变化。
 
-- `handoff/main-agent/bim-lw1b-blender-worker-plan.md`
-- `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`
-- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
-- `handoff/main-agent/bim-lw1a-native-preview-closure.md`
-- LW1A conversion job、attempt、artifact ticket 和 Three.js Viewer
-- 葛兰岱尔 legacy 路线保持不变
+## 2. P1-1 不可读与 missing 状态机
 
-## 3. 后端实现
+修复内容：
 
-- 新增安全配置 `bim.blender.*`，默认关闭；只有 enabled、可执行文件有效且版本探测通过时，BLENDER 才返回 `AVAILABLE`。
-- 本机运行时已安全注入 Blender 5.1.2，API、前端、日志和本报告均未输出可执行文件路径。
-- 新增隔离 worker，默认并发 1，使用原子 claim + lease；过期 lease 可恢复。
-- 使用 `ProcessBuilder` 结构化参数调用 Blender，不拼 shell 命令，不把文件名带入命令字符串。
-- 输入只通过 `StorageService` 读取当前 active object version，不扫描 NAS 或 MinIO 底层目录。
-- 输出使用不含业务路径和文件名的 opaque key 写入对象存储。
-- Blender 脚本支持 OBJ / FBX / STL，执行居中、尺度归一、可配置面数压缩、GLB 2.0 导出和 PNG 缩略图渲染。
-- 增加 `--python-exit-code`，Python 脚本错误不会再被 Blender 的退出码 0 掩盖。
-- 单个失败任务进入 `FAILED`，不阻塞下一任务；超时会终止子进程并记录脱敏错误。
-- 超时、线程中断和应用关闭均会先温和终止 Blender 及其后代进程，有限等待后强制终止；日志 drain 线程也会限时收束。
-- Worker 停止时执行 `shutdownNow()` 并等待运行任务完成清理；中断任务先写入脱敏 `BLENDER_WORKER_INTERRUPTED`，再恢复线程 interrupt flag。
-- Blender 子进程的工作目录、`HOME`、`TMPDIR`、`TMP`、`TEMP` 均限制在单任务临时目录；环境变量使用最小白名单。
-- Blender 启动增加 `--disable-autoexec`；FBX 导入关闭 image search。
-- OBJ 在 Blender 启动前检查并拒绝 `mtllib` 等外部依赖指令，返回 `BLENDER_EXTERNAL_DEPENDENCY_UNSUPPORTED`。
-- 原子 claim 成功后，旧 `RUNNING attempt` 会标记为 `FAILED / BLENDER_WORKER_LEASE_EXPIRED` 并填写完成时间；新 attempt 使用递增序号。
-- 新增人工确认重试接口：`POST /api/visualization-adapter/projects/{projectId}/conversion-jobs/{jobId}:retry`。
-- 复用 LW1A ticket。BLENDER 的转换产物绑定 job、attempt、source object version 和独立 output storage object；旧 source version 的产物/ticket 不能冒充当前版本。
-- 修复并发输家事务快照看不到赢家 artifact 的问题，使用锁定产物列表读取保持 LW1A 并发幂等响应完整。
+- `recordSeen(..., readable=false)` 继续写入 `SOURCE_UNREADABLE`、清零 missing，并刷新 `source_state_updated_at`。
+- 完整扫描判断“本轮未见”时改用 `source_state_updated_at`，不再只看 `last_verified_at`。
+- `last_verified_at` 仍只表示最近一次成功可读验证；`source_state_updated_at` 表示最近一次来源状态观察。
+- 扫描发现文件不可读后停止该文件后续候选入库/元数据 upsert，避免状态被重新写回 `SOURCE_ACTIVE`。
+- 不可读文件不会让整次目录扫描失败，因此同一轮其他真正未见文件仍可进入 missing 状态机。
+- 修正 MySQL `SET` 从左到右赋值造成的阈值提前问题：先根据旧计数计算状态，再递增 `source_missing_count`。
 
-## 4. 数据库迁移
+隔离夹具结果：
 
-新增且只新增：
+- 同轮看到但不可读：`SOURCE_UNREADABLE:0`
+- 后续第 1 次完整未见：`SOURCE_MISSING_PENDING:1`
+- 第 2 次完整未见：`SOURCE_MISSING_PENDING:2`
+- 第 3 次完整未见：`SOURCE_MISSING_CONFIRMED:3`
+- 取消、非递归部分扫描、目录不可达失败扫描：missing 均不增加。
 
-- `V44__bim_lw1b_blender_worker.sql`
+## 3. P1-2 NAS 来源分类
 
-迁移为 conversion job 增加 source extension、attempt 计数、最大次数、available time 和 lease 字段；为 attempt、derivative、artifact 增加输出对象及 attempt 追溯字段。
+只对以下记录执行本机 NAS 可达性检查和 relocation 匹配：
 
-验证结果：
+- `storage_provider=NAS`
+- 且 `source_type` 不是 `METADATA`
 
-- 当前数据库：V44 成功。
-- 临时干净数据库：V1 至 V44 启动迁移成功。
-- 未修改 V43 或更早 Flyway migration。
-- F1 没有新增迁移，也没有修改 V44、V43 或任何旧迁移。
+以下记录明确排除：
 
-## 5. 前端实现
+- `storage_provider=OBJECT_STORAGE`
+- `storage_provider=METADATA`
+- `source_type=METADATA`
 
-- 文件管理器识别 OBJ / FBX / STL 的 BLENDER QUICK_3D 路线。
-- 仅当 BLENDER capability 为 `AVAILABLE` 且当前账号有模型管理权限时显示“生成快速预览”。
-- 状态覆盖：可生成、已排队、转换中、可用、失败、人工重试。
-- 排队和运行状态只支持手动刷新，没有高频轮询。
-- READY 后复用原 `native-model-preview` Viewer，不创建 Blender 专用 Viewer。
-- Viewer 显示 `QUICK_3D · BLENDER` 和“快速预览 / 低精度”，明确不提供构件属性、构件树或 BIM 审查结论。
-- PNG 缩略图通过短时 ticket 展示；缩略图不可用时回退到普通模型状态，不影响文件表。
-- 右键“准备预览产物”与双击打开均进入同一 Blender 状态链路。
+只读响应新增兼容字段：
 
-## 6. 真实转换证据
+- `nasSourceCount`
+- `nonNasExcludedCount`
+- `objectStorageNativeCount`
+- `metadataOnlyCount`
 
-最近一次隔离样本结果：
+数量守恒口径：
 
-| 格式 | 状态 | 耗时 | GLB | PNG |
-| --- | --- | ---: | ---: | ---: |
-| OBJ | READY | 1941 ms | 940 bytes | 139935 bytes |
-| STL | READY | 1404 ms | 1104 bytes | 143491 bytes |
-| FBX | READY | 1549 ms | 1732 bytes | 151739 bytes |
+```text
+totalCount = nasSourceCount + nonNasExcludedCount
+nasSourceCount = currentReadableCount + missingCandidateCount
+```
 
-验证确认：
+隔离夹具包含 1 条 NAS、1 条对象存储原生、1 条 METADATA。结果为 `total=3 / nas=1 / excluded=2 / objectNative=1 / metadata=1`。对象原生记录的 active `OBJECT_STORED` version 正常计入 `objectifiedCount`，但不进入 NAS missing 或 relocation 候选。
 
-- 三种格式均先返回 `QUEUED`，创建接口耗时约 0.04 秒。
-- 输出 GLB 通过 magic/version/declared length 校验。
-- PNG 签名和宽高可解码，非空文件。
-- Three.js Viewer canvas 非空白，页面显示 BLENDER provider 标识。
-- job / attempt / derivative / artifact 可追溯至同一 source object version。
+来源状态统计现在只统计 NAS 来源；排除项通过单独字段解释，不再伪装成 NAS 状态。
 
-## 7. 失败、重试与恢复
+## 4. P1-3 新扫描门禁证明
 
-- 无效 OBJ：`BLENDER_FORMAT_INVALID`，后续有效任务继续完成。
-- 超大输入：`BLENDER_INPUT_TOO_LARGE`。
-- 独立后端真实 1 秒超时：`BLENDER_TIMEOUT`，子进程终止，响应未包含命令、本机路径或原始日志。
-- 人工重试：第一次超大失败后恢复测试元数据并重试，attempt 从 1 增至 2，最终 READY；active GLB 与 thumbnail 各保持一个。
-- 过期 lease：人为构造已有 attempt 1 为 `RUNNING` 的过期任务；恢复后 attempt 1 为 `FAILED / BLENDER_WORKER_LEASE_EXPIRED`，新 attempt 2 为 `READY`，最终 `RUNNING attempt=0`。
-- 应用关闭：独立后端在真实 Blender 仍运行时接收停止信号；wrapper 与 Blender 子进程均退出，任务临时目录清理，任务记录为 `FAILED / BLENDER_WORKER_INTERRUPTED`。
-- 专项 trap 会按夹具记录的 PID 再做一次精准清理；最终进程扫描中隔离测试 wrapper / Blender 残留为 0。
-- 中断恢复：独立后端重启后人工重试，中断任务恢复为 `READY`，未遗留 `RUNNING attempt`。
-- 外部引用：恶意 OBJ 引用隔离目录外的标记文件时，在 Blender 启动前返回 `BLENDER_EXTERNAL_DEPENDENCY_UNSUPPORTED`；标记文件 checksum 不变，路径未进入响应。
-- 成功、失败、超时后的 `job-*` 临时目录均已清理。
+完整扫描报告新增非敏感标记：
 
-## 8. 安全与范围边界
+- `sourceStateGateVersion=M3Y1_F1`
+- `sourceStateGateApplied=true|false`
 
-- 未移动、删除、重命名或覆盖真实 NAS / MinIO 源文件。
-- 源对象 version、size、checksum 在转换前后保持一致。
-- API/前端未返回 NAS 路径、bucket、object key、storage URI、Blender 路径、临时目录、原始子进程日志、token、secret、SQL 或 raw row。
-- 未新增 IFC / RVT / NWD / NWC 转换。
-- 未新增构件属性、空间树、爆炸、BIM 审查、parser、indexing 或 Hermes 能力。
-- 未修改葛兰岱尔 READY 产物与 legacy 主链路。
-- 未修改 `docs/**`。
-- F1 未修改前端业务交互，也未修改对象化队列。
-- 当前真实项目台账没有 OBJ / FBX / STL，因此本轮只以许可边界清晰的固定 CC0 样本验收。
-- 当前只是主机进程级隔离的最小防线；真实项目推广前仍需进一步容器/进程级沙箱加固。
+只有同时满足以下条件才算通过 M3Y-2 来源状态门禁：
 
-## 9. 修改文件
+1. 最新扫描是完整成功扫描。
+2. 报告版本等于 `M3Y1_F1`。
+3. `sourceStateGateApplied=true`。
+4. 所有启用映射均可达且均有上述证明。
 
-后端与迁移：
+扫描状态新增可解释字段：
 
-- `backend/delivery-app/src/main/resources/db/migration/V44__bim_lw1b_blender_worker.sql`
-- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/controller/VisualizationAdapterController.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderConversionExecutor.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderConversionWorker.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderProperties.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderProviderService.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderWorkerException.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewApplicationService.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewDtos.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewRepository.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/PreviewOptionAvailability.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/PreviewOrchestrationService.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/ProviderCapabilityRegistry.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/ProviderImplementationState.java`
-- `backend/delivery-visualization-adapter/src/main/resources/blender/convert_model.py`
+- `sourceStateGateVerifiedMappingCount`
+- `sourceStateGateVersion`
 
-前端与脚本：
+旧 `SUCCEEDED` 扫描虽然仍计入 `completeSuccessfulMappingCount`，但没有新标记，状态为 `SOURCE_STATE_GATE_PENDING`，不会让 `m3y2Eligible` 变成 true。隔离夹具已验证“旧成功=false、新标记完整成功=true”。
 
-- `frontend/src/modules/data-steward/components/AssetProjectFileBrowser.vue`
-- `frontend/src/modules/visualization/api/visualization.ts`
-- `frontend/src/modules/visualization/components/NativeGltfViewerCanvas.vue`
-- `frontend/src/modules/visualization/pages/NativeModelPreviewPage.vue`
-- `scripts/dev/check-bim-lw1b-blender-worker.sh`
-- `scripts/dev/check-bim-lw0-multi-provider-contract.sh`
+香港 518 的后台巡检任务 `5304` 已于 `2026-07-13 14:46:41 +08:00` 完成，报告包含 `sourceStateGateVersion=M3Y1_F1` 和 `sourceStateGateApplied=true`。当前唯一启用映射可达且已验证，因此 `m3y2Eligible=true`。
+
+F2 专项脚本不硬编码任务号、完成时间或当前 exact count，而是每次按以下关系计算期望资格并与接口结果比较：
+
+```text
+expectedEligible =
+  enabledMappingCount > 0
+  && status == COMPLETE_SUCCESS
+  && reachableMappingCount == enabledMappingCount
+  && sourceStateGateVerifiedMappingCount == enabledMappingCount
+  && sourceStateGateVersion == M3Y1_F1
+```
+
+无新门禁完整扫描时必须为 false；后台巡检完成后必须为 true。断言失败只输出门禁摘要和 `traceId`，不会打印候选列表。
+
+## 5. 数据库迁移
+
+- 未修改已经执行的 `V45__m3y1_nas_source_state.sql`。
+- 未新增 V46。
+- 本次返工不需要新增表或字段。
+
+## 6. 接口与安全边界
+
+继续复用 M3Y-1 三个超级管理员只读接口：
+
+- `GET /api/data-steward/storage-reconciliation/overview`
+- `GET /api/data-steward/projects/{projectId}/storage-reconciliation`
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation:dry-run`
+
+专项扫描确认响应未出现：
+
+- 真实 NAS 路径、`nas://`、`/Volumes`、`storage_path`、`storage_uri`
+- bucket、object key
+- SQL、raw row
+- token、secret、password
+
+未读取 PDF、Office、DWG、RVT、IFC 正文；未修改 Hermes、BIM、parser、indexing、documents/chunks、Qdrant 或 OpenSearch；未修改 `frontend/**` 或 `docs/**`。
+
+## 7. 隔离测试与清理
+
+专项脚本临时创建：
+
+- 1 个 `M3Y1_F1_FIXTURE_*` 项目
+- 1 个 `/tmp` 临时 NAS 根目录
+- NAS、OBJECT_STORAGE、METADATA 各 1 条文件记录
+- 1 条 active 对象版本
+- 旧扫描、新完整扫描、取消、部分和失败扫描记录
+
+测试结束后依次删除对象版本、对象元数据、候选、扫描任务、文件台账、映射、审计、事件、项目角色和项目，并删除临时目录。复核结果：夹具项目 `0`、夹具对象记录 `0`、临时目录不存在。
+
+真实项目未用于状态机写测试。
+
+## 8. F2 修改范围
+
+F2 只修改并暂存：
+
+- `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
 - `handoff/dev-agent/latest-report.md`
 
-F1 实际修改集中在：
+F1 的产品 Java、V45 和控制器/DTO 仍保持原暂存内容，本轮没有改动。未纳入 `handoff/dev-agent/current-prompt.md`、`handoff/test-agent/current-prompt.md`、未跟踪 Hermes 文档或 `tmp/**`。
 
-- `BlenderConversionExecutor.java`
-- `BlenderConversionWorker.java`
-- `NativePreviewRepository.java`
-- `convert_model.py`
-- `check-bim-lw1b-blender-worker.sh`
-- `handoff/dev-agent/latest-report.md`
+## 9. 验证结果
 
-## 10. 自测结果
-
-- 后端构建：PASS。
-- 前端构建：PASS。
+- 后端完整构建：PASS。
+- 前端构建：PASS；仅有既有 chunk size warning。
 - 健康检查：PASS，`status=UP`。
-- `check-bim-lw1b-blender-worker.sh`：PASS=24 FAIL=0。
-- `check-bim-lw1a-native-gltf-preview.sh`：PASS=25 FAIL=0。
-- `check-bim-lw0-multi-provider-contract.sh`：PASS=9 FAIL=0。
-- `check-8b-gd1-glandar-adapter-skeleton.sh`：PASS=14 FAIL=0。
-- `check-m3g8-object-first-read-fallback.sh`：PASS=7 FAIL=0。
-- `check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506`：PASS=18 FAIL=0。
-- 浏览器短验：文件管理页正常渲染，无控制台错误；固定样本 Viewer 非空白。
+- `check-m3y1-nas-ledger-reconciliation.sh`：`PASS=47 FAIL=0`。
+- `check-m3g8-object-first-read-fallback.sh`：`PASS=7 FAIL=0`。
+- `check-m3xq-objectification-background-queue.sh`：`PASS=43 FAIL=0`。
+- `check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506`：`PASS=18 FAIL=0`。
 - `git diff --check`：PASS。
+- `git diff --cached --check`：PASS。
 
-## 11. 运行状态与未完成项
+M3X-Q 回归按既有脚本创建 job `805`，状态 `COMPLETED`，为 project 504 的 3 个既有小样本补充对象副本，共 `8,470,787` bytes。该回归验证三个 NAS 原文件的 size/mtime 均未变化；此行为不是 M3Y-1/F2 接口产生，也不是 M3Y-2。
 
-- 后端继续运行在 `127.0.0.1:8080`，已注入本机 Blender 运行配置。
-- 前端继续运行在 `127.0.0.1:5173`。
-- 未做真实项目全量推广、生产部署、自动批处理或构件级 BIM 能力。
-- 转换质量只承诺低精度几何预览；复杂材质、贴图、超大场景和真实业务样本仍需后续专项验证。
-- 专项脚本的独立后端已改为默认使用当前 Maven 构建产物，避免再次误测 `tmp/run-logs` 中的旧运行副本。
-- 无关未跟踪 Hermes 交接文档未修改、未纳入本批。
+## 10. 风险与未完成项
+
+- `source_state_updated_at` 是现有秒级时间字段。极短时间内连续触发多次小目录扫描时，状态推进可能保守延后一轮，但不会提前误判缺失；正常巡检和专项脚本均满足时间分隔。
+- 香港 518 当前 `m3y2Eligible=true` 只代表来源状态安全门禁已满足，可以进入后续人工对账；未执行路径替换、台账退役或其他 M3Y-2 写动作。
+- `3,588` 条唯一 relocation 结果仍只是后续人工确认输入，不能自动替换；`212` 条歧义必须人工复核。
+- 本轮未软停用、删除、移动、改名或覆盖任何真实 NAS 文件，未执行台账替换或对象化迁移。
+
+## 11. 运行状态
+
+- 后端由 launchd `com.zhuoyu.datahub.backend` 持续运行于 `http://127.0.0.1:8080`，当前加载本次构建产物。
+- 前端持续运行于 `http://127.0.0.1:5173`。
+- 项目未关闭，测试 agent 和用户可以直接复验。

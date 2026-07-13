@@ -43,6 +43,7 @@ import com.zhuoyu.delivery.datasteward.asset.repository.AssetScanTaskRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.FileAccessTicketRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.NonstandardDirectoryRepository;
+import com.zhuoyu.delivery.datasteward.asset.repository.NasSourceStateRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.StorageRootRepository;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.api.PageResponse;
@@ -83,6 +84,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AssetApplicationService {
 
+    private static final String SOURCE_STATE_GATE_VERSION = "M3Y1_F1";
+
     private static final String MODULE_CODE = "data-steward";
     private static final String PERMISSION_FILE_PREVIEW = "DATA_STEWARD_FILE_PREVIEW";
     private static final String PERMISSION_FILE_DOWNLOAD = "DATA_STEWARD_FILE_DOWNLOAD";
@@ -120,6 +123,7 @@ public class AssetApplicationService {
     private final AssetImportJobRepository importJobRepository;
     private final AssetImportRowRepository importRowRepository;
     private final NonstandardDirectoryRepository nonstandardDirectoryRepository;
+    private final NasSourceStateRepository nasSourceStateRepository;
     private final StorageRootRepository storageRootRepository;
     private final FileAccessTicketRepository fileAccessTicketRepository;
     private final PermissionRepository permissionRepository;
@@ -158,6 +162,7 @@ public class AssetApplicationService {
         AssetImportJobRepository importJobRepository,
         AssetImportRowRepository importRowRepository,
         NonstandardDirectoryRepository nonstandardDirectoryRepository,
+        NasSourceStateRepository nasSourceStateRepository,
         StorageRootRepository storageRootRepository,
         FileAccessTicketRepository fileAccessTicketRepository,
         PermissionRepository permissionRepository,
@@ -177,6 +182,7 @@ public class AssetApplicationService {
         this.importJobRepository = importJobRepository;
         this.importRowRepository = importRowRepository;
         this.nonstandardDirectoryRepository = nonstandardDirectoryRepository;
+        this.nasSourceStateRepository = nasSourceStateRepository;
         this.storageRootRepository = storageRootRepository;
         this.fileAccessTicketRepository = fileAccessTicketRepository;
         this.permissionRepository = permissionRepository;
@@ -687,7 +693,7 @@ public class AssetApplicationService {
         String rootCode = truncate("HOURLY_PATROL_" + valueOrDash(mapping.projectCode()), 64);
         Long taskId = scanTaskRepository.insert(rootCode, mapping.nasPath(), mapping.projectId(),
             blankToNull(mapping.projectCode()), true, DEFAULT_SCAN_EXTENSIONS,
-            true, null, systemUserId);
+            false, null, systemUserId);
         auditLogApplicationService.record(mapping.projectId(), MODULE_CODE, "asset.scan.patrol.create",
             "SCAN_TASK", String.valueOf(taskId), systemUserId,
             Map.of("pathMappingId", mapping.id(), "projectCode", valueOrDash(mapping.projectCode())));
@@ -707,6 +713,7 @@ public class AssetApplicationService {
     private ScanTaskResponse executeScan(ScanTaskResponse task, List<PathMappingResponse> mappings,
                                            Long userId, java.util.Set<Long> allowedIds) {
         ScanCounters counters = new ScanCounters();
+        Instant seenCutoff = Instant.now().minusSeconds(1);
         StringBuilder failureMsgs = new StringBuilder();
         try {
             String scanDir = task.rootPath();
@@ -723,8 +730,8 @@ public class AssetApplicationService {
             counters.failedCount = Math.max(1, counters.failedCount);
             failureMsgs.append("扫描异常: ").append(e.getMessage());
         }
-        String reportJson = buildScanReportJson(task, counters);
         if (counters.canceled) {
+            String reportJson = buildScanReportJson(task, counters);
             scanTaskRepository.markCanceled(task.id(), counters.totalScanned, counters.autoIngested,
                 counters.pendingReview, counters.failedCount, counters.skippedLowValue,
                 counters.skippedDirectories, counters.lastScannedPath, reportJson);
@@ -735,6 +742,12 @@ public class AssetApplicationService {
                 "scan.cancel", userId, "SYSTEM", "扫描取消: " + task.rootCode(), null);
             return scanTaskRepository.requireById(task.id());
         }
+        if (isCompleteMappingScan(task, mappings, counters)) {
+            counters.missingStateUpdates = nasSourceStateRepository.recordSuccessfulMappingScan(
+                mappings.getFirst(), seenCutoff, userId);
+            counters.sourceStateGateApplied = true;
+        }
+        String reportJson = buildScanReportJson(task, counters);
         scanTaskRepository.markCompleted(task.id(), counters.totalScanned, counters.autoIngested,
             counters.pendingReview, counters.failedCount, counters.skippedLowValue,
             counters.skippedDirectories, counters.lastScannedPath,
@@ -2198,6 +2211,8 @@ public class AssetApplicationService {
         }
         File[] entries = dir.listFiles();
         if (entries == null) {
+            counters.failedCount++;
+            failureMsgs.append("目录不可读取: ").append(dir.getName()).append("; ");
             return;
         }
         for (File entry : entries) {
@@ -2232,6 +2247,22 @@ public class AssetApplicationService {
         String name = file.getName();
         String filePath = file.getAbsolutePath();
         long fileSize = file.length();
+
+        PathMappingResponse directMapping = mappings.stream()
+            .filter(mapping -> mapping.projectId() != null
+                && allowedIds.contains(mapping.projectId())
+                && isPathInsideMapping(filePath, mapping.nasPath()))
+            .max(Comparator.comparingInt(mapping -> mapping.nasPath().length()))
+            .orElse(null);
+        boolean readable = Files.isReadable(file.toPath());
+        if (directMapping != null) {
+            nasSourceStateRepository.recordSeen(
+                directMapping.projectId(), filePath, readable, userId);
+            if (!readable) {
+                maybeUpdateScanProgress(task.id(), counters, "文件当前不可读: " + name);
+                return;
+            }
+        }
 
         if (isLowValueFile(name, fileSize)) {
             counters.skippedLowValue++;
@@ -2373,6 +2404,9 @@ public class AssetApplicationService {
             + ",\"skippedLowValue\":" + counters.skippedLowValue
             + ",\"skippedDirectories\":" + counters.skippedDirectories
             + ",\"skippedExisting\":" + counters.skippedExisting
+            + ",\"missingStateUpdates\":" + counters.missingStateUpdates
+            + ",\"sourceStateGateVersion\":\"" + SOURCE_STATE_GATE_VERSION + "\""
+            + ",\"sourceStateGateApplied\":" + counters.sourceStateGateApplied
             + ",\"canceled\":" + counters.canceled
             + ",\"lastScannedPath\":\"" + jsonEscape(counters.lastScannedPath) + "\""
             + "}";
@@ -2381,6 +2415,44 @@ public class AssetApplicationService {
     private String jsonEscape(String value) {
         if (value == null) return "";
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private boolean isCompleteMappingScan(
+        ScanTaskResponse task,
+        List<PathMappingResponse> mappings,
+        ScanCounters counters
+    ) {
+        if (mappings.size() != 1 || counters.canceled || counters.failedCount > 0
+            || counters.skippedDirectories > 0 || !Boolean.TRUE.equals(task.recursive())
+            || Boolean.TRUE.equals(task.skipLowValueDirectories())) {
+            return false;
+        }
+        PathMappingResponse mapping = mappings.getFirst();
+        return mapping.projectId() != null
+            && mapping.projectId().equals(task.projectId())
+            && sameNormalizedPath(task.rootPath(), mapping.nasPath());
+    }
+
+    private boolean isPathInsideMapping(String path, String mappingRoot) {
+        if (path == null || mappingRoot == null) {
+            return false;
+        }
+        String normalizedRoot = stripTrailingSeparators(mappingRoot);
+        return path.equals(normalizedRoot) || path.startsWith(normalizedRoot + File.separator);
+    }
+
+    private boolean sameNormalizedPath(String left, String right) {
+        return left != null && right != null
+            && stripTrailingSeparators(left).equals(stripTrailingSeparators(right));
+    }
+
+    private String stripTrailingSeparators(String value) {
+        String normalized = value == null ? "" : value;
+        while (normalized.length() > 1
+            && (normalized.endsWith("/") || normalized.endsWith("\\"))) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
     }
 
     // ===== helpers =====
@@ -2393,6 +2465,8 @@ public class AssetApplicationService {
         private int skippedLowValue;
         private int skippedDirectories;
         private int skippedExisting;
+        private int missingStateUpdates;
+        private boolean sourceStateGateApplied;
         private boolean canceled;
         private String lastScannedPath;
         private long lastProgressAtMs;
