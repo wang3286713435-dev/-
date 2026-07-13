@@ -1,136 +1,136 @@
-# 开发 Agent 最新报告：BIM-LW1A-F1 可靠性契约返工
+# BIM-LW1B-F1 Worker 生命周期收口开发报告
 
-## 0. F1 三个 P1 修复结果
+更新时间：2026-07-13
 
-### P1-1：无效 GLB 被错误登记为 READY
+## 1. 本轮目标与结论
 
-- 在登记 derivative / artifact 前，通过 `StorageService` 只读取对象副本前 12 字节。
-- 校验 header 完整性、`glTF` magic、GLB version 2、声明长度与对象实际长度，且长度不小于 12。
-- 不将大型 GLB 整体载入内存。校验失败稳定返回 `GLB_INVALID`，job / attempt 记录 `FAILED`，不登记 `AVAILABLE` artifact。
-- 专项实测：错误 magic、version、length 三个 `.glb` 样本均 FAILED，结果为 `3 jobs FAILED / 3 attempts FAILED / 0 AVAILABLE artifacts`。
+本报告保留 `BIM-LW1B` 原实现事实，并覆盖记录主 agent 审计后的
+`BIM-LW1B-F1 Worker 生命周期收口`。本次返工只处理三项 P1：
 
-### P1-2：旧 ticket 在 artifact 更新后可能读到新版本
+1. 后端中断时收束 Blender 进程树。
+2. 过期 lease 恢复时关闭旧 `RUNNING attempt`。
+3. 增加最小外部引用防线。
 
-- `openArtifact()` 现在同时校验 ticket action、project、file、artifact、conversion job 的完整绑定。
-- 同时要求 ticket job、当前 artifact 和 active object version 的 `source_object_version_id` 一致，artifact storage object 也必须对应当前版本。
-- 任一不一致统一返回 HTTP 403 / `NATIVE_PREVIEW_TICKET_INVALID`，不打开对象流。
-- 专项实测：v1 ticket 发放后切换 v2，重新准备并更新同一 artifact 台账；v1 旧 ticket 被 403 拒绝，v2 新 ticket 返回与 v2 fixture 完全一致的内容。非 `VIEW` action 票据也已实测拒绝。
+原 `BIM-LW1B` 后台隔离转换链路为：
 
-### P1-3：并发重复提交唯一键 500
+`对象化源文件 -> QUICK_3D 人工确认 -> QUEUED -> lease worker -> Blender -> GLB + PNG -> derivative/artifact -> 短时 ticket -> 复用 LW1A Three.js Viewer`
 
-- 保留 `V43` 数据库唯一键作为最终仲裁，未使用 Java 全局锁，未删除唯一键。
-- 仅捕获确定的 `DuplicateKeyException`；冲突后用 MySQL `FOR UPDATE` 当前读取唯一键选出的真实 job、attempt 和 artifact，不伪造成功结果。
-- FAILED job 重试也使用条件更新抢占，避免并发新增重复 attempt。
-- 专项实测：两个同时 POST 均 HTTP 200，指向同一 job / artifact，其中一条明确 `reused=true`；数据库最终为 `1 job / 1 attempt / 1 active QUICK_3D artifact`。
+固定 CC0 隔离样本已真实通过 Blender 5.1.2 转换。HTTP 创建任务在转换结束前返回 `QUEUED`，没有同步等待 Blender。当前仍是固定样本验证，不代表真实项目全量推广或生产 rollout。
 
-返工未新增迁移，未修改已执行的 `V43__bim_lw1a_native_preview_jobs.sql`。
+F1 专项脚本为 `PASS=24 FAIL=0`。本报告只说明开发返工及自测完成，是否进入正式测试或收口仍由主 agent 决定。
 
-## 1. 本轮结果
+## 2. 读取与复用的关键基线
 
-BIM-LW1A 已完成真实最小闭环：
+- `handoff/main-agent/bim-lw1b-blender-worker-plan.md`
+- `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`
+- `handoff/main-agent/bim-lw-multi-engine-task-graph.md`
+- `handoff/main-agent/bim-lw1a-native-preview-closure.md`
+- LW1A conversion job、attempt、artifact ticket 和 Three.js Viewer
+- 葛兰岱尔 legacy 路线保持不变
 
-```text
-已对象化 GLB / 自包含 GLTF
--> 创建或复用 NATIVE_GLTF conversion job
--> 记录 conversion attempt
--> 登记现有 derivative / preview artifact
--> 发放受控 opaque artifact ticket
--> 平台 Three.js Viewer 读取真实模型对象
-```
+## 3. 后端实现
 
-`NATIVE_GLTF` 已从 `PLANNED` 改为 `AVAILABLE`。`BLENDER`、`OPEN_IFC`、`REVIT_BRIDGE` 仍为 `PLANNED`，葛兰岱尔仍是独立 legacy 正式 BIM 主链路。
+- 新增安全配置 `bim.blender.*`，默认关闭；只有 enabled、可执行文件有效且版本探测通过时，BLENDER 才返回 `AVAILABLE`。
+- 本机运行时已安全注入 Blender 5.1.2，API、前端、日志和本报告均未输出可执行文件路径。
+- 新增隔离 worker，默认并发 1，使用原子 claim + lease；过期 lease 可恢复。
+- 使用 `ProcessBuilder` 结构化参数调用 Blender，不拼 shell 命令，不把文件名带入命令字符串。
+- 输入只通过 `StorageService` 读取当前 active object version，不扫描 NAS 或 MinIO 底层目录。
+- 输出使用不含业务路径和文件名的 opaque key 写入对象存储。
+- Blender 脚本支持 OBJ / FBX / STL，执行居中、尺度归一、可配置面数压缩、GLB 2.0 导出和 PNG 缩略图渲染。
+- 增加 `--python-exit-code`，Python 脚本错误不会再被 Blender 的退出码 0 掩盖。
+- 单个失败任务进入 `FAILED`，不阻塞下一任务；超时会终止子进程并记录脱敏错误。
+- 超时、线程中断和应用关闭均会先温和终止 Blender 及其后代进程，有限等待后强制终止；日志 drain 线程也会限时收束。
+- Worker 停止时执行 `shutdownNow()` 并等待运行任务完成清理；中断任务先写入脱敏 `BLENDER_WORKER_INTERRUPTED`，再恢复线程 interrupt flag。
+- Blender 子进程的工作目录、`HOME`、`TMPDIR`、`TMP`、`TEMP` 均限制在单任务临时目录；环境变量使用最小白名单。
+- Blender 启动增加 `--disable-autoexec`；FBX 导入关闭 image search。
+- OBJ 在 Blender 启动前检查并拒绝 `mtllib` 等外部依赖指令，返回 `BLENDER_EXTERNAL_DEPENDENCY_UNSUPPORTED`。
+- 原子 claim 成功后，旧 `RUNNING attempt` 会标记为 `FAILED / BLENDER_WORKER_LEASE_EXPIRED` 并填写完成时间；新 attempt 使用递增序号。
+- 新增人工确认重试接口：`POST /api/visualization-adapter/projects/{projectId}/conversion-jobs/{jobId}:retry`。
+- 复用 LW1A ticket。BLENDER 的转换产物绑定 job、attempt、source object version 和独立 output storage object；旧 source version 的产物/ticket 不能冒充当前版本。
+- 修复并发输家事务快照看不到赢家 artifact 的问题，使用锁定产物列表读取保持 LW1A 并发幂等响应完整。
 
-## 2. 数据库迁移与表
+## 4. 数据库迁移
 
-新增 Flyway：
+新增且只新增：
 
-- `V43__bim_lw1a_native_preview_jobs.sql`
+- `V44__bim_lw1b_blender_worker.sql`
 
-新增：
+迁移为 conversion job 增加 source extension、attempt 计数、最大次数、available time 和 lease 字段；为 attempt、derivative、artifact 增加输出对象及 attempt 追溯字段。
 
-- `visualization_conversion_jobs`：绑定项目、文件、asset UUID、active object version、profile、provider、幂等键、状态与脱敏错误。
-- `visualization_conversion_attempts`：记录各 provider attempt 的顺序、状态、时间和脱敏失败原因。
-- `visualization_artifact_tickets`：短时票据，绑定 user / project / file / artifact / action / expiry / traceId。
+验证结果：
 
-复用并扩展：
+- 当前数据库：V44 成功。
+- 临时干净数据库：V1 至 V44 启动迁移成功。
+- 未修改 V43 或更早 Flyway migration。
+- F1 没有新增迁移，也没有修改 V44、V43 或任何旧迁移。
 
-- `data_file_derivatives`、`data_preview_artifacts` 增加 `conversion_job_id` 和 `source_object_version_id`。
-- 没有新建第二套 artifact 台账。
+## 5. 前端实现
 
-迁移验证：
+- 文件管理器识别 OBJ / FBX / STL 的 BLENDER QUICK_3D 路线。
+- 仅当 BLENDER capability 为 `AVAILABLE` 且当前账号有模型管理权限时显示“生成快速预览”。
+- 状态覆盖：可生成、已排队、转换中、可用、失败、人工重试。
+- 排队和运行状态只支持手动刷新，没有高频轮询。
+- READY 后复用原 `native-model-preview` Viewer，不创建 Blender 专用 Viewer。
+- Viewer 显示 `QUICK_3D · BLENDER` 和“快速预览 / 低精度”，明确不提供构件属性、构件树或 BIM 审查结论。
+- PNG 缩略图通过短时 ticket 展示；缩略图不可用时回退到普通模型状态，不影响文件表。
+- 右键“准备预览产物”与双击打开均进入同一 Blender 状态链路。
 
-- 当前数据库 `V43` 已成功执行。
-- 临时干净数据库从零启动并执行到 `V43`，通过后已删除临时库。
-- 未修改旧 Flyway migration。
+## 6. 真实转换证据
 
-## 3. 新增接口
+最近一次隔离样本结果：
 
-- `POST /api/visualization-adapter/projects/{projectId}/files/{fileId}/conversion-jobs`
-- `GET /api/visualization-adapter/projects/{projectId}/conversion-jobs/{jobId}`
-- `POST /api/visualization-adapter/projects/{projectId}/artifacts/{artifactId}:viewer-ticket`
-- `GET /api/visualization-adapter/artifact-access/{ticket}`
+| 格式 | 状态 | 耗时 | GLB | PNG |
+| --- | --- | ---: | ---: | ---: |
+| OBJ | READY | 1941 ms | 940 bytes | 139935 bytes |
+| STL | READY | 1404 ms | 1104 bytes | 143491 bytes |
+| FBX | READY | 1549 ms | 1732 bytes | 151739 bytes |
 
-创建任务必须 `confirmed=true`，并复用 `DATA_STEWARD_MODEL_MANAGE` 权限。有项目查看与文件预览权限的用户，可为已就绪 artifact 申请短时 Viewer ticket。
+验证确认：
 
-## 4. Native job / artifact 数据流
+- 三种格式均先返回 `QUEUED`，创建接口耗时约 0.04 秒。
+- 输出 GLB 通过 magic/version/declared length 校验。
+- PNG 签名和宽高可解码，非空文件。
+- Three.js Viewer canvas 非空白，页面显示 BLENDER provider 标识。
+- job / attempt / derivative / artifact 可追溯至同一 source object version。
 
-1. 后端校验登录态、当前项目、文件归属、模型管理权限和人工确认。
-2. 只查找文件的当前 active object version；`NAS_ONLY` 返回 `OBJECT_STORAGE_REQUIRED`。
-3. GLB 先只读取 12 字节 header 验证 magic / version / 声明长度，通过后才将同一 storage object 登记为 `QUICK_3D` artifact，不复制、不转换、不覆盖源对象。
-4. GLTF 只允许 data URI 自包含资源；外部 `.bin`、纹理或相对 URL 返回 `GLTF_EXTERNAL_DEPENDENCY_UNSUPPORTED`。
-5. 以 project / file / source object version / profile / provider 生成幂等键，重复点击复用同一 job / attempt / artifact。
-6. Viewer ticket 只暴露 opaque 访问路径；取流时再校验用户、项目、权限和 active object version。
-7. active object version 变更后，重新准备前旧 artifact 返回 `NATIVE_PREVIEW_ARTIFACT_STALE`；重新准备并更新 artifact 后，旧 job 绑定的 ticket 返回 `NATIVE_PREVIEW_TICKET_INVALID`。
+## 7. 失败、重试与恢复
 
-## 5. 前端与 Viewer
+- 无效 OBJ：`BLENDER_FORMAT_INVALID`，后续有效任务继续完成。
+- 超大输入：`BLENDER_INPUT_TOO_LARGE`。
+- 独立后端真实 1 秒超时：`BLENDER_TIMEOUT`，子进程终止，响应未包含命令、本机路径或原始日志。
+- 人工重试：第一次超大失败后恢复测试元数据并重试，attempt 从 1 增至 2，最终 READY；active GLB 与 thumbnail 各保持一个。
+- 过期 lease：人为构造已有 attempt 1 为 `RUNNING` 的过期任务；恢复后 attempt 1 为 `FAILED / BLENDER_WORKER_LEASE_EXPIRED`，新 attempt 2 为 `READY`，最终 `RUNNING attempt=0`。
+- 应用关闭：独立后端在真实 Blender 仍运行时接收停止信号；wrapper 与 Blender 子进程均退出，任务临时目录清理，任务记录为 `FAILED / BLENDER_WORKER_INTERRUPTED`。
+- 专项 trap 会按夹具记录的 PID 再做一次精准清理；最终进程扫描中隔离测试 wrapper / Blender 残留为 0。
+- 中断恢复：独立后端重启后人工重试，中断任务恢复为 `READY`，未遗留 `RUNNING attempt`。
+- 外部引用：恶意 OBJ 引用隔离目录外的标记文件时，在 Blender 启动前返回 `BLENDER_EXTERNAL_DEPENDENCY_UNSUPPORTED`；标记文件 checksum 不变，路径未进入响应。
+- 成功、失败、超时后的 `job-*` 临时目录均已清理。
 
-新增平台原生 Three.js Viewer：
+## 8. 安全与范围边界
 
-- 路由：`/visualization/native-model-viewer`。
-- 只从平台 artifact ticket 读取 GLB / GLTF，不加载葛兰岱尔脚本。
-- 支持鼠标旋转、滚轮缩放、重置视角、自动旋转、全屏和移动端触控。
-- 画布有稳定尺寸，页面显示项目 / BIM 协同 / 模型预览 / 文件名上下文。
-- 明确显示 `QUICK_3D · NATIVE_GLTF`，不承诺构件属性、构件树或正式工程审查。
-- 文件管理器中 GLB / GLTF 只在用户点击“准备 / 打开”后创建或复用任务，不批量自动处理。
-- 未准备时使用中性信息态，不提前显示绿色“成功”。
+- 未移动、删除、重命名或覆盖真实 NAS / MinIO 源文件。
+- 源对象 version、size、checksum 在转换前后保持一致。
+- API/前端未返回 NAS 路径、bucket、object key、storage URI、Blender 路径、临时目录、原始子进程日志、token、secret、SQL 或 raw row。
+- 未新增 IFC / RVT / NWD / NWC 转换。
+- 未新增构件属性、空间树、爆炸、BIM 审查、parser、indexing 或 Hermes 能力。
+- 未修改葛兰岱尔 READY 产物与 legacy 主链路。
+- 未修改 `docs/**`。
+- F1 未修改前端业务交互，也未修改对象化队列。
+- 当前真实项目台账没有 OBJ / FBX / STL，因此本轮只以许可边界清晰的固定 CC0 样本验收。
+- 当前只是主机进程级隔离的最小防线；真实项目推广前仍需进一步容器/进程级沙箱加固。
 
-浏览器实测截图：
+## 9. 修改文件
 
-- `/Users/vc/Documents/数字化交付平台/tmp/bim-lw1a-native-viewer.png`
-- Playwright 已验证 canvas 非空白、模型真实显示、桌面旋转/缩放/重置/全屏、移动端触控和无横向溢出。
+后端与迁移：
 
-## 6. Fixture 来源与清理
-
-- 使用专项脚本现场生成的最小蓝色三角 GLB，752 bytes。
-- fixture 由项目自制，在脚本头部明确以 `CC0-1.0` 释放。
-- fixture 仅进入唯一隔离测试项目和对象存储，隔离 NAS 目录未生成模型本体。
-- 测试结束后数据库项目、文件、job、attempt、artifact、ticket 等测试记录已清理/软删除。
-- 为避免脚本越权直接删除外部 MinIO 物理对象，测试对象使用唯一项目/运行前缀，物理对象可能保留；未返回或记录 bucket / object key。
-
-## 7. 权限、幂等、版本与安全验证
-
-专项脚本已验证：
-
-- 未登录创建任务被 401 拒绝。
-- 项目查看者不能创建 job，未人工确认的 job 被拒绝。
-- 跨项目 fileId 和跨项目 artifact ticket 均被拒绝。
-- 合法查看者可获得绑定 user / project / file / artifact / action / expiry / traceId 的短时票据。
-- 重复提交不增加 attempt 或 active artifact。
-- 两个并发请求均成功返回同一 job / artifact，数据库只保留一个首次 attempt。
-- 错误 magic / version / length 的 GLB 均返回 `GLB_INVALID`，失败响应与数据库 failure message 禁出字段扫描通过。
-- `NAS_ONLY`、对象不可读、外部依赖 GLTF 都返回明确业务错误。
-- 原对象 size/checksum 与对象版本数不变，葛兰岱尔任务数不变。
-- active object version 变更并重新准备后，v1 旧 ticket 不能读取 v2，v2 新 ticket 可受控读取 v2。
-- 产品响应和头信息未暴露 NAS 路径、`storage_path`、`storage_uri`、bucket、object key、MinIO endpoint、token、secret、SQL 或 raw row。
-
-## 8. 改动文件
-
-后端：
-
-- `backend/delivery-app/src/main/resources/db/migration/V43__bim_lw1a_native_preview_jobs.sql`
-- `backend/delivery-core/src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java`
+- `backend/delivery-app/src/main/resources/db/migration/V44__bim_lw1b_blender_worker.sql`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/controller/VisualizationAdapterController.java`
-- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/controller/VisualizationGlobalController.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderConversionExecutor.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderConversionWorker.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderProperties.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderProviderService.java`
+- `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/BlenderWorkerException.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewApplicationService.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewDtos.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/NativePreviewRepository.java`
@@ -138,67 +138,46 @@ BIM-LW1A 已完成真实最小闭环：
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/PreviewOrchestrationService.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/ProviderCapabilityRegistry.java`
 - `backend/delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/orchestration/ProviderImplementationState.java`
+- `backend/delivery-visualization-adapter/src/main/resources/blender/convert_model.py`
 
-前端：
+前端与脚本：
 
-- `frontend/src/modules/core/layout/AppLayout.vue`
 - `frontend/src/modules/data-steward/components/AssetProjectFileBrowser.vue`
 - `frontend/src/modules/visualization/api/visualization.ts`
 - `frontend/src/modules/visualization/components/NativeGltfViewerCanvas.vue`
 - `frontend/src/modules/visualization/pages/NativeModelPreviewPage.vue`
-- `frontend/src/router/index.ts`
-
-脚本与报告：
-
-- `scripts/dev/check-bim-lw1a-native-gltf-preview.sh`
+- `scripts/dev/check-bim-lw1b-blender-worker.sh`
 - `scripts/dev/check-bim-lw0-multi-provider-contract.sh`
 - `handoff/dev-agent/latest-report.md`
 
-## 9. 自测结果
+F1 实际修改集中在：
 
-```text
-./backend/mvnw -f backend/pom.xml -pl delivery-app -am -DskipTests package
-PASS
+- `BlenderConversionExecutor.java`
+- `BlenderConversionWorker.java`
+- `NativePreviewRepository.java`
+- `convert_model.py`
+- `check-bim-lw1b-blender-worker.sh`
+- `handoff/dev-agent/latest-report.md`
 
-corepack pnpm --dir frontend build
-PASS（仅既有 Vite chunk size warning）
+## 10. 自测结果
 
-curl -fsS http://127.0.0.1:8080/actuator/health
-PASS {"status":"UP"}
+- 后端构建：PASS。
+- 前端构建：PASS。
+- 健康检查：PASS，`status=UP`。
+- `check-bim-lw1b-blender-worker.sh`：PASS=24 FAIL=0。
+- `check-bim-lw1a-native-gltf-preview.sh`：PASS=25 FAIL=0。
+- `check-bim-lw0-multi-provider-contract.sh`：PASS=9 FAIL=0。
+- `check-8b-gd1-glandar-adapter-skeleton.sh`：PASS=14 FAIL=0。
+- `check-m3g8-object-first-read-fallback.sh`：PASS=7 FAIL=0。
+- `check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506`：PASS=18 FAIL=0。
+- 浏览器短验：文件管理页正常渲染，无控制台错误；固定样本 Viewer 非空白。
+- `git diff --check`：PASS。
 
-bash scripts/dev/check-bim-lw1a-native-gltf-preview.sh
-PASS=25 FAIL=0
+## 11. 运行状态与未完成项
 
-bash scripts/dev/check-bim-lw0-multi-provider-contract.sh
-PASS=9 FAIL=0
-
-bash scripts/dev/check-8b-gd1-glandar-adapter-skeleton.sh
-PASS=14 FAIL=0
-
-bash scripts/dev/check-m3g8-object-first-read-fallback.sh
-PASS=7 FAIL=0
-
-bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
-PASS=18 FAIL=0
-
-当前库 + 临时干净库 Flyway V43
-PASS
-```
-
-## 10. 明确未做与边界
-
-- 未安装或调用 Blender、IfcOpenShell、web-ifc、Revit Bridge。
-- 未实现 LW1B 的 Blender 转换，未实现 LW2 IFC BIM，未实现 LW3 Revit Bridge。
-- 未支持 OBJ / FBX / STL 转换。
-- 未修改葛兰岱尔 READY Viewer、历史任务、Station 配置或 Glandar 任务数据。
-- 未修改 Hermes、语义索引、工程主数据、交付判断或下载链路。
-- 未修改 `docs/**`，未触碰无关 Hermes 文档。
-- 未移动、删除、重命名或覆盖真实 NAS / MinIO 原文件。
-
-## 11. 运行状态与风险
-
-- 后端保持运行：`http://127.0.0.1:8080`。
-- 前端保持运行：`http://127.0.0.1:5173`。
-- 当前开发库存在已执行但当前分支未提供的 `V34`，本机运行时仍使用 Flyway `*:missing` 兼容参数；本轮未修改或伪造该历史。
-- Three.js 包体产生 Vite chunk size warning，不影响构建或 Viewer 实测；后续可单独做包拆分优化。
-- 当前原生 Viewer 只是几何预览，不是 BIM 构件语义或正式工程审查能力。
+- 后端继续运行在 `127.0.0.1:8080`，已注入本机 Blender 运行配置。
+- 前端继续运行在 `127.0.0.1:5173`。
+- 未做真实项目全量推广、生产部署、自动批处理或构件级 BIM 能力。
+- 转换质量只承诺低精度几何预览；复杂材质、贴图、超大场景和真实业务样本仍需后续专项验证。
+- 专项脚本的独立后端已改为默认使用当前 Maven 构建产物，避免再次误测 `tmp/run-logs` 中的旧运行副本。
+- 无关未跟踪 Hermes 交接文档未修改、未纳入本批。

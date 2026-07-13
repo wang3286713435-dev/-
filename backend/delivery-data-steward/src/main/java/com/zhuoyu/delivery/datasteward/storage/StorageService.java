@@ -96,6 +96,36 @@ public class StorageService {
         return openObjectReadable(reference, file);
     }
 
+    public StoredResource openStoredObject(Long storageObjectId, String fallbackContentType) {
+        StorageReference reference = jdbcTemplate.query("""
+            SELECT provider, bucket, object_key
+            FROM data_storage_objects
+            WHERE id = :storageObjectId
+              AND deleted = 0
+              AND storage_state = 'OBJECT_STORED'
+            """, new MapSqlParameterSource("storageObjectId", storageObjectId), (rs, rowNum) ->
+            new StorageReference(rs.getString("provider"), rs.getString("bucket"),
+                rs.getString("object_key"), null)).stream().findFirst()
+            .orElseThrow(() -> new BusinessException("ASSET_OBJECT_NOT_READABLE",
+                "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED));
+        ObjectStorageProvider provider = providerFor(reference.provider());
+        try {
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                .bucket(reference.bucket()).object(reference.objectKey()).build());
+            String contentType = hasText(stat.contentType()) ? stat.contentType()
+                : hasText(fallbackContentType) ? fallbackContentType : "application/octet-stream";
+            return new StoredResource(
+                new InputStreamResource(provider.client().getObject(GetObjectArgs.builder()
+                    .bucket(reference.bucket()).object(reference.objectKey()).build())),
+                contentType, stat.size(), reference.provider(), "OBJECT_STORED", "OBJECT_STORAGE",
+                false, "fallback_disabled", "OBJECT_READABLE", true,
+                "预览产物已通过受控对象存储入口读取。");
+        } catch (Exception exception) {
+            throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
+                "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
     private StoredResource openObjectReadable(StorageReference reference, FileAssetResponse file) {
         ObjectStorageProvider provider = providerFor(reference.provider());
         try {
@@ -272,6 +302,66 @@ public class StorageService {
         } catch (Exception exception) {
             throw new BusinessException("OBJECT_UPLOAD_FAILED",
                 "对象存储暂不可用，新增文件未写入", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    public ObjectWriteResult writeDerivedObject(
+        String checksum,
+        String contentType,
+        Long sizeBytes,
+        InputStream inputStream,
+        String targetProvider,
+        String extension
+    ) {
+        String providerCode = normalizeTargetProvider(targetProvider);
+        ObjectStorageProvider provider = providerFor(providerCode);
+        String bucket = defaultBucket(providerCode);
+        String opaqueId = UUID.randomUUID().toString().replace("-", "");
+        String safeExtension = extension == null ? "bin" : extension.toLowerCase(Locale.ROOT)
+            .replaceAll("[^a-z0-9]", "");
+        if (safeExtension.isBlank()) safeExtension = "bin";
+        String objectKey = "derivatives/" + opaqueId.substring(0, 2) + "/" + opaqueId + "." + safeExtension;
+        String safeContentType = hasText(contentType) ? contentType : "application/octet-stream";
+        try (InputStream uploadStream = inputStream) {
+            ensureBucket(provider.client(), bucket);
+            provider.client().putObject(PutObjectArgs.builder()
+                .bucket(bucket)
+                .object(objectKey)
+                .contentType(safeContentType)
+                .stream(uploadStream, sizeBytes == null ? -1 : sizeBytes, -1)
+                .build());
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                .bucket(bucket)
+                .object(objectKey)
+                .build());
+            if (sizeBytes != null && stat.size() != sizeBytes) {
+                throw new BusinessException("DERIVATIVE_UPLOAD_VERIFY_FAILED",
+                    "预览产物写入校验失败：文件大小不一致", HttpStatus.PRECONDITION_FAILED);
+            }
+            return new ObjectWriteResult(
+                providerCode, bucket, objectKey, stat.etag(), checksum,
+                safeContentType, stat.size(), sha256Text("DERIVATIVE:" + opaqueId), Instant.now());
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException("DERIVATIVE_UPLOAD_FAILED",
+                "预览产物写入对象存储失败", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    public void removeDerivedObject(ObjectWriteResult result) {
+        if (result == null || !isObjectProvider(result.provider())
+            || !hasText(result.bucket()) || !hasText(result.objectKey())) {
+            return;
+        }
+        try {
+            ObjectStorageProvider provider = providerFor(result.provider());
+            provider.client().removeObject(RemoveObjectArgs.builder()
+                .bucket(result.bucket())
+                .object(result.objectKey())
+                .build());
+        } catch (Exception ignored) {
+            // Best effort only for newly generated derivatives; source objects are never removed here.
         }
     }
 

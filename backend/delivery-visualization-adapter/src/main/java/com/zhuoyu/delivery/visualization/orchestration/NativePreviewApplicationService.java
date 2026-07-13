@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.Artifac
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ArtifactViewerTicketResponse;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionAttemptResponse;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobCreateRequest;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobRetryRequest;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobResponse;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.NativePreviewArtifactResponse;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ActiveObjectVersion;
@@ -46,7 +47,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class NativePreviewApplicationService {
 
     private static final String MODULE_CODE = "visualization-adapter";
-    private static final String PROVIDER = "NATIVE_GLTF";
+    private static final String NATIVE_PROVIDER = "NATIVE_GLTF";
+    private static final String BLENDER_PROVIDER = "BLENDER";
     private static final String PROFILE = "QUICK_3D";
     private static final String PERMISSION_MODEL_MANAGE = "DATA_STEWARD_MODEL_MANAGE";
     private static final String PERMISSION_FILE_PREVIEW = "DATA_STEWARD_FILE_PREVIEW";
@@ -59,6 +61,7 @@ public class NativePreviewApplicationService {
     private final ProjectAccessApplicationService projectAccessApplicationService;
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
+    private final BlenderProviderService blenderProviderService;
 
     public NativePreviewApplicationService(
         NativePreviewRepository repository,
@@ -68,7 +71,8 @@ public class NativePreviewApplicationService {
         PermissionRepository permissionRepository,
         ProjectAccessApplicationService projectAccessApplicationService,
         AuditLogApplicationService auditLogApplicationService,
-        ObjectMapper objectMapper
+        ObjectMapper objectMapper,
+        BlenderProviderService blenderProviderService
     ) {
         this.repository = repository;
         this.fileResourceApplicationService = fileResourceApplicationService;
@@ -78,6 +82,7 @@ public class NativePreviewApplicationService {
         this.projectAccessApplicationService = projectAccessApplicationService;
         this.auditLogApplicationService = auditLogApplicationService;
         this.objectMapper = objectMapper;
+        this.blenderProviderService = blenderProviderService;
     }
 
     @Transactional(noRollbackFor = BusinessException.class)
@@ -92,6 +97,12 @@ public class NativePreviewApplicationService {
         var fileResource = fileResourceApplicationService.requireFile(projectId, fileId);
         FileAssetResponse file = assetApplicationService.getFileByIdForDisplay(userId, fileId);
         String extension = sourceExtension(fileResource.originalName());
+        if (List.of("OBJ", "FBX", "STL").contains(extension)) {
+            requireRequestedProvider(request, PreviewProviderId.BLENDER);
+            return createOrReuseBlender(userId, projectId, fileId, fileResource.assetUuid(),
+                fileResource.originalName(), extension, file);
+        }
+        requireRequestedProvider(request, PreviewProviderId.NATIVE_GLTF);
         requireNativeFormat(extension);
         ActiveObjectVersion sourceVersion = repository.findActiveObjectVersion(fileId)
             .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
@@ -100,7 +111,7 @@ public class NativePreviewApplicationService {
         ensureObjectReadable(file);
 
         String idempotencyKey = sha256(projectId + ":" + fileId + ":" + sourceVersion.id()
-            + ":" + PROFILE + ":" + PROVIDER);
+            + ":" + PROFILE + ":" + NATIVE_PROVIDER);
         ConversionJobRecord existing = repository.findJobByIdempotencyKey(idempotencyKey).orElse(null);
         if (existing != null && List.of("RUNNING", "READY").contains(existing.status())) {
             return response(existing, fileResource.originalName(), extension, true);
@@ -110,7 +121,7 @@ public class NativePreviewApplicationService {
         if (existing == null) {
             try {
                 jobId = repository.insertJob(projectId, fileId, fileResource.assetUuid(), sourceVersion.id(),
-                    PROFILE, PROVIDER, idempotencyKey, userId);
+                    PROFILE, NATIVE_PROVIDER, idempotencyKey, userId);
             } catch (DuplicateKeyException exception) {
                 ConversionJobRecord concurrentWinner = repository.findCommittedJobAfterConflict(idempotencyKey)
                     .orElseThrow(() -> new BusinessException("NATIVE_PREVIEW_CONCURRENT_CONFLICT",
@@ -126,7 +137,7 @@ public class NativePreviewApplicationService {
                 return response(concurrentWinner, fileResource.originalName(), extension, true, true);
             }
         }
-        Long attemptId = repository.insertAttempt(jobId, PROVIDER, repository.nextAttemptNo(jobId), userId);
+        Long attemptId = repository.insertAttempt(jobId, NATIVE_PROVIDER, repository.nextAttemptNo(jobId), userId);
 
         try {
             if ("GLB".equals(extension)) {
@@ -146,14 +157,14 @@ public class NativePreviewApplicationService {
             repository.completeJob(jobId, userId);
             auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.native_preview.ready",
                 "PREVIEW_ARTIFACT", String.valueOf(artifactId), userId,
-                Map.of("fileId", fileId, "jobId", jobId, "provider", PROVIDER, "profile", PROFILE));
+                Map.of("fileId", fileId, "jobId", jobId, "provider", NATIVE_PROVIDER, "profile", PROFILE));
             return response(requireJob(projectId, jobId), fileResource.originalName(), extension, false);
         } catch (BusinessException exception) {
             repository.failAttempt(attemptId, exception.getCode(), safeMessage(exception.getMessage()), userId);
             repository.failJob(jobId, exception.getCode(), safeMessage(exception.getMessage()), userId);
             auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.native_preview.failed",
                 "CONVERSION_JOB", String.valueOf(jobId), userId,
-                Map.of("fileId", fileId, "provider", PROVIDER, "failureCode", exception.getCode()));
+                Map.of("fileId", fileId, "provider", NATIVE_PROVIDER, "failureCode", exception.getCode()));
             throw exception;
         } catch (RuntimeException exception) {
             String code = "NATIVE_PREVIEW_PREPARE_FAILED";
@@ -162,6 +173,88 @@ public class NativePreviewApplicationService {
             repository.failJob(jobId, code, message, userId);
             throw new BusinessException(code, message, HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
+
+    private ConversionJobResponse createOrReuseBlender(
+        Long userId,
+        Long projectId,
+        Long fileId,
+        String assetUuid,
+        String fileName,
+        String extension,
+        FileAssetResponse file
+    ) {
+        if (!blenderProviderService.status().available()) {
+            throw new BusinessException("BLENDER_NOT_CONFIGURED",
+                "Blender 快速预览服务尚未配置，平台不会创建假预览任务。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        ActiveObjectVersion sourceVersion = repository.findActiveObjectVersion(fileId)
+            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
+                "Blender 快速预览要求文件已有可用对象副本；NAS_ONLY 文件需先完成对象化。",
+                HttpStatus.PRECONDITION_FAILED));
+        ensureObjectReadable(file);
+        String idempotencyKey = sha256(projectId + ":" + fileId + ":" + sourceVersion.id()
+            + ":" + PROFILE + ":" + BLENDER_PROVIDER);
+        ConversionJobRecord existing = repository.findJobByIdempotencyKey(idempotencyKey).orElse(null);
+        if (existing != null) {
+            return response(existing, fileName, extension, true);
+        }
+        try {
+            Long jobId = repository.insertQueuedJob(projectId, fileId, assetUuid, sourceVersion.id(),
+                extension, PROFILE, BLENDER_PROVIDER, idempotencyKey,
+                blenderProviderService.properties().getMaxAttempts(), userId);
+            auditLogApplicationService.record(projectId, MODULE_CODE,
+                "visualization.blender_preview.queued", "CONVERSION_JOB", String.valueOf(jobId), userId,
+                Map.of("fileId", fileId, "provider", BLENDER_PROVIDER, "profile", PROFILE));
+            return response(requireJob(projectId, jobId), fileName, extension, false);
+        } catch (DuplicateKeyException exception) {
+            ConversionJobRecord concurrentWinner = repository.findCommittedJobAfterConflict(idempotencyKey)
+                .orElseThrow(() -> new BusinessException("BLENDER_PREVIEW_CONCURRENT_CONFLICT",
+                    "并发快速预览任务正在登记，请稍后刷新。", HttpStatus.CONFLICT));
+            return response(concurrentWinner, fileName, extension, true, true);
+        }
+    }
+
+    @Transactional
+    public ConversionJobResponse retry(
+        Long userId,
+        Long projectId,
+        Long jobId,
+        ConversionJobRetryRequest request
+    ) {
+        if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
+            throw new BusinessException("BLENDER_RETRY_CONFIRMATION_REQUIRED",
+                "请明确确认后再重试 Blender 快速预览。", HttpStatus.BAD_REQUEST);
+        }
+        requireModelManagePermission(userId, projectId);
+        ConversionJobRecord job = requireJob(projectId, jobId);
+        if (!BLENDER_PROVIDER.equals(job.selectedProvider())) {
+            throw new BusinessException("BLENDER_RETRY_UNSUPPORTED",
+                "只有 Blender 转换失败任务支持后台重试。", HttpStatus.BAD_REQUEST);
+        }
+        if (!blenderProviderService.status().available()) {
+            throw new BusinessException("BLENDER_NOT_CONFIGURED",
+                "Blender 快速预览服务尚未配置，暂时不能重试。", HttpStatus.PRECONDITION_FAILED);
+        }
+        ActiveObjectVersion current = repository.findActiveObjectVersion(job.fileId())
+            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
+                "当前文件没有可用对象副本。", HttpStatus.PRECONDITION_FAILED));
+        if (!current.id().equals(job.sourceObjectVersionId())) {
+            throw new BusinessException("BLENDER_SOURCE_VERSION_STALE",
+                "文件对象版本已更新，请为当前版本重新创建预览任务。", HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!repository.retryFailedJob(projectId, jobId, userId)) {
+            throw new BusinessException("BLENDER_RETRY_NOT_AVAILABLE",
+                "任务不是可重试状态，或已达到最大尝试次数。", HttpStatus.CONFLICT);
+        }
+        auditLogApplicationService.record(projectId, MODULE_CODE,
+            "visualization.blender_preview.retry", "CONVERSION_JOB", String.valueOf(jobId), userId,
+            Map.of("fileId", job.fileId(), "provider", BLENDER_PROVIDER,
+                "previousAttempts", job.attemptCount()));
+        ConversionJobRecord refreshed = requireJob(projectId, jobId);
+        var file = fileResourceApplicationService.requireFile(projectId, refreshed.fileId());
+        return response(refreshed, file.originalName(), sourceExtension(file.originalName()), true);
     }
 
     public ConversionJobResponse getJob(Long projectId, Long jobId) {
@@ -191,19 +284,22 @@ public class NativePreviewApplicationService {
         Long ticketId = repository.insertTicket(ticket, projectId, artifact.fileId(), artifact.id(),
             artifact.conversionJobId(), userId, traceId, expiresAt);
         String accessUrl = "/api/visualization-adapter/artifact-access/" + ticket;
-        String launchUrl = "/visualization/native-model-viewer?projectId=" + projectId
-            + "&artifactId=" + artifact.id()
-            + "&jobId=" + artifact.conversionJobId()
-            + "&ticket=" + ticket
-            + "&fileName=" + URLEncoder.encode(file.fileName(), StandardCharsets.UTF_8);
+        String launchUrl = "QUICK_3D".equals(artifact.artifactType())
+            ? "/visualization/native-model-viewer?projectId=" + projectId
+                + "&artifactId=" + artifact.id()
+                + "&jobId=" + artifact.conversionJobId()
+                + "&provider=" + artifact.provider()
+                + "&ticket=" + ticket
+                + "&fileName=" + URLEncoder.encode(file.fileName(), StandardCharsets.UTF_8)
+            : null;
         auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.artifact.ticket.create",
             "PREVIEW_ARTIFACT", String.valueOf(artifact.id()), userId,
             Map.of("fileId", artifact.fileId(), "jobId", artifact.conversionJobId(),
                 "ticketId", ticketId, "action", "VIEW", "sourceObjectVersionId", currentVersion.id()));
         return new ArtifactViewerTicketResponse(
             ticketId, projectId, artifact.fileId(), artifact.id(), artifact.conversionJobId(),
-            "VIEW", ticket, traceId, expiresAt, accessUrl, launchUrl, PROFILE,
-            "原生三维预览可用", "短时预览入口已创建，5分钟内有效。"
+            "VIEW", ticket, traceId, expiresAt, accessUrl, launchUrl, artifact.artifactType(),
+            ticketStatusLabel(artifact), "短时预览入口已创建，5分钟内有效。"
         );
     }
 
@@ -227,17 +323,15 @@ public class NativePreviewApplicationService {
         ArtifactRecord artifact = requireTicketBoundArtifact(ticketRecord);
         FileAssetResponse file = assetApplicationService.getFileByIdForDisplay(
             ticketRecord.userId(), ticketRecord.fileId());
-        StorageService.StoredResource stored = storageService.openReadable(file);
-        if (!"OBJECT_STORAGE".equals(stored.readSource()) || !Boolean.TRUE.equals(stored.objectReadable())) {
-            throw new BusinessException("OBJECT_STORAGE_REQUIRED",
-                "原生三维预览只能读取当前对象副本。", HttpStatus.PRECONDITION_FAILED);
-        }
+        StorageService.StoredResource stored = storageService.openStoredObject(
+            artifact.storageObjectId(), artifact.contentType());
         repository.markTicketUsed(ticketRecord.id());
         auditLogApplicationService.record(ticketRecord.projectId(), MODULE_CODE,
             "visualization.artifact.open", "PREVIEW_ARTIFACT", String.valueOf(artifact.id()),
             ticketRecord.userId(), Map.of("fileId", artifact.fileId(), "ticketId", ticketRecord.id()));
         return new ArtifactContent(
-            stored.resource(), artifact.contentType(), stored.contentLength(), file.fileName(), ticketRecord.traceId());
+            stored.resource(), artifact.contentType(), stored.contentLength(), artifactFileName(file.fileName(), artifact),
+            ticketRecord.traceId());
     }
 
     private void validateGlbHeader(FileAssetResponse file) {
@@ -288,12 +382,15 @@ public class NativePreviewApplicationService {
             && Objects.equals(job.fileId(), ticket.fileId())
             && Objects.equals(job.sourceObjectVersionId(), artifact.sourceObjectVersionId())
             && Objects.equals(job.sourceObjectVersionId(), current.id())
-            && Objects.equals(artifact.storageObjectId(), current.storageObjectId());
+            && Objects.equals(job.selectedProvider(), artifact.provider());
+        if (NATIVE_PROVIDER.equals(job.selectedProvider())) {
+            bindingMatches = bindingMatches
+                && Objects.equals(artifact.storageObjectId(), current.storageObjectId());
+        }
         boolean ready = "READY".equals(job.status())
-            && PROVIDER.equals(job.selectedProvider())
             && PROFILE.equals(job.previewProfile())
-            && PROVIDER.equals(artifact.provider())
-            && "QUICK_3D".equals(artifact.artifactType())
+            && List.of(NATIVE_PROVIDER, BLENDER_PROVIDER).contains(job.selectedProvider())
+            && List.of("QUICK_3D", "THUMBNAIL").contains(artifact.artifactType())
             && "AVAILABLE".equals(artifact.previewStatus())
             && "OBJECT_STORED".equals(artifact.storageState());
         if (!bindingMatches || !ready) {
@@ -360,20 +457,28 @@ public class NativePreviewApplicationService {
         boolean reused,
         boolean committedRead
     ) {
-        ArtifactRecord artifact = (committedRead
-            ? repository.findCommittedArtifactForJob(job.id())
-            : repository.findArtifactForJob(job.id())).orElse(null);
+        List<ArtifactRecord> artifacts = committedRead
+            ? repository.listCommittedArtifactsForJob(job.id())
+            : repository.listArtifactsForJob(job.id());
+        ArtifactRecord artifact = artifacts.stream()
+            .filter(item -> "QUICK_3D".equals(item.artifactType()))
+            .findFirst().orElse(null);
+        ArtifactRecord thumbnail = artifacts.stream()
+            .filter(item -> "THUMBNAIL".equals(item.artifactType()))
+            .findFirst().orElse(null);
         var attempts = committedRead
             ? repository.listCommittedAttempts(job.id())
             : repository.listAttempts(job.id());
         return new ConversionJobResponse(
             job.id(), job.projectId(), job.fileId(), job.assetUuid(), fileName, extension,
             job.sourceObjectVersionId(), job.previewProfile(), job.selectedProvider(), job.status(),
-            job.progressPercent(), reused, statusLabel(job.status()), statusMessage(job.status()),
-            job.lastErrorCode(), job.lastErrorMessage(), artifactResponse(artifact),
+            job.progressPercent(), job.attemptCount(), job.maxAttempts(), reused,
+            statusLabel(job), statusMessage(job), job.lastErrorCode(), job.lastErrorMessage(),
+            artifactResponse(artifact), artifactResponse(thumbnail),
+            artifacts.stream().map(this::artifactResponse).toList(),
             attempts.stream().map(attempt -> new ConversionAttemptResponse(
                 attempt.id(), attempt.attemptNo(), attempt.provider(), attempt.status(), attempt.startedAt(),
-                attempt.completedAt(), attempt.failureCode(), attempt.failureMessage())).toList(),
+                attempt.completedAt(), attempt.durationMs(), attempt.failureCode(), attempt.failureMessage())).toList(),
             job.createdAt(), job.updatedAt()
         );
     }
@@ -383,7 +488,8 @@ public class NativePreviewApplicationService {
             return null;
         }
         return new NativePreviewArtifactResponse(
-            artifact.id(), artifact.artifactType(), artifact.provider(), PROFILE, artifact.previewStatus(),
+            artifact.id(), artifact.artifactType(), artifact.provider(), artifact.artifactType(),
+            artifact.previewStatus(),
             artifact.contentType(), artifact.sizeBytes(), artifact.lastVerifiedAt());
     }
 
@@ -394,10 +500,11 @@ public class NativePreviewApplicationService {
     }
 
     private void validateReadyArtifact(ArtifactRecord artifact) {
-        if (!PROVIDER.equals(artifact.provider()) || !"QUICK_3D".equals(artifact.artifactType())
+        if (!List.of(NATIVE_PROVIDER, BLENDER_PROVIDER).contains(artifact.provider())
+            || !List.of("QUICK_3D", "THUMBNAIL").contains(artifact.artifactType())
             || !"AVAILABLE".equals(artifact.previewStatus()) || !"OBJECT_STORED".equals(artifact.storageState())) {
             throw new BusinessException("NATIVE_PREVIEW_ARTIFACT_NOT_READY",
-                "原生三维预览产物尚未准备完成", HttpStatus.PRECONDITION_FAILED);
+                "预览产物尚未准备完成", HttpStatus.PRECONDITION_FAILED);
         }
     }
 
@@ -431,9 +538,12 @@ public class NativePreviewApplicationService {
             throw new BusinessException("NATIVE_PREVIEW_PROFILE_UNSUPPORTED",
                 "原生 GLB/GLTF 当前只支持 QUICK_3D。", HttpStatus.BAD_REQUEST);
         }
-        if (request.provider() != null && request.provider() != PreviewProviderId.NATIVE_GLTF) {
-            throw new BusinessException("NATIVE_PREVIEW_PROVIDER_UNSUPPORTED",
-                "本批只支持 NATIVE_GLTF provider。", HttpStatus.BAD_REQUEST);
+    }
+
+    private void requireRequestedProvider(ConversionJobCreateRequest request, PreviewProviderId expected) {
+        if (request.provider() != null && request.provider() != expected) {
+            throw new BusinessException("PREVIEW_PROVIDER_FORMAT_MISMATCH",
+                "所选预览引擎不支持当前文件格式。", HttpStatus.BAD_REQUEST);
         }
     }
 
@@ -480,20 +590,46 @@ public class NativePreviewApplicationService {
         return version.lastVerifiedAt() == null ? Instant.now() : version.lastVerifiedAt();
     }
 
-    private String statusLabel(String status) {
-        return switch (status) {
-            case "READY" -> "原生三维预览可用";
+    private String statusLabel(ConversionJobRecord job) {
+        boolean blender = BLENDER_PROVIDER.equals(job.selectedProvider());
+        return switch (job.status()) {
+            case "READY" -> blender ? "快速预览可用" : "原生三维预览可用";
+            case "QUEUED" -> "等待转换";
+            case "RUNNING" -> "正在转换";
             case "FAILED" -> "预览失败";
             default -> "准备预览";
         };
     }
 
-    private String statusMessage(String status) {
-        return switch (status) {
-            case "READY" -> "QUICK_3D 已准备完成；仅用于查看几何外形，不提供构件属性或正式审查能力。";
-            case "FAILED" -> "预览准备失败，平台未修改源对象。";
-            default -> "平台正在登记原生三维预览。";
+    private String statusMessage(ConversionJobRecord job) {
+        boolean blender = BLENDER_PROVIDER.equals(job.selectedProvider());
+        return switch (job.status()) {
+            case "READY" -> blender
+                ? "Blender 快速预览已生成；仅用于低精度几何查看，不提供构件属性或 BIM 审查能力。"
+                : "QUICK_3D 已准备完成；仅用于查看几何外形，不提供构件属性或正式审查能力。";
+            case "QUEUED" -> "任务已进入隔离转换队列，页面不会等待 Blender 完成。";
+            case "RUNNING" -> "隔离 worker 正在生成低精度 GLB 与缩略图，可稍后手动刷新。";
+            case "FAILED" -> job.lastErrorMessage() == null || job.lastErrorMessage().isBlank()
+                ? "预览准备失败，平台未修改源对象。"
+                : job.lastErrorMessage();
+            default -> "平台正在登记预览任务。";
         };
+    }
+
+    private String ticketStatusLabel(ArtifactRecord artifact) {
+        if ("THUMBNAIL".equals(artifact.artifactType())) {
+            return "缩略图可用";
+        }
+        return BLENDER_PROVIDER.equals(artifact.provider()) ? "快速预览可用" : "原生三维预览可用";
+    }
+
+    private String artifactFileName(String sourceFileName, ArtifactRecord artifact) {
+        String base = sourceFileName == null || sourceFileName.isBlank() ? "model" : sourceFileName;
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            base = base.substring(0, dot);
+        }
+        return base + ("THUMBNAIL".equals(artifact.artifactType()) ? ".png" : ".glb");
     }
 
     private String currentTraceId() {

@@ -7,7 +7,7 @@
     :data-camera-position="cameraPosition"
     :aria-busy="loading"
   >
-    <div class="native-viewer__toolbar" aria-label="原生三维预览工具">
+    <div class="native-viewer__toolbar" :aria-label="`${providerLabel}预览工具`">
       <el-tooltip content="主视角 / 重置" placement="bottom">
         <button type="button" aria-label="重置主视角" :disabled="!ready" @click="resetView">
           <el-icon aria-hidden="true"><RefreshRight /></el-icon>
@@ -35,7 +35,7 @@
 
     <div v-if="loading" class="native-viewer__state" role="status">
       <strong>准备预览</strong>
-      <span>正在通过平台短时票据读取原生三维模型。</span>
+      <span>正在通过平台短时票据读取{{ provider === 'BLENDER' ? '低精度快速模型' : '原生三维模型' }}。</span>
     </div>
     <div v-else-if="errorMessage" class="native-viewer__state is-error" role="alert">
       <strong>预览失败</strong>
@@ -46,9 +46,9 @@
     <footer class="native-viewer__caption">
       <div>
         <strong>{{ fileName }}</strong>
-        <span>QUICK_3D · NATIVE_GLTF</span>
+        <span>QUICK_3D · {{ provider }}</span>
       </div>
-      <p>用于查看几何外形和空间关系，不提供构件属性、构件树或正式工程审查结论。</p>
+      <p>{{ viewerBoundary }}</p>
     </footer>
   </section>
 </template>
@@ -63,6 +63,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 const props = defineProps<{
   accessUrl: string;
   fileName: string;
+  provider: 'NATIVE_GLTF' | 'BLENDER';
 }>();
 
 const emit = defineEmits<{
@@ -88,6 +89,10 @@ let animationFrame = 0;
 let loadSequence = 0;
 
 const reducedMotion = computed(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+const providerLabel = computed(() => props.provider === 'BLENDER' ? '快速' : '原生三维');
+const viewerBoundary = computed(() => props.provider === 'BLENDER'
+  ? '快速预览 / 低精度，仅用于查看几何外形，不提供构件属性、构件树或 BIM 审查结论。'
+  : '用于查看几何外形和空间关系，不提供构件属性、构件树或正式工程审查结论。');
 
 onMounted(async () => {
   await nextTick();

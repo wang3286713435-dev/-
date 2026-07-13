@@ -333,6 +333,12 @@
           <el-table-column label="预览产物" width="190">
             <template #default="{ row }">
               <div v-if="row.kind === 'FILE'" class="file-browser__artifact-cell">
+                <img
+                  v-if="blenderThumbnailUrl(row)"
+                  class="file-browser__artifact-thumbnail"
+                  :src="blenderThumbnailUrl(row)"
+                  :alt="`${row.file.fileName} 快速预览缩略图`"
+                />
                 <el-tag
                   v-if="glandarModelStatus(row.file)"
                   :type="glandarModelTag(row.file)"
@@ -345,7 +351,7 @@
                 </el-tag>
                 <span>{{ previewArtifactHint(row) }}</span>
                 <el-button
-                  v-if="isRegisteredFile(row.file)"
+                  v-if="showPreviewArtifactAction(row)"
                   link
                   type="primary"
                   size="small"
@@ -629,13 +635,19 @@ import {
   type PreviewStatusLike
 } from '@/modules/data-steward/utils/previewStatus';
 import {
+  createPreviewJob,
   createNativePreviewJob,
   createFileLightweightJob,
+  fetchNativePreviewJob,
+  fetchPreviewProviderCapabilities,
   fetchGlandarModelFiles,
   issueArtifactViewerTicket,
   issueLightweightViewerTicket,
+  retryNativePreviewJob,
   type GlandarModelFile,
-  type LightweightJobCreateResponse
+  type LightweightJobCreateResponse,
+  type NativePreviewJob,
+  type PreviewProviderCapability
 } from '@/modules/visualization/api/visualization';
 import { useAuthStore } from '@/stores/auth';
 
@@ -699,6 +711,9 @@ const nasOperations = ref<NasOperationRecord[]>([]);
 const nasQuarantine = ref<NasQuarantineRecord[]>([]);
 const nasTrialStatus = ref<NasWriteTrialStatus | null>(null);
 const previewArtifacts = ref<Record<number, PreviewArtifact>>({});
+const nativePreviewJobs = ref<Record<number, NativePreviewJob>>({});
+const blenderThumbnailUrls = ref<Record<number, string>>({});
+const previewProviderCapabilities = ref<PreviewProviderCapability[]>([]);
 const glandarModelFiles = ref<GlandarModelFile[]>([]);
 const glandarModelFilesLoaded = ref(false);
 let glandarModelFilesPromise: Promise<void> | null = null;
@@ -912,6 +927,10 @@ const canAdminNasProjectTrial = computed(() => currentProjectRole.value === 'PRO
 const canAdminNas = computed(() => currentProjectRole.value === 'PROJECT_ADMIN' && Boolean(nasTrialStatus.value?.canWrite));
 const canOperateActiveDirectory = computed(() => canWriteNas.value && Boolean(activeDir.value));
 const canQuarantineActiveDirectory = computed(() => canAdminNas.value && Boolean(activeDir.value));
+const canManageModelPreview = computed(() => authStore.currentUser?.permissions.includes('DATA_STEWARD_MODEL_MANAGE') === true);
+const blenderPreviewAvailable = computed(() => previewProviderCapabilities.value.some((provider) =>
+  provider.providerId === 'BLENDER' && provider.implementationState === 'AVAILABLE'
+));
 
 const nasWriteActionTip = computed(() => {
   if (nasTrialLoading.value) return '正在读取真实 NAS 写入灰度状态。';
@@ -1085,6 +1104,9 @@ watch(
     glandarModelFiles.value = [];
     glandarModelFilesLoaded.value = false;
     glandarModelFilesPromise = null;
+    nativePreviewJobs.value = {};
+    blenderThumbnailUrls.value = {};
+    void loadPreviewProviderCapabilities();
     void loadNasWriteTrialStatus();
     void loadDirectories();
     void loadFiles();
@@ -1735,6 +1757,14 @@ async function loadGlandarModelFiles() {
   }
 }
 
+async function loadPreviewProviderCapabilities() {
+  try {
+    previewProviderCapabilities.value = await fetchPreviewProviderCapabilities();
+  } catch {
+    previewProviderCapabilities.value = [];
+  }
+}
+
 async function ensureGlandarModelFilesLoaded() {
   if (glandarModelFilesLoaded.value) return;
   if (!glandarModelFilesPromise) {
@@ -1978,7 +2008,7 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   if (item.command === 'open' || item.command === 'preview') {
     await openEntry(entry);
   } else if (item.command === 'prepare-preview-artifact' && entry.kind === 'FILE') {
-    await preparePreviewArtifactForEntry(entry);
+    handlePreparePreviewArtifact(entry);
   } else if (item.command === 'detail' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
     rememberFile(entry.file);
     emit('open-detail', entry.file.fileId);
@@ -2012,6 +2042,10 @@ async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
     return;
   }
   rememberFile(entry.file);
+  if (isBlenderConvertibleEntry(entry)) {
+    await openBlenderPreview(entry);
+    return;
+  }
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BROWSER_NATIVE' && preview.previewAvailable) {
     await openControlledFileAccess(entry.file, 'PREVIEW');
@@ -2145,6 +2179,10 @@ function upsertGlandarModelStatus(file: CatalogFile, created: LightweightJobCrea
 }
 
 function handlePreparePreviewArtifact(entry: FileBrowserEntry) {
+  if (isBlenderConvertibleEntry(entry)) {
+    runAsyncAction(() => openBlenderPreview(entry), '快速预览任务处理失败');
+    return;
+  }
   if (isNativeGltfEntry(entry)) {
     runAsyncAction(() => openNativePreview(entry), '原生三维预览准备失败');
     return;
@@ -2155,6 +2193,87 @@ function handlePreparePreviewArtifact(entry: FileBrowserEntry) {
     return;
   }
   runAsyncAction(() => preparePreviewArtifactForEntry(entry), '预览产物状态准备失败，平台未读取文件正文');
+}
+
+async function openBlenderPreview(entry: FileBrowserEntry) {
+  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
+    ElMessage.warning('未登记文件需先扫描入库后才能生成快速预览。');
+    return;
+  }
+  if (!blenderPreviewAvailable.value) {
+    ElMessage.warning('Blender 快速预览服务尚未配置，平台不会创建假预览。');
+    return;
+  }
+  if (!canManageModelPreview.value) {
+    ElMessage.warning('当前账号没有准备模型预览任务的权限。');
+    return;
+  }
+  if (previewArtifactLoadingId.value != null) return;
+  const fileId = entry.file.fileId;
+  previewArtifactLoadingId.value = fileId;
+  try {
+    const current = nativePreviewJobs.value[fileId];
+    let job: NativePreviewJob;
+    if (!current) {
+      job = await createPreviewJob(props.projectId, fileId, 'BLENDER');
+    } else if (current.status === 'FAILED') {
+      await ElMessageBox.confirm(
+        '将为同一对象版本新增一次 Blender 转换尝试，不会改写源文件。',
+        '重试快速预览',
+        { type: 'warning', confirmButtonText: '确认重试', cancelButtonText: '取消' }
+      );
+      job = await retryNativePreviewJob(props.projectId, current.jobId);
+    } else {
+      job = await fetchNativePreviewJob(props.projectId, current.jobId);
+    }
+    nativePreviewJobs.value = { ...nativePreviewJobs.value, [fileId]: job };
+    await handleBlenderJobResult(entry, job);
+  } catch (error) {
+    if (!isUserCancel(error)) {
+      ElMessage.error(toUserErrorMessage(error, '快速预览处理失败，平台未修改源对象。'));
+    }
+  } finally {
+    previewArtifactLoadingId.value = null;
+  }
+}
+
+async function handleBlenderJobResult(entry: FileBrowserEntry, job: NativePreviewJob) {
+  if (job.status === 'READY' && job.artifact) {
+    await loadBlenderThumbnail(entry.file.fileId!, job);
+    const ticket = await issueArtifactViewerTicket(props.projectId, job.artifact.artifactId);
+    await router.push({
+      name: 'native-model-preview',
+      query: {
+        projectId: String(props.projectId),
+        artifactId: String(job.artifact.artifactId),
+        jobId: String(job.jobId),
+        provider: 'BLENDER',
+        ticket: ticket.ticket,
+        fileName: entry.file.fileName
+      }
+    });
+    return;
+  }
+  if (job.status === 'FAILED') {
+    ElMessage.error(job.lastErrorMessage || '快速预览转换失败，可在当前操作入口人工重试。');
+    return;
+  }
+  ElMessage.info(job.status === 'RUNNING'
+    ? 'Blender 正在隔离转换，可稍后点击“刷新状态”。'
+    : '快速预览已排队，可稍后点击“刷新状态”。');
+}
+
+async function loadBlenderThumbnail(fileId: number, job: NativePreviewJob) {
+  if (!job.thumbnailArtifact || blenderThumbnailUrls.value[fileId]) return;
+  try {
+    const ticket = await issueArtifactViewerTicket(props.projectId, job.thumbnailArtifact.artifactId);
+    blenderThumbnailUrls.value = {
+      ...blenderThumbnailUrls.value,
+      [fileId]: ticket.accessUrl
+    };
+  } catch {
+    // A missing thumbnail falls back to the normal model marker.
+  }
 }
 
 async function openNativePreview(entry: FileBrowserEntry) {
@@ -2386,8 +2505,33 @@ function previewArtifactForEntry(entry: FileBrowserEntry): PreviewArtifact | nul
   return previewArtifacts.value[entry.file.fileId] ?? null;
 }
 
+function nativePreviewJobForEntry(entry: FileBrowserEntry): NativePreviewJob | null {
+  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) return null;
+  return nativePreviewJobs.value[entry.file.fileId] ?? null;
+}
+
+function blenderThumbnailUrl(entry: FileBrowserEntry) {
+  if (!isBlenderConvertibleEntry(entry) || entry.file.fileId == null) return '';
+  return blenderThumbnailUrls.value[entry.file.fileId] ?? '';
+}
+
+function showPreviewArtifactAction(entry: FileBrowserEntry) {
+  if (!isRegisteredFile(entry.file)) return false;
+  if (isBlenderConvertibleEntry(entry)) {
+    return blenderPreviewAvailable.value && canManageModelPreview.value;
+  }
+  return true;
+}
+
 function previewArtifactTag(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return 'warning';
+  if (isBlenderConvertibleEntry(entry)) {
+    const job = nativePreviewJobForEntry(entry);
+    if (job?.status === 'READY') return 'success';
+    if (job?.status === 'FAILED') return 'danger';
+    if (job?.status === 'QUEUED' || job?.status === 'RUNNING') return 'warning';
+    return 'info';
+  }
   if (isNativeGltfEntry(entry)) return 'info';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') return glandarModelTag(entry.file);
@@ -2406,6 +2550,14 @@ function previewArtifactTag(entry: FileBrowserEntry) {
 
 function previewArtifactLabel(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return '未登记';
+  if (isBlenderConvertibleEntry(entry)) {
+    const job = nativePreviewJobForEntry(entry);
+    if (job?.status === 'READY') return '快速预览可用';
+    if (job?.status === 'FAILED') return '转换失败';
+    if (job?.status === 'RUNNING') return '转换中';
+    if (job?.status === 'QUEUED') return '已排队';
+    return blenderPreviewAvailable.value ? '可生成快速预览' : '服务未配置';
+  }
   if (isNativeGltfEntry(entry)) return '原生预览';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
@@ -2436,6 +2588,16 @@ function previewArtifactLabel(entry: FileBrowserEntry) {
 
 function previewArtifactHint(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return '需扫描入库';
+  if (isBlenderConvertibleEntry(entry)) {
+    const job = nativePreviewJobForEntry(entry);
+    if (job?.status === 'FAILED') return job.lastErrorMessage || '转换失败，可人工重试';
+    if (job?.status === 'READY') return '快速预览 / 低精度，不提供 BIM 构件语义';
+    if (job?.status === 'RUNNING') return '隔离 worker 正在转换，可手动刷新';
+    if (job?.status === 'QUEUED') return '任务已排队，可手动刷新';
+    if (!blenderPreviewAvailable.value) return 'Blender 快速预览服务未配置';
+    if (!canManageModelPreview.value) return '当前账号无模型预览任务权限';
+    return '生成低精度 GLB 与 PNG 缩略图';
+  }
   if (isNativeGltfEntry(entry)) return '已对象化后可准备 QUICK_3D；不提供构件属性';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
@@ -2456,6 +2618,13 @@ function previewArtifactHint(entry: FileBrowserEntry) {
 }
 
 function previewArtifactActionLabel(entry: FileBrowserEntry) {
+  if (isBlenderConvertibleEntry(entry)) {
+    const job = nativePreviewJobForEntry(entry);
+    if (job?.status === 'READY') return '打开预览';
+    if (job?.status === 'FAILED') return '重试';
+    if (job?.status === 'QUEUED' || job?.status === 'RUNNING') return '刷新状态';
+    return '生成快速预览';
+  }
   if (isNativeGltfEntry(entry)) return '准备 / 打开';
   const preview = previewForFileEntry(entry);
   if (preview.previewMode !== 'BIM_LIGHTWEIGHT') return '准备状态';
@@ -2479,6 +2648,11 @@ function previewForFileEntry(entry: FileBrowserEntry): PreviewStatusLike {
 function isNativeGltfEntry(entry: FileBrowserEntry) {
   const extension = (entry.file.fileExt || entry.file.fileName.split('.').pop() || '').toUpperCase();
   return extension === 'GLB' || extension === 'GLTF';
+}
+
+function isBlenderConvertibleEntry(entry: FileBrowserEntry) {
+  const extension = (entry.file.fileExt || entry.file.fileName.split('.').pop() || '').toUpperCase();
+  return extension === 'OBJ' || extension === 'FBX' || extension === 'STL';
 }
 
 function isRegisteredFile(file: CatalogFile) {
@@ -3887,6 +4061,16 @@ function formatDate(value: string | null | undefined) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file-browser__artifact-thumbnail {
+  aspect-ratio: 1;
+  background: var(--zy-surface-soft);
+  border: 1px solid var(--zy-line);
+  border-radius: 4px;
+  height: 48px;
+  object-fit: contain;
+  width: 48px;
 }
 
 .file-browser__diagnostic-cell span {

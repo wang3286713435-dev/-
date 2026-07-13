@@ -52,9 +52,7 @@ public class PreviewOrchestrationService {
                 legacyOption(false, historicalLegacyReady)
             );
             case "OBJ", "FBX", "STL" -> List.of(
-                planned(PreviewProfile.QUICK_3D, true,
-                    List.of(PreviewProviderId.BLENDER), null, false,
-                    "Blender 几何预览辅助路线已规划，不承诺 BIM 构件数据。")
+                blenderOption()
             );
             case "RVT" -> List.of(
                 planned(PreviewProfile.IFC_BIM, true,
@@ -107,6 +105,16 @@ public class PreviewOrchestrationService {
                 : "葛兰岱尔旧引擎未配置完整，仅保留历史兼容契约。";
         return new PreviewOption(PreviewProfile.LEGACY_BIM, availability, recommended,
             List.of(PreviewProviderId.GLANDAR_LEGACY), null, true, reason);
+    }
+
+    private PreviewOption blenderOption() {
+        boolean available = providerCapabilityRegistry.blenderState() == ProviderImplementationState.AVAILABLE;
+        return new PreviewOption(PreviewProfile.QUICK_3D,
+            available ? PreviewOptionAvailability.AVAILABLE : PreviewOptionAvailability.UNAVAILABLE,
+            true, List.of(PreviewProviderId.BLENDER), null, false,
+            available
+                ? "Blender worker 可生成快速预览和缩略图；结果仅为低精度几何。"
+                : "Blender worker 尚未配置，当前不会创建转换任务或假 READY 产物。");
     }
 
     private PreviewOption unsupported(String reason) {

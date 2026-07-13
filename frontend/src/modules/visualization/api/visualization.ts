@@ -262,9 +262,9 @@ export interface LightweightViewerTicketResponse {
 
 export interface NativePreviewArtifact {
   artifactId: number;
-  artifactType: 'QUICK_3D' | string;
-  provider: 'NATIVE_GLTF' | string;
-  previewProfile: 'QUICK_3D' | string;
+  artifactType: 'QUICK_3D' | 'THUMBNAIL' | string;
+  provider: 'NATIVE_GLTF' | 'BLENDER' | string;
+  previewProfile: 'QUICK_3D' | 'THUMBNAIL' | string;
   status: string;
   contentType: string;
   sizeBytes: number;
@@ -278,6 +278,7 @@ export interface NativePreviewAttempt {
   status: string;
   startedAt: string | null;
   completedAt: string | null;
+  durationMs: number | null;
   failureCode: string | null;
   failureMessage: string | null;
 }
@@ -288,18 +289,22 @@ export interface NativePreviewJob {
   fileId: number;
   assetUuid: string;
   fileName: string;
-  sourceExtension: 'GLB' | 'GLTF' | string;
+  sourceExtension: 'GLB' | 'GLTF' | 'OBJ' | 'FBX' | 'STL' | string;
   sourceObjectVersionId: number;
   previewProfile: 'QUICK_3D';
-  selectedProvider: 'NATIVE_GLTF';
+  selectedProvider: 'NATIVE_GLTF' | 'BLENDER';
   status: string;
   progressPercent: number;
+  attemptCount: number;
+  maxAttempts: number;
   reused: boolean;
   statusLabel: string;
   message: string;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
   artifact: NativePreviewArtifact | null;
+  thumbnailArtifact: NativePreviewArtifact | null;
+  artifacts: NativePreviewArtifact[];
   attempts: NativePreviewAttempt[];
   createdAt: string;
   updatedAt: string;
@@ -316,10 +321,20 @@ export interface ArtifactViewerTicket {
   traceId: string;
   expiresAt: string;
   accessUrl: string;
-  launchUrl: string;
-  previewProfile: 'QUICK_3D';
+  launchUrl: string | null;
+  previewProfile: 'QUICK_3D' | 'THUMBNAIL';
   statusLabel: string;
   message: string;
+}
+
+export interface PreviewProviderCapability {
+  providerId: 'NATIVE_GLTF' | 'OPEN_IFC' | 'BLENDER' | 'REVIT_BRIDGE' | 'GLANDAR_LEGACY';
+  role: string;
+  implementationState: 'AVAILABLE' | 'NOT_CONFIGURED' | 'PLANNED' | string;
+  supportedInputs: string[];
+  targetProfiles: string[];
+  defaultForNewJobs: boolean;
+  description: string;
 }
 
 export interface GlandarComponentPropertyItem {
@@ -500,9 +515,17 @@ export async function issueLightweightViewerTicket(projectId: number, jobId: str
 }
 
 export async function createNativePreviewJob(projectId: number, fileId: number) {
+  return createPreviewJob(projectId, fileId, 'NATIVE_GLTF');
+}
+
+export async function createPreviewJob(
+  projectId: number,
+  fileId: number,
+  provider: 'NATIVE_GLTF' | 'BLENDER'
+) {
   const { data } = await http.post<ApiResponse<NativePreviewJob>>(
     `/api/visualization-adapter/projects/${projectId}/files/${fileId}/conversion-jobs`,
-    { confirmed: true, previewProfile: 'QUICK_3D', provider: 'NATIVE_GLTF' }
+    { confirmed: true, previewProfile: 'QUICK_3D', provider }
   );
   return data.data;
 }
@@ -510,6 +533,21 @@ export async function createNativePreviewJob(projectId: number, fileId: number) 
 export async function fetchNativePreviewJob(projectId: number, jobId: number) {
   const { data } = await http.get<ApiResponse<NativePreviewJob>>(
     `/api/visualization-adapter/projects/${projectId}/conversion-jobs/${jobId}`
+  );
+  return data.data;
+}
+
+export async function retryNativePreviewJob(projectId: number, jobId: number) {
+  const { data } = await http.post<ApiResponse<NativePreviewJob>>(
+    `/api/visualization-adapter/projects/${projectId}/conversion-jobs/${jobId}:retry`,
+    { confirmed: true }
+  );
+  return data.data;
+}
+
+export async function fetchPreviewProviderCapabilities() {
+  const { data } = await http.get<ApiResponse<PreviewProviderCapability[]>>(
+    '/api/visualization-adapter/providers/capabilities'
   );
   return data.data;
 }

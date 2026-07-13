@@ -27,6 +27,7 @@ import com.zhuoyu.delivery.visualization.orchestration.PreviewOrchestrationServi
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewApplicationService;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ArtifactViewerTicketResponse;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobCreateRequest;
+import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobRetryRequest;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewDtos.ConversionJobResponse;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -82,6 +83,18 @@ public class VisualizationAdapterController {
         var principal = securityPrincipalAccessor.requireCurrentPrincipal();
         projectContextApplicationService.requireCurrentProject(principal, projectId);
         return ApiResponse.success(nativePreviewApplicationService.getJob(projectId, jobId));
+    }
+
+    @PostMapping("/conversion-jobs/{jobId}:retry")
+    public ApiResponse<ConversionJobResponse> retryConversionJob(
+        @PathVariable Long projectId,
+        @PathVariable Long jobId,
+        @Valid @RequestBody ConversionJobRetryRequest request
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        projectContextApplicationService.requireCurrentProject(principal, projectId);
+        return ApiResponse.success(nativePreviewApplicationService.retry(
+            principal.userId(), projectId, jobId, request));
     }
 
     @PostMapping("/artifacts/{artifactId}:viewer-ticket")

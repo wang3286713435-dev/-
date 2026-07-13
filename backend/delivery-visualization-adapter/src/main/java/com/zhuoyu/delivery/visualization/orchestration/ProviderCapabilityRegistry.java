@@ -8,9 +8,14 @@ import org.springframework.stereotype.Component;
 public class ProviderCapabilityRegistry {
 
     private final GlandarEngineSettings glandarEngineSettings;
+    private final BlenderProviderService blenderProviderService;
 
-    public ProviderCapabilityRegistry(GlandarEngineSettings glandarEngineSettings) {
+    public ProviderCapabilityRegistry(
+        GlandarEngineSettings glandarEngineSettings,
+        BlenderProviderService blenderProviderService
+    ) {
         this.glandarEngineSettings = glandarEngineSettings;
+        this.blenderProviderService = blenderProviderService;
     }
 
     public List<ProviderCapability> capabilities() {
@@ -36,11 +41,13 @@ public class ProviderCapabilityRegistry {
             new ProviderCapability(
                 PreviewProviderId.BLENDER,
                 PreviewProviderRole.AUXILIARY,
-                ProviderImplementationState.PLANNED,
-                List.of("GLB", "GLTF", "OBJ", "FBX", "STL"),
+                blenderState(),
+                List.of("OBJ", "FBX", "STL"),
                 List.of(PreviewProfile.THUMBNAIL, PreviewProfile.QUICK_3D),
                 true,
-                "缩略图和低精度几何预览辅助路线，不提供构件级 BIM 承诺。"
+                blenderProviderService.status().available()
+                    ? "Blender 隔离 worker 可生成缩略图和低精度 QUICK_3D，不提供构件级 BIM 承诺。"
+                    : "Blender 隔离 worker 未配置；默认关闭，不会创建假 READY 产物。"
             ),
             new ProviderCapability(
                 PreviewProviderId.REVIT_BRIDGE,
@@ -67,5 +74,11 @@ public class ProviderCapabilityRegistry {
         return glandarEngineSettings.readyForHandshake()
             ? ProviderImplementationState.LEGACY_CONFIGURED
             : ProviderImplementationState.LEGACY_NOT_CONFIGURED;
+    }
+
+    public ProviderImplementationState blenderState() {
+        return blenderProviderService.status().available()
+            ? ProviderImplementationState.AVAILABLE
+            : ProviderImplementationState.NOT_CONFIGURED;
     }
 }

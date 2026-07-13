@@ -18,6 +18,12 @@ public final class NativePreviewDtos {
     ) {
     }
 
+    public record ConversionJobRetryRequest(
+        @NotNull(message = "必须明确确认重试")
+        Boolean confirmed
+    ) {
+    }
+
     public record NativePreviewArtifactResponse(
         Long artifactId,
         String artifactType,
@@ -37,6 +43,7 @@ public final class NativePreviewDtos {
         String status,
         Instant startedAt,
         Instant completedAt,
+        Long durationMs,
         String failureCode,
         String failureMessage
     ) {
@@ -54,12 +61,16 @@ public final class NativePreviewDtos {
         String selectedProvider,
         String status,
         Integer progressPercent,
+        Integer attemptCount,
+        Integer maxAttempts,
         boolean reused,
         String statusLabel,
         String message,
         String lastErrorCode,
         String lastErrorMessage,
         NativePreviewArtifactResponse artifact,
+        NativePreviewArtifactResponse thumbnailArtifact,
+        List<NativePreviewArtifactResponse> artifacts,
         List<ConversionAttemptResponse> attempts,
         Instant createdAt,
         Instant updatedAt

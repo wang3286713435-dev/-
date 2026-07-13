@@ -2,13 +2,13 @@
   <section class="native-preview-page">
     <header class="native-preview-page__head">
       <div>
-        <span>QUICK_3D · NATIVE_GLTF</span>
-        <h1>{{ fileName || '原生三维模型预览' }}</h1>
-        <p>{{ ready ? '原生三维预览可用' : '准备预览' }}</p>
+        <span>QUICK_3D · {{ provider }}</span>
+        <h1>{{ fileName || viewerTitle }}</h1>
+        <p>{{ ready ? readyLabel : '准备预览' }}</p>
       </div>
       <div class="native-preview-page__actions">
         <el-tag :type="ready ? 'success' : 'warning'" effect="plain">
-          {{ ready ? '原生三维预览可用' : '准备预览' }}
+          {{ ready ? readyLabel : '准备预览' }}
         </el-tag>
         <el-button class="native-preview-page__back" @click="goBack">返回文件管理</el-button>
       </div>
@@ -26,6 +26,7 @@
       v-else-if="contextReady"
       :access-url="accessUrl"
       :file-name="fileName"
+      :provider="provider"
       @ready-change="ready = $event"
     />
     <el-skeleton v-else :rows="8" animated />
@@ -48,6 +49,11 @@ const contextError = ref('');
 
 const projectId = computed(() => Number(route.query.projectId));
 const fileName = computed(() => String(route.query.fileName || ''));
+const provider = computed<'NATIVE_GLTF' | 'BLENDER'>(() => route.query.provider === 'BLENDER'
+  ? 'BLENDER'
+  : 'NATIVE_GLTF');
+const viewerTitle = computed(() => provider.value === 'BLENDER' ? '快速模型预览' : '原生三维模型预览');
+const readyLabel = computed(() => provider.value === 'BLENDER' ? '快速预览 / 低精度' : '原生三维预览可用');
 const ticket = computed(() => String(route.query.ticket || ''));
 const accessUrl = computed(() => ticket.value
   ? `/api/visualization-adapter/artifact-access/${encodeURIComponent(ticket.value)}`
