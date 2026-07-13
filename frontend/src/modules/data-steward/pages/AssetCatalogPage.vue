@@ -159,6 +159,13 @@
           <div class="project-detail-card__body">
             <div class="project-detail-card__actions">
               <el-button type="primary" @click="openProject(activeProject)">进入项目</el-button>
+              <el-button
+                type="success"
+                :loading="collaborationLaunchingProjectId === activeProject.projectId"
+                @click="openCollaboration(activeProject)"
+              >
+                BIM 协同
+              </el-button>
               <el-button @click="openProjectFiles(activeProject)">文件管理</el-button>
               <el-button @click="openBusinessDialog(activeProject)">维护属性</el-button>
             </div>
@@ -627,6 +634,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
+import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
 import {
   applyBoundProjectBusinessProfileFeishuSync,
   applyBoundProjectBusinessProfileFeishuWriteback,
@@ -662,6 +670,7 @@ const keyword = ref('');
 const pageNo = ref(1);
 const pageSize = ref(12);
 const activeProjectId = ref<number | null>(null);
+const collaborationLaunchingProjectId = ref<number | null>(null);
 const businessDialogVisible = ref(false);
 const businessProfileLoading = ref(false);
 const businessSaving = ref(false);
@@ -783,6 +792,19 @@ function openProject(project: AssetProject) {
 
 function openProjectFiles(project: AssetProject) {
   router.push({ name: 'data-steward-asset-detail', params: { projectId: project.projectId }, query: { tab: 'files' } });
+}
+
+async function openCollaboration(project: AssetProject) {
+  if (collaborationLaunchingProjectId.value !== null) return;
+  collaborationLaunchingProjectId.value = project.projectId;
+  try {
+    const ticket = await issueCollaborationLaunchTicket(project.projectId);
+    window.location.assign(ticket.launchUrl);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '无法进入项目协同');
+  } finally {
+    collaborationLaunchingProjectId.value = null;
+  }
 }
 
 async function openBusinessDialog(project: AssetProject) {
