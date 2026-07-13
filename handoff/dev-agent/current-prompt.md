@@ -6,6 +6,10 @@
 
 当前 active 批次为 `M3Y-1`。本批只建立安全、可解释的 NAS 台账对账基线，为后续 M3Y-2 人工确认修复提供依据。
 
+用户已批准 M3Y 的最终目标为全项目对象化、MinIO 文件主存、MySQL 单可写主库与 Mac/NAS 双份可恢复备份、新文件对象优先、断点续传、衍生产物复用和原 NAS 目录退役门禁。完整设计见 `handoff/main-agent/m3y-object-storage-primary-foundation-design.md`。
+
+该终态不会扩大 M3Y-1：本批仍然只能只读对账和记录来源状态，不得提前迁移文件、切换主存、创建上传会话或配置备份任务。
+
 本批不得软停用、删除或合并任何 `data_file_resources`，不得创建历史对象化任务，不得触碰 NAS 原文件。
 
 ## 2. 已确认问题

@@ -83,6 +83,11 @@
    - 将单文件失败放入失败池，后台对象化继续推进后续文件和项目。
    - 新扫描入库文件自动进入对象化队列。
    - 支持至少 2GB 的流式对象化，并形成全项目覆盖率与治理清单。
+   - 让 MinIO 成为文件本体主存，MySQL 成为逻辑目录、权限、版本、交付和审计中心。
+   - 新项目和新文件对象优先，支持 multipart 断点续传与内网 Range 下载。
+   - MySQL 保持单可写主库，Mac/NAS 各保留一份经过恢复验证的备份。
+   - 缩略图、预览图和转换产物按源 object version 复用。
+   - 原 NAS 项目目录只有在数据保护与恢复演练通过后才取得退役资格，不在 M3Y 中自动删除。
    - M3Y 未收口前，不启动 `BIM-LW2`、正文语义索引或其他依赖全量对象文件的大批次。
 
 当前只执行 M3Y-1。BIM-LW 切分设计见 `handoff/main-agent/bim-lw1-native-gltf-blender-split-plan.md`；M3Y 设计见 `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`。

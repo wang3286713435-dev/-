@@ -2,7 +2,7 @@
 
 更新时间：2026-07-13
 
-当前状态：`BIM-LW1A / BIM-LW1B 已收口；M3Y-1 已启动；LW2 保持阻塞`
+当前状态：`BIM-LW1A / BIM-LW1B 已收口；M3Y-1 已启动；M3Y-1 至 M3Y-6 完成前 LW2 保持阻塞`
 
 当前运行期代码基线：`main @ 960c837`（原生 GLB + Blender QUICK_3D 预览闭环）
 
@@ -99,8 +99,16 @@
 - [ ] 对象化使用流式读写并支持至少 2GB 单文件；超大文件失败原因可解释、可重试。
 - [ ] 已对象化文件保持对象优先读取；未对象化且当前可读的文件保留受控 NAS fallback。
 - [ ] 输出全项目覆盖率、剩余可执行数、失败池、源缺失治理项和 checksum 覆盖率。
+- [ ] 新项目初始化后使用 MySQL 逻辑目录和 MinIO 对象主存，不再要求真实 NAS 项目根目录。
+- [ ] 新上传文件统一对象优先并支持 multipart 断点续传；对象存储不可用时不假成功。
+- [ ] MySQL 保持单可写主库，Mac 与 NAS 各有一份经过恢复验证的备份。
+- [ ] 缩略图、预览图和转换产物绑定 source object version，源版本和渲染配置未变时直接复用。
+- [ ] 内网文件读取走 NAS 侧 MinIO 的受控高速链路并支持 Range，不绕行公网。
+- [ ] 原 NAS 项目目录只在独立备份和联合恢复演练通过后取得退役资格；M3Y 不自动物理删除。
 - [ ] API 与前端不得泄露 NAS 路径、bucket、object key、storage URI、SQL、raw row、token 或 secret。
 - [ ] M3Y 专项、M3G-8、M3X-Q、file-access、前后端构建、健康检查和 `git diff --check` 通过。
+
+子批次顺序：`M3Y-1 -> M3Y-2 -> M3Y-3 -> M3Y-4 -> M3Y-5 -> M3Y-6`。
 
 硬门禁：上述任务未验收收口前，不得启动 BIM-LW2、正文解析、向量索引或 Hermes 正文问答。
 
