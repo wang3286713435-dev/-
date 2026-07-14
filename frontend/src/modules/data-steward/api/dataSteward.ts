@@ -4,8 +4,10 @@ import type { ApiResponse } from '@/modules/core/api/types';
 
 const OBJECTIFICATION_READ_TIMEOUT_MS = 45_000;
 const OBJECTIFICATION_WRITE_TIMEOUT_MS = 120_000;
+const RECONCILIATION_REQUEST_TIMEOUT_MS = 300_000;
 const objectificationReadRequest = { timeout: OBJECTIFICATION_READ_TIMEOUT_MS };
 const objectificationWriteRequest = { timeout: OBJECTIFICATION_WRITE_TIMEOUT_MS };
+const reconciliationRequest = { timeout: RECONCILIATION_REQUEST_TIMEOUT_MS };
 const ASSET_PROJECTS_CACHE_TTL_MS = 60_000;
 
 let assetProjectsCache: {
@@ -511,6 +513,115 @@ export interface AssetQualityOverview {
   metrics: AssetQualityMetric[];
   topRiskProjects: AssetQualityProjectRisk[];
   recentEvents: AssetQualityEvent[];
+}
+
+export interface StorageReconciliationProjectSummary {
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  totalCount: number;
+  nasSourceCount: number;
+  nonNasExcludedCount: number;
+  objectStorageNativeCount: number;
+  metadataOnlyCount: number;
+  currentReadableCount: number;
+  objectifiedCount: number;
+  nasOnlyCount: number;
+  sourceStateCounts: Record<string, number>;
+  missingCandidateCount: number;
+  relocationCandidateCount: number;
+}
+
+export interface StorageReconciliationOverview {
+  dryRun: boolean;
+  reportCode: string;
+  totalProjectCount: number;
+  totalCount: number;
+  nasSourceCount: number;
+  nonNasExcludedCount: number;
+  currentReadableCount: number;
+  missingCandidateCount: number;
+  checkedAt: string;
+  projects: StorageReconciliationProjectSummary[];
+}
+
+export interface ReconciliationGovernancePreview {
+  dryRun: boolean;
+  persisted: boolean;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  scanGateVersion: string;
+  scanCompletedAt: string | null;
+  scanGateStatus: string;
+  m3y2Eligible: boolean;
+  evidenceHash: string;
+  totalCount: number;
+  uniqueCount: number;
+  ambiguousCount: number;
+  noMatchCount: number;
+  blockedCount: number;
+  checkedAt: string;
+}
+
+export interface ReconciliationGovernanceBatch {
+  batchId: number;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  scanGateVersion: string;
+  scanCompletedAt: string | null;
+  evidenceHash: string;
+  status: 'DRAFT' | 'REVIEWING' | 'CANCELED';
+  totalCount: number;
+  uniqueCount: number;
+  ambiguousCount: number;
+  noMatchCount: number;
+  blockedCount: number;
+  createdBy: number | null;
+  updatedBy: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReconciliationGovernanceItem {
+  itemId: number;
+  batchId: number;
+  projectId: number;
+  sourceFileId: number;
+  sourceAssetUuid: string;
+  sourceFileName: string;
+  sourceSizeBytes: number;
+  sourcePathHint: string | null;
+  sourcePathDigest: string;
+  candidateFileId: number | null;
+  candidateAssetUuid: string | null;
+  candidateFileName: string | null;
+  candidateSizeBytes: number | null;
+  candidateFileIds: number[];
+  candidateCount: number;
+  matchStatus: 'UNIQUE' | 'AMBIGUOUS' | 'NO_MATCH';
+  reviewStatus: 'PENDING' | 'REJECTED' | 'BLOCKED';
+  blockCode: string | null;
+  ownershipReferenceCount: number;
+  deliveryReferenceCount: number;
+  modelReferenceCount: number;
+  activeObjectVersionCount: number;
+  sourceStateBefore: string;
+  evidenceHash: string;
+  reviewNote: string | null;
+  reviewedBy: number | null;
+  reviewedAt: string | null;
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReconciliationGovernanceItemsPage {
+  items: ReconciliationGovernanceItem[];
+  pageNo: number;
+  pageSize: number;
+  total: number;
 }
 
 export interface FileAsset {
@@ -1923,6 +2034,90 @@ export async function fetchAssetQualityOverview(projectId?: number, assetSource?
         ...(assetSource ? { assetSource } : {})
       }
     }
+  );
+  return data.data;
+}
+
+export async function fetchStorageReconciliationOverview() {
+  const { data } = await http.get<ApiResponse<StorageReconciliationOverview>>(
+    '/api/data-steward/storage-reconciliation/overview',
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function previewReconciliationGovernance(projectId: number) {
+  const { data } = await http.post<ApiResponse<ReconciliationGovernancePreview>>(
+    `/api/data-steward/projects/${projectId}/storage-reconciliation-batches:preview`,
+    {},
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function createReconciliationGovernanceBatch(projectId: number) {
+  const { data } = await http.post<ApiResponse<ReconciliationGovernanceBatch>>(
+    `/api/data-steward/projects/${projectId}/storage-reconciliation-batches`,
+    { confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchReconciliationGovernanceBatches(projectId: number) {
+  const { data } = await http.get<ApiResponse<ReconciliationGovernanceBatch[]>>(
+    `/api/data-steward/projects/${projectId}/storage-reconciliation-batches`,
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchReconciliationGovernanceBatch(batchId: number) {
+  const { data } = await http.get<ApiResponse<ReconciliationGovernanceBatch>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}`,
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchReconciliationGovernanceItems(
+  batchId: number,
+  params: {
+    matchStatus?: string;
+    reviewStatus?: string;
+    blockedOnly?: boolean;
+    pageNo?: number;
+    pageSize?: number;
+  } = {}
+) {
+  const normalized = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '')
+  );
+  const { data } = await http.get<ApiResponse<ReconciliationGovernanceItemsPage>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}/items`,
+    { ...reconciliationRequest, params: normalized }
+  );
+  return data.data;
+}
+
+export async function reviewReconciliationGovernanceItem(
+  batchId: number,
+  itemId: number,
+  payload: { reviewStatus: 'PENDING' | 'REJECTED'; rowVersion: number; note?: string }
+) {
+  const { data } = await http.put<ApiResponse<ReconciliationGovernanceItem>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}/items/${itemId}/review`,
+    { ...payload, confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function cancelReconciliationGovernanceBatch(batchId: number) {
+  const { data } = await http.post<ApiResponse<ReconciliationGovernanceBatch>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}:cancel`,
+    { confirmed: true },
+    reconciliationRequest
   );
   return data.data;
 }

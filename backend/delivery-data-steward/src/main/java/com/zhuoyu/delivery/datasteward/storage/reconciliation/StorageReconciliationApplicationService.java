@@ -21,6 +21,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -169,6 +170,29 @@ public class StorageReconciliationApplicationService {
 
     public ProjectResponse dryRun(Long userId, Long projectId) {
         requireSuperAdmin(userId);
+        GovernanceEvidence evidence = governanceEvidence(projectId);
+        List<RelocationCandidate> candidates = evidence.items().stream()
+            .limit(CANDIDATE_SAMPLE_LIMIT)
+            .map(item -> new RelocationCandidate(
+                item.sourceFileId(), item.sourceAssetUuid(), item.sourceFileName(), item.sourceSizeBytes(),
+                item.observedSourceState(), relocationStatus(item.matchStatus()), item.candidateFileIds(),
+                item.sourcePathHint(), item.sourcePathDigest()
+            ))
+            .toList();
+        return new ProjectResponse(
+            true, true, false, REPORT_CODE,
+            evidence.projectId(), evidence.projectCode(), evidence.projectName(),
+            evidence.totalCount(), evidence.nasSourceCount(), evidence.nonNasExcludedCount(),
+            evidence.objectStorageNativeCount(), evidence.metadataOnlyCount(),
+            evidence.currentReadableCount(), evidence.objectifiedCount(), evidence.nasOnlyCount(),
+            evidence.sourceStateCounts(), evidence.observedSourceStateCounts(),
+            evidence.missingCandidateCount(), evidence.uniqueCandidateCount(),
+            evidence.ambiguousCandidateCount(), evidence.noMatchCount(), evidence.references(),
+            evidence.scan(), evidence.m3y2Eligible(), Instant.now(), candidates
+        );
+    }
+
+    GovernanceEvidence governanceEvidence(Long projectId) {
         LedgerSummary summary = requireLedgerSummary(projectId);
         List<PathMappingResponse> mappings = pathMappingRepository.list(projectId, true);
         List<LedgerFile> files = loadLedgerFiles(projectId);
@@ -192,45 +216,53 @@ public class StorageReconciliationApplicationService {
 
         Map<String, List<LedgerFile>> readableByIdentity = readableFiles.stream()
             .collect(Collectors.groupingBy(this::identityKey));
+        Map<Long, ReferenceCounts> referencesByFile = referenceCountsByFile(projectId);
         long unique = 0;
         long ambiguous = 0;
         long noMatch = 0;
-        List<RelocationCandidate> candidates = new ArrayList<>();
+        long blocked = 0;
+        List<GovernanceCandidateEvidence> candidates = new ArrayList<>();
         for (ObservedFile unavailable : unavailableFiles) {
             List<LedgerFile> matches = readableByIdentity.getOrDefault(identityKey(unavailable.file()), List.of())
                 .stream()
                 .filter(candidate -> !candidate.id().equals(unavailable.file().id()))
+                .filter(candidate -> "SOURCE_ACTIVE".equals(candidate.sourceState()))
+                .filter(candidate -> checksumCompatible(unavailable.file(), candidate))
                 .sorted(Comparator.comparing(LedgerFile::id))
                 .toList();
             String matchStatus;
             if (matches.size() == 1) {
                 unique++;
-                matchStatus = "UNIQUE_RELOCATION_CANDIDATE";
+                matchStatus = "UNIQUE";
             } else if (matches.size() > 1) {
                 ambiguous++;
-                matchStatus = "AMBIGUOUS_RELOCATION_CANDIDATE";
+                matchStatus = "AMBIGUOUS";
             } else {
                 noMatch++;
                 matchStatus = "NO_MATCH";
             }
-            if (candidates.size() < CANDIDATE_SAMPLE_LIMIT) {
-                candidates.add(toCandidate(unavailable, matches, mappings, matchStatus));
+            ReferenceCounts sourceReferences = referencesByFile.getOrDefault(
+                unavailable.file().id(), new ReferenceCounts(0, 0, 0, 0, 0));
+            if ("SOURCE_UNREADABLE".equals(unavailable.file().sourceState())
+                || sourceReferences.anyReferenceCount() > 0) {
+                blocked++;
             }
+            candidates.add(toGovernanceCandidate(
+                unavailable, matches, mappings, matchStatus, sourceReferences));
         }
 
         MappingScanStatus scan = mappingScanStatus(projectId);
         boolean eligible = "COMPLETE_SUCCESS".equals(scan.status())
             && scan.enabledMappingCount() > 0
             && scan.enabledMappingCount() == scan.sourceStateGateVerifiedMappingCount();
-        return new ProjectResponse(
-            true, true, false, REPORT_CODE,
+        String evidenceHash = batchEvidenceHash(projectId, scan, candidates);
+        return new GovernanceEvidence(
             summary.projectId(), summary.projectCode(), summary.projectName(),
-            files.size(), nasFiles.size(), nonNasExcludedCount, objectStorageNativeCount, metadataOnlyCount,
-            readableFiles.size(), summary.objectifiedCount(),
-            Math.max(0, nasFiles.size() - summary.nasObjectifiedCount()),
-            summary.sourceStates(), observedStates,
-            unavailableFiles.size(), unique, ambiguous, noMatch,
-            referenceCounts(projectId), scan, eligible, Instant.now(), List.copyOf(candidates)
+            files.size(), nasFiles.size(), nonNasExcludedCount, objectStorageNativeCount,
+            metadataOnlyCount, readableFiles.size(), summary.objectifiedCount(),
+            Math.max(0, nasFiles.size() - summary.nasObjectifiedCount()), summary.sourceStates(),
+            observedStates, unavailableFiles.size(), unique, ambiguous, noMatch, blocked,
+            referenceCounts(projectId), scan, eligible, evidenceHash, List.copyOf(candidates)
         );
     }
 
@@ -300,7 +332,7 @@ public class StorageReconciliationApplicationService {
 
     private List<LedgerFile> loadLedgerFiles(Long projectId) {
         return jdbcTemplate.query("""
-            SELECT f.id, f.asset_uuid, f.original_name, f.size_bytes,
+            SELECT f.id, f.asset_uuid, f.original_name, f.size_bytes, f.checksum,
                    f.storage_provider, f.storage_key, f.storage_uri,
                    f.logical_path, f.source_path_digest, f.source_state, f.source_type
             FROM data_file_resources f
@@ -310,7 +342,7 @@ public class StorageReconciliationApplicationService {
             """, new MapSqlParameterSource("projectId", projectId),
             (rs, rowNum) -> new LedgerFile(
                 rs.getLong("id"), rs.getString("asset_uuid"), rs.getString("original_name"),
-                rs.getLong("size_bytes"), rs.getString("storage_provider"),
+                rs.getLong("size_bytes"), rs.getString("checksum"), rs.getString("storage_provider"),
                 rs.getString("storage_key"), rs.getString("storage_uri"),
                 rs.getString("logical_path"), rs.getString("source_path_digest"),
                 rs.getString("source_state"), rs.getString("source_type")
@@ -367,6 +399,55 @@ public class StorageReconciliationApplicationService {
             ) referenced
             """, params);
         return new ReferenceCounts(ownership, delivery, models, versions, any);
+    }
+
+    private Map<Long, ReferenceCounts> referenceCountsByFile(Long projectId) {
+        Map<Long, ReferenceCounts> result = new HashMap<>();
+        jdbcTemplate.query("""
+            SELECT file.id AS file_id,
+                   COALESCE(ownership.reference_count, 0) AS ownership_count,
+                   COALESCE(delivery.reference_count, 0) AS delivery_count,
+                   COALESCE(model.reference_count, 0) AS model_count,
+                   COALESCE(version.reference_count, 0) AS version_count
+            FROM data_file_resources file
+            LEFT JOIN (
+                SELECT file_id, COUNT(1) AS reference_count
+                FROM data_file_ownership_assignments
+                WHERE project_id = :projectId AND deleted = 0
+                GROUP BY file_id
+            ) ownership ON ownership.file_id = file.id
+            LEFT JOIN (
+                SELECT file_resource_id, COUNT(1) AS reference_count
+                FROM work_delivery_bindings
+                WHERE project_id = :projectId AND deleted = 0
+                GROUP BY file_resource_id
+            ) delivery ON delivery.file_resource_id = file.id
+            LEFT JOIN (
+                SELECT model_file_id, COUNT(1) AS reference_count
+                FROM data_model_integrations
+                WHERE project_id = :projectId AND deleted = 0
+                GROUP BY model_file_id
+            ) model ON model.model_file_id = file.id
+            LEFT JOIN (
+                SELECT object_version.file_id, COUNT(1) AS reference_count
+                FROM data_file_object_versions object_version
+                JOIN data_file_resources version_file ON version_file.id = object_version.file_id
+                WHERE version_file.project_id = :projectId
+                  AND object_version.active = 1
+                  AND object_version.deleted = 0
+                GROUP BY object_version.file_id
+            ) version ON version.file_id = file.id
+            WHERE file.project_id = :projectId AND file.deleted = 0
+            """, new MapSqlParameterSource("projectId", projectId), rs -> {
+                long ownership = rs.getLong("ownership_count");
+                long delivery = rs.getLong("delivery_count");
+                long model = rs.getLong("model_count");
+                long version = rs.getLong("version_count");
+                long any = ownership + delivery + model + version > 0 ? 1 : 0;
+                result.put(rs.getLong("file_id"), new ReferenceCounts(
+                    ownership, delivery, model, version, any));
+            });
+        return result;
     }
 
     private MappingScanStatus mappingScanStatus(Long projectId) {
@@ -445,21 +526,81 @@ public class StorageReconciliationApplicationService {
         return rows.isEmpty() ? new ScanEvidence(false, false, null) : rows.getFirst();
     }
 
-    private RelocationCandidate toCandidate(
+    private GovernanceCandidateEvidence toGovernanceCandidate(
         ObservedFile unavailable,
         List<LedgerFile> matches,
         List<PathMappingResponse> mappings,
-        String matchStatus
+        String matchStatus,
+        ReferenceCounts references
     ) {
         LedgerFile file = unavailable.file();
         String internalPath = sourcePath(file);
-        return new RelocationCandidate(
-            file.id(), file.assetUuid(), file.originalName(), file.sizeBytes(),
-            unavailable.observedState(), matchStatus,
-            matches.stream().map(LedgerFile::id).toList(),
-            safePathHint(file, internalPath, mappings),
-            pathDigest(file, internalPath)
+        List<Long> candidateIds = matches.stream().map(LedgerFile::id).toList();
+        String pathDigest = pathDigest(file, internalPath);
+        String candidateFingerprint = matches.stream()
+            .map(candidate -> candidate.id() + ":" + normalizedChecksum(candidate.checksum()))
+            .collect(Collectors.joining(","));
+        String itemEvidenceHash = sha256(String.join("|",
+            String.valueOf(file.id()), file.assetUuid(), file.originalName(), String.valueOf(file.sizeBytes()),
+            normalizedChecksum(file.checksum()), file.sourceState(), unavailable.observedState(), matchStatus,
+            candidateFingerprint, pathDigest,
+            String.valueOf(references.ownershipCount()), String.valueOf(references.deliveryBindingCount()),
+            String.valueOf(references.modelIntegrationCount()),
+            String.valueOf(references.activeObjectVersionCount())
+        ));
+        return new GovernanceCandidateEvidence(
+            file.id(), file.assetUuid(), file.originalName(), file.sizeBytes(), file.sourceState(),
+            unavailable.observedState(), matchStatus, candidateIds,
+            safePathHint(file, internalPath, mappings), pathDigest, references, itemEvidenceHash
         );
+    }
+
+    private String batchEvidenceHash(
+        Long projectId,
+        MappingScanStatus scan,
+        List<GovernanceCandidateEvidence> items
+    ) {
+        String itemHashes = items.stream()
+            .sorted(Comparator.comparing(GovernanceCandidateEvidence::sourceFileId))
+            .map(GovernanceCandidateEvidence::evidenceHash)
+            .collect(Collectors.joining("|"));
+        return sha256(String.join("|",
+            String.valueOf(projectId), scan.sourceStateGateVersion(), String.valueOf(scan.latestCompletedAt()),
+            String.valueOf(scan.enabledMappingCount()),
+            String.valueOf(scan.sourceStateGateVerifiedMappingCount()), itemHashes
+        ));
+    }
+
+    private String relocationStatus(String matchStatus) {
+        return switch (matchStatus) {
+            case "UNIQUE" -> "UNIQUE_RELOCATION_CANDIDATE";
+            case "AMBIGUOUS" -> "AMBIGUOUS_RELOCATION_CANDIDATE";
+            default -> "NO_MATCH";
+        };
+    }
+
+    private boolean checksumCompatible(LedgerFile source, LedgerFile candidate) {
+        String sourceChecksum = normalizedChecksum(source.checksum());
+        String candidateChecksum = normalizedChecksum(candidate.checksum());
+        return sourceChecksum.isEmpty() || candidateChecksum.isEmpty() || sourceChecksum.equals(candidateChecksum);
+    }
+
+    private String normalizedChecksum(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private String sha256(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 unavailable", exception);
+        }
     }
 
     private SourceObservation observe(LedgerFile file) {
@@ -534,17 +675,7 @@ public class StorageReconciliationApplicationService {
             return file.sourcePathDigest();
         }
         String value = internalPath == null ? file.id() + ":" + file.originalName() : internalPath;
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                .digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("SHA-256 unavailable", exception);
-        }
+        return sha256(value);
     }
 
     private boolean isReachableDirectory(String value) {
@@ -568,7 +699,7 @@ public class StorageReconciliationApplicationService {
         return value == null ? 0 : value;
     }
 
-    private void requireSuperAdmin(Long userId) {
+    void requireSuperAdmin(Long userId) {
         List<String> usernames = jdbcTemplate.query("""
             SELECT username
             FROM core_users
@@ -637,6 +768,7 @@ public class StorageReconciliationApplicationService {
         String assetUuid,
         String originalName,
         long sizeBytes,
+        String checksum,
         String storageProvider,
         String storageKey,
         String storageUri,
@@ -657,6 +789,49 @@ public class StorageReconciliationApplicationService {
         boolean completeSuccessful,
         boolean sourceStateGateVerified,
         Instant completedAt
+    ) {
+    }
+
+    record GovernanceCandidateEvidence(
+        Long sourceFileId,
+        String sourceAssetUuid,
+        String sourceFileName,
+        long sourceSizeBytes,
+        String sourceStateBefore,
+        String observedSourceState,
+        String matchStatus,
+        List<Long> candidateFileIds,
+        String sourcePathHint,
+        String sourcePathDigest,
+        ReferenceCounts references,
+        String evidenceHash
+    ) {
+    }
+
+    record GovernanceEvidence(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        long totalCount,
+        long nasSourceCount,
+        long nonNasExcludedCount,
+        long objectStorageNativeCount,
+        long metadataOnlyCount,
+        long currentReadableCount,
+        long objectifiedCount,
+        long nasOnlyCount,
+        Map<String, Long> sourceStateCounts,
+        Map<String, Long> observedSourceStateCounts,
+        long missingCandidateCount,
+        long uniqueCandidateCount,
+        long ambiguousCandidateCount,
+        long noMatchCount,
+        long blockedCount,
+        ReferenceCounts references,
+        MappingScanStatus scan,
+        boolean m3y2Eligible,
+        String evidenceHash,
+        List<GovernanceCandidateEvidence> items
     ) {
     }
 }

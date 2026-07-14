@@ -1,189 +1,157 @@
-# M3Y-1-F2 动态扫描门禁验收口径纠偏报告
-
-更新时间：2026-07-13
+# M3Y-2A-F1 开发报告：不可读源文件安全阻塞返工
 
 ## 1. 本轮目标与结论
 
-M3Y-1-F1 已完成以下三个产品 P1 修复：
+本轮在 M3Y-2A 草案能力上完成 F1 安全返工：`SOURCE_UNREADABLE` 可以继续出现在管理员草案中，但不再作为普通历史缺失候选，必须先恢复源文件可读性。
 
-1. 防止同一轮扫描已经看到但不可读的文件又被覆盖成“未见”。
-2. 防止 `OBJECT_STORAGE` 原生文件和 `METADATA` 记录进入 NAS 失联及 relocation 候选。
-3. 防止 V45 前的旧 `SUCCEEDED` 扫描误开启 M3Y-2 资格。
+修复后不可读条目固定为 `BLOCKED / SOURCE_UNREADABLE_REQUIRES_RECOVERY`，不能恢复 `PENDING`。本批没有执行软退役、删除、路径替换、来源状态修改、对象化或真实 NAS 写操作，M3Y-2B 未进入。
 
-三个产品 P1 均已修复。本次 F2 不是第四项产品逻辑修复，只纠正专项脚本和开发报告对动态巡检状态的验收口径。
+## 2. 已阅读材料
 
-专项脚本使用隔离项目和临时目录验证状态机，完成后硬删除全部夹具。香港项目 `projectId=518` 只做只读 dry-run，当前基线为：
+- `handoff/dev-agent/current-prompt.md`
+- `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`
+- `handoff/main-agent/m3y2-hong-kong-ledger-governance-plan.md`
+- `handoff/main-agent/m3y1-nas-ledger-reconciliation-closure.md`
+- 现有 storage reconciliation 后端实现
+- `frontend/src/modules/data-steward/pages/AssetQualityOverviewPage.vue`
 
-- 总台账：`7,695`
-- 当前可读：`3,895`
-- 失联候选：`3,800`
-- 唯一 relocation 候选：`3,588`
-- 歧义候选：`212`
-- 无匹配：`0`
-- `scan.status=COMPLETE_SUCCESS`
-- `sourceStateGateVerifiedMappingCount=1`
-- `sourceStateGateVersion=M3Y1_F1`
-- `m3y2Eligible=true`
+## 3. 改动文件
 
-后台每小时巡检已形成一轮带新门禁标记的完整成功证据，所以资格变为 true 是产品按设计工作的结果。它只表示允许进入后续人工对账阶段，不表示已经执行 M3Y-2，更不表示 `3,800` 条路径已经替换。
-
-本轮未进入 M3Y-2，未替换路径、合并台账、软退役或修改真实 NAS 文件。上述数量是时间点结果，会随后续巡检变化。
-
-## 2. P1-1 不可读与 missing 状态机
-
-修复内容：
-
-- `recordSeen(..., readable=false)` 继续写入 `SOURCE_UNREADABLE`、清零 missing，并刷新 `source_state_updated_at`。
-- 完整扫描判断“本轮未见”时改用 `source_state_updated_at`，不再只看 `last_verified_at`。
-- `last_verified_at` 仍只表示最近一次成功可读验证；`source_state_updated_at` 表示最近一次来源状态观察。
-- 扫描发现文件不可读后停止该文件后续候选入库/元数据 upsert，避免状态被重新写回 `SOURCE_ACTIVE`。
-- 不可读文件不会让整次目录扫描失败，因此同一轮其他真正未见文件仍可进入 missing 状态机。
-- 修正 MySQL `SET` 从左到右赋值造成的阈值提前问题：先根据旧计数计算状态，再递增 `source_missing_count`。
-
-隔离夹具结果：
-
-- 同轮看到但不可读：`SOURCE_UNREADABLE:0`
-- 后续第 1 次完整未见：`SOURCE_MISSING_PENDING:1`
-- 第 2 次完整未见：`SOURCE_MISSING_PENDING:2`
-- 第 3 次完整未见：`SOURCE_MISSING_CONFIRMED:3`
-- 取消、非递归部分扫描、目录不可达失败扫描：missing 均不增加。
-
-## 3. P1-2 NAS 来源分类
-
-只对以下记录执行本机 NAS 可达性检查和 relocation 匹配：
-
-- `storage_provider=NAS`
-- 且 `source_type` 不是 `METADATA`
-
-以下记录明确排除：
-
-- `storage_provider=OBJECT_STORAGE`
-- `storage_provider=METADATA`
-- `source_type=METADATA`
-
-只读响应新增兼容字段：
-
-- `nasSourceCount`
-- `nonNasExcludedCount`
-- `objectStorageNativeCount`
-- `metadataOnlyCount`
-
-数量守恒口径：
-
-```text
-totalCount = nasSourceCount + nonNasExcludedCount
-nasSourceCount = currentReadableCount + missingCandidateCount
-```
-
-隔离夹具包含 1 条 NAS、1 条对象存储原生、1 条 METADATA。结果为 `total=3 / nas=1 / excluded=2 / objectNative=1 / metadata=1`。对象原生记录的 active `OBJECT_STORED` version 正常计入 `objectifiedCount`，但不进入 NAS missing 或 relocation 候选。
-
-来源状态统计现在只统计 NAS 来源；排除项通过单独字段解释，不再伪装成 NAS 状态。
-
-## 4. P1-3 新扫描门禁证明
-
-完整扫描报告新增非敏感标记：
-
-- `sourceStateGateVersion=M3Y1_F1`
-- `sourceStateGateApplied=true|false`
-
-只有同时满足以下条件才算通过 M3Y-2 来源状态门禁：
-
-1. 最新扫描是完整成功扫描。
-2. 报告版本等于 `M3Y1_F1`。
-3. `sourceStateGateApplied=true`。
-4. 所有启用映射均可达且均有上述证明。
-
-扫描状态新增可解释字段：
-
-- `sourceStateGateVerifiedMappingCount`
-- `sourceStateGateVersion`
-
-旧 `SUCCEEDED` 扫描虽然仍计入 `completeSuccessfulMappingCount`，但没有新标记，状态为 `SOURCE_STATE_GATE_PENDING`，不会让 `m3y2Eligible` 变成 true。隔离夹具已验证“旧成功=false、新标记完整成功=true”。
-
-香港 518 的后台巡检任务 `5304` 已于 `2026-07-13 14:46:41 +08:00` 完成，报告包含 `sourceStateGateVersion=M3Y1_F1` 和 `sourceStateGateApplied=true`。当前唯一启用映射可达且已验证，因此 `m3y2Eligible=true`。
-
-F2 专项脚本不硬编码任务号、完成时间或当前 exact count，而是每次按以下关系计算期望资格并与接口结果比较：
-
-```text
-expectedEligible =
-  enabledMappingCount > 0
-  && status == COMPLETE_SUCCESS
-  && reachableMappingCount == enabledMappingCount
-  && sourceStateGateVerifiedMappingCount == enabledMappingCount
-  && sourceStateGateVersion == M3Y1_F1
-```
-
-无新门禁完整扫描时必须为 false；后台巡检完成后必须为 true。断言失败只输出门禁摘要和 `traceId`，不会打印候选列表。
-
-## 5. 数据库迁移
-
-- 未修改已经执行的 `V45__m3y1_nas_source_state.sql`。
-- 未新增 V46。
-- 本次返工不需要新增表或字段。
-
-## 6. 接口与安全边界
-
-继续复用 M3Y-1 三个超级管理员只读接口：
-
-- `GET /api/data-steward/storage-reconciliation/overview`
-- `GET /api/data-steward/projects/{projectId}/storage-reconciliation`
-- `POST /api/data-steward/projects/{projectId}/storage-reconciliation:dry-run`
-
-专项扫描确认响应未出现：
-
-- 真实 NAS 路径、`nas://`、`/Volumes`、`storage_path`、`storage_uri`
-- bucket、object key
-- SQL、raw row
-- token、secret、password
-
-未读取 PDF、Office、DWG、RVT、IFC 正文；未修改 Hermes、BIM、parser、indexing、documents/chunks、Qdrant 或 OpenSearch；未修改 `frontend/**` 或 `docs/**`。
-
-## 7. 隔离测试与清理
-
-专项脚本临时创建：
-
-- 1 个 `M3Y1_F1_FIXTURE_*` 项目
-- 1 个 `/tmp` 临时 NAS 根目录
-- NAS、OBJECT_STORAGE、METADATA 各 1 条文件记录
-- 1 条 active 对象版本
-- 旧扫描、新完整扫描、取消、部分和失败扫描记录
-
-测试结束后依次删除对象版本、对象元数据、候选、扫描任务、文件台账、映射、审计、事件、项目角色和项目，并删除临时目录。复核结果：夹具项目 `0`、夹具对象记录 `0`、临时目录不存在。
-
-真实项目未用于状态机写测试。
-
-## 8. F2 修改范围
-
-F2 只修改并暂存：
-
-- `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
+- `backend/delivery-app/src/main/resources/db/migration/V47__m3y2_reconciliation_governance_drafts.sql`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/reconciliation/StorageReconciliationApplicationService.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/reconciliation/StorageReconciliationGovernanceApplicationService.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/reconciliation/StorageReconciliationGovernanceController.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/reconciliation/StorageReconciliationGovernanceDtos.java`
+- `frontend/src/modules/data-steward/api/dataSteward.ts`
+- `frontend/src/modules/data-steward/pages/AssetQualityOverviewPage.vue`
+- `scripts/dev/check-m3y2a-ledger-governance-draft.sh`
 - `handoff/dev-agent/latest-report.md`
 
-F1 的产品 Java、V45 和控制器/DTO 仍保持原暂存内容，本轮没有改动。未纳入 `handoff/dev-agent/current-prompt.md`、`handoff/test-agent/current-prompt.md`、未跟踪 Hermes 文档或 `tmp/**`。
+无关的 `handoff/main-agent/平台侧Hermes智能体适配研发文档.md` 未修改、未暂存。
+
+## 4. 数据库迁移
+
+新增两张追加表：
+
+- `data_storage_reconciliation_batches`：保存项目、扫描门禁、证据摘要、草案状态和分类统计。
+- `data_storage_reconciliation_items`：保存源文件安全业务字段、候选平台文件 ID、匹配/复核状态、四类引用计数、证据摘要和乐观锁版本。
+
+prompt 建议使用 V46，但当前运行库已经有成功执行的 V46 `collaboration identity`，不能复用或覆盖。为避免破坏 Flyway 历史，本批实际使用 V47。当前库已确认 V46、V47 均为 success；临时干净库也已从零迁移到 V47 并成功启动，随后已停止临时应用并删除临时数据库。
+
+新表不保存真实 NAS 路径、`storage_uri`、bucket、object key、SQL、raw row、token 或 secret。
+
+## 5. 后端实现
+
+M3Y-1 扫描门禁和匹配逻辑提取为同一套内部 evidence 计算，M3Y-1 dry-run 与 M3Y-2A 草案不再维护两份候选规则。
+
+匹配规则：同项目、源记录为 NAS 缺失候选、候选记录为当前可读的 `SOURCE_ACTIVE`；文件名和大小相同；双方 checksum 都存在时必须相同。歧义项保留完整候选平台文件 ID 列表，不自动挑选。
+
+逐文件检查四类业务引用：
+
+- 文件工程树归属
+- 交付挂接
+- 模型集成
+- active object version
+
+任一引用存在时，条目直接进入 `BLOCKED / BLOCKED_BY_REFERENCE`。`SOURCE_UNREADABLE` 独立于普通历史缺失三态，即使存在唯一同名同大小候选，也固定为 `BLOCKED / SOURCE_UNREADABLE_REQUIRES_RECOVERY`。
+
+如果不可读源文件同时存在业务引用，恢复可读性 block code 优先，四类引用计数仍完整保留。复核接口同时检查 `block_code` 和 `source_state_before`，可防止旧条目因 block code 缺失而恢复为 `PENDING`。同一项目、同一扫描证据的重复创建继续按 evidence hash 幂等复用。
+
+新增接口：
+
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation-batches:preview`
+- `POST /api/data-steward/projects/{projectId}/storage-reconciliation-batches`
+- `GET /api/data-steward/projects/{projectId}/storage-reconciliation-batches`
+- `GET /api/data-steward/storage-reconciliation-batches/{batchId}`
+- `GET /api/data-steward/storage-reconciliation-batches/{batchId}/items`
+- `PUT /api/data-steward/storage-reconciliation-batches/{batchId}/items/{itemId}/review`
+- `POST /api/data-steward/storage-reconciliation-batches/{batchId}:cancel`
+
+创建、复核、取消均要求人工确认并写入 `core_audit_logs`。复核只允许 `REJECTED` 或恢复 `PENDING`；`APPLIED` 被明确拒绝。写接口使用 `rowVersion` 防止两个人同时操作时后提交覆盖先提交。
+
+所有新接口沿用超级管理员门禁，只允许 `username=admin`。专项脚本已分别证明普通查看者、交付工程师、项目管理员对全部 7 个接口均被拒绝。
+
+## 6. 前端实现
+
+在现有“资产治理 / 数据质量”页面增加仅超级管理员可见的“历史台账治理”区域，没有新增一级菜单。
+
+支持：
+
+- 从项目质量概览动态选择项目，不写死 518。
+- 预览草案、人工确认后生成草案、刷新、取消草案。
+- 查看门禁与 unique / ambiguous / no-match / blocked 统计。
+- 按匹配状态、复核状态、是否阻塞筛选并分页查看条目。
+- 展示文件名、大小、安全路径提示、平台文件 ID、候选数量、四类引用和复核状态。
+- 将条目标记为“不处理”或恢复“待复核”。
+
+页面没有“执行软退役”按钮。物理核对接口单独使用 300 秒超时，未放大全局 Axios 10 秒超时。
+
+## 7. 真实香港项目 518 只读预览
+
+最新只读预览：
+
+- projectCode：`114`
+- 项目：香港项目
+- scanGateStatus：`COMPLETE_SUCCESS`
+- m3y2Eligible：`true`
+- total / missing：`3800`
+- unique：`3588`
+- ambiguous：`212`
+- noMatch：`0`
+- blocked：`0`
+- dryRun：`true`
+- persisted：`false`
+
+数量守恒：`3800 = 3588 + 212 + 0`。数据库确认 project 518 的治理 batch 数量仍为 0，专项脚本没有为真实项目创建草案。
+
+## 8. 隔离测试与清理
+
+专项脚本使用一次性项目、临时目录、测试台账和临时项目管理员，覆盖 unique、ambiguous、no-match、checksum 不一致、四类业务引用阻塞、不可读唯一候选、阻塞优先级、恢复拒绝、幂等、分页、筛选、复核、取消、审计和权限门禁。
+
+脚本结束后已确认：
+
+- 隔离项目数量为 0。
+- 临时项目管理员数量为 0。
+- 临时目录已删除。
+- 测试前后 `data_file_resources` 和四类业务引用摘要一致。
+- 测试文件 size / mtime 一致。
 
 ## 9. 验证结果
 
-- 后端完整构建：PASS。
-- 前端构建：PASS；仅有既有 chunk size warning。
-- 健康检查：PASS，`status=UP`。
-- `check-m3y1-nas-ledger-reconciliation.sh`：`PASS=47 FAIL=0`。
-- `check-m3g8-object-first-read-fallback.sh`：`PASS=7 FAIL=0`。
-- `check-m3xq-objectification-background-queue.sh`：`PASS=43 FAIL=0`。
-- `check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506`：`PASS=18 FAIL=0`。
-- `git diff --check`：PASS。
-- `git diff --cached --check`：PASS。
+- `./mvnw -pl delivery-app -am -DskipTests package`：BUILD SUCCESS。
+- `corepack pnpm --dir frontend build`：通过。
+- `curl -fsS http://127.0.0.1:8080/actuator/health`：`UP`。
+- `bash scripts/dev/check-m3y2a-ledger-governance-draft.sh`：`PASS=54 FAIL=0`。
+- `bash scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`：`PASS=47 FAIL=0`。
+- `bash scripts/dev/check-m3g8-object-first-read-fallback.sh`：`PASS=7 FAIL=0`。
+- `bash scripts/dev/check-m3xq-objectification-background-queue.sh`：`PASS=43 FAIL=0`。
+- `bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506`：`PASS=18 FAIL=0`。
+- 当前库 Flyway：V46、V47 与协作分支写入的 V48 均成功；运行 jar 已成功校验 48 条迁移。
+- 临时干净库 Flyway：从零迁移至 V47 并健康启动，通过后已清理。
+- `git diff --check`：通过。
+- `git diff --cached --check`：通过。
 
-M3X-Q 回归按既有脚本创建 job `805`，状态 `COMPLETED`，为 project 504 的 3 个既有小样本补充对象副本，共 `8,470,787` bytes。该回归验证三个 NAS 原文件的 size/mtime 均未变化；此行为不是 M3Y-1/F2 接口产生，也不是 M3Y-2。
+M3X-Q 回归按其既有测试流程为 project 504 的 3 个测试样本补充对象副本，共 `8,470,787` bytes；三个 NAS 原文件 size/mtime 均未变化。该动作来自 prompt 明确要求的既有回归脚本，不是 M3Y-2A 接口行为，也未触碰香港 518。
 
-## 10. 风险与未完成项
+运行环境观察：共享数据库在本次返工期间被另一已提交协作分支推进到 V48，而当前 M3Y-2A 工作区源码仍只包含 V47。为了保持 8080 可复验，部署 jar 仅补入 Git 提交 `829fd93` 中已执行的 V48 migration resource，没有把协作产品代码或迁移源文件混入本批暂存。后续主线合并协作分支后应由正式源码自然包含 V48。
 
-- `source_state_updated_at` 是现有秒级时间字段。极短时间内连续触发多次小目录扫描时，状态推进可能保守延后一轮，但不会提前误判缺失；正常巡检和专项脚本均满足时间分隔。
-- 香港 518 当前 `m3y2Eligible=true` 只代表来源状态安全门禁已满足，可以进入后续人工对账；未执行路径替换、台账退役或其他 M3Y-2 写动作。
-- `3,588` 条唯一 relocation 结果仍只是后续人工确认输入，不能自动替换；`212` 条歧义必须人工复核。
-- 本轮未软停用、删除、移动、改名或覆盖任何真实 NAS 文件，未执行台账替换或对象化迁移。
+## 10. 安全边界与未完成项
+
+- 未软退役、删除或替换任何历史台账。
+- 未修改 `data_file_resources.deleted / storage_uri / storage_key / logical_path / source_state`。
+- 未修改文件归属、交付挂接、模型集成或 active object version。
+- 未触发香港 518 的对象化、扫描或 NAS 写操作。
+- 未移动、删除、重命名、覆盖或读取真实 NAS 文件正文。
+- 接口禁出字段扫描通过，没有返回真实 NAS 路径或底层存储定位。
+- 未修改 `docs/**`，未开发 Hermes、BIM、parser、indexing、Qdrant 或 OpenSearch。
+- M3Y-2B 尚未开始；本批草案不代表可以自动处理 3,588 条唯一候选。
+- 本次 F1 专门避免“NAS 暂时不可读”被误判为可软退役历史台账。
+
+已知风险：518 物理只读预览需要逐条检查约 7,695 条历史台账，当前本机通常耗时数秒到数十秒；前端仅为该接口设置 300 秒超时，并保持明确 loading，不改变普通业务接口超时。
 
 ## 11. 运行状态
 
-- 后端由 launchd `com.zhuoyu.datahub.backend` 持续运行于 `http://127.0.0.1:8080`，当前加载本次构建产物。
-- 前端持续运行于 `http://127.0.0.1:5173`。
-- 项目未关闭，测试 agent 和用户可以直接复验。
+- 后端持续运行：`http://127.0.0.1:8080`
+- 前端持续运行：`http://127.0.0.1:5173`
+
+项目未关闭，可直接交给测试 agent 复验。是否正式收口由主 agent 和测试 agent 判断。

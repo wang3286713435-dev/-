@@ -1,0 +1,94 @@
+package com.zhuoyu.delivery.datasteward.storage.reconciliation;
+
+import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.ConfirmedRequest;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceBatchResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceItemResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernancePreviewResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.ReviewRequest;
+import com.zhuoyu.delivery.shared.api.ApiResponse;
+import com.zhuoyu.delivery.shared.api.PageResponse;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/data-steward")
+public class StorageReconciliationGovernanceController {
+
+    private final SecurityPrincipalAccessor securityPrincipalAccessor;
+    private final StorageReconciliationGovernanceApplicationService applicationService;
+
+    public StorageReconciliationGovernanceController(
+        SecurityPrincipalAccessor securityPrincipalAccessor,
+        StorageReconciliationGovernanceApplicationService applicationService
+    ) {
+        this.securityPrincipalAccessor = securityPrincipalAccessor;
+        this.applicationService = applicationService;
+    }
+
+    @PostMapping("/projects/{projectId}/storage-reconciliation-batches:preview")
+    public ApiResponse<GovernancePreviewResponse> preview(@PathVariable Long projectId) {
+        return ApiResponse.success(applicationService.preview(currentUserId(), projectId));
+    }
+
+    @PostMapping("/projects/{projectId}/storage-reconciliation-batches")
+    public ApiResponse<GovernanceBatchResponse> create(
+        @PathVariable Long projectId,
+        @RequestBody ConfirmedRequest request
+    ) {
+        return ApiResponse.success(applicationService.create(
+            currentUserId(), projectId, request == null ? null : request.confirmed()));
+    }
+
+    @GetMapping("/projects/{projectId}/storage-reconciliation-batches")
+    public ApiResponse<List<GovernanceBatchResponse>> list(@PathVariable Long projectId) {
+        return ApiResponse.success(applicationService.list(currentUserId(), projectId));
+    }
+
+    @GetMapping("/storage-reconciliation-batches/{batchId}")
+    public ApiResponse<GovernanceBatchResponse> get(@PathVariable Long batchId) {
+        return ApiResponse.success(applicationService.get(currentUserId(), batchId));
+    }
+
+    @GetMapping("/storage-reconciliation-batches/{batchId}/items")
+    public ApiResponse<PageResponse<GovernanceItemResponse>> items(
+        @PathVariable Long batchId,
+        @RequestParam(required = false) String matchStatus,
+        @RequestParam(required = false) String reviewStatus,
+        @RequestParam(required = false) Boolean blockedOnly,
+        @RequestParam(defaultValue = "1") Integer pageNo,
+        @RequestParam(defaultValue = "20") Integer pageSize
+    ) {
+        return ApiResponse.success(applicationService.items(
+            currentUserId(), batchId, matchStatus, reviewStatus, blockedOnly, pageNo, pageSize));
+    }
+
+    @PutMapping("/storage-reconciliation-batches/{batchId}/items/{itemId}/review")
+    public ApiResponse<GovernanceItemResponse> review(
+        @PathVariable Long batchId,
+        @PathVariable Long itemId,
+        @RequestBody ReviewRequest request
+    ) {
+        return ApiResponse.success(applicationService.review(currentUserId(), batchId, itemId, request));
+    }
+
+    @PostMapping("/storage-reconciliation-batches/{batchId}:cancel")
+    public ApiResponse<GovernanceBatchResponse> cancel(
+        @PathVariable Long batchId,
+        @RequestBody ConfirmedRequest request
+    ) {
+        return ApiResponse.success(applicationService.cancel(
+            currentUserId(), batchId, request == null ? null : request.confirmed()));
+    }
+
+    private Long currentUserId() {
+        return securityPrincipalAccessor.requireCurrentPrincipal().userId();
+    }
+}
