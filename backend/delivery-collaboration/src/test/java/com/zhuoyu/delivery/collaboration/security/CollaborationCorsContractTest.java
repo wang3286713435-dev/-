@@ -1,0 +1,53 @@
+package com.zhuoyu.delivery.collaboration.security;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.core.auth.infrastructure.JwtAuthenticationFilter;
+import com.zhuoyu.delivery.core.config.SecurityConfig;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+class CollaborationCorsContractTest {
+
+    @Test
+    void collaborationProductionOriginIsAllowedByDefault() {
+        SecurityConfig securityConfig = new SecurityConfig(
+            mock(JwtAuthenticationFilter.class),
+            new ObjectMapper()
+        );
+
+        var request = new MockHttpServletRequest("POST", "/api/collaboration/auth/exchange");
+        var configuration = securityConfig.corsConfigurationSource().getCorsConfiguration(request);
+
+        assertThat(configuration).isNotNull();
+        assertThat(configuration.getAllowedOriginPatterns())
+            .contains("https://collab.zhuoyusmart.top");
+    }
+
+    @Test
+    void onlyExplicitCollaborationIdentityAndWorkspaceSessionRoutesBypassJwt() throws Exception {
+        String source = Files.readString(Path.of(
+            "../delivery-core/src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java"
+        ));
+
+        assertThat(source)
+            .contains("\"/api/collaboration/auth/password-login\"")
+            .contains("\"/api/collaboration/auth/logout\"")
+            .contains("\"/api/collaboration/auth/web-invitations/preview\"")
+            .contains("\"/api/collaboration/auth/web-invitations/activate\"")
+            .contains("\"/api/collaboration/auth/wechat/code-exchange\"")
+            .contains("\"/api/collaboration/auth/wecom/start\"")
+            .contains("\"/api/collaboration/auth/wecom/callback\"")
+            .contains("\"/api/collaboration/me/projects\"")
+            .contains("\"/api/collaboration/projects/*:enter\"")
+            .contains("\"/api/collaboration/projects/*/members/**\"")
+            .contains("\"/api/collaboration/projects/*/roles/**\"")
+            .contains("\"/api/collaboration/projects/*/units/**\"")
+            .contains("\"/api/collaboration/projects/*/web-invitations/**\"");
+        assertThat(source).doesNotContain("/api/collaboration/auth/**");
+    }
+}

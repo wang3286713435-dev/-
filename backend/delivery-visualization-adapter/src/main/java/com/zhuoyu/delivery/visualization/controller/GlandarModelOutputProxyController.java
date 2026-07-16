@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.visualization.controller;
 
+import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.visualization.application.GlandarModelOutputAccessService;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLDecoder;
@@ -20,9 +22,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class GlandarModelOutputProxyController {
 
     private final GlandarStationClient glandarStationClient;
+    private final SecurityPrincipalAccessor securityPrincipalAccessor;
+    private final GlandarModelOutputAccessService accessService;
 
-    public GlandarModelOutputProxyController(GlandarStationClient glandarStationClient) {
+    public GlandarModelOutputProxyController(
+        GlandarStationClient glandarStationClient,
+        SecurityPrincipalAccessor securityPrincipalAccessor,
+        GlandarModelOutputAccessService accessService
+    ) {
         this.glandarStationClient = glandarStationClient;
+        this.securityPrincipalAccessor = securityPrincipalAccessor;
+        this.accessService = accessService;
     }
 
     @GetMapping("/{lightweightName}/**")
@@ -30,8 +40,10 @@ public class GlandarModelOutputProxyController {
         @PathVariable String lightweightName,
         HttpServletRequest request
     ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        var access = accessService.authorizeLegacy(principal, lightweightName);
         String fileName = modelOutputPath(request, "/Tools/output/model/" + lightweightName + "/");
-        var asset = glandarStationClient.fetchModelOutputAsset(lightweightName, fileName);
+        var asset = glandarStationClient.fetchModelOutputAsset(access.lightweightName(), fileName);
         return modelOutputResponse(asset, request.getHeader(HttpHeaders.RANGE));
     }
 

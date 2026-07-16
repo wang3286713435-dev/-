@@ -9,6 +9,8 @@ import com.zhuoyu.delivery.core.auth.dto.RegisterResponse;
 import com.zhuoyu.delivery.core.auth.dto.SessionTokenResponse;
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtTokenProvider;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.user.domain.UserAccount;
+import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import io.jsonwebtoken.JwtException;
@@ -92,6 +94,7 @@ public class AuthApplicationService {
         if (!passwordEncoder.matches(request.password(), user.passwordHash())) {
             throw new BusinessException("CORE_AUTH_INVALID_CREDENTIAL", "用户名或密码错误", HttpStatus.UNAUTHORIZED);
         }
+        requireCompanyAccount(user);
         List<com.zhuoyu.delivery.core.project.domain.AccessibleProject> projects =
             projectAccessApplicationService.listAccessibleProjects(user.id());
         Long currentProjectId = projects.isEmpty() ? null : projects.getFirst().id();
@@ -121,6 +124,7 @@ public class AuthApplicationService {
         if (!"ACTIVE".equalsIgnoreCase(user.status())) {
             throw new BusinessException("CORE_AUTH_DISABLED", "当前账号已停用", HttpStatus.FORBIDDEN);
         }
+        requireCompanyAccount(user);
         List<com.zhuoyu.delivery.core.project.domain.AccessibleProject> projects =
             projectAccessApplicationService.listAccessibleProjects(user.id());
         Long claimProjectId = claims.currentProjectId();
@@ -145,6 +149,7 @@ public class AuthApplicationService {
         if (!"ACTIVE".equalsIgnoreCase(user.status())) {
             throw new BusinessException("CORE_AUTH_DISABLED", "当前账号已停用", HttpStatus.FORBIDDEN);
         }
+        requireCompanyAccount(user);
         var project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
         SessionTokenResponse response = jwtTokenProvider.issueTokens(user.id(), user.username(), project.id());
         auditLogApplicationService.record(
@@ -171,6 +176,16 @@ public class AuthApplicationService {
 
     private String normalizePhoneNumber(String phoneNumber) {
         return phoneNumber == null ? "" : phoneNumber.trim();
+    }
+
+    private void requireCompanyAccount(UserAccount user) {
+        if (user.accountType() != UserAccountType.COMPANY) {
+            throw new BusinessException(
+                "CORE_AUTH_ACCOUNT_TYPE_FORBIDDEN",
+                "协同外部账号只能使用项目协同平台",
+                HttpStatus.FORBIDDEN
+            );
+        }
     }
 
     private String normalizeLoginName(String username) {

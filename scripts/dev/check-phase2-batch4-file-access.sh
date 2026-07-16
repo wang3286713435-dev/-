@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_URL="${1:-http://localhost:8080}"
+INT_BE1_BASE_URL_EXPLICIT="${BASE_URL+x}"
+[[ "$#" -ge 1 ]] && INT_BE1_BASE_URL_EXPLICIT="x"
+INT_BE1_DB_CONTAINER_EXPLICIT="${DB_CONTAINER+x}"
+INT_BE1_DB_NAME_EXPLICIT="${DB_NAME+x}"
+INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
+INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
+BASE_URL="${1:-${BASE_URL:-http://localhost:8080}}"
 ADMIN_USER="${2:-admin}"
 ADMIN_PASSWORD="${3:-123456}"
 PROJECT_ID="${4:-1}"
@@ -14,6 +20,10 @@ DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
 DB_NAME="${DB_NAME:-delivery_platform}"
 DB_USER="${DB_USER:-root}"
 DB_PASSWORD="${DB_PASSWORD:-root123}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
+source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
+int_be1_bind_candidate_db
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -70,7 +80,8 @@ switch_project() {
 }
 
 mysql_exec() {
-  docker exec "${DB_CONTAINER}" mysql -u"${DB_USER}" -p"${DB_PASSWORD}" "${DB_NAME}" -N -B -e "$1"
+  docker exec -e MYSQL_PWD="${DB_PASSWORD}" "${DB_CONTAINER}" \
+    mysql -u"${DB_USER}" "${DB_NAME}" -N -B -e "$1"
 }
 
 create_file_resource() {

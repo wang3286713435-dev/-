@@ -1,0 +1,604 @@
+package com.zhuoyu.delivery.collaboration.application;
+
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchRequest;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchResponse;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ExchangeRequest;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.WorkspaceSessionResponse;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ProjectContextResponse;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerBootstrapResponse;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerSessionGrant;
+import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerSessionRequest;
+import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectMembershipGuard;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
+import com.zhuoyu.delivery.collaboration.membership.domain.SystemRoleCode;
+import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
+import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
+import com.zhuoyu.delivery.collaboration.session.repository.JdbcLaunchTicketRepository;
+import com.zhuoyu.delivery.collaboration.session.repository.JdbcViewerSessionRepository;
+import com.zhuoyu.delivery.collaboration.session.repository.JdbcWorkspaceSessionRepository;
+import com.zhuoyu.delivery.collaboration.session.domain.LaunchTicket;
+import com.zhuoyu.delivery.collaboration.session.domain.TokenDigest;
+import com.zhuoyu.delivery.collaboration.session.domain.ViewerSession;
+import com.zhuoyu.delivery.collaboration.session.domain.WorkspaceSession;
+import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
+import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
+import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Objects;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class CollaborationApplicationService {
+
+    private static final Duration LAUNCH_TTL = Duration.ofMinutes(2);
+    private static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
+    private static final Duration VIEWER_TTL = Duration.ofMinutes(10);
+
+    private final SecurityPrincipalAccessor principalAccessor;
+    private final ProjectAccessApplicationService projectAccess;
+    private final UserAccountRepository userAccounts;
+    private final LightweightJobRepository jobs;
+    private final JdbcLaunchTicketRepository launchTickets;
+    private final JdbcWorkspaceSessionRepository workspaceSessions;
+    private final JdbcViewerSessionRepository viewerSessions;
+    private final ProjectSpaceRepository projectSpaces;
+    private final ProjectSpaceInitializationService projectSpaceInitialization;
+    private final ProjectMembershipGuard membershipGuard;
+    private final ProjectRoleRepository projectRoles;
+    private final CollaborationTokenCodec tokenCodec;
+    private final CollaborationProperties properties;
+    private final Clock clock;
+    private final ProjectAuditService audit;
+
+    public CollaborationApplicationService(
+        SecurityPrincipalAccessor principalAccessor,
+        ProjectAccessApplicationService projectAccess,
+        UserAccountRepository userAccounts,
+        LightweightJobRepository jobs,
+        JdbcLaunchTicketRepository launchTickets,
+        JdbcWorkspaceSessionRepository workspaceSessions,
+        JdbcViewerSessionRepository viewerSessions,
+        ProjectSpaceRepository projectSpaces,
+        ProjectSpaceInitializationService projectSpaceInitialization,
+        ProjectMembershipGuard membershipGuard,
+        ProjectRoleRepository projectRoles,
+        CollaborationTokenCodec tokenCodec,
+        CollaborationProperties properties,
+        Clock clock,
+        ProjectAuditService audit
+    ) {
+        this.principalAccessor = principalAccessor;
+        this.projectAccess = projectAccess;
+        this.userAccounts = userAccounts;
+        this.jobs = jobs;
+        this.launchTickets = launchTickets;
+        this.workspaceSessions = workspaceSessions;
+        this.viewerSessions = viewerSessions;
+        this.projectSpaces = projectSpaces;
+        this.projectSpaceInitialization = projectSpaceInitialization;
+        this.membershipGuard = membershipGuard;
+        this.projectRoles = projectRoles;
+        this.tokenCodec = tokenCodec;
+        this.properties = properties;
+        this.clock = clock;
+        this.audit = audit;
+    }
+
+    public LaunchResponse createLaunchTicket(Long projectId, LaunchRequest request) {
+        var principal = principalAccessor.requireCurrentPrincipal();
+        projectAccess.requireAccessibleProject(principal.userId(), projectId);
+        IssuedLaunch issued = issueLaunch(principal.userId(), projectId, request);
+        return new LaunchResponse(publicBaseUrl() + "/launch#launchId=" + issued.launchId(), issued.expiresAt());
+    }
+
+    public IssuedLaunch issueLaunchForVerifiedUser(Long userId, Long projectId, LaunchRequest request) {
+        requireActiveUser(userId);
+        projectAccess.requireAccessibleProject(userId, projectId);
+        return issueLaunch(userId, projectId, request);
+    }
+
+    public String validateLaunchTarget(Long projectId, String target, Long jobId) {
+        return resolveLaunchTarget(projectId, target, jobId).targetPath();
+    }
+
+    public ResolvedLaunchTarget resolveLaunchTarget(Long projectId, String target, Long jobId) {
+        String normalized = target == null ? "" : target.trim().toUpperCase(Locale.ROOT);
+        if ("BIM".equals(normalized) || "BIM_VIEWER".equals(normalized)) {
+            Long resolvedJobId = jobId == null ? latestReadyJobId(projectId) : jobId;
+            if (jobId != null) {
+                requireReadyJob(projectId, resolvedJobId);
+            }
+            return new ResolvedLaunchTarget("BIM", resolvedJobId, "/p/" + projectId + "/bim?jobId=" + resolvedJobId);
+        }
+        if ("HOME".equals(normalized) || "PROJECT_HOME".equals(normalized)) {
+            return new ResolvedLaunchTarget("HOME", null, "/p/" + projectId + "/overview");
+        }
+        throw new BusinessException("COLLABORATION_TARGET_INVALID", "不支持的协同跳转目标", HttpStatus.BAD_REQUEST);
+    }
+
+    public WorkspaceAuthorization requireProjectAdminWorkspace(Long projectId, String sessionToken) {
+        ValidatedContext context = requireWorkspace(projectId, sessionToken);
+        if (!projectRoles.memberHasRole(
+            projectId,
+            context.member().id(),
+            SystemRoleCode.PROJECT_OWNER.code()
+        )) {
+            throw new BusinessException(
+                "COLLABORATION_PROJECT_ADMIN_REQUIRED",
+                "仅当前项目负责人可以邀请成员",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        return new WorkspaceAuthorization(
+            context.session().userId(),
+            context.project(),
+            context.session().expiresAt()
+        );
+    }
+
+    public WorkspaceSessionResponse exchange(ExchangeRequest request) {
+        if (request == null || !hasText(request.launchId())) {
+            throw invalidLaunch();
+        }
+        Instant now = clock.instant();
+        LaunchTicket launch = launchTickets
+            .consume(new TokenDigest(tokenCodec.sha256(request.launchId())), now)
+            .orElseThrow(this::invalidLaunch);
+        WorkspacePrerequisites prerequisites;
+        try {
+            prerequisites = requireWorkspaceEntry(launch.userId(), launch.projectId());
+        } catch (BusinessException exception) {
+            throw invalidLaunch();
+        }
+        return issueWorkspaceSession(prerequisites, launch.targetPath(), now);
+    }
+
+    public WorkspaceSessionResponse enterProject(Long userId, Long projectId) {
+        try {
+            WorkspacePrerequisites prerequisites = requireWorkspaceEntry(userId, projectId);
+            return issueWorkspaceSession(
+                prerequisites,
+                "/p/" + projectId + "/overview",
+                clock.instant()
+            );
+        } catch (BusinessException exception) {
+            throw invalidWorkspace();
+        }
+    }
+
+    public ProjectContextResponse requireContext(Long projectId, String sessionToken) {
+        ValidatedContext context = requireWorkspace(projectId, sessionToken);
+        var effectivePermissions = projectRoles.findEffectivePermissions(projectId, context.member().id());
+        var permissions = effectivePermissions.stream()
+            .map(permission -> permission.moduleCode() + ":" + permission.actionCode() + ":" + permission.dataScope())
+            .toList();
+        var readyModels = context.member().memberType() == ProjectMembership.MemberType.INTERNAL
+            && hasActionPermission(effectivePermissions, "BIM", "VIEW", DataScope.PROJECT)
+            ? jobs.findReadyModels(java.util.List.of(projectId)).stream()
+                .filter(model -> projectId.equals(model.projectId()))
+                .filter(model -> "READY".equalsIgnoreCase(model.status()))
+                .filter(model -> Boolean.TRUE.equals(model.viewerAvailable()))
+                .filter(model -> model.jobId() != null)
+                .map(model -> new CollaborationDtos.ProjectReadyModel(model.jobId(), model.fileName()))
+                .toList()
+            : java.util.List.<CollaborationDtos.ProjectReadyModel>of();
+        return new ProjectContextResponse(
+            context.project().id(),
+            context.project().code(),
+            context.project().name(),
+            context.role().code(),
+            context.role().name(),
+            permissions,
+            readyModels.isEmpty() ? null : readyModels.getFirst().jobId(),
+            readyModels,
+            context.session().expiresAt()
+        );
+    }
+
+    public void requireWorkspacePermission(
+        Long projectId,
+        String sessionToken,
+        String moduleCode,
+        String actionCode
+    ) {
+        requireActionPermission(requireWorkspace(projectId, sessionToken), moduleCode, actionCode, null);
+    }
+
+    public void requireWorkspacePermission(
+        Long projectId,
+        String sessionToken,
+        String moduleCode,
+        String actionCode,
+        DataScope requiredScope
+    ) {
+        requireActionPermission(requireWorkspace(projectId, sessionToken), moduleCode, actionCode, requiredScope);
+    }
+
+    @Transactional
+    public ViewerSessionGrant createViewerSession(
+        Long projectId,
+        String sessionToken,
+        ViewerSessionRequest request
+    ) {
+        ValidatedContext context = requireWorkspace(projectId, sessionToken);
+        if (context.member().memberType() != ProjectMembership.MemberType.INTERNAL) {
+            requireActionPermission(context, "BIM", "VIEW", null);
+            throw new BusinessException(
+                "COLLABORATION_EXTERNAL_RESOURCE_SCOPE_REQUIRED",
+                "外部成员需获得明确的模型授权后才能查看 BIM",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        requireActionPermission(context, "BIM", "VIEW", DataScope.PROJECT);
+        if (request == null || request.jobId() == null) {
+            throw new BusinessException("COLLABORATION_JOB_REQUIRED", "jobId 不能为空", HttpStatus.BAD_REQUEST);
+        }
+        LightweightJobRecord job = requireReadyJob(projectId, request.jobId());
+        Instant now = clock.instant();
+        Instant expiresAt = earlier(now.plus(VIEWER_TTL), context.session().expiresAt());
+        String handle = tokenCodec.randomToken();
+        String cookieValue = tokenCodec.randomToken();
+        viewerSessions.insert(new ViewerSession.New(
+            new TokenDigest(tokenCodec.sha256(handle)),
+            new TokenDigest(tokenCodec.sha256(cookieValue)),
+            context.session().id(),
+            context.session().userId(),
+            projectId,
+            context.member().id(),
+            context.member().authVersion(),
+            job.id(),
+            job.lightweightName(),
+            expiresAt
+        ));
+        String basePath = "/api/collaboration/viewer-assets/" + handle;
+        ViewerBootstrapResponse bootstrap = new ViewerBootstrapResponse(
+            handle,
+            job.id(),
+            null,
+            basePath + "/model/root.glt",
+            basePath + "/static/ThreeJsEngine",
+            tokenCodec.randomToken(),
+            expiresAt
+        );
+        audit.record(
+            projectId,
+            context.session().userId(),
+            ProjectAuditService.Action.VIEWER_SESSION_CREATE,
+            ProjectAuditService.Target.MODEL_JOB,
+            job.id()
+        );
+        return new ViewerSessionGrant(
+            bootstrap,
+            cookieValue,
+            basePath + "/",
+            Duration.between(now, expiresAt)
+        );
+    }
+
+    public AuthorizedViewerAsset authorizeViewerAsset(String handle, String cookieValue) {
+        if (!hasText(handle) || !hasText(cookieValue)) {
+            throw invalidViewerSession();
+        }
+        ViewerSession viewer = viewerSessions
+            .findActive(new TokenDigest(tokenCodec.sha256(handle)), clock.instant())
+            .orElseThrow(this::invalidViewerSession);
+        if (!tokenCodec.matchesHash(cookieValue, viewer.cookieDigest().value())) {
+            throw invalidViewerSession();
+        }
+        try {
+            WorkspaceSession sourceWorkspace = workspaceSessions
+                .findActiveById(viewer.workspaceSessionId(), clock.instant())
+                .orElseThrow(this::invalidViewerSession);
+            if (!Objects.equals(sourceWorkspace.userId(), viewer.userId())
+                || !Objects.equals(sourceWorkspace.projectId(), viewer.projectId())
+                || !Objects.equals(sourceWorkspace.memberId(), viewer.memberId())
+                || sourceWorkspace.memberAuthVersion() != viewer.memberAuthVersion()) {
+                throw invalidViewerSession();
+            }
+            requireActiveUser(viewer.userId());
+            AccessibleProject project = projectAccess.requireAccessibleProject(viewer.userId(), viewer.projectId());
+            requireActiveProjectSpace(viewer.projectId());
+            ProjectMembership member = membershipGuard.requireActive(viewer.projectId(), viewer.userId());
+            if (!Objects.equals(project.id(), viewer.projectId())
+                || !Objects.equals(member.id(), viewer.memberId())
+                || !Objects.equals(member.userId(), viewer.userId())
+                || member.authVersion() != viewer.memberAuthVersion()) {
+                throw invalidViewerSession();
+            }
+            LightweightJobRecord job = requireReadyJob(viewer.projectId(), viewer.jobId());
+            if (!viewer.lightweightName().equals(job.lightweightName())) {
+                throw invalidViewerSession();
+            }
+        } catch (BusinessException exception) {
+            throw invalidViewerSession();
+        }
+        return new AuthorizedViewerAsset(viewer.projectId(), viewer.jobId(), viewer.lightweightName());
+    }
+
+    private Long latestReadyJobId(Long projectId) {
+        return jobs.findReadyModels(java.util.List.of(projectId)).stream()
+            .filter(model -> projectId.equals(model.projectId()))
+            .filter(model -> "READY".equalsIgnoreCase(model.status()))
+            .filter(model -> Boolean.TRUE.equals(model.viewerAvailable()))
+            .filter(model -> hasText(model.lightweightName()))
+            .map(LightweightJobRepository.ReadyModelRecord::jobId)
+            .findFirst()
+            .orElseThrow(() -> new BusinessException(
+                "COLLABORATION_READY_MODEL_NOT_FOUND",
+                "当前项目暂无可进入 Viewer 的 READY 模型",
+                HttpStatus.PRECONDITION_FAILED
+            ));
+    }
+
+    private LightweightJobRecord requireReadyJob(Long projectId, Long jobId) {
+        LightweightJobRecord job = jobs.findById(projectId, jobId)
+            .orElseThrow(() -> new BusinessException("COLLABORATION_MODEL_NOT_FOUND", "当前项目模型不存在",
+                HttpStatus.NOT_FOUND));
+        if (!projectId.equals(job.projectId()) || !jobId.equals(job.id())) {
+            throw new BusinessException(
+                "COLLABORATION_MODEL_SCOPE_VIOLATION",
+                "目标模型不属于当前项目",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        if (!"GLANDAR".equalsIgnoreCase(job.engineProvider())
+            || !"READY".equalsIgnoreCase(job.status())
+            || !Boolean.TRUE.equals(job.viewerAvailable())
+            || !hasText(job.lightweightName())
+            || !hasText(job.modelAccessAddress())) {
+            throw new BusinessException("COLLABORATION_MODEL_NOT_READY", "当前项目模型尚未达到 Viewer 可用状态",
+                HttpStatus.CONFLICT);
+        }
+        return job;
+    }
+
+    private void requireActiveUser(Long userId) {
+        var user = userAccounts.findById(userId)
+            .orElseThrow(() -> new BusinessException("COLLABORATION_USER_INACTIVE", "协同用户不存在或已移除",
+                HttpStatus.FORBIDDEN));
+        if (!"ACTIVE".equalsIgnoreCase(user.status())) {
+            throw new BusinessException("COLLABORATION_USER_INACTIVE", "协同用户账号已停用", HttpStatus.FORBIDDEN);
+        }
+    }
+
+    private ValidatedContext requireWorkspace(Long requestedProjectId, String sessionToken) {
+        if (!hasText(sessionToken)) {
+            throw invalidWorkspace();
+        }
+        TokenDigest tokenDigest = new TokenDigest(tokenCodec.sha256(sessionToken));
+        WorkspaceSession session = workspaceSessions
+            .findActive(tokenDigest, clock.instant())
+            .orElseThrow(this::invalidWorkspace);
+        if (!session.projectId().equals(requestedProjectId)) {
+            workspaceSessions.revoke(tokenDigest, clock.instant());
+            throw invalidWorkspace();
+        }
+        try {
+            requireActiveUser(session.userId());
+            AccessibleProject project = projectAccess.requireAccessibleProject(session.userId(), session.projectId());
+            requireActiveProjectSpace(session.projectId());
+            ProjectMembership member = membershipGuard.requireActive(session.projectId(), session.userId());
+            if (!Objects.equals(session.memberId(), member.id())
+                || session.memberAuthVersion() != member.authVersion()) {
+                throw invalidWorkspace();
+            }
+            ProjectRole role = primaryRole(session.projectId(), member.id());
+            return new ValidatedContext(session, project, member, role);
+        } catch (BusinessException exception) {
+            workspaceSessions.revoke(tokenDigest, clock.instant());
+            throw invalidWorkspace();
+        }
+    }
+
+    private BusinessException invalidLaunch() {
+        return new BusinessException("COLLABORATION_LAUNCH_INVALID", "跳转票据无效、已过期或已使用",
+            HttpStatus.UNAUTHORIZED);
+    }
+
+    private BusinessException invalidWorkspace() {
+        return new BusinessException("COLLABORATION_SESSION_INVALID", "协同工作区会话无效或已过期",
+            HttpStatus.UNAUTHORIZED);
+    }
+
+    private BusinessException invalidViewerSession() {
+        return new BusinessException(
+            "COLLABORATION_VIEWER_SESSION_INVALID",
+            "Viewer 资产会话无效或已过期",
+            HttpStatus.UNAUTHORIZED
+        );
+    }
+
+    private String publicBaseUrl() {
+        String baseUrl = properties.getPublicBaseUrl();
+        while (baseUrl.endsWith("/")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
+        }
+        return baseUrl;
+    }
+
+    private IssuedLaunch issueLaunch(Long userId, Long projectId, LaunchRequest request) {
+        if (request == null) {
+            throw new BusinessException("COLLABORATION_TARGET_INVALID", "不支持的协同跳转目标", HttpStatus.BAD_REQUEST);
+        }
+        ResolvedLaunchTarget target = resolveLaunchTarget(projectId, request.target(), request.jobId());
+        Instant expiresAt = clock.instant().plus(LAUNCH_TTL);
+        String launchId = tokenCodec.randomToken();
+        launchTickets.insert(new LaunchTicket.New(
+            new TokenDigest(tokenCodec.sha256(launchId)),
+            userId,
+            projectId,
+            target.target(),
+            target.targetPath(),
+            target.jobId(),
+            expiresAt
+        ));
+        return new IssuedLaunch(launchId, expiresAt, target.targetPath());
+    }
+
+    private void ensureActiveProjectSpace(Long projectId, Long userId) {
+        var existing = projectSpaces.findByProjectId(projectId);
+        if (existing.isEmpty()) {
+            projectSpaceInitialization.initialize(projectId, userId);
+            existing = projectSpaces.findByProjectId(projectId);
+        }
+        if (existing.isEmpty()
+            || existing.get().status() != com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace.Status.ACTIVE) {
+            throw invalidLaunch();
+        }
+    }
+
+    private void requireActiveProjectSpace(Long projectId) {
+        var existing = projectSpaces.findByProjectId(projectId);
+        if (existing.isEmpty()
+            || existing.get().status() != com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace.Status.ACTIVE) {
+            throw new BusinessException(
+                "COLLABORATION_PROJECT_SPACE_INACTIVE",
+                "当前项目协同空间已停用",
+                HttpStatus.FORBIDDEN
+            );
+        }
+    }
+
+    private ProjectRole primaryRole(Long projectId, Long memberId) {
+        return projectRoles.findActiveForMember(projectId, memberId).stream()
+            .findFirst()
+            .orElseThrow(this::invalidWorkspace);
+    }
+
+    private void requireActionPermission(
+        ValidatedContext context,
+        String moduleCode,
+        String actionCode,
+        DataScope requiredScope
+    ) {
+        String requiredModule = moduleCode == null ? "" : moduleCode.trim().toUpperCase(Locale.ROOT);
+        String requiredAction = actionCode == null ? "" : actionCode.trim().toUpperCase(Locale.ROOT);
+        boolean allowed = !requiredModule.isEmpty()
+            && !requiredAction.isEmpty()
+            && hasActionPermission(
+                projectRoles.findEffectivePermissions(context.project().id(), context.member().id()),
+                requiredModule,
+                requiredAction,
+                requiredScope
+            );
+        if (!allowed) {
+            throw new BusinessException(
+                "COLLABORATION_ACTION_DENIED",
+                "当前项目角色无权执行此操作",
+                HttpStatus.FORBIDDEN
+            );
+        }
+    }
+
+    private boolean hasActionPermission(
+        java.util.List<com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission> permissions,
+        String moduleCode,
+        String actionCode,
+        DataScope requiredScope
+    ) {
+        return permissions.stream().anyMatch(permission -> moduleCode.equals(permission.moduleCode())
+            && actionCode.equals(permission.actionCode())
+            && (requiredScope == null || permission.dataScope().covers(requiredScope)));
+    }
+
+    private WorkspacePrerequisites requireWorkspaceEntry(Long userId, Long projectId) {
+        requireActiveUser(userId);
+        AccessibleProject project = projectAccess.requireAccessibleProject(userId, projectId);
+        ensureActiveProjectSpace(projectId, userId);
+        ProjectMembership member = membershipGuard.requireActive(projectId, userId);
+        ProjectRole role = primaryRole(projectId, member.id());
+        return new WorkspacePrerequisites(userId, project, member, role);
+    }
+
+    private WorkspaceSessionResponse issueWorkspaceSession(
+        WorkspacePrerequisites prerequisites,
+        String targetPath,
+        Instant now
+    ) {
+        Instant expiresAt = now.plus(WORKSPACE_TTL);
+        String sessionToken = tokenCodec.randomToken();
+        workspaceSessions.insert(new WorkspaceSession.New(
+            new TokenDigest(tokenCodec.sha256(sessionToken)),
+            prerequisites.userId(),
+            prerequisites.project().id(),
+            prerequisites.member().id(),
+            prerequisites.member().authVersion(),
+            expiresAt
+        ));
+        return new WorkspaceSessionResponse(
+            sessionToken,
+            prerequisites.project().id(),
+            prerequisites.project().name(),
+            prerequisites.role().code(),
+            prerequisites.role().name(),
+            targetPath,
+            expiresAt
+        );
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private Instant earlier(Instant first, Instant second) {
+        return first.isBefore(second) ? first : second;
+    }
+
+    private record ValidatedContext(
+        WorkspaceSession session,
+        AccessibleProject project,
+        ProjectMembership member,
+        ProjectRole role
+    ) {
+    }
+
+    private record WorkspacePrerequisites(
+        Long userId,
+        AccessibleProject project,
+        ProjectMembership member,
+        ProjectRole role
+    ) {
+    }
+
+    public record AuthorizedViewerAsset(
+        Long projectId,
+        Long jobId,
+        String lightweightName
+    ) {
+    }
+
+    public record WorkspaceAuthorization(
+        Long userId,
+        AccessibleProject project,
+        Instant expiresAt
+    ) {
+    }
+
+    public record IssuedLaunch(
+        String launchId,
+        Instant expiresAt,
+        String targetPath
+    ) {
+    }
+
+    public record ResolvedLaunchTarget(
+        String target,
+        Long jobId,
+        String targetPath
+    ) {
+    }
+}

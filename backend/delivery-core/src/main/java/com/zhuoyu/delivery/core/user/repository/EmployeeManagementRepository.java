@@ -118,10 +118,10 @@ public class EmployeeManagementRepository {
         String sql = """
             INSERT INTO core_users (
                 username, phone_number, password_hash, display_name,
-                department_name, status, created_by, updated_by
+                department_name, status, account_type, created_by, updated_by
             ) VALUES (
                 :username, :phoneNumber, :passwordHash, :displayName,
-                :departmentName, 'ACTIVE', :operatorId, :operatorId
+                :departmentName, 'ACTIVE', 'COMPANY', :operatorId, :operatorId
             )
             """;
         KeyHolder keyHolder = new GeneratedKeyHolder();

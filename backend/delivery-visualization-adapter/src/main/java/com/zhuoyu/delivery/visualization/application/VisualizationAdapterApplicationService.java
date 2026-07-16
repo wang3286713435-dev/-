@@ -153,6 +153,7 @@ public class VisualizationAdapterApplicationService {
     private final GlandarStationClient glandarStationClient;
     private final LightweightJobRepository lightweightJobRepository;
     private final StorageService storageService;
+    private final GlandarModelOutputAccessService glandarModelOutputAccessService;
 
     public VisualizationAdapterApplicationService(
         ModelIntegrationApplicationService modelIntegrationApplicationService,
@@ -169,7 +170,8 @@ public class VisualizationAdapterApplicationService {
         GlandarEngineSettings glandarEngineSettings,
         GlandarStationClient glandarStationClient,
         LightweightJobRepository lightweightJobRepository,
-        StorageService storageService
+        StorageService storageService,
+        GlandarModelOutputAccessService glandarModelOutputAccessService
     ) {
         this.modelIntegrationApplicationService = modelIntegrationApplicationService;
         this.managedObjectApplicationService = managedObjectApplicationService;
@@ -186,6 +188,7 @@ public class VisualizationAdapterApplicationService {
         this.glandarStationClient = glandarStationClient;
         this.lightweightJobRepository = lightweightJobRepository;
         this.storageService = storageService;
+        this.glandarModelOutputAccessService = glandarModelOutputAccessService;
     }
 
     public VisualizationContextResponse context(Long projectId) {
@@ -480,6 +483,9 @@ public class VisualizationAdapterApplicationService {
                 : null;
             boolean ready = stationModelReady && hasText(engineStaticBase)
                 && outputProbe != null && Boolean.TRUE.equals(outputProbe.readable());
+            GlandarModelOutputAccessService.IssuedModelOutput issued = ready
+                ? glandarModelOutputAccessService.issue(userId, refreshed)
+                : null;
             auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.lightweight.viewer-ticket.issue",
                 "LIGHTWEIGHT_JOB", String.valueOf(refreshed.id()), userId, Map.of(
                     "engineMode", "GLANDAR",
@@ -492,11 +498,11 @@ public class VisualizationAdapterApplicationService {
                 "GLANDAR",
                 ready,
                 ready,
-                ready ? "viewer-" + refreshed.id() : null,
-                ready ? Instant.now().plusSeconds(900) : null,
-                ready ? refreshed.modelAccessAddress() : null,
-                refreshed.lightweightName(),
-                ready ? refreshed.modelAccessAddress() : null,
+                ready ? issued.ticket() : null,
+                ready ? issued.expiresAt() : null,
+                ready ? issued.modelAccessAddress() : null,
+                null,
+                ready ? issued.modelAccessAddress() : null,
                 ready ? engineStaticBase : null,
                 ready ? "Viewer 可打开" : "Viewer 暂不可用",
                 ready ? null : viewerTicketBlockedReason(refreshed, engineStaticBase, outputProbe),

@@ -71,6 +71,29 @@ public class LightweightJobRepository {
         return rows.stream().findFirst();
     }
 
+    public Optional<LightweightJobRecord> findReadyByProjectAndLightweightName(
+        Long projectId,
+        String lightweightName
+    ) {
+        String sql = """
+            SELECT *
+            FROM visualization_lightweight_jobs
+            WHERE project_id = :projectId
+              AND lightweight_name = :lightweightName
+              AND deleted = 0
+              AND status = 'READY'
+              AND viewer_available = 1
+              AND model_access_address IS NOT NULL
+              AND model_access_address <> ''
+            ORDER BY id DESC
+            LIMIT 1
+            """;
+        List<LightweightJobRecord> rows = jdbcTemplate.query(sql, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("lightweightName", lightweightName), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
     public long countViewerReady(Long projectId) {
         String sql = """
             SELECT COUNT(1)

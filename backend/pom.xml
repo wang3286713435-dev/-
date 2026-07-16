@@ -25,6 +25,7 @@
         <module>delivery-data-steward</module>
         <module>delivery-work-center</module>
         <module>delivery-visualization-adapter</module>
+        <module>delivery-collaboration</module>
     </modules>
 
     <properties>

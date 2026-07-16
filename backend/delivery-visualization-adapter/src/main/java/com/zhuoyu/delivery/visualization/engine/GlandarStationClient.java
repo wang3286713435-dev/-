@@ -471,13 +471,19 @@ public class GlandarStationClient {
     }
 
     private String normalizeModelAccessAddress(String lightweightName, String returnedAddress) {
-        String address = hasText(returnedAddress)
-            ? returnedAddress.trim()
-            : settings.stationApiBase() + "/Tools/output/model/" + lightweightName + "/root.glt";
-        if (address.contains("127.0.0.1") || address.contains("localhost")) {
-            return settings.stationApiBase() + "/Tools/output/model/" + lightweightName + "/root.glt";
+        // Station 返回的地址属于不可信输入；只接受其任务状态，不接受其主机或路径。
+        String name = lightweightName == null ? "" : lightweightName.trim();
+        if (!hasText(name) || name.contains("/") || name.contains("\\") || name.contains("..")
+            || name.chars().anyMatch(Character::isISOControl)) {
+            throw new BusinessException(
+                "GLANDAR_MODEL_OUTPUT_PATH_FORBIDDEN",
+                "葛兰岱尔模型输出路径不允许访问：lightweightName",
+                HttpStatus.BAD_REQUEST
+            );
         }
-        return address;
+        String encodedName = URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20");
+        return trimTrailingSlash(settings.stationApiBase())
+            + "/Tools/output/model/" + encodedName + "/root.glt";
     }
 
     private void requireReady() {

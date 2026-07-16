@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.visualization.controller;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.visualization.application.VisualizationAdapterApplicationService;
+import com.zhuoyu.delivery.visualization.application.GlandarModelOutputAccessService;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.GlandarReadyModelProjectResponse;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
 import com.zhuoyu.delivery.visualization.orchestration.ProviderCapability;
@@ -34,19 +35,22 @@ public class VisualizationGlobalController {
     private final GlandarStationClient glandarStationClient;
     private final ProviderCapabilityRegistry providerCapabilityRegistry;
     private final NativePreviewApplicationService nativePreviewApplicationService;
+    private final GlandarModelOutputAccessService modelOutputAccessService;
 
     public VisualizationGlobalController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         VisualizationAdapterApplicationService visualizationAdapterApplicationService,
         GlandarStationClient glandarStationClient,
         ProviderCapabilityRegistry providerCapabilityRegistry,
-        NativePreviewApplicationService nativePreviewApplicationService
+        NativePreviewApplicationService nativePreviewApplicationService,
+        GlandarModelOutputAccessService modelOutputAccessService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.visualizationAdapterApplicationService = visualizationAdapterApplicationService;
         this.glandarStationClient = glandarStationClient;
         this.providerCapabilityRegistry = providerCapabilityRegistry;
         this.nativePreviewApplicationService = nativePreviewApplicationService;
+        this.modelOutputAccessService = modelOutputAccessService;
     }
 
     @GetMapping("/artifact-access/{ticket}")
@@ -96,9 +100,11 @@ public class VisualizationGlobalController {
         @PathVariable String lightweightName,
         HttpServletRequest request
     ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        var access = modelOutputAccessService.authorizeLegacy(principal, lightweightName);
         String fileName = modelOutputPath(request,
             "/api/visualization-adapter/glandar/model-output/" + lightweightName + "/");
-        var asset = glandarStationClient.fetchModelOutputAsset(lightweightName, fileName);
+        var asset = glandarStationClient.fetchModelOutputAsset(access.lightweightName(), fileName);
         byte[] body = asset.body();
         String range = request.getHeader(HttpHeaders.RANGE);
         if (range != null && range.startsWith("bytes=")) {

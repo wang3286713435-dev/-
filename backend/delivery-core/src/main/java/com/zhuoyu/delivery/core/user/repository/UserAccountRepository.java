@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.core.user.repository;
 
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
+import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -28,7 +29,7 @@ public class UserAccountRepository {
     public Optional<UserAccount> findByUsername(String username) {
         String sql = """
             SELECT id, username, password_hash, display_name, status,
-                   phone_number, department_name, last_login_at
+                   account_type, phone_number, department_name, last_login_at
             FROM core_users
             WHERE username = :username AND deleted = 0
             """;
@@ -39,7 +40,7 @@ public class UserAccountRepository {
     public Optional<UserAccount> findByPhoneNumber(String phoneNumber) {
         String sql = """
             SELECT id, username, password_hash, display_name, status,
-                   phone_number, department_name, last_login_at
+                   account_type, phone_number, department_name, last_login_at
             FROM core_users
             WHERE phone_number = :phoneNumber AND deleted = 0
             """;
@@ -59,7 +60,7 @@ public class UserAccountRepository {
     public Optional<UserAccount> findById(Long id) {
         String sql = """
             SELECT id, username, password_hash, display_name, status,
-                   phone_number, department_name, last_login_at
+                   account_type, phone_number, department_name, last_login_at
             FROM core_users
             WHERE id = :id AND deleted = 0
             """;
@@ -77,10 +78,10 @@ public class UserAccountRepository {
         String sql = """
             INSERT INTO core_users (
                 username, phone_number, password_hash, display_name,
-                department_name, status, created_by, updated_by
+                department_name, status, account_type, created_by, updated_by
             ) VALUES (
                 :username, :phoneNumber, :passwordHash, :displayName,
-                :departmentName, 'ACTIVE', NULL, NULL
+                :departmentName, 'ACTIVE', 'COMPANY', NULL, NULL
             )
             """;
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -137,6 +138,7 @@ public class UserAccountRepository {
             resultSet.getString("password_hash"),
             resultSet.getString("display_name"),
             resultSet.getString("status"),
+            UserAccountType.valueOf(resultSet.getString("account_type")),
             resultSet.getString("phone_number"),
             resultSet.getString("department_name"),
             timestampToInstant(resultSet.getTimestamp("last_login_at"))

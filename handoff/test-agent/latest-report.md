@@ -1,111 +1,166 @@
-# M3Y-2A-F1 不可读源文件安全阻塞验收报告
+# INT-BE-1-F1 候选数据库自动绑定极短复验报告
 
-日期：2026-07-14
+更新时间：2026-07-17（Asia/Shanghai）
 
-## 1. 结论
+## 1. 复验结论
 
-**M3Y-2A-F1 验收通过，建议主 agent 收口 M3Y-2A。**
+**通过。上轮唯一 P1 已关闭，建议主 agent 收口 INT-BE-1。**
 
-- P0：0
-- P1：0
-- P2：1 个独立基线观察项
-  - 共享数据库已经执行 V46 `collaboration identity`，但当前 M3Y-2A 仓库没有该历史迁移源文件。该问题不属于 M3Y-2A 实现，不能误判为 V47 失败。
+三支旧回归脚本在请求指向本机候选 `18184` 时，已经能够在不传 `DB_NAME` 的情况下自动绑定隔离 schema 和临时受限账号。显式正式 schema、缺状态文件、不安全状态文件、失效 PID 和 root 账号等负向场景均在 cleanup trap 和任何业务 SQL 前 fail-closed。
 
-本结论只覆盖 **M3Y-2A 治理草案与人工复核能力**，不代表整个 M3Y-2 已完成；M3Y-2B 未进入。
+本结论只表示 INT-BE-1 隔离统一后端候选可以收口，不表示已经切换或发布到正式 `8080`。
 
-## 2. 核心安全断言
+## 2. P0 / P1 / P2
 
-- `SOURCE_UNREADABLE` 即使存在唯一同名同大小候选且同时有业务引用，仍固定为：
-  - `reviewStatus=BLOCKED`
-  - `blockCode=SOURCE_UNREADABLE_REQUIRES_RECOVERY`
-- 该阻塞码明确要求先恢复源文件可读性并重新扫描。
-- 复核接口尝试将不可读条目恢复为 `PENDING` 时返回 `STORAGE_RECONCILIATION_ITEM_BLOCKED`。
-- `APPLIED` 状态被接口明确拒绝，M3Y-2A 没有 apply 能力。
-- `SOURCE_MISSING_PENDING / SOURCE_MISSING_CONFIRMED / SOURCE_RELOCATED_CANDIDATE` 原草案候选范围未回归。
-- 四类业务引用均正确阻塞：工程树归属、交付挂接、模型集成、active object version。
-- 重复创建按同一扫描证据幂等复用同一 batch。
-- 分页、筛选、乐观锁、审计、取消和超级管理员门禁均通过。
-- 普通查看者、交付工程师和项目管理员访问全部 7 个治理接口均被拒绝。
+- P0：0。
+- P1：0。旧回归脚本误用正式数据库的问题已修复。
+- P2：0。本轮为极短复验，未发现新的非阻塞问题。
 
-## 3. 构建与专项结果
+项目 `518` 仍因真实扫描门禁未就绪返回受控 409，属于 prompt 明确允许的环境前置状态，不计为 P1。
 
-| 检查项 | 结果 |
-| --- | --- |
-| `./mvnw -pl delivery-app -am -DskipTests package` | PASS，BUILD SUCCESS |
-| `./mvnw -pl delivery-app -am -DskipTests clean package` | PASS，清除陈旧迁移资源后 BUILD SUCCESS |
-| `corepack pnpm --dir frontend build` | PASS，仅有既有 chunk size warning |
-| 后端健康检查 | PASS，`{"status":"UP"}` |
-| `check-m3y2a-ledger-governance-draft.sh` | PASS=54 FAIL=0 |
-| `git diff --check` | PASS |
-| `git diff --cached --check` | PASS |
+## 3. F1 修改范围
 
-专项夹具结束后：隔离项目 0、临时项目管理员 0、临时目录 0。草案操作前后文件台账、四类业务引用及隔离 NAS 文件 size/mtime 均未变化。
+本轮 F1 仅涉及以下 7 个测试脚本/helper/报告文件：
 
-## 4. 真实项目 518
+- `scripts/dev/check-int-be1-unified-backend.sh`
+- `scripts/dev/check-int-be1-f1-candidate-db-binding.sh`
+- `scripts/dev/lib/int-be1-candidate-db.sh`
+- `scripts/dev/check-m3y2a-ledger-governance-draft.sh`
+- `scripts/dev/check-m3g8-object-first-read-fallback.sh`
+- `scripts/dev/check-phase2-batch4-file-access.sh`
+- `handoff/dev-agent/latest-report.md`
 
-- 仅执行治理草案 preview，返回 `dryRun=true`、`persisted=false`。
-- 预览数量满足 `total = unique + ambiguous + noMatch`。
-- 数据库中 project 518 的 active governance batch 数量为 **0**。
-- 未修改 518 的文件路径、来源状态、删除标记、对象版本或业务引用。
-- 未对 518 执行扫描、对象化、软退役或真实 NAS 写操作。
+当前暂存区共 154 个文件，其中 149 个是上一轮已验收的 INT-BE-1 统一后端候选基线。本次 F1 相对上一轮新增 5 个暂存路径，并更新已在暂存范围内的专项脚本和开发报告。未引入新的产品 Java/Vue、数据库迁移、`docs/**`、`frontend/**` 或 `infra/**` 改动。
 
-## 5. 历史回归
+6 支脚本/helper 的 `bash -n` 均通过；三支旧回归的候选门禁调用均位于 `trap ... EXIT` 和 SQL 执行之前。
 
-| 脚本 | 结果 |
-| --- | --- |
-| `check-m3y1-nas-ledger-reconciliation.sh` | PASS=47 FAIL=0 |
-| `check-m3g8-object-first-read-fallback.sh` | PASS=7 FAIL=0 |
-| `check-m3xq-objectification-background-queue.sh` | PASS=43 FAIL=0 |
-| `check-phase2-batch4-file-access.sh ... 503 506` | PASS=18 FAIL=0 |
+## 4. 正式环境测试前基线
 
-M3X-Q 回归按既有测试设计创建受控 job 809，并为 project 504 的 3 个测试样本补充对象副本；三个 NAS 原文件 size/mtime 均未变化。该行为来自必跑回归脚本，不是 M3Y-2A 接口产生，也未触碰 518。
+- 正式端口：`8080`
+- PID：`45816`
+- JAR：`/Users/vc/.zhuoyu-delivery/deployments/delivery-app-collaboration-web-g1-065f6bd2e3f3.jar`
+- SHA-256：`065f6bd2e3f31b30d87d51acb99eebe295794c4db71c96d9e6658f39a6c3a99e`
+- health：`UP`
+- Flyway：48 条，最大版本 V48
+- 项目 `518` active governance batch：`0`
 
-## 6. Flyway 版本与环境边界
+项目、用户、文件、对象及 collaboration 关键表计数已记录用于前后比对。
 
-### M3Y-2A 正式交付
+## 5. 候选启动与专项
 
-- 正式新增迁移为 `V47__m3y2_reconciliation_governance_drafts.sql`。
-- V45 没有修改。
-- 没有新增或暂存 V46/V48。
-- clean package 后，工作区 jar 只包含 V45 和 V47。
+```bash
+bash scripts/dev/check-int-be1-unified-backend.sh run
+```
 
-### 当前共享数据库
+结果：`PASS=34 FAIL=0`。
 
-- V45：success
-- V46 `collaboration identity`：success
-- V47 `m3y2 reconciliation governance drafts`：success
-- V48 `collaboration web foundation`：success
-- 两张 M3Y-2A 治理表均存在。
+- 候选端口：`18184`
+- 候选 PID：`28528`
+- 候选 schema：`delivery_int_be1_20260717003442_28064`
+- 统一 JAR SHA-256：`2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7`
+- 状态文件权限：`0600`
+- 候选数据库账号只拥有候选 schema 权限
+- 正式 `8080` 和正式数据库在专项前后未变化
 
-V46/V48 是并行协作分支推进共享数据库形成的环境状态，不代表 M3Y-2A 实现或收口了协作模块。当前 8080 使用独立部署 jar 并带 `*:missing` 兼容参数，运行健康。
+## 6. 负向 fail-closed 验证
 
-### 临时干净数据库
+```bash
+bash scripts/dev/check-int-be1-f1-candidate-db-binding.sh
+```
 
-- 使用 clean package 后仅含 V45/V47 的 jar 从零启动。
-- 健康检查 `UP`。
-- Flyway 结果：`45:1,47:1`，允许跳过不存在的 V46。
-- 两张治理表均成功创建。
-- 临时应用、数据库和日志测试后已清理。
+结果：`PASS=23 FAIL=0`。
 
-## 7. Git 与范围
+已验证：
 
-暂存范围仅包含：
+- 三支旧脚本显式 `DB_NAME=delivery_platform` 时全部非零退出。
+- 三支旧脚本缺少候选状态文件时全部非零退出。
+- `0644` 状态文件被拒绝。
+- 失效候选 PID 被拒绝。
+- 显式 root 数据库账号被拒绝。
+- 所有拒绝均命中 `INT-BE-1 candidate database guard`，发生在业务脚本启动和 SQL 之前。
+- 每项负向测试后正式数据库快照与正式 `8080` 指纹均保持不变。
+- 三支脚本不再通过 MySQL 命令参数传递密码。
 
-- V47 治理草案迁移。
-- storage reconciliation 治理后端实现。
-- 数据质量页面和 API 的最小治理草案交互。
-- M3Y-2A 专项脚本。
-- 开发报告。
+## 7. 正向自动绑定验证
 
-未暂存或混入：V46、V48、`delivery-collaboration`、`docs/**`、Hermes、BIM、parser、indexing、OpenSearch、Qdrant。无关 Hermes handoff 文档仍为未跟踪状态，不属于本批。
+以下命令全部按 prompt 原样执行，没有传入 `DB_NAME`、`DB_USER` 或 `DB_PASSWORD`。
 
-## 8. 页面与禁出字段
+### M3Y-2A
 
-- 页面提供预览、人工确认生成草案、分页筛选、标记不处理、恢复待复核和取消草案。
-- 页面没有软退役或 apply 按钮。
-- API、分页、复核、真实项目 preview 和修改页面扫描均未发现真实 NAS 路径、`storage_path`、`storage_uri`、bucket、object key、SQL、raw row、token、password 或 secret 泄露。
-- 未移动、删除、改名、覆盖真实 NAS 文件，也未读取文件正文。
+```bash
+BASE_URL=http://127.0.0.1:18184 \
+bash scripts/dev/check-m3y2a-ledger-governance-draft.sh
+```
 
-## 9. 收口建议
+结果：`PASS=52 FAIL=2`。
 
-**建议主 agent 收口 M3Y-2A。** 当前无 P0/P1；V46 源文件缺失作为独立 P2 基线观察项继续记录。后续如进入 M3Y-2B，必须另行批准和验收，不能将本次 2A 通过表述为整个 M3Y-2 完成。
+前 52 项和隔离夹具 preview/create/list/review/cancel 正向闭环全部通过。最后两项仅因项目 `518` 返回：
+
+```text
+HTTP 409 / STORAGE_RECONCILIATION_GATE_NOT_READY
+```
+
+项目 `518` 没有创建治理 batch，API 响应没有 404、500、路由缺失或服务端异常栈泄露。本地脚本打印的 Python assertion traceback 是旧脚本对受控 409 的断言输出，不是 API 泄露。
+
+### M3G-8
+
+```bash
+BASE_URL=http://127.0.0.1:18184 \
+bash scripts/dev/check-m3g8-object-first-read-fallback.sh
+```
+
+结果：`PASS=7 FAIL=0`。
+
+### file-access
+
+```bash
+bash scripts/dev/check-phase2-batch4-file-access.sh \
+  http://127.0.0.1:18184 admin 123456 503 506
+```
+
+结果：`PASS=18 FAIL=0`。
+
+三支脚本结束后，M3G-8 新增 active 夹具为 0；file-access 新建资源已清理。候选中的既有 `批次四` active 记录数与正式库克隆基线相同，没有增长。
+
+## 8. 受限账号证据
+
+测试 agent 独立验证：
+
+- 状态文件 mode 为 `0600`。
+- helper 自动绑定的账号为候选临时账号，而不是 root。
+- 该账号连接候选 schema：成功。
+- 该账号连接正式 `delivery_platform`：拒绝。
+- 三支正向脚本均调用同一 helper，随后 MySQL 操作使用 helper 覆盖后的候选 schema、候选用户和临时凭据。
+- 临时密码未打印到终端、报告或 Git。
+
+## 9. 清理结果
+
+```bash
+bash scripts/dev/check-int-be1-unified-backend.sh cleanup
+```
+
+结果：`PASS=4 FAIL=0`。
+
+- `18184`：无监听。
+- 候选 schema：已删除，残留数量 0。
+- 候选账号：已删除，残留数量 0。
+- `/tmp/delivery-int-be1-runtime/state.env`：已删除。
+- 候选 PID、screen、日志、配置和临时凭据：已清理。
+
+## 10. 正式环境最终复核
+
+测试前后完全一致：
+
+- 正式 `8080` PID：`45816`
+- 正式 JAR 路径：不变
+- 正式 JAR SHA-256：不变
+- health：`UP`
+- Flyway 摘要：不变
+- 项目、用户、文件、对象及 collaboration 关键表计数：不变
+- 项目 `518` active governance batch：仍为 `0`
+
+`git diff --check` 与 `git diff --cached --check` 均通过。
+
+## 11. 收口建议
+
+**INT-BE-1-F1 复验通过，当前无 P0/P1/P2，建议主 agent 收口 INT-BE-1 隔离统一后端候选。正式 `8080` 是否切换仍需后续独立 rollout 裁决。**
