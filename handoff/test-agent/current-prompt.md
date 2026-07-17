@@ -1,37 +1,55 @@
-# M3Y-2A-F1 验收 Prompt
+# M3Y-2B 测试 Prompt：人工确认软退役
 
-## 核心安全断言
+只验收 M3Y-2B 的“人工确认、小批原子软退役、回滚和共享后端隔离安全”。不得在真实项目 518 执行软退役。
 
-1. `SOURCE_UNREADABLE` 即使找到唯一同名同大小候选，也必须是 `BLOCKED`，不能是普通 `PENDING`。
-2. `SOURCE_UNREADABLE` 的 block code 必须明确表示需要先恢复源文件可读性。
-3. 该条目不能通过 review 接口恢复为 `PENDING`，更不能 apply。
-4. `SOURCE_MISSING_PENDING / SOURCE_MISSING_CONFIRMED / SOURCE_RELOCATED_CANDIDATE` 的原草案行为不回归。
-5. 四类业务引用阻塞、幂等、分页、审计和超级管理员门禁不回归。
-6. 真实项目 518 只能 preview：数据库中不得新增 518 governance batch，不得软退役或改路径。
-7. 接口、页面和日志不泄露真实 NAS 路径、storage URI、bucket、object key、SQL、token 或 secret。
+## 1. 范围与前置
 
-## 版本检查
+1. 阅读 `handoff/main-agent/m3y2b-ledger-soft-retirement-plan.md`、开发 prompt 和开发报告。
+2. 检查改动只涉及 M3Y-2B 后端、V49、既有数据质量页/API、专项/隔离脚本和报告。
+3. V47 或更早迁移被修改、真实 8080 被替换、真实 518 被写入，直接判 P0。
+4. 记录正式 `8080` PID/JAR/SHA、正式库 Flyway 和 518 batch/item/file 关键计数。
 
-- M3Y-2A 实际迁移应为 `V47`；不得修改已执行的 V45/V47。
-- 当前数据库存在但仓库缺少的历史 `V46 collaboration identity` 记录为独立 P2 基线观察项，不因版本号误判 M3Y-2A 迁移失败。
-- 共享数据库已被并行协作分支推进到 `V48 collaboration web foundation`。本机运行 jar 可临时包含该已执行迁移资源以保持 8080 可复验，但 `V48` 源文件、`delivery-collaboration` 产品代码及其他协作实现不得进入 M3Y-2A 暂存或提交范围。
-- 验收报告需明确区分：M3Y-2A 的正式交付迁移是 `V47`；`V46/V48` 属于并行分支造成的共享数据库环境状态，不代表 M3Y-2A 实现或收口了协作模块。
-- 当前库和临时干净库必须均能迁移/启动；干净库允许从 V45 直接进入 V47。
+## 2. 隔离候选
 
-## 必跑
+- 使用候选端口 `18185`、隔离 schema 和受限临时账号。
+- 验证候选账号不能访问正式 schema。
+- 测试结束清理端口、schema、账号、凭据和状态文件。
+- 测试前后正式 `8080` 与正式库快照必须一致。
 
-```bash
-./mvnw -pl delivery-app -am -DskipTests package
-corepack pnpm --dir frontend build
-curl -fsS http://127.0.0.1:8080/actuator/health
-bash scripts/dev/check-m3y2a-ledger-governance-draft.sh
-bash scripts/dev/check-m3y1-nas-ledger-reconciliation.sh
-bash scripts/dev/check-m3g8-object-first-read-fallback.sh
-bash scripts/dev/check-m3xq-objectification-background-queue.sh
-bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:8080 admin 123456 503 506
-git diff --check
-git diff --cached --check
-git diff --cached --name-only
-```
+## 3. 功能与安全必验
 
-完成后覆盖写入 `handoff/test-agent/latest-report.md`，明确 P0/P1/P2，以及是否可收口 **M3Y-2A**。不得把 2A 通过表述为整个 M3Y-2 已完成。
+1. V49 在当前库 validate；临时干净库可从零迁移。
+2. 普通用户、交付工程师、项目管理员访问 M3Y-2B 查询和写接口均为 403。
+3. 只有合规 `UNIQUE` 条目可标记 `APPROVED`。
+4. `SOURCE_MISSING_PENDING`、`SOURCE_UNREADABLE`、`AMBIGUOUS`、`NO_MATCH`、存在任一业务引用或 blockCode 的条目无法批准和执行。
+5. 空选择、重复 itemId、101 条、`confirmed=false`、过期 batchVersion、非法 requestId 被拒绝。
+6. retire-preview 不修改 batch/item/file/execution 业务状态。
+7. 执行采用全有或全无；一条状态漂移时整批不产生部分退役。
+8. 成功执行仅将旧源记录标记 `SOURCE_RETIRED` 并软删除；候选记录、storage 定位、NAS 文件 size/mtime 和 MinIO 对象不变。
+9. 相同 requestId 重试幂等，只保留一条 execution 和一组 execution items。
+10. 正常回滚恢复执行前状态；新增业务引用、版本冲突或状态漂移时自动回滚被拒绝。
+11. 执行、拒绝和回滚都有审计；API/页面无真实路径、bucket、object key、SQL、raw row、token、secret。
+12. 数据质量页不新增菜单，合规项可选择，阻塞项不可选择，二次确认和回滚入口可用。
+
+## 4. 必跑
+
+- 后端 clean build
+- 前端 build
+- 候选健康检查
+- `scripts/dev/check-m3y2b-ledger-soft-retirement.sh`
+- M3Y-2A `54/0`
+- M3Y-1 `47/0`
+- M3G-8 `7/0`
+- M3X-Q `43/0`
+- file-access `18/0`
+- INT-BE 数据中台/协同安全回归：登录、项目隔离、跨项目拒绝、伪造 Viewer ticket 拒绝、logout 后票据失效
+- `git diff --check`
+- `git diff --cached --check`
+
+## 5. 判定
+
+- P0：真实 518/正式库被写入；正式 8080 被替换或停止；NAS/MinIO 物理文件被改变；越权软退役；敏感定位泄露。
+- P1：原子性、幂等、100 条上限、乐观锁、回滚、审计、隔离库或任一必跑回归失败；阻塞项可被执行；候选资源未清理。
+- P2：不影响闭环的既有构建 warning 或局部视觉问题。
+
+完成后覆盖写入 `handoff/test-agent/latest-report.md`，给出 P0/P1/P2、真实 518 未修改证据，并明确“M3Y-2B 是否可收口”。
