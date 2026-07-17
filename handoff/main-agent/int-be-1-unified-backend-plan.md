@@ -1,14 +1,14 @@
 # INT-BE-1：数据中台与项目协同统一后端基线
 
-更新时间：2026-07-16
+更新时间：2026-07-17
 
-状态：`隔离候选已验收收口；正式 8080 rollout 待用户单独批准`
+状态：`隔离候选与正式 rollout 均已收口；统一 JAR 已运行在正式 8080`
 
 ## 目标
 
 从当前 main 数据中台后端与已验收 collaboration G1 后端中，形成一个统一 JAR。统一候选必须同时提供 M3Y/对象存储/file-access/BIM 能力与协同登录/项目隔离/Viewer 安全能力。
 
-本批只在 18184 验证，不替换正式 8080。
+INT-BE-1 开发与验收阶段只在 18184 验证；经用户单独批准后，INT-BE-R1 已完成正式 8080 切换。
 
 ## 来源
 
@@ -53,3 +53,14 @@
 - 项目 518 的 M3Y-2A 结果为 `52/2`，仅剩允许的完整扫描门禁未就绪；未创建治理 batch。
 - 候选进程、schema、账号和状态文件已清理，正式 `8080` 与共享数据库未发生变化。
 - 本记录仅代表统一候选可以进入 `main`，不代表已经替换正式运行包。
+
+## 正式发布记录
+
+- 2026-07-17：用户批准 `INT-BE-R1`，统一后端由 `main@f38a255` 生成并正式切换到 `8080`。
+- 正式 JAR：`/Users/vc/.zhuoyu-delivery/deployments/delivery-app-unified-int-be-r1-f38a255-2d48c331526c.jar`。
+- JAR SHA-256：`2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7`，与隔离候选完全一致。
+- 两次 clean build 的全部模块 JAR 哈希一致，发布包具备可重复构建证据。
+- Flyway 保持 `V48`，本次未推进正式数据库迁移。
+- 数据中台对象优先读取 `7/0`、file-access `18/0`；协同登录、项目锁定、跨项目拒绝、Viewer Range、伪票据拒绝和 logout 失效均通过正式 HTTPS 冒烟。
+- 回滚材料位于 `/Users/vc/.zhuoyu-delivery/backups/int-be-r1-20260717-105514`，包含旧 JAR、旧 launchd 配置、Schema/Flyway 备份与运行基线。
+- 详细证据：`handoff/main-agent/int-be-r1-formal-rollout-report.md`。

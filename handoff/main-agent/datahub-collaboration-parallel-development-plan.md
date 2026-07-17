@@ -1,8 +1,8 @@
 # 数据中台与项目协同互不干扰的共同开发方案
 
-更新时间：2026-07-16
+更新时间：2026-07-17
 
-状态：`方案已批准；INT-BE-1 隔离候选已收口，正式统一后端 rollout 待批准`
+状态：`方案已执行；统一后端已正式发布，两套前端继续独立发布`
 
 ## 一、产品边界
 
@@ -83,7 +83,16 @@ collab.zhuoyusmart.top  ── 协同静态前端 ─────┘
 4. 在隔离端口 18080 和临时数据库启动统一 JAR。
 5. 同时验证数据中台与协同 OpenAPI、登录、单项目会话、M3Y-2A、file-access、BIM票据。
 6. 生成统一 release manifest，记录 Git commit、JAR SHA-256、两套前端 commit 和迁移最高版本。
-7. 隔离候选已于 2026-07-17 验收通过；正式 8080 尚未切换。后续必须另开 rollout 批次，先备份再发布，失败可恢复当前 collaboration G1 JAR。
+7. 隔离候选已于 2026-07-17 验收通过；同日经用户单独批准执行 INT-BE-R1，统一 JAR 已切换到正式 `8080`，旧 collaboration G1 JAR 与 launchd 配置已保留用于回滚。
+
+## 十、正式运行基线
+
+- 正式后端唯一来源：`main`。
+- 正式 JAR：`delivery-app-unified-int-be-r1-f38a255-2d48c331526c.jar`。
+- 正式 JAR SHA-256：`2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7`。
+- 正式端口：`8080`；Flyway 最高版本：`V48`。
+- `datahub.zhuoyusmart.top` 与 `collab.zhuoyusmart.top` 仍使用各自独立静态前端，但共同访问该统一后端。
+- 后续任何共享后端变更都必须先合入 `main`，在隔离端口和隔离库完成双端回归，再由主 agent 执行正式 rollout。
 
 ## 八、前端发布顺序
 
