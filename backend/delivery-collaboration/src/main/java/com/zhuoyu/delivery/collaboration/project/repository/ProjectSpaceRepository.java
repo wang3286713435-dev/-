@@ -8,4 +8,6 @@ public interface ProjectSpaceRepository {
     boolean insertIfAbsent(Long projectId, Long initializedBy);
 
     Optional<ProjectSpace> findByProjectId(Long projectId);
+
+    Optional<ProjectSpace> findByProjectIdForUpdate(Long projectId);
 }

@@ -63,6 +63,53 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<ProjectMembership> findByProjectAndIdForUpdate(Long projectId, Long memberId) {
+        List<ProjectMembership> rows = jdbcTemplate.query("""
+            SELECT id, project_id, user_id, unit_id, member_type, status,
+                   auth_version, invited_by, joined_at
+            FROM collab_project_members
+            WHERE project_id = :projectId
+              AND id = :memberId
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("memberId", memberId), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<ProjectMembership> findInternalByProjectForUpdate(Long projectId) {
+        return jdbcTemplate.query("""
+            SELECT id, project_id, user_id, unit_id, member_type, status,
+                   auth_version, invited_by, joined_at
+            FROM collab_project_members
+            WHERE project_id = :projectId
+              AND member_type = 'INTERNAL'
+            ORDER BY id
+            FOR UPDATE
+            """, new MapSqlParameterSource("projectId", projectId), ROW_MAPPER);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<ProjectMembership> findInternalByProjectAndUserForUpdate(Long projectId, Long userId) {
+        List<ProjectMembership> rows = jdbcTemplate.query("""
+            SELECT id, project_id, user_id, unit_id, member_type, status,
+                   auth_version, invited_by, joined_at
+            FROM collab_project_members
+            WHERE project_id = :projectId
+              AND user_id = :userId
+              AND member_type = 'INTERNAL'
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("userId", userId), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
     public boolean isLastActiveProjectOwnerForUpdate(Long projectId, Long memberId) {
         List<Long> activeOwnerIds = jdbcTemplate.query("""
             SELECT m.id
@@ -101,6 +148,25 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
     }
 
     @Override
+    public boolean reactivateInternal(Long projectId, Long memberId, Long invitedBy) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_project_members
+            SET status = 'ACTIVE',
+                auth_version = auth_version + 1,
+                invited_by = :invitedBy,
+                disabled_at = NULL
+            WHERE project_id = :projectId
+              AND id = :memberId
+              AND member_type = 'INTERNAL'
+              AND status = 'DISABLED'
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("memberId", memberId)
+            .addValue("invitedBy", invitedBy));
+        return updated == 1;
+    }
+
+    @Override
     public boolean incrementAuthVersion(Long projectId, Long memberId) {
         int updated = jdbcTemplate.update("""
             UPDATE collab_project_members
@@ -111,6 +177,23 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("memberId", memberId));
+        return updated == 1;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean updateUnitAndIncrementAuthVersion(Long projectId, Long memberId, Long unitId) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_project_members
+            SET unit_id = :unitId,
+                auth_version = auth_version + 1
+            WHERE project_id = :projectId
+              AND id = :memberId
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("memberId", memberId)
+            .addValue("unitId", unitId));
         return updated == 1;
     }
 

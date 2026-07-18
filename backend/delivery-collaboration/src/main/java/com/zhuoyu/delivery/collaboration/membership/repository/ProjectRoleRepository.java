@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.collaboration.membership.repository;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import java.util.List;
+import java.util.Optional;
 
 public interface ProjectRoleRepository {
 
@@ -14,13 +15,19 @@ public interface ProjectRoleRepository {
 
     List<ProjectRole> findActiveForMember(Long projectId, Long memberId);
 
+    List<ProjectRole> findActiveForMemberForUpdate(Long projectId, Long memberId);
+
     List<ProjectRole> findActiveByIds(Long projectId, List<Long> roleIds);
+
+    Optional<ProjectRole> findByProjectAndIdForUpdate(Long projectId, Long roleId);
 
     List<ProjectPermission> findEffectivePermissions(Long projectId, Long memberId);
 
     List<ProjectPermission> findPermissionsForRoles(Long projectId, List<Long> roleIds);
 
     void assignIfAbsent(Long projectId, Long memberId, Long roleId, Long assignedBy);
+
+    boolean removeAssignment(Long projectId, Long memberId, Long roleId);
 
     void replaceAssignments(Long projectId, Long memberId, List<Long> roleIds, Long assignedBy);
 
@@ -32,4 +39,32 @@ public interface ProjectRoleRepository {
         List<ProjectPermission> permissions,
         Long createdBy
     );
+
+    boolean updateCustomRole(
+        Long projectId,
+        Long roleId,
+        String name,
+        String description,
+        List<ProjectPermission> permissions,
+        Long updatedBy
+    );
+
+    boolean disableCustomRole(Long projectId, Long roleId);
+
+    RoleUsage lockUsage(Long projectId, Long roleId);
+
+    record RoleUsage(
+        List<Long> activeMemberIds,
+        boolean externalSubjectPresent,
+        boolean effectiveInvitationPresent
+    ) {
+
+        public RoleUsage {
+            activeMemberIds = List.copyOf(activeMemberIds);
+        }
+
+        public boolean inUse() {
+            return !activeMemberIds.isEmpty() || effectiveInvitationPresent;
+        }
+    }
 }

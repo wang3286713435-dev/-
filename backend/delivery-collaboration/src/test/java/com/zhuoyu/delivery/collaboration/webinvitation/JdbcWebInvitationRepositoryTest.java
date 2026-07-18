@@ -28,7 +28,10 @@ class JdbcWebInvitationRepositoryTest {
         jdbc.getJdbcTemplate().execute("""
             CREATE TABLE core_projects (
                 id BIGINT PRIMARY KEY,
-                name VARCHAR(255) NOT NULL
+                name VARCHAR(255) NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                asset_status VARCHAR(16),
+                deleted TINYINT NOT NULL DEFAULT 0
             )
             """);
         jdbc.getJdbcTemplate().execute("""
@@ -95,7 +98,11 @@ class JdbcWebInvitationRepositoryTest {
             )
             """);
         repository = new JdbcWebInvitationRepository(jdbc);
-        jdbc.getJdbcTemplate().update("INSERT INTO core_projects VALUES (503, 'C塔项目'), (504, '乙项目')");
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO core_projects (id, name, status, asset_status, deleted) VALUES
+                (503, 'C塔项目', 'ACTIVE', 'ACTIVE', 0),
+                (504, '乙项目', 'ACTIVE', 'ACTIVE', 0)
+            """);
         jdbc.getJdbcTemplate().update("""
             INSERT INTO collab_units VALUES
                 (71, 503, '设计院', 'ACTIVE'),
@@ -158,6 +165,34 @@ class JdbcWebInvitationRepositoryTest {
             .containsEntry("PROJECT_ID", 503L)
             .containsEntry("UNIT_ID", 71L)
             .containsEntry("ROLE_ID", 81L);
+    }
+
+    @Test
+    void deletedCoreProjectIsUnavailableForActivationWithoutAffectingAnotherProject() {
+        jdbc.update("UPDATE core_projects SET deleted = 1 WHERE id = :projectId", Map.of("projectId", 503L));
+
+        assertThat(repository.isActiveCoreProjectForUpdate(503L)).isFalse();
+        assertThat(repository.isActiveCoreProjectForUpdate(504L)).isTrue();
+    }
+
+    @Test
+    void inactiveCoreProjectIsUnavailableForActivation() {
+        jdbc.update(
+            "UPDATE core_projects SET status = 'INACTIVE' WHERE id = :projectId",
+            Map.of("projectId", 503L)
+        );
+
+        assertThat(repository.isActiveCoreProjectForUpdate(503L)).isFalse();
+    }
+
+    @Test
+    void archivedCoreProjectIsUnavailableForActivation() {
+        jdbc.update(
+            "UPDATE core_projects SET asset_status = 'ARCHIVED' WHERE id = :projectId",
+            Map.of("projectId", 503L)
+        );
+
+        assertThat(repository.isActiveCoreProjectForUpdate(503L)).isFalse();
     }
 
     @Test
@@ -231,13 +266,6 @@ class JdbcWebInvitationRepositoryTest {
     }
 
     @Test
-    void ownerAuthorizationIsLockedToActiveMemberAndCurrentProject() {
-        assertThat(repository.isActiveProjectOwner(503L, 7L)).isTrue();
-        assertThat(repository.isActiveProjectOwner(504L, 7L)).isFalse();
-        assertThat(repository.isActiveProjectOwner(503L, 8L)).isFalse();
-    }
-
-    @Test
     void managementListCannotReturnAnotherProjectsInvitations() {
         repository.insert(new WebInvitationRepository.NewInvitation(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -257,17 +285,17 @@ class JdbcWebInvitationRepositoryTest {
 
     @Test
     void assignableAndActivationQueriesDetectCustomTeamManagementPermission() {
-        assertThat(repository.findAssignableRole(503L, 81L).orElseThrow().teamManagementAllowed()).isFalse();
-        assertThat(repository.findAssignableRole(503L, 88L).orElseThrow().teamManagementAllowed()).isTrue();
-        assertThat(repository.findAssignableRole(503L, 81L).orElseThrow().restrictedDataScopePresent()).isFalse();
-        assertThat(repository.findAssignableRole(503L, 88L).orElseThrow().restrictedDataScopePresent()).isFalse();
+        assertThat(repository.findAssignableRoleForUpdate(503L, 81L).orElseThrow().teamManagementAllowed()).isFalse();
+        assertThat(repository.findAssignableRoleForUpdate(503L, 88L).orElseThrow().teamManagementAllowed()).isTrue();
+        assertThat(repository.findAssignableRoleForUpdate(503L, 81L).orElseThrow().restrictedDataScopePresent()).isFalse();
+        assertThat(repository.findAssignableRoleForUpdate(503L, 88L).orElseThrow().restrictedDataScopePresent()).isFalse();
         for (String restrictedScope : java.util.List.of("UNIT", "DISCIPLINE", "PROJECT")) {
             jdbc.update("""
                 UPDATE collab_role_permissions
                 SET data_scope = :dataScope
                 WHERE project_id = 503 AND role_id = 89
                 """, Map.of("dataScope", restrictedScope));
-            assertThat(repository.findAssignableRole(503L, 89L).orElseThrow().restrictedDataScopePresent())
+            assertThat(repository.findAssignableRoleForUpdate(503L, 89L).orElseThrow().restrictedDataScopePresent())
                 .as("scope %s must be rejected for external invitations", restrictedScope)
                 .isTrue();
         }
@@ -277,7 +305,9 @@ class JdbcWebInvitationRepositoryTest {
             Instant.parse("2026-07-14T08:00:00Z"), 7L
         ));
 
-        assertThat(repository.findForUpdate("ccccccccccccccccccccccccccccccccccccccccccc")
+        assertThat(repository.findForUpdate(503L, "ccccccccccccccccccccccccccccccccccccccccccc")
+            .orElseThrow().roleId()).isEqualTo(88L);
+        assertThat(repository.findAssignableRoleForUpdate(503L, 88L)
             .orElseThrow().teamManagementAllowed()).isTrue();
 
         repository.insert(new WebInvitationRepository.NewInvitation(
@@ -285,7 +315,9 @@ class JdbcWebInvitationRepositoryTest {
             503L, "项目范围邀请", "d".repeat(64), "138****8000", 71L, 89L,
             Instant.parse("2026-07-14T08:00:00Z"), 7L
         ));
-        assertThat(repository.findForUpdate("ddddddddddddddddddddddddddddddddddddddddddd")
+        assertThat(repository.findForUpdate(503L, "ddddddddddddddddddddddddddddddddddddddddddd")
+            .orElseThrow().roleId()).isEqualTo(89L);
+        assertThat(repository.findAssignableRoleForUpdate(503L, 89L)
             .orElseThrow().restrictedDataScopePresent()).isTrue();
     }
 }

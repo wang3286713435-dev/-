@@ -9,11 +9,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
@@ -98,6 +100,24 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
     }
 
     @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<ProjectRole> findActiveForMemberForUpdate(Long projectId, Long memberId) {
+        return jdbcTemplate.query("""
+            SELECT r.id, r.project_id, r.code, r.name, r.description, r.role_type, r.status
+            FROM collab_member_roles mr
+            JOIN collab_roles r ON r.project_id = mr.project_id
+                AND r.id = mr.role_id
+                AND r.status = 'ACTIVE'
+            WHERE mr.project_id = :projectId
+              AND mr.member_id = :memberId
+            ORDER BY r.id
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("memberId", memberId), ROLE_ROW_MAPPER);
+    }
+
+    @Override
     public List<ProjectRole> findActiveByIds(Long projectId, List<Long> roleIds) {
         if (roleIds.isEmpty()) {
             return List.of();
@@ -112,6 +132,21 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("roleIds", roleIds), ROLE_ROW_MAPPER);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<ProjectRole> findByProjectAndIdForUpdate(Long projectId, Long roleId) {
+        List<ProjectRole> rows = jdbcTemplate.query("""
+            SELECT id, project_id, code, name, description, role_type, status
+            FROM collab_roles
+            WHERE project_id = :projectId
+              AND id = :roleId
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId), ROLE_ROW_MAPPER);
+        return rows.stream().findFirst();
     }
 
     @Override
@@ -167,6 +202,20 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
     }
 
     @Override
+    public boolean removeAssignment(Long projectId, Long memberId, Long roleId) {
+        int deleted = jdbcTemplate.update("""
+            DELETE FROM collab_member_roles
+            WHERE project_id = :projectId
+              AND member_id = :memberId
+              AND role_id = :roleId
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("memberId", memberId)
+            .addValue("roleId", roleId));
+        return deleted == 1;
+    }
+
+    @Override
     @Transactional
     public void replaceAssignments(Long projectId, Long memberId, List<Long> roleIds, Long assignedBy) {
         jdbcTemplate.update("""
@@ -182,7 +231,7 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
     }
 
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.MANDATORY)
     public ProjectRole createCustomRole(
         Long projectId,
         String code,
@@ -214,6 +263,103 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
             description,
             ProjectRole.Type.CUSTOM,
             ProjectRole.Status.ACTIVE
+        );
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean updateCustomRole(
+        Long projectId,
+        Long roleId,
+        String name,
+        String description,
+        List<ProjectPermission> permissions,
+        Long updatedBy
+    ) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_roles
+            SET name = :name,
+                description = :description
+            WHERE project_id = :projectId
+              AND id = :roleId
+              AND role_type = 'CUSTOM'
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId)
+            .addValue("name", name)
+            .addValue("description", description));
+        if (updated != 1) {
+            return false;
+        }
+        jdbcTemplate.update("""
+            DELETE FROM collab_role_permissions
+            WHERE project_id = :projectId
+              AND role_id = :roleId
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId));
+        seedPermissions(projectId, roleId, permissions, updatedBy);
+        return true;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean disableCustomRole(Long projectId, Long roleId) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_roles
+            SET status = 'DISABLED'
+            WHERE project_id = :projectId
+              AND id = :roleId
+              AND role_type = 'CUSTOM'
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId));
+        return updated == 1;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RoleUsage lockUsage(Long projectId, Long roleId) {
+        List<MemberUsage> memberUsages = jdbcTemplate.query("""
+            SELECT m.id, m.member_type
+            FROM collab_member_roles mr
+            JOIN collab_project_members m
+              ON m.project_id = mr.project_id
+             AND m.id = mr.member_id
+            WHERE mr.project_id = :projectId
+              AND mr.role_id = :roleId
+              AND m.status = 'ACTIVE'
+            ORDER BY m.id
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId),
+            (resultSet, rowNum) -> new MemberUsage(
+                resultSet.getLong("id"),
+                "EXTERNAL".equals(resultSet.getString("member_type"))
+            ));
+        List<Long> invitationIds = jdbcTemplate.query("""
+            SELECT id
+            FROM collab_web_invitations
+            WHERE project_id = :projectId
+              AND role_id = :roleId
+              AND status = 'ISSUED'
+              AND activated_at IS NULL
+              AND revoked_at IS NULL
+              AND expires_at > CURRENT_TIMESTAMP
+            ORDER BY id
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("roleId", roleId),
+            (resultSet, rowNum) -> resultSet.getLong("id"));
+        boolean invitationPresent = !invitationIds.isEmpty();
+        return new RoleUsage(
+            memberUsages.stream().map(MemberUsage::memberId).toList(),
+            invitationPresent || memberUsages.stream().anyMatch(MemberUsage::external),
+            invitationPresent
         );
     }
 
@@ -258,5 +404,8 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
             resultSet.getString("action_code"),
             DataScope.valueOf(resultSet.getString("data_scope"))
         );
+    }
+
+    private record MemberUsage(Long memberId, boolean external) {
     }
 }

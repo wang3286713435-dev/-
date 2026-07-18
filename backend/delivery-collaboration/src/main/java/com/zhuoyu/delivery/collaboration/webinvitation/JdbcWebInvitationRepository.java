@@ -8,6 +8,8 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcWebInvitationRepository implements WebInvitationRepository {
@@ -19,29 +21,8 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
     }
 
     @Override
-    public boolean isActiveProjectOwner(Long projectId, Long actorUserId) {
-        Integer count = jdbcTemplate.queryForObject("""
-            SELECT COUNT(*)
-            FROM collab_project_members m
-            JOIN collab_member_roles mr
-              ON mr.project_id = m.project_id
-             AND mr.member_id = m.id
-            JOIN collab_roles r
-              ON r.project_id = mr.project_id
-             AND r.id = mr.role_id
-            WHERE m.project_id = :projectId
-              AND m.user_id = :actorUserId
-              AND m.status = 'ACTIVE'
-              AND r.status = 'ACTIVE'
-              AND r.code = 'PROJECT_OWNER'
-            """, new MapSqlParameterSource()
-            .addValue("projectId", projectId)
-            .addValue("actorUserId", actorUserId), Integer.class);
-        return count != null && count > 0;
-    }
-
-    @Override
-    public Optional<AssignableRole> findAssignableRole(Long projectId, Long roleId) {
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<AssignableRole> findAssignableRoleForUpdate(Long projectId, Long roleId) {
         return jdbcTemplate.query("""
             SELECT r.id,
                    r.code,
@@ -65,6 +46,7 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
             WHERE r.project_id = :projectId
               AND r.id = :roleId
               AND r.status = 'ACTIVE'
+            FOR UPDATE
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("roleId", roleId),
@@ -78,17 +60,18 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
     }
 
     @Override
-    public boolean isAssignableUnit(Long projectId, Long unitId) {
-        Integer count = jdbcTemplate.queryForObject("""
-            SELECT COUNT(*)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean isAssignableUnitForUpdate(Long projectId, Long unitId) {
+        return !jdbcTemplate.queryForList("""
+            SELECT id
             FROM collab_units
             WHERE project_id = :projectId
               AND id = :unitId
               AND status = 'ACTIVE'
+            FOR UPDATE
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
-            .addValue("unitId", unitId), Integer.class);
-        return count != null && count == 1;
+            .addValue("unitId", unitId), Long.class).isEmpty();
     }
 
     @Override
@@ -154,7 +137,33 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
     }
 
     @Override
-    public Optional<ActivationInvitation> findForUpdate(String tokenHash) {
+    public Optional<Long> findProjectIdByTokenHash(String tokenHash) {
+        return jdbcTemplate.queryForList("""
+            SELECT project_id
+            FROM collab_web_invitations
+            WHERE token_hash = :tokenHash
+            """, new MapSqlParameterSource("tokenHash", tokenHash), Long.class)
+            .stream()
+            .findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean isActiveCoreProjectForUpdate(Long projectId) {
+        return !jdbcTemplate.queryForList("""
+            SELECT id
+            FROM core_projects
+            WHERE id = :projectId
+              AND deleted = 0
+              AND status = 'ACTIVE'
+              AND COALESCE(asset_status, 'ACTIVE') <> 'ARCHIVED'
+            FOR UPDATE
+            """, new MapSqlParameterSource("projectId", projectId), Long.class).isEmpty();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<ActivationInvitation> findForUpdate(Long projectId, String tokenHash) {
         return jdbcTemplate.query("""
             SELECT i.id,
                    i.project_id,
@@ -163,34 +172,19 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
                    i.phone_hash,
                    i.unit_id,
                    i.role_id,
-                   r.code AS role_code,
-                   EXISTS (
-                       SELECT 1
-                       FROM collab_role_permissions rp
-                       WHERE rp.project_id = i.project_id
-                         AND rp.role_id = i.role_id
-                         AND UPPER(rp.module_code) = 'TEAM'
-                         AND UPPER(rp.action_code) <> 'VIEW'
-                   ) AS team_manage_allowed,
-                   EXISTS (
-                       SELECT 1
-                       FROM collab_role_permissions rp
-                       WHERE rp.project_id = i.project_id
-                         AND rp.role_id = i.role_id
-                         AND UPPER(rp.data_scope) NOT IN ('SELF', 'SHARED')
-                   ) AS restricted_data_scope_present,
                    i.status,
                    i.expires_at,
+                   i.activated_at,
+                   i.revoked_at,
                    i.created_by
             FROM collab_web_invitations i
             JOIN core_projects p ON p.id = i.project_id
-            JOIN collab_roles r
-              ON r.project_id = i.project_id
-             AND r.id = i.role_id
-             AND r.status = 'ACTIVE'
-            WHERE i.token_hash = :tokenHash
+            WHERE i.project_id = :projectId
+              AND i.token_hash = :tokenHash
             FOR UPDATE
-            """, new MapSqlParameterSource("tokenHash", tokenHash),
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("tokenHash", tokenHash),
             (resultSet, rowNum) -> new ActivationInvitation(
                 resultSet.getLong("id"),
                 resultSet.getLong("project_id"),
@@ -199,12 +193,32 @@ public class JdbcWebInvitationRepository implements WebInvitationRepository {
                 resultSet.getString("phone_hash"),
                 (Long) resultSet.getObject("unit_id"),
                 resultSet.getLong("role_id"),
-                resultSet.getString("role_code"),
                 resultSet.getString("status"),
                 timestampToInstant(resultSet.getTimestamp("expires_at")),
-                resultSet.getLong("created_by"),
-                resultSet.getBoolean("team_manage_allowed"),
-                resultSet.getBoolean("restricted_data_scope_present")
+                timestampToInstant(resultSet.getTimestamp("activated_at")),
+                timestampToInstant(resultSet.getTimestamp("revoked_at")),
+                resultSet.getLong("created_by")
+            )).stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<InvitationState> findByProjectAndIdForUpdate(Long projectId, Long invitationId) {
+        return jdbcTemplate.query("""
+            SELECT id, status, expires_at, activated_at, revoked_at
+            FROM collab_web_invitations
+            WHERE project_id = :projectId
+              AND id = :invitationId
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("invitationId", invitationId),
+            (resultSet, rowNum) -> new InvitationState(
+                resultSet.getLong("id"),
+                resultSet.getString("status"),
+                timestampToInstant(resultSet.getTimestamp("expires_at")),
+                timestampToInstant(resultSet.getTimestamp("activated_at")),
+                timestampToInstant(resultSet.getTimestamp("revoked_at"))
             )).stream().findFirst();
     }
 

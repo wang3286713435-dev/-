@@ -1,21 +1,19 @@
 package com.zhuoyu.delivery.collaboration.project.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
-import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
-import com.zhuoyu.delivery.collaboration.membership.domain.SystemRoleCode;
-import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService.ProjectReconciliationResult;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
 import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
-import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource.CoreProjectMemberRole;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,87 +30,97 @@ class ProjectSpaceInitializationServiceTest {
     private CoreProjectMembershipSource coreProjectMembershipSource;
 
     @Mock
-    private ProjectMembershipRepository projectMembershipRepository;
-
-    @Mock
     private ProjectRoleRepository projectRoleRepository;
 
+    @Mock
+    private ProjectTeamReconciliationService reconciliationService;
+
     @Test
-    void repeatedInitializationReturnsExistingSpaceWithoutDuplicatingSeedData() {
+    void repeatedInitializationByViewerReconcilesAuthoritativeTeamWithoutReseedingRoles() {
         Long projectId = 503L;
-        Long actorUserId = 7L;
-        ProjectSpace existing = new ProjectSpace(
-            31L,
-            projectId,
-            ProjectSpace.Status.ACTIVE,
-            actorUserId,
-            Instant.parse("2026-07-13T12:00:00Z")
-        );
-        when(coreProjectMembershipSource.isActiveProjectAdmin(projectId, actorUserId)).thenReturn(true);
+        Long actorUserId = 8L;
+        ProjectSpace existing = activeSpace(projectId, 7L);
+        when(coreProjectMembershipSource.hasActiveProjectAccess(projectId, actorUserId))
+            .thenReturn(true, true);
         when(projectSpaceRepository.insertIfAbsent(projectId, actorUserId)).thenReturn(false);
-        when(projectSpaceRepository.findByProjectId(projectId)).thenReturn(Optional.of(existing));
-        var service = new ProjectSpaceInitializationService(
-            projectSpaceRepository,
-            coreProjectMembershipSource,
-            projectMembershipRepository,
-            projectRoleRepository
-        );
+        when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(existing));
+        when(reconciliationService.reconcileProject(projectId))
+            .thenReturn(summary(3));
+        var service = service();
 
         ProjectSpaceInitializationResult result = service.initialize(projectId, actorUserId);
 
-        assertThat(result).isEqualTo(new ProjectSpaceInitializationResult(existing, false, 0));
-        verify(projectRoleRepository, never()).seedDefaults(projectId, actorUserId);
-        verify(coreProjectMembershipSource, never()).findActiveProjectMembers(projectId);
+        assertThat(result).isEqualTo(new ProjectSpaceInitializationResult(existing, false, 3));
+        verify(projectRoleRepository, never()).seedDefaults(projectId, existing.initializedBy());
+        verify(reconciliationService).reconcileProject(projectId);
     }
 
     @Test
-    void firstInitializationImportsExplicitAdminsAsOwnersAndAllOthersAsParticipants() {
+    void firstInitializationAllowsAnyActiveCompanyMemberAndAttributesSystemRolesToInitializer() {
         Long projectId = 503L;
-        Long actorUserId = 7L;
-        ProjectSpace created = new ProjectSpace(
-            31L,
-            projectId,
-            ProjectSpace.Status.ACTIVE,
-            actorUserId,
-            Instant.parse("2026-07-13T12:00:00Z")
-        );
-        ProjectRole ownerRole = ProjectRole.system(41L, projectId, SystemRoleCode.PROJECT_OWNER);
-        ProjectRole participantRole = ProjectRole.system(42L, projectId, SystemRoleCode.PARTICIPANT);
-        ProjectMembership ownerMember = ProjectMembership.activeInternal(61L, projectId, 7L, actorUserId);
-        ProjectMembership viewerMember = ProjectMembership.activeInternal(62L, projectId, 8L, actorUserId);
-        ProjectMembership engineerMember = ProjectMembership.activeInternal(63L, projectId, 9L, actorUserId);
-        when(coreProjectMembershipSource.isActiveProjectAdmin(projectId, actorUserId)).thenReturn(true);
+        Long actorUserId = 8L;
+        ProjectSpace created = activeSpace(projectId, actorUserId);
+        when(coreProjectMembershipSource.hasActiveProjectAccess(projectId, actorUserId))
+            .thenReturn(true, true);
         when(projectSpaceRepository.insertIfAbsent(projectId, actorUserId)).thenReturn(true);
-        when(projectSpaceRepository.findByProjectId(projectId)).thenReturn(Optional.of(created));
-        when(coreProjectMembershipSource.findActiveProjectMembers(projectId)).thenReturn(List.of(
-            new CoreProjectMemberRole(7L, "DELIVERY_ENGINEER"),
-            new CoreProjectMemberRole(7L, "PROJECT_ADMIN"),
-            new CoreProjectMemberRole(8L, "PROJECT_VIEWER"),
-            new CoreProjectMemberRole(9L, "DELIVERY_ENGINEER")
-        ));
-        when(projectRoleRepository.requireByCode(projectId, SystemRoleCode.PROJECT_OWNER.code()))
-            .thenReturn(ownerRole);
-        when(projectRoleRepository.requireByCode(projectId, SystemRoleCode.PARTICIPANT.code()))
-            .thenReturn(participantRole);
-        when(projectMembershipRepository.upsertActiveInternal(projectId, 7L, actorUserId)).thenReturn(ownerMember);
-        when(projectMembershipRepository.upsertActiveInternal(projectId, 8L, actorUserId)).thenReturn(viewerMember);
-        when(projectMembershipRepository.upsertActiveInternal(projectId, 9L, actorUserId)).thenReturn(engineerMember);
-        var service = new ProjectSpaceInitializationService(
-            projectSpaceRepository,
-            coreProjectMembershipSource,
-            projectMembershipRepository,
-            projectRoleRepository
-        );
+        when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(created));
+        when(reconciliationService.reconcileProject(projectId))
+            .thenReturn(summary(3));
+        var service = service();
 
         ProjectSpaceInitializationResult result = service.initialize(projectId, actorUserId);
 
         assertThat(result).isEqualTo(new ProjectSpaceInitializationResult(created, true, 3));
-        verify(projectRoleRepository).seedDefaults(projectId, actorUserId);
-        verify(projectMembershipRepository).upsertActiveInternal(projectId, 7L, actorUserId);
-        verify(projectMembershipRepository).upsertActiveInternal(projectId, 8L, actorUserId);
-        verify(projectMembershipRepository).upsertActiveInternal(projectId, 9L, actorUserId);
-        verify(projectRoleRepository).assignIfAbsent(projectId, 61L, 41L, actorUserId);
-        verify(projectRoleRepository).assignIfAbsent(projectId, 62L, 42L, actorUserId);
-        verify(projectRoleRepository).assignIfAbsent(projectId, 63L, 42L, actorUserId);
+        verify(projectRoleRepository).seedDefaults(projectId, created.initializedBy());
+        verify(reconciliationService).reconcileProject(projectId);
+    }
+
+    @Test
+    void rechecksProjectAccessAfterTakingProjectLockBeforeSeedingOrReconciling() {
+        Long projectId = 503L;
+        Long actorUserId = 8L;
+        ProjectSpace created = activeSpace(projectId, actorUserId);
+        when(coreProjectMembershipSource.hasActiveProjectAccess(projectId, actorUserId))
+            .thenReturn(true, false);
+        when(projectSpaceRepository.insertIfAbsent(projectId, actorUserId)).thenReturn(true);
+        when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(created));
+        var service = service();
+
+        assertThatThrownBy(() -> service.initialize(projectId, actorUserId))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode()).isEqualTo("COLLAB_PROJECT_ACCESS_REQUIRED")
+            );
+        verify(projectRoleRepository, never()).seedDefaults(projectId, created.initializedBy());
+        verify(reconciliationService, never()).reconcileProject(projectId);
+    }
+
+    private ProjectSpaceInitializationService service() {
+        return new ProjectSpaceInitializationService(
+            projectSpaceRepository,
+            coreProjectMembershipSource,
+            projectRoleRepository,
+            reconciliationService
+        );
+    }
+
+    private static ProjectSpace activeSpace(Long projectId, Long initializedBy) {
+        return new ProjectSpace(
+            31L,
+            projectId,
+            ProjectSpace.Status.ACTIVE,
+            initializedBy,
+            Instant.parse("2026-07-13T12:00:00Z")
+        );
+    }
+
+    private static ProjectReconciliationResult summary(int authoritativeMemberCount) {
+        return new ProjectReconciliationResult(
+            authoritativeMemberCount,
+            0,
+            0,
+            0,
+            0,
+            false
+        );
     }
 }

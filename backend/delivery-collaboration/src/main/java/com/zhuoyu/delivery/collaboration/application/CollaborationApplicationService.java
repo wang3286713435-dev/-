@@ -11,9 +11,10 @@ import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerSes
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectMembershipGuard;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamWriteGuard;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
-import com.zhuoyu.delivery.collaboration.membership.domain.SystemRoleCode;
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
@@ -29,6 +30,8 @@ import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
+import com.zhuoyu.delivery.core.user.domain.UserAccount;
+import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
@@ -57,6 +60,8 @@ public class CollaborationApplicationService {
     private final JdbcViewerSessionRepository viewerSessions;
     private final ProjectSpaceRepository projectSpaces;
     private final ProjectSpaceInitializationService projectSpaceInitialization;
+    private final ProjectTeamReconciliationService teamReconciliation;
+    private final ProjectTeamWriteGuard teamWriteGuard;
     private final ProjectMembershipGuard membershipGuard;
     private final ProjectRoleRepository projectRoles;
     private final CollaborationTokenCodec tokenCodec;
@@ -74,6 +79,8 @@ public class CollaborationApplicationService {
         JdbcViewerSessionRepository viewerSessions,
         ProjectSpaceRepository projectSpaces,
         ProjectSpaceInitializationService projectSpaceInitialization,
+        ProjectTeamReconciliationService teamReconciliation,
+        ProjectTeamWriteGuard teamWriteGuard,
         ProjectMembershipGuard membershipGuard,
         ProjectRoleRepository projectRoles,
         CollaborationTokenCodec tokenCodec,
@@ -90,6 +97,8 @@ public class CollaborationApplicationService {
         this.viewerSessions = viewerSessions;
         this.projectSpaces = projectSpaces;
         this.projectSpaceInitialization = projectSpaceInitialization;
+        this.teamReconciliation = teamReconciliation;
+        this.teamWriteGuard = teamWriteGuard;
         this.membershipGuard = membershipGuard;
         this.projectRoles = projectRoles;
         this.tokenCodec = tokenCodec;
@@ -132,17 +141,7 @@ public class CollaborationApplicationService {
 
     public WorkspaceAuthorization requireProjectAdminWorkspace(Long projectId, String sessionToken) {
         ValidatedContext context = requireWorkspace(projectId, sessionToken);
-        if (!projectRoles.memberHasRole(
-            projectId,
-            context.member().id(),
-            SystemRoleCode.PROJECT_OWNER.code()
-        )) {
-            throw new BusinessException(
-                "COLLABORATION_PROJECT_ADMIN_REQUIRED",
-                "仅当前项目负责人可以邀请成员",
-                HttpStatus.FORBIDDEN
-            );
-        }
+        teamWriteGuard.requireManager(context.session().userId(), projectId);
         return new WorkspaceAuthorization(
             context.session().userId(),
             context.project(),
@@ -309,10 +308,12 @@ public class CollaborationApplicationService {
                 || sourceWorkspace.memberAuthVersion() != viewer.memberAuthVersion()) {
                 throw invalidViewerSession();
             }
-            requireActiveUser(viewer.userId());
+            UserAccount account = requireActiveUser(viewer.userId());
             AccessibleProject project = projectAccess.requireAccessibleProject(viewer.userId(), viewer.projectId());
             requireActiveProjectSpace(viewer.projectId());
+            reconcileLiveInternalMember(account, viewer.projectId(), viewer.userId());
             ProjectMembership member = membershipGuard.requireActive(viewer.projectId(), viewer.userId());
+            requireExpectedMemberType(account, member);
             if (!Objects.equals(project.id(), viewer.projectId())
                 || !Objects.equals(member.id(), viewer.memberId())
                 || !Objects.equals(member.userId(), viewer.userId())
@@ -324,6 +325,9 @@ public class CollaborationApplicationService {
                 throw invalidViewerSession();
             }
         } catch (BusinessException exception) {
+            if (isStaleSession(exception)) {
+                throw exception;
+            }
             throw invalidViewerSession();
         }
         return new AuthorizedViewerAsset(viewer.projectId(), viewer.jobId(), viewer.lightweightName());
@@ -366,13 +370,14 @@ public class CollaborationApplicationService {
         return job;
     }
 
-    private void requireActiveUser(Long userId) {
+    private UserAccount requireActiveUser(Long userId) {
         var user = userAccounts.findById(userId)
             .orElseThrow(() -> new BusinessException("COLLABORATION_USER_INACTIVE", "协同用户不存在或已移除",
                 HttpStatus.FORBIDDEN));
         if (!"ACTIVE".equalsIgnoreCase(user.status())) {
             throw new BusinessException("COLLABORATION_USER_INACTIVE", "协同用户账号已停用", HttpStatus.FORBIDDEN);
         }
+        return user;
     }
 
     private ValidatedContext requireWorkspace(Long requestedProjectId, String sessionToken) {
@@ -388,10 +393,12 @@ public class CollaborationApplicationService {
             throw invalidWorkspace();
         }
         try {
-            requireActiveUser(session.userId());
+            UserAccount account = requireActiveUser(session.userId());
             AccessibleProject project = projectAccess.requireAccessibleProject(session.userId(), session.projectId());
             requireActiveProjectSpace(session.projectId());
+            reconcileLiveInternalMember(account, session.projectId(), session.userId());
             ProjectMembership member = membershipGuard.requireActive(session.projectId(), session.userId());
+            requireExpectedMemberType(account, member);
             if (!Objects.equals(session.memberId(), member.id())
                 || session.memberAuthVersion() != member.authVersion()) {
                 throw invalidWorkspace();
@@ -400,6 +407,9 @@ public class CollaborationApplicationService {
             return new ValidatedContext(session, project, member, role);
         } catch (BusinessException exception) {
             workspaceSessions.revoke(tokenDigest, clock.instant());
+            if (isStaleSession(exception)) {
+                throw exception;
+            }
             throw invalidWorkspace();
         }
     }
@@ -516,12 +526,42 @@ public class CollaborationApplicationService {
     }
 
     private WorkspacePrerequisites requireWorkspaceEntry(Long userId, Long projectId) {
-        requireActiveUser(userId);
+        UserAccount account = requireActiveUser(userId);
         AccessibleProject project = projectAccess.requireAccessibleProject(userId, projectId);
         ensureActiveProjectSpace(projectId, userId);
+        reconcileEntryInternalMember(account, projectId, userId);
         ProjectMembership member = membershipGuard.requireActive(projectId, userId);
+        requireExpectedMemberType(account, member);
         ProjectRole role = primaryRole(projectId, member.id());
         return new WorkspacePrerequisites(userId, project, member, role);
+    }
+
+    private void reconcileEntryInternalMember(UserAccount account, Long projectId, Long userId) {
+        if (account.accountType() == UserAccountType.COMPANY) {
+            teamReconciliation.reconcileMember(projectId, userId);
+        }
+    }
+
+    private void reconcileLiveInternalMember(UserAccount account, Long projectId, Long userId) {
+        if (account.accountType() != UserAccountType.COMPANY) {
+            return;
+        }
+        if (teamReconciliation.reconcileMemberCommitted(projectId, userId).authorizationChanged()) {
+            throw ProjectTeamWriteGuard.staleSession();
+        }
+    }
+
+    private void requireExpectedMemberType(UserAccount account, ProjectMembership member) {
+        ProjectMembership.MemberType expected = account.accountType() == UserAccountType.COLLAB_EXTERNAL
+            ? ProjectMembership.MemberType.EXTERNAL
+            : ProjectMembership.MemberType.INTERNAL;
+        if (member.memberType() != expected) {
+            throw invalidWorkspace();
+        }
+    }
+
+    private boolean isStaleSession(BusinessException exception) {
+        return "COLLAB_SESSION_STALE".equals(exception.getCode());
     }
 
     private WorkspaceSessionResponse issueWorkspaceSession(

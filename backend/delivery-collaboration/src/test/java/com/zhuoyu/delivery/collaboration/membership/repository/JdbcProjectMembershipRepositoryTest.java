@@ -116,4 +116,64 @@ class JdbcProjectMembershipRepositoryTest {
         assertThat(repository.isLastActiveProjectOwnerForUpdate(503L, firstOwner.id())).isFalse();
         assertThat(repository.isLastActiveProjectOwnerForUpdate(503L, secondOwner.id())).isFalse();
     }
+
+    @Test
+    void locksOnlyInternalMembersInIdOrderWithinTheRequestedProject() {
+        var first = repository.upsertActiveInternal(503L, 7L, 7L);
+        var second = repository.upsertActiveInternal(503L, 8L, 7L);
+        repository.disable(503L, first.id());
+        repository.upsertActiveInternal(504L, 9L, 9L);
+        jdbcTemplate.getJdbcTemplate().update("""
+            INSERT INTO collab_project_members (
+                project_id, user_id, member_type, status, auth_version, invited_by
+            ) VALUES (503, 10, 'EXTERNAL', 'ACTIVE', 1, 7)
+            """);
+
+        assertThat(repository.findInternalByProjectForUpdate(503L))
+            .extracting(ProjectMembership::id)
+            .containsExactly(first.id(), second.id());
+    }
+
+    @Test
+    void locksOneInternalMemberIncludingDisabledStateWithinTheRequestedProject() {
+        var member = repository.upsertActiveInternal(503L, 7L, 7L);
+        repository.disable(503L, member.id());
+
+        assertThat(repository.findInternalByProjectAndUserForUpdate(503L, 7L))
+            .get()
+            .extracting(ProjectMembership::status)
+            .isEqualTo(ProjectMembership.Status.DISABLED);
+        assertThat(repository.findInternalByProjectAndUserForUpdate(504L, 7L)).isEmpty();
+    }
+
+    @Test
+    void reactivatesOnlyDisabledInternalMemberAndIncrementsAuthorizationVersionOnce() {
+        var member = repository.upsertActiveInternal(503L, 7L, 7L);
+        repository.disable(503L, member.id());
+
+        assertThat(repository.reactivateInternal(504L, member.id(), 19L)).isFalse();
+        assertThat(repository.reactivateInternal(503L, member.id(), 19L)).isTrue();
+        assertThat(repository.reactivateInternal(503L, member.id(), 21L)).isFalse();
+
+        assertThat(repository.findByProjectAndId(503L, member.id())).get().satisfies(restored -> {
+            assertThat(restored.status()).isEqualTo(ProjectMembership.Status.ACTIVE);
+            assertThat(restored.authVersion()).isEqualTo(3L);
+            assertThat(restored.invitedBy()).isEqualTo(19L);
+        });
+    }
+
+    @Test
+    void locksMemberAndChangesUnitWithAuthorizationVersionWithinProject() {
+        var member = repository.upsertActiveInternal(503L, 7L, 7L);
+
+        assertThat(repository.findByProjectAndIdForUpdate(504L, member.id())).isEmpty();
+        assertThat(repository.findByProjectAndIdForUpdate(503L, member.id())).contains(member);
+        assertThat(repository.updateUnitAndIncrementAuthVersion(504L, member.id(), 91L)).isFalse();
+        assertThat(repository.updateUnitAndIncrementAuthVersion(503L, member.id(), 91L)).isTrue();
+
+        assertThat(repository.findByProjectAndId(503L, member.id())).get().satisfies(updated -> {
+            assertThat(updated.unitId()).isEqualTo(91L);
+            assertThat(updated.authVersion()).isEqualTo(2L);
+        });
+    }
 }

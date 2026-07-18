@@ -6,17 +6,21 @@ import java.util.Optional;
 
 public interface WebInvitationRepository {
 
-    boolean isActiveProjectOwner(Long projectId, Long actorUserId);
+    Optional<AssignableRole> findAssignableRoleForUpdate(Long projectId, Long roleId);
 
-    Optional<AssignableRole> findAssignableRole(Long projectId, Long roleId);
-
-    boolean isAssignableUnit(Long projectId, Long unitId);
+    boolean isAssignableUnitForUpdate(Long projectId, Long unitId);
 
     Long insert(NewInvitation invitation);
 
     Optional<InvitationPreview> findPreviewByTokenHash(String tokenHash);
 
-    Optional<ActivationInvitation> findForUpdate(String tokenHash);
+    Optional<Long> findProjectIdByTokenHash(String tokenHash);
+
+    boolean isActiveCoreProjectForUpdate(Long projectId);
+
+    Optional<ActivationInvitation> findForUpdate(Long projectId, String tokenHash);
+
+    Optional<InvitationState> findByProjectAndIdForUpdate(Long projectId, Long invitationId);
 
     boolean markActivated(Long projectId, Long invitationId, Long targetUserId, Instant activatedAt);
 
@@ -68,43 +72,21 @@ public interface WebInvitationRepository {
         String phoneHash,
         Long unitId,
         Long roleId,
-        String roleCode,
         String status,
         Instant expiresAt,
-        Long createdBy,
-        boolean teamManagementAllowed,
-        boolean restrictedDataScopePresent
+        Instant activatedAt,
+        Instant revokedAt,
+        Long createdBy
     ) {
-        ActivationInvitation(
-            Long id,
-            Long projectId,
-            String projectName,
-            String inviteeName,
-            String phoneHash,
-            Long unitId,
-            Long roleId,
-            String roleCode,
-            String status,
-            Instant expiresAt,
-            Long createdBy,
-            boolean teamManagementAllowed
-        ) {
-            this(
-                id,
-                projectId,
-                projectName,
-                inviteeName,
-                phoneHash,
-                unitId,
-                roleId,
-                roleCode,
-                status,
-                expiresAt,
-                createdBy,
-                teamManagementAllowed,
-                false
-            );
-        }
+    }
+
+    record InvitationState(
+        Long id,
+        String status,
+        Instant expiresAt,
+        Instant activatedAt,
+        Instant revokedAt
+    ) {
     }
 
     record ManagementInvitation(
