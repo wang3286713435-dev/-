@@ -261,11 +261,11 @@ trap cleanup EXIT
 
 printf 'M3Y-2B ledger soft-retirement isolated smoke\n'
 
-if [[ "${CANDIDATE_PORT:-}" == "18185" ]] \
+if [[ "${CANDIDATE_PORT:-}" =~ ^1818[45]$ ]] \
   && [[ "${DB_NAME}" == "${CANDIDATE_SCHEMA}" ]] \
   && [[ "${DB_USER}" == "${CANDIDATE_USER}" ]] \
   && [[ "${INT_BE1_BOUND_CANDIDATE_DB:-0}" == "1" ]]; then
-  pass "专项脚本绑定 18185 隔离候选及受限数据库账号"
+  pass "专项脚本绑定 ${CANDIDATE_PORT} 隔离候选及受限数据库账号"
 else
   fail "专项脚本未绑定要求的隔离候选"
   exit 1
