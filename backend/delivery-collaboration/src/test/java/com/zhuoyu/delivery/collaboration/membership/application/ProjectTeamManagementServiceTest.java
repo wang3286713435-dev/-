@@ -2,461 +2,878 @@ package com.zhuoyu.delivery.collaboration.membership.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
-import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
-import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectUnit;
 import com.zhuoyu.delivery.collaboration.membership.domain.SystemRoleCode;
+import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.membership.repository.ProjectUnitRepository;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.session.application.ProjectSessionInvalidationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
-import java.util.List;
 import java.util.Optional;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class ProjectTeamManagementServiceTest {
 
     @Mock
-    private ProjectMembershipRepository membershipRepository;
+    private ProjectTeamWriteGuard writeGuard;
 
     @Mock
-    private ProjectRoleRepository roleRepository;
+    private ProjectMembershipRepository memberships;
+
+    @Mock
+    private ProjectRoleRepository roles;
+
+    @Mock
+    private ProjectUnitRepository units;
+
+    @Mock
+    private CoreProjectMembershipSource coreMemberships;
+
+    @Mock
+    private ProjectSessionInvalidationService sessionInvalidation;
 
     @Mock
     private ProjectAuditService audit;
 
     @Test
-    void managerCannotModifyTeamOutsideTheirCurrentProjectMembership() {
-        when(membershipRepository.findActiveByProjectAndUser(504L, 7L)).thenReturn(Optional.empty());
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 504L, 88L, List.of(42L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_PROJECT_MANAGER_REQUIRED")
-            );
-        verifyNoInteractions(roleRepository);
-    }
-
-    @Test
-    void activeParticipantCannotManageProjectRoles() {
-        ProjectMembership participant = ProjectMembership.activeInternal(61L, 503L, 8L, 7L);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 8L)).thenReturn(Optional.of(participant));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(false);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        assertThatThrownBy(() -> service.replaceMemberRoles(8L, 503L, 88L, List.of(42L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_PROJECT_MANAGER_REQUIRED")
-            );
-        verify(roleRepository).memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code());
-    }
-
-    @Test
-    void validRoleReplacementIsProjectScopedAndIncrementsMemberAuthorizationVersion() {
+    void changingMemberUnitUsesLiveGuardBumpsAuthorizationAndInvalidatesBothSessions() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
         ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
-        ProjectRole participantRole = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
-        var requestedPermission = new ProjectPermission("PLAN", "VIEW", DataScope.SELF);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(target));
-        when(roleRepository.findActiveByIds(503L, List.of(42L))).thenReturn(List.of(participantRole));
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT)
-        ));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(42L))).thenReturn(List.of(requestedPermission));
-        when(membershipRepository.incrementAuthVersion(503L, 62L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        service.replaceMemberRoles(7L, 503L, 62L, List.of(42L));
-
-        verify(roleRepository).replaceAssignments(503L, 62L, List.of(42L), 7L);
-        verify(membershipRepository).incrementAuthVersion(503L, 62L);
-        verify(audit).record(
+        ProjectMembership updated = new ProjectMembership(
+            62L,
             503L,
+            8L,
+            91L,
+            ProjectMembership.MemberType.INTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            2L,
             7L,
-            ProjectAuditService.Action.MEMBER_ROLES_REPLACE,
-            ProjectAuditService.Target.PROJECT_MEMBER,
-            62L
+            null
+        );
+        ProjectUnit unit = new ProjectUnit(
+            91L,
+            503L,
+            "UNIT_ABC123",
+            "设计联合体",
+            ProjectUnit.Type.DESIGN,
+            ProjectUnit.Status.ACTIVE
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(units.findByProjectAndIdForUpdate(503L, 91L)).thenReturn(Optional.of(unit));
+        when(memberships.updateUnitAndIncrementAuthVersion(503L, 62L, 91L)).thenReturn(true);
+        when(memberships.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(updated));
+
+        ProjectMembership result = service().updateMemberUnit(7L, 503L, 62L, 91L);
+
+        assertThat(result.authVersion()).isEqualTo(2L);
+        verify(writeGuard).requireManager(7L, 503L);
+        verify(sessionInvalidation).invalidateMember(503L, 62L);
+        verify(audit).record(
+            eq(503L),
+            eq(7L),
+            eq(ProjectAuditService.Action.MEMBER_UNIT_UPDATE),
+            eq(ProjectAuditService.Target.PROJECT_MEMBER),
+            eq(62L),
+            any(ProjectAuditService.ChangeDetails.class)
         );
     }
 
     @Test
-    void soleProjectOwnerCannotRemoveOwnOwnerRole() {
+    void internalMemberCannotBeDisabledFromCollaborationTeam() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectRole participantRole = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 61L)).thenReturn(Optional.of(manager));
-        when(roleRepository.findActiveByIds(503L, List.of(42L))).thenReturn(List.of(participantRole));
-        when(membershipRepository.isLastActiveProjectOwnerForUpdate(503L, 61L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectMembership internal = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(internal));
 
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 503L, 61L, List.of(42L)))
+        assertThatThrownBy(() -> service().disableMember(7L, 503L, 62L, "已离开项目"))
             .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_LAST_PROJECT_OWNER_REQUIRED")
+                assertThat(exception.getCode()).isEqualTo(
+                    "COLLAB_INTERNAL_MEMBER_MANAGED_BY_PROJECT_PLATFORM"
+                )
             );
-        verify(roleRepository, never()).replaceAssignments(503L, 61L, List.of(42L), 7L);
-        verify(membershipRepository, never()).incrementAuthVersion(503L, 61L);
-        verifyNoInteractions(audit);
     }
 
     @Test
-    void twoProjectOwnersAllowOneOwnerRoleRemoval() {
+    void externalMemberDisableInvalidatesSessionsAndAuditsTrimmedReason() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership targetOwner = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
-        ProjectRole participantRole = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
-        var requestedPermission = new ProjectPermission("PLAN", "VIEW", DataScope.SELF);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(targetOwner));
-        when(roleRepository.findActiveByIds(503L, List.of(42L))).thenReturn(List.of(participantRole));
-        when(membershipRepository.isLastActiveProjectOwnerForUpdate(503L, 62L)).thenReturn(false);
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT)
-        ));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(42L))).thenReturn(List.of(requestedPermission));
-        when(membershipRepository.incrementAuthVersion(503L, 62L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectMembership external = new ProjectMembership(
+            62L,
+            503L,
+            18L,
+            91L,
+            ProjectMembership.MemberType.EXTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            4L,
+            7L,
+            Instant.parse("2026-07-13T12:00:00Z")
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(external));
+        when(memberships.disable(503L, 62L)).thenReturn(true);
 
-        service.replaceMemberRoles(7L, 503L, 62L, List.of(42L));
+        service().disableMember(7L, 503L, 62L, "  已完成外部服务  ");
 
-        verify(membershipRepository).isLastActiveProjectOwnerForUpdate(503L, 62L);
-        verify(roleRepository).replaceAssignments(503L, 62L, List.of(42L), 7L);
-        verify(membershipRepository).incrementAuthVersion(503L, 62L);
+        verify(sessionInvalidation).invalidateMember(503L, 62L);
+        var details = ArgumentCaptor.forClass(ProjectAuditService.ChangeDetails.class);
+        verify(audit).record(
+            eq(503L),
+            eq(7L),
+            eq(ProjectAuditService.Action.MEMBER_DISABLE),
+            eq(ProjectAuditService.Target.PROJECT_MEMBER),
+            eq(62L),
+            details.capture()
+        );
+        assertThat(details.getValue().reason()).isEqualTo("已完成外部服务");
+        assertThat(details.getValue().before()).containsEntry("status", "ACTIVE");
+        assertThat(details.getValue().after()).containsEntry("status", "DISABLED");
     }
 
     @Test
-    void managerCannotGrantRolePermissionBeyondTheirOwnEffectivePermissions() {
+    void configurableRoleReplacementRejectsProjectOwnerInRequest() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
         ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
-        ProjectRole customRole = new ProjectRole(
-            99L,
-            503L,
-            "COMMERCIAL_READER",
-            "经营摘要查看",
-            null,
-            ProjectRole.Type.CUSTOM,
-            ProjectRole.Status.ACTIVE
-        );
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(target));
-        when(roleRepository.findActiveByIds(503L, List.of(99L))).thenReturn(List.of(customRole));
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT)
-        ));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(
-            new ProjectPermission("BUSINESS", "VIEW", DataScope.PROJECT)
-        ));
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectRole owner = ProjectRole.system(41L, 503L, SystemRoleCode.PROJECT_OWNER);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(roles.findByProjectAndIdForUpdate(503L, 41L)).thenReturn(Optional.of(owner));
 
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 503L, 62L, List.of(99L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_PERMISSION_ESCALATION_FORBIDDEN")
-            );
-        verify(roleRepository, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
-        verify(membershipRepository, never()).incrementAuthVersion(503L, 62L);
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(41L),
+            "调整项目分工"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo(
+                "COLLAB_PROJECT_OWNER_MANAGED_BY_PROJECT_PLATFORM"
+            )
+        );
     }
 
     @Test
-    void externalMemberCannotReceiveProjectOwnerRole() {
+    void authoritativeProjectOwnerIsPreservedAndRoleChangeInvalidatesSessions() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership external = new ProjectMembership(
+        ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
+        ProjectMembership updated = new ProjectMembership(
             62L,
             503L,
-            18L,
+            8L,
             null,
-            ProjectMembership.MemberType.EXTERNAL,
+            ProjectMembership.MemberType.INTERNAL,
             ProjectMembership.Status.ACTIVE,
-            1L,
+            2L,
             7L,
-            Instant.parse("2026-07-13T12:00:00Z")
+            null
         );
-        ProjectRole ownerRole = ProjectRole.system(41L, 503L, SystemRoleCode.PROJECT_OWNER);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(external));
-        when(roleRepository.findActiveByIds(503L, List.of(41L))).thenReturn(List.of(ownerRole));
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 503L, 62L, List.of(41L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_OWNER_FORBIDDEN")
-            );
-        verify(roleRepository, never()).replaceAssignments(503L, 62L, List.of(41L), 7L);
-        verify(membershipRepository, never()).incrementAuthVersion(503L, 62L);
-    }
-
-    @Test
-    void externalMemberCannotReceiveCustomRoleWithTeamManagementPermission() {
-        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership external = new ProjectMembership(
-            62L,
-            503L,
-            18L,
-            null,
-            ProjectMembership.MemberType.EXTERNAL,
-            ProjectMembership.Status.ACTIVE,
-            1L,
-            7L,
-            Instant.parse("2026-07-13T12:00:00Z")
-        );
-        ProjectRole customManager = new ProjectRole(
-            99L,
-            503L,
-            "CUSTOM_MANAGER",
-            "自定义管理者",
-            null,
-            ProjectRole.Type.CUSTOM,
-            ProjectRole.Status.ACTIVE
-        );
-        var teamManage = new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(external));
-        when(roleRepository.findActiveByIds(503L, List.of(99L))).thenReturn(List.of(customManager));
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(teamManage));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(teamManage));
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 503L, 62L, List.of(99L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_MANAGER_PERMISSION_FORBIDDEN")
-            );
-        verify(roleRepository, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
-        verify(membershipRepository, never()).incrementAuthVersion(503L, 62L);
-    }
-
-    @Test
-    void externalMemberCannotReceiveRoleWithUnitDisciplineOrProjectDataScope() {
-        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership external = new ProjectMembership(
-            62L,
-            503L,
-            18L,
-            null,
-            ProjectMembership.MemberType.EXTERNAL,
-            ProjectMembership.Status.ACTIVE,
-            1L,
-            7L,
-            Instant.parse("2026-07-13T12:00:00Z")
-        );
-        ProjectRole disciplineReader = new ProjectRole(
-            99L,
-            503L,
-            "DISCIPLINE_READER",
-            "专业查看人",
-            null,
-            ProjectRole.Type.CUSTOM,
-            ProjectRole.Status.ACTIVE
-        );
-        var disciplineScope = new ProjectPermission("PLAN", "VIEW", DataScope.DISCIPLINE);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(external));
-        when(roleRepository.findActiveByIds(503L, List.of(99L))).thenReturn(List.of(disciplineReader));
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
+        ProjectRole owner = ProjectRole.system(41L, 503L, SystemRoleCode.PROJECT_OWNER);
+        ProjectRole participant = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
+        var participantPermission = new ProjectPermission("PLAN", "VIEW", DataScope.SELF);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of(owner));
+        when(roles.findByProjectAndIdForUpdate(503L, 42L)).thenReturn(Optional.of(participant));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
             new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT)
         ));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(disciplineScope));
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        when(roles.findPermissionsForRoles(503L, List.of(42L))).thenReturn(List.of(participantPermission));
+        when(coreMemberships.isActiveProjectAdmin(503L, 8L)).thenReturn(true);
+        when(memberships.incrementAuthVersion(503L, 62L)).thenReturn(true);
+        when(memberships.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(updated));
 
-        assertThatThrownBy(() -> service.replaceMemberRoles(7L, 503L, 62L, List.of(99L)))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_DATA_SCOPE_FORBIDDEN")
-            );
-        verify(roleRepository, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
-        verify(membershipRepository, never()).incrementAuthVersion(503L, 62L);
-    }
-
-    @Test
-    void externalMemberCanReceiveOnlySelfAndExplicitlySharedDataScopes() {
-        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership external = new ProjectMembership(
+        ProjectTeamManagementService.MemberRolesUpdate result = service().replaceMemberRoles(
+            7L,
+            503L,
             62L,
-            503L,
-            18L,
-            null,
-            ProjectMembership.MemberType.EXTERNAL,
-            ProjectMembership.Status.ACTIVE,
-            1L,
-            7L,
-            Instant.parse("2026-07-13T12:00:00Z")
-        );
-        ProjectRole externalReader = new ProjectRole(
-            99L,
-            503L,
-            "EXTERNAL_READER",
-            "外部查看人",
-            null,
-            ProjectRole.Type.CUSTOM,
-            ProjectRole.Status.ACTIVE
-        );
-        var requested = List.of(
-            new ProjectPermission("PLAN", "VIEW", DataScope.SELF),
-            new ProjectPermission("BIM", "VIEW", DataScope.SHARED)
-        );
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(external));
-        when(roleRepository.findActiveByIds(503L, List.of(99L))).thenReturn(List.of(externalReader));
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT),
-            new ProjectPermission("BIM", "VIEW", DataScope.PROJECT)
-        ));
-        when(roleRepository.findPermissionsForRoles(503L, List.of(99L))).thenReturn(requested);
-        when(membershipRepository.incrementAuthVersion(503L, 62L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        service.replaceMemberRoles(7L, 503L, 62L, List.of(99L));
-
-        verify(roleRepository).replaceAssignments(503L, 62L, List.of(99L), 7L);
-        verify(membershipRepository).incrementAuthVersion(503L, 62L);
-    }
-
-    @Test
-    void managerCreatesProjectScopedCustomRoleAndWritesMinimalAudit() {
-        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        var permissions = List.of(new ProjectPermission("PLAN", "VIEW", DataScope.SELF));
-        var created = new ProjectRole(
-            99L,
-            503L,
-            "PLAN_READER",
-            "计划查看人",
-            "只看自己的计划",
-            ProjectRole.Type.CUSTOM,
-            ProjectRole.Status.ACTIVE
-        );
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT)
-        ));
-        when(roleRepository.createCustomRole(
-            503L,
-            "PLAN_READER",
-            "计划查看人",
-            "只看自己的计划",
-            permissions,
-            7L
-        )).thenReturn(created);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        ProjectRole result = service.createCustomRole(
-            7L,
-            503L,
-            " plan_reader ",
-            " 计划查看人 ",
-            " 只看自己的计划 ",
-            permissions
+            List.of(42L),
+            "  调整项目分工  "
         );
 
-        assertThat(result).isEqualTo(created);
+        assertThat(result.member().authVersion()).isEqualTo(2L);
+        assertThat(result.roles()).extracting(ProjectRole::code).containsExactly(
+            SystemRoleCode.PROJECT_OWNER.code(),
+            SystemRoleCode.PARTICIPANT.code()
+        );
+        verify(roles).replaceAssignments(503L, 62L, List.of(41L, 42L), 7L);
+        verify(sessionInvalidation).invalidateMember(503L, 62L);
+        var details = ArgumentCaptor.forClass(ProjectAuditService.ChangeDetails.class);
         verify(audit).record(
-            503L,
-            7L,
-            ProjectAuditService.Action.CUSTOM_ROLE_CREATE,
-            ProjectAuditService.Target.PROJECT_ROLE,
-            99L
+            eq(503L),
+            eq(7L),
+            eq(ProjectAuditService.Action.MEMBER_ROLES_REPLACE),
+            eq(ProjectAuditService.Target.PROJECT_MEMBER),
+            eq(62L),
+            details.capture()
         );
+        assertThat(details.getValue().reason()).isEqualTo("调整项目分工");
+        assertThat(details.getValue().after()).containsEntry("roleIds", List.of(41L, 42L));
     }
 
     @Test
-    void customRoleCannotContainPermissionBeyondManagerAuthorizationCeiling() {
+    void internalManagerCanAssignTrustedSystemRoleBeyondCeilingAlongsideSafeCustomRole() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        var requested = List.of(new ProjectPermission("BUSINESS", "VIEW", DataScope.PROJECT));
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(roleRepository.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
-            new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT)
-        ));
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
+        ProjectMembership updated = new ProjectMembership(
+            62L,
+            503L,
+            8L,
+            null,
+            ProjectMembership.MemberType.INTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            2L,
+            7L,
+            null
+        );
+        ProjectRole participant = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
+        ProjectRole safeCustom = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_HOME_VIEW",
+            "首页查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        ProjectPermission actorPermission = new ProjectPermission("HOME", "VIEW", DataScope.PROJECT);
+        ProjectPermission customPermission = new ProjectPermission("HOME", "VIEW", DataScope.SELF);
+        List<ProjectPermission> allRequestedPermissions = List.of(
+            new ProjectPermission("HOME", "VIEW", DataScope.PROJECT),
+            new ProjectPermission("HOME", "CREATE", DataScope.PROJECT),
+            new ProjectPermission("HOME", "EDIT", DataScope.PROJECT),
+            new ProjectPermission("HOME", "SUBMIT", DataScope.PROJECT),
+            new ProjectPermission("HOME", "COMMENT", DataScope.PROJECT),
+            customPermission
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 42L)).thenReturn(Optional.of(participant));
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(safeCustom));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(actorPermission));
+        when(roles.findPermissionsForRoles(503L, List.of(42L, 99L)))
+            .thenReturn(allRequestedPermissions);
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(customPermission));
+        when(memberships.incrementAuthVersion(503L, 62L)).thenReturn(true);
+        when(memberships.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(updated));
 
-        assertThatThrownBy(() -> service.createCustomRole(
+        ProjectTeamManagementService.MemberRolesUpdate result = service().replaceMemberRoles(
             7L,
             503L,
-            "COMMERCIAL_READER",
-            "经营摘要查看",
+            62L,
+            List.of(42L, 99L),
+            "调整内部分工"
+        );
+
+        assertThat(result.roles()).containsExactly(participant, safeCustom);
+        verify(roles).replaceAssignments(503L, 62L, List.of(42L, 99L), 7L);
+        verify(sessionInvalidation).invalidateMember(503L, 62L);
+    }
+
+    @Test
+    void mixedSystemRoleDoesNotBypassCustomRoleAuthorizationCeiling() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
+        ProjectRole participant = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
+        ProjectRole overpoweredCustom = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_FILE_APPROVER",
+            "文件审批",
             null,
-            requested
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        ProjectPermission actorPermission = new ProjectPermission("HOME", "VIEW", DataScope.PROJECT);
+        ProjectPermission overpoweredPermission = new ProjectPermission("FILE", "APPROVE", DataScope.PROJECT);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 42L)).thenReturn(Optional.of(participant));
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(overpoweredCustom));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(actorPermission));
+        when(roles.findPermissionsForRoles(503L, List.of(42L, 99L))).thenReturn(List.of(
+            new ProjectPermission("HOME", "CREATE", DataScope.PROJECT),
+            overpoweredPermission
+        ));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(overpoweredPermission));
+
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(42L, 99L),
+            "调整内部分工"
         )).isInstanceOfSatisfying(BusinessException.class, exception ->
             assertThat(exception.getCode()).isEqualTo("COLLAB_PERMISSION_ESCALATION_FORBIDDEN")
         );
-        verify(roleRepository, never()).createCustomRole(
+        verify(roles, never()).replaceAssignments(503L, 62L, List.of(42L, 99L), 7L);
+        verify(sessionInvalidation, never()).invalidateMember(503L, 62L);
+    }
+
+    @Test
+    void trustedSystemRoleDoesNotBypassExternalMemberDataScopeBoundary() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectMembership external = new ProjectMembership(
+            62L,
             503L,
-            "COMMERCIAL_READER",
-            "经营摘要查看",
+            18L,
             null,
-            requested,
+            ProjectMembership.MemberType.EXTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            1L,
+            7L,
+            Instant.parse("2026-07-13T12:00:00Z")
+        );
+        ProjectRole participant = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(external));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 42L)).thenReturn(Optional.of(participant));
+        when(roles.findPermissionsForRoles(503L, List.of(42L))).thenReturn(List.of(
+            new ProjectPermission("HOME", "CREATE", DataScope.PROJECT)
+        ));
+
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(42L),
+            "调整外部分工"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_DATA_SCOPE_FORBIDDEN")
+        );
+        verify(roles, never()).replaceAssignments(503L, 62L, List.of(42L), 7L);
+    }
+
+    @Test
+    void externalMemberCannotReceiveRoleWithProjectDataScope() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectMembership external = new ProjectMembership(
+            62L,
+            503L,
+            18L,
+            null,
+            ProjectMembership.MemberType.EXTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            1L,
+            7L,
+            Instant.parse("2026-07-13T12:00:00Z")
+        );
+        ProjectRole role = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "项目资料查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var projectPermission = new ProjectPermission("FILE", "VIEW", DataScope.PROJECT);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(external));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(role));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(projectPermission));
+
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(99L),
+            "外部资料协作"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_DATA_SCOPE_FORBIDDEN")
+        );
+        verify(roles, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
+        verify(sessionInvalidation, never()).invalidateMember(503L, 62L);
+    }
+
+    @Test
+    void externalMemberCannotReceiveAnyNonViewTeamAction() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectMembership external = new ProjectMembership(
+            62L,
+            503L,
+            18L,
+            null,
+            ProjectMembership.MemberType.EXTERNAL,
+            ProjectMembership.Status.ACTIVE,
+            1L,
+            7L,
+            Instant.parse("2026-07-13T12:00:00Z")
+        );
+        ProjectRole role = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "团队审批人",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var teamApprove = new ProjectPermission("TEAM", "APPROVE", DataScope.SELF);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(external));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(role));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
+            new ProjectPermission("TEAM", "APPROVE", DataScope.PROJECT)
+        ));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(List.of(teamApprove));
+
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(99L),
+            "外部团队协作"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_ROLE_PERMISSION_FORBIDDEN")
+        );
+        verify(roles, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
+    }
+
+    @Test
+    void customRoleCodeIsGeneratedByServer() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        var permissions = List.of(new ProjectPermission("PLAN", "VIEW", DataScope.SELF));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
+            new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT)
+        ));
+        when(roles.createCustomRole(
+            eq(503L),
+            anyString(),
+            eq("计划查看人"),
+            eq("查看本人计划"),
+            eq(permissions),
+            eq(7L)
+        )).thenAnswer(invocation -> new ProjectRole(
+            99L,
+            503L,
+            invocation.getArgument(1),
+            "计划查看人",
+            "查看本人计划",
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        ));
+
+        ProjectRole created = service().createCustomRole(
+            7L,
+            503L,
+            "计划查看人",
+            "查看本人计划",
+            permissions
+        );
+
+        assertThat(created.code()).matches("CUSTOM_[A-F0-9]{32}");
+        verify(writeGuard).requireManager(7L, 503L);
+    }
+
+    @Test
+    void customRoleCannotContainTeamManagementPermission() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        var teamManage = List.of(new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+
+        assertThatThrownBy(() -> service().createCustomRole(
+            7L,
+            503L,
+            "自定义负责人",
+            null,
+            teamManage
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_PERMISSION_ESCALATION_FORBIDDEN")
+        );
+        verify(roles, never()).createCustomRole(
+            eq(503L),
+            anyString(),
+            eq("自定义负责人"),
+            eq(null),
+            eq(teamManage),
+            eq(7L)
+        );
+    }
+
+    @Test
+    void systemRoleCannotBeEdited() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectRole participant = ProjectRole.system(42L, 503L, SystemRoleCode.PARTICIPANT);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 42L)).thenReturn(Optional.of(participant));
+
+        assertThatThrownBy(() -> service().updateCustomRole(
+            7L,
+            503L,
+            42L,
+            "参与人（修改）",
+            null,
+            List.of(new ProjectPermission("PLAN", "VIEW", DataScope.SELF)),
+            "调整权限"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_SYSTEM_ROLE_IMMUTABLE")
+        );
+    }
+
+    @Test
+    void rolePermissionChangeBumpsAndInvalidatesEveryAssociatedMember() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectRole current = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "计划查看人",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var before = List.of(new ProjectPermission("PLAN", "VIEW", DataScope.SELF));
+        var after = List.of(new ProjectPermission("PLAN", "VIEW", DataScope.PROJECT));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(after);
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(before);
+        when(roles.lockUsage(503L, 99L)).thenReturn(new ProjectRoleRepository.RoleUsage(
+            List.of(62L, 63L),
+            false,
+            false
+        ));
+        when(roles.updateCustomRole(
+            503L,
+            99L,
+            "项目计划查看人",
+            "查看项目计划",
+            after,
+            7L
+        )).thenReturn(true);
+        when(memberships.incrementAuthVersion(503L, 62L)).thenReturn(true);
+        when(memberships.incrementAuthVersion(503L, 63L)).thenReturn(true);
+
+        ProjectRole updated = service().updateCustomRole(
+            7L,
+            503L,
+            99L,
+            "项目计划查看人",
+            "查看项目计划",
+            after,
+            "扩大内部查看范围"
+        );
+
+        assertThat(updated.name()).isEqualTo("项目计划查看人");
+        verify(memberships).incrementAuthVersion(503L, 62L);
+        verify(memberships).incrementAuthVersion(503L, 63L);
+        verify(sessionInvalidation).invalidateMember(503L, 62L);
+        verify(sessionInvalidation).invalidateMember(503L, 63L);
+    }
+
+    @Test
+    void effectiveInvitationPreventsRoleFromBeingExpandedBeyondExternalScope() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectRole current = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "外部资料查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var before = List.of(new ProjectPermission("FILE", "VIEW", DataScope.SELF));
+        var expanded = List.of(new ProjectPermission("FILE", "VIEW", DataScope.PROJECT));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(expanded);
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(before);
+        when(roles.lockUsage(503L, 99L)).thenReturn(new ProjectRoleRepository.RoleUsage(
+            List.of(),
+            true,
+            true
+        ));
+
+        assertThatThrownBy(() -> service().updateCustomRole(
+            7L,
+            503L,
+            99L,
+            "外部资料查看",
+            null,
+            expanded,
+            "扩大资料范围"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_ROLE_PERMISSION_FORBIDDEN")
+        );
+        verify(roles, never()).updateCustomRole(
+            503L,
+            99L,
+            "外部资料查看",
+            null,
+            expanded,
             7L
         );
     }
 
     @Test
-    void managerRemovalUsesCurrentProjectAndRepositoryBumpsAuthorizationVersion() {
+    void externalRoleUsagePreventsAnyNonViewTeamAction() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(target));
-        when(membershipRepository.disable(503L, 62L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
-
-        service.disableMember(7L, 503L, 62L);
-
-        verify(membershipRepository).disable(503L, 62L);
-        verify(audit).record(
+        ProjectRole current = new ProjectRole(
+            99L,
             503L,
+            "CUSTOM_ABC123",
+            "外部团队查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var before = List.of(new ProjectPermission("TEAM", "VIEW", DataScope.SELF));
+        var teamApprove = List.of(new ProjectPermission("TEAM", "APPROVE", DataScope.SELF));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+        when(roles.findEffectivePermissions(503L, 61L)).thenReturn(List.of(
+            new ProjectPermission("TEAM", "APPROVE", DataScope.PROJECT)
+        ));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(before);
+        when(roles.lockUsage(503L, 99L)).thenReturn(new ProjectRoleRepository.RoleUsage(
+            List.of(62L),
+            true,
+            false
+        ));
+
+        assertThatThrownBy(() -> service().updateCustomRole(
             7L,
-            ProjectAuditService.Action.MEMBER_DISABLE,
-            ProjectAuditService.Target.PROJECT_MEMBER,
-            62L
+            503L,
+            99L,
+            "外部团队审批",
+            null,
+            teamApprove,
+            "调整团队动作"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_EXTERNAL_ROLE_PERMISSION_FORBIDDEN")
+        );
+        verify(roles, never()).updateCustomRole(
+            503L,
+            99L,
+            "外部团队审批",
+            null,
+            teamApprove,
+            7L
         );
     }
 
     @Test
-    void soleProjectOwnerCannotDisableOwnMembership() {
+    void roleUsedByEffectiveInvitationCannotBeDisabled() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 61L)).thenReturn(Optional.of(manager));
-        when(membershipRepository.isLastActiveProjectOwnerForUpdate(503L, 61L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectRole current = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "外部资料查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+        when(roles.lockUsage(503L, 99L)).thenReturn(new ProjectRoleRepository.RoleUsage(
+            List.of(),
+            true,
+            true
+        ));
 
-        assertThatThrownBy(() -> service.disableMember(7L, 503L, 61L))
-            .isInstanceOfSatisfying(BusinessException.class, exception ->
-                assertThat(exception.getCode()).isEqualTo("COLLAB_LAST_PROJECT_OWNER_REQUIRED")
-            );
-        verify(membershipRepository, never()).disable(503L, 61L);
-        verifyNoInteractions(audit);
+        assertThatThrownBy(() -> service().disableCustomRole(
+            7L,
+            503L,
+            99L,
+            "角色停止使用"
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_ROLE_IN_USE")
+        );
+        verify(roles, never()).disableCustomRole(503L, 99L);
     }
 
     @Test
-    void twoProjectOwnersAllowOneOwnerMembershipToBeDisabled() {
+    void unusedCustomRoleCanBeDisabledWithAuditedReason() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
-        ProjectMembership targetOwner = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
-        when(membershipRepository.findActiveByProjectAndUser(503L, 7L)).thenReturn(Optional.of(manager));
-        when(roleRepository.memberHasRole(503L, 61L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
-        when(membershipRepository.findByProjectAndId(503L, 62L)).thenReturn(Optional.of(targetOwner));
-        when(membershipRepository.isLastActiveProjectOwnerForUpdate(503L, 62L)).thenReturn(false);
-        when(membershipRepository.disable(503L, 62L)).thenReturn(true);
-        var service = new ProjectTeamManagementService(membershipRepository, roleRepository, audit);
+        ProjectRole current = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "临时协调人",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var permissions = List.of(new ProjectPermission("PLAN", "VIEW", DataScope.SELF));
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+        when(roles.lockUsage(503L, 99L)).thenReturn(new ProjectRoleRepository.RoleUsage(
+            List.of(),
+            false,
+            false
+        ));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(permissions);
+        when(roles.disableCustomRole(503L, 99L)).thenReturn(true);
 
-        service.disableMember(7L, 503L, 62L);
+        service().disableCustomRole(7L, 503L, 99L, "  临时角色已停用  ");
 
-        verify(membershipRepository).isLastActiveProjectOwnerForUpdate(503L, 62L);
-        verify(membershipRepository).disable(503L, 62L);
+        var details = ArgumentCaptor.forClass(ProjectAuditService.ChangeDetails.class);
+        verify(audit).record(
+            eq(503L),
+            eq(7L),
+            eq(ProjectAuditService.Action.CUSTOM_ROLE_DISABLE),
+            eq(ProjectAuditService.Target.PROJECT_ROLE),
+            eq(99L),
+            details.capture()
+        );
+        assertThat(details.getValue().reason()).isEqualTo("临时角色已停用");
+        assertThat(details.getValue().after()).containsEntry("status", "DISABLED");
+    }
+
+    @Test
+    void projectUnitCodeIsGeneratedAndAllowedTypeIsPersisted() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(units.create(
+            eq(503L),
+            anyString(),
+            eq("施工总包单位"),
+            eq(ProjectUnit.Type.CONSTRUCTION),
+            eq(7L)
+        )).thenAnswer(invocation -> new ProjectUnit(
+            91L,
+            503L,
+            invocation.getArgument(1),
+            "施工总包单位",
+            ProjectUnit.Type.CONSTRUCTION,
+            ProjectUnit.Status.ACTIVE
+        ));
+
+        ProjectUnit created = service().createUnit(7L, 503L, "施工总包单位", "CONSTRUCTION");
+
+        assertThat(created.code()).matches("UNIT_[A-F0-9]{32}");
+        assertThat(created.type()).isEqualTo(ProjectUnit.Type.CONSTRUCTION);
+        verify(writeGuard).requireManager(7L, 503L);
+    }
+
+    @Test
+    void projectUnitRejectsTypeOutsideFrozenV1List() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+
+        assertThatThrownBy(() -> service().createUnit(7L, 503L, "供应商", "SUPPLIER"))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode()).isEqualTo("COLLAB_UNIT_TYPE_INVALID")
+            );
+        verify(units, never()).create(
+            eq(503L),
+            anyString(),
+            eq("供应商"),
+            any(ProjectUnit.Type.class),
+            eq(7L)
+        );
+    }
+
+    @Test
+    void activeProjectUnitCanBeEditedWithinItsProject() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectUnit current = new ProjectUnit(
+            91L,
+            503L,
+            "UNIT_ABC123",
+            "原施工单位",
+            ProjectUnit.Type.CONSTRUCTION,
+            ProjectUnit.Status.ACTIVE
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(units.findByProjectAndIdForUpdate(503L, 91L)).thenReturn(Optional.of(current));
+        when(units.update(503L, 91L, "设计联合体", ProjectUnit.Type.DESIGN)).thenReturn(true);
+
+        ProjectUnit updated = service().updateUnit(7L, 503L, 91L, "设计联合体", "DESIGN");
+
+        assertThat(updated.name()).isEqualTo("设计联合体");
+        assertThat(updated.type()).isEqualTo(ProjectUnit.Type.DESIGN);
+        verify(units).update(503L, 91L, "设计联合体", ProjectUnit.Type.DESIGN);
+    }
+
+    @Test
+    void unitUsedByEffectiveInvitationCannotBeDisabled() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectUnit current = new ProjectUnit(
+            91L,
+            503L,
+            "UNIT_ABC123",
+            "外部咨询单位",
+            ProjectUnit.Type.CONSULTING,
+            ProjectUnit.Status.ACTIVE
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(units.findByProjectAndIdForUpdate(503L, 91L)).thenReturn(Optional.of(current));
+        when(units.lockUsage(503L, 91L)).thenReturn(new ProjectUnitRepository.UnitUsage(false, true));
+
+        assertThatThrownBy(() -> service().disableUnit(7L, 503L, 91L))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode()).isEqualTo("COLLAB_UNIT_IN_USE")
+            );
+        verify(units, never()).disable(503L, 91L);
+    }
+
+    @Test
+    void unusedProjectUnitCanBeDisabledAndAudited() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectUnit current = new ProjectUnit(
+            91L,
+            503L,
+            "UNIT_ABC123",
+            "临时咨询单位",
+            ProjectUnit.Type.CONSULTING,
+            ProjectUnit.Status.ACTIVE
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(units.findByProjectAndIdForUpdate(503L, 91L)).thenReturn(Optional.of(current));
+        when(units.lockUsage(503L, 91L)).thenReturn(new ProjectUnitRepository.UnitUsage(false, false));
+        when(units.disable(503L, 91L)).thenReturn(true);
+
+        service().disableUnit(7L, 503L, 91L);
+
+        var details = ArgumentCaptor.forClass(ProjectAuditService.ChangeDetails.class);
+        verify(audit).record(
+            eq(503L),
+            eq(7L),
+            eq(ProjectAuditService.Action.PROJECT_UNIT_DISABLE),
+            eq(ProjectAuditService.Target.PROJECT_UNIT),
+            eq(91L),
+            details.capture()
+        );
+        assertThat(details.getValue().after()).containsEntry("status", "DISABLED");
+    }
+
+    private ProjectTeamManagementService service() {
+        return new ProjectTeamManagementService(
+            writeGuard,
+            memberships,
+            roles,
+            units,
+            coreMemberships,
+            sessionInvalidation,
+            audit
+        );
     }
 }

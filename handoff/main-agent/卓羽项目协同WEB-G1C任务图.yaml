@@ -1,0 +1,344 @@
+version: "1.0"
+product: "卓羽项目协同"
+batch: "WEB-G1C"
+name: "团队自治与真实验收收口"
+updatedAt: "2026-07-18"
+status: "DONE"
+decision: "HO-1 已由 main Agent 在 18184 完成统一 JAR 空库迁移、隔离快照和双端接口回归，P0=0、P1=0；候选已清理，正式 8080 与共享正式库未变化。本结论仅表示代码合并候选通过，不表示已发布；HTTPS 候选浏览器复核与正式切换仍需另行批准。"
+
+source:
+  design: "docs/superpowers/specs/2026-07-16-collaboration-web-g1c-team-autonomy-design.md"
+  plan: "docs/superpowers/plans/2026-07-16-collaboration-web-g1c-team-autonomy-implementation-plan.md"
+
+statusLegend:
+  DONE: "已完成并已有证据"
+  IN_PROGRESS: "正在执行"
+  READY: "依赖满足，可启动"
+  BLOCKED: "等待前置任务"
+  REVIEW: "等待用户确认"
+
+hardBoundaries:
+  branch: "协同功能分支"
+  backendPort: 18081
+  frontendPort: 15174
+  isolatedMysqlPort: 13316
+  isolatedDatabasePattern: "delivery_platform_collab_g1c_%"
+  flywayEnabled: false
+  formalBackendPortForbidden: 8080
+  mainIntegrationPort: 18184
+  allowedPaths:
+    - "backend/delivery-collaboration/**"
+    - "collaboration-frontend/**"
+    - "scripts/dev/check-collaboration-web-g1c-team.sh"
+    - "docs/superpowers/specs/2026-07-16-collaboration-web-g1c-team-autonomy-design.md"
+    - "docs/superpowers/plans/2026-07-16-collaboration-web-g1c-team-autonomy-implementation-plan.md"
+    - "handoff/main-agent/卓羽项目协同WEB-G1C任务图.yaml"
+    - "handoff/test-agent/卓羽项目协同WEB-G1C-QA候选清单-20260716.yaml"
+    - "handoff/test-agent/卓羽项目协同WEB-G1C独立验收-20260716.md"
+  forbiddenPaths:
+    - "frontend/**"
+    - "backend/delivery-core/**"
+    - "backend/delivery-app/**"
+    - "backend/delivery-app/src/main/resources/db/migration/**"
+    - "handoff/test-agent/latest-report.md"
+
+databaseDecision:
+  migrationRequired: false
+  migrationRequest: "NONE"
+  sqlCandidate: "NONE"
+  existingSchema: "V48"
+  note: "协同 Agent 不修改正式迁移，也不在共享正式库执行 Flyway。"
+
+estimate:
+  collaborationDevelopmentAndSelfTestHours: "12-18"
+  collaborationPlusIndependentQaHours: "14-21"
+  endToEndThroughMain18184Hours: "17-25"
+  independentQaHours: "2-3"
+  main18184IntegrationHours: "3-4"
+  criticalPathHours: "17-25"
+  expectedCalendar: "约 2-3 个自然日完成协同开发和独立验收；main Agent 合包另计"
+
+executionLoops:
+  - id: "LOOP-A"
+    hours: "4-6"
+    tasks: ["BASE-0", "BE-1", "BE-2", "FE-1"]
+  - id: "LOOP-B"
+    hours: "4-7"
+    tasks: ["BE-4", "BE-3", "BE-5", "FE-2", "FE-3", "FE-4"]
+  - id: "LOOP-C"
+    hours: "3-5"
+    tasks: ["INT-1", "INT-2"]
+  - id: "INDEPENDENT-QA"
+    hours: "2-3"
+    tasks: ["QA-1"]
+
+tasks:
+  - id: "SPEC-G1C"
+    title: "冻结团队自治设计规格"
+    status: "DONE"
+    owner: "ROOT"
+    dependsOn: []
+    outputs:
+      - "docs/superpowers/specs/2026-07-16-collaboration-web-g1c-team-autonomy-design.md"
+    acceptance:
+      - "内部员工自动加入、负责人权威、团队自治、外部邀请和 BIM 后续边界已确认"
+      - "独立产品与技术复核无 P0/P1"
+
+  - id: "BASE-0"
+    title: "基线与隔离环境门禁"
+    status: "DONE"
+    owner: "ROOT"
+    dependsOn: ["SPEC-G1C"]
+    outputs:
+      - "后端与前端基线结果"
+      - "MySQL 13316 隔离库"
+      - "scripts/dev/check-collaboration-web-g1c-team.sh"
+      - "8080 只读运行证据"
+    acceptance:
+      - "数据库名匹配 delivery_platform_collab_g1c_%"
+      - "18081 启动时 Flyway 关闭"
+      - "delivery-app 仅用于构建可启动 JAR，delivery-app 和 delivery-core 源码 diff 为空"
+      - "8080 PID/JAR/SHA 未变化"
+
+  - id: "BE-1"
+    title: "项目锁、审计与会话失效底座"
+    status: "DONE"
+    owner: "BACKEND_FOUNDATION"
+    dependsOn: ["BASE-0"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "团队写与同步使用项目空间 FOR UPDATE 锁"
+      - "系统审计 actor_user_id 为 NULL"
+      - "成员权限变化同时撤销 Workspace 与 Viewer"
+
+  - id: "BE-2"
+    title: "内部成员同步与受保护负责人对齐"
+    status: "DONE"
+    owner: "BACKEND_SYNC"
+    dependsOn: ["BE-1"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "PROJECT_ADMIN/DELIVERY_ENGINEER/PROJECT_VIEWER 映射正确"
+      - "首次、持续、撤权、恢复四态闭环"
+      - "PROJECT_OWNER 与项目管理平台负责人实时一致"
+      - "自动角色 assigned_by 使用项目 initialized_by，审计 actor_user_id 为 NULL"
+      - "真实 V48 Repository 自动分配测试通过"
+
+  - id: "BE-3"
+    title: "成员、角色和单位生命周期"
+    status: "DONE"
+    owner: "BACKEND_TEAM"
+    dependsOn: ["BE-4"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "成员单位、可配置角色和外部停用可用"
+      - "所有团队写操作复用实时 ProjectTeamWriteGuard"
+      - "系统角色不可编辑，自定义角色完整生命周期可用"
+      - "项目单位完整生命周期可用"
+      - "外部权限和占用约束通过"
+
+  - id: "BE-4"
+    title: "实时安全校验与大厅读取"
+    status: "DONE"
+    owner: "BACKEND_SYNC"
+    dependsOn: ["BE-2"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "团队写实时校验四项负责人条件"
+      - "负责人漂移返回 COLLAB_SESSION_STALE"
+      - "内部大厅以项目管理平台授权项目为准"
+
+  - id: "BE-5"
+    title: "外部邀请加固与团队控制器"
+    status: "DONE"
+    owner: "BACKEND_TEAM"
+    dependsOn: ["BE-3"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "冻结成员、角色和单位写接口"
+      - "邀请创建、列表、撤销实时校验负责人"
+      - "激活再次校验角色、单位和外部范围"
+      - "创建、撤销、激活先锁项目空间再锁邀请"
+      - "邀请激活与角色或单位编辑并发只有一个合法结果"
+      - "邀请明文只返回一次"
+
+  - id: "FE-1"
+    title: "前端类型、请求与错误契约"
+    status: "DONE"
+    owner: "FRONTEND_CONTRACT"
+    dependsOn: ["BASE-0"]
+    allowedPaths: ["collaboration-frontend/**"]
+    acceptance:
+      - "请求客户端支持 PUT"
+      - "team API 使用冻结路径"
+      - "COLLAB_SESSION_STALE 清理标签页会话"
+      - "可见文案使用项目管理平台"
+
+  - id: "FE-2"
+    title: "成员与项目单位标签"
+    status: "DONE"
+    owner: "FRONTEND_TEAM"
+    dependsOn: ["FE-1"]
+    allowedPaths: ["collaboration-frontend/src/components/team/**"]
+    acceptance:
+      - "成员单位和角色分开编辑"
+      - "内部无停用，外部可停用"
+      - "单位创建、编辑、停用可用"
+
+  - id: "FE-3"
+    title: "角色与外部邀请标签"
+    status: "DONE"
+    owner: "FRONTEND_TEAM"
+    dependsOn: ["FE-1"]
+    allowedPaths:
+      - "collaboration-frontend/src/components/team/**"
+      - "collaboration-frontend/src/lib/team-catalog*"
+    acceptance:
+      - "系统角色只读，自定义角色完整管理"
+      - "TEAM:MANAGE 和 DISCIPLINE 不暴露为自定义选项"
+      - "邀请列表、一次性链接和撤销可用"
+
+  - id: "FE-4"
+    title: "团队页集成、响应式与无障碍"
+    status: "DONE"
+    owner: "FRONTEND_INTEGRATION"
+    dependsOn: ["FE-2", "FE-3"]
+    allowedPaths: ["collaboration-frontend/**"]
+    acceptance:
+      - "1440/1024 使用列表，390 使用卡片"
+      - "标准 tab 键盘交互和 dialog 焦点正确"
+      - "Vite 开发代理默认 18081"
+      - "Vite 开发端口固定 15174 且 strictPort=true，禁止自动漂移"
+      - "前端无长篇架构说明"
+
+  - id: "INT-1"
+    title: "18081 API 与隔离安全联调"
+    status: "DONE"
+    owner: "ROOT"
+    dependsOn: ["BE-4", "BE-5", "FE-4"]
+    evidence:
+      commit: "cff17498d5973a6d195e2d9022c6a87aed377520"
+      jarSha256: "70fc53d5abb8d39904422ca07fd2c9171e56dd9aa7d41bde412a01ec2f424fdf"
+      backendPort: 18081
+      frontendPort: 15174
+      isolatedMysqlPort: 13316
+      backendTests: "delivery-collaboration 259 tests, 0 failures, 0 errors, 2 skipped；delivery-app 6 tests passed"
+      realMysqlTests: "10 tests, 0 failures, 0 errors, 0 skipped"
+      frontendTests: "139 tests passed；typecheck and production build passed"
+      apiBlackBox: "内部成员撤权/恢复、团队生命周期、邀请生命周期、跨项目隔离、会话失效与 Viewer 安全链通过"
+      formal8080: "PID 11742 / JAR delivery-app-unified-int-be-r1-f38a255-2d48c331526c.jar / SHA-256 2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7 未变化"
+    acceptance:
+      - "health 连续五次 UP"
+      - "内部同步、团队写链、邀请链和会话失效通过"
+      - "甲项目不能操作乙项目 ID"
+      - "普通参与人、观察者和外部成员团队写操作全部拒绝"
+      - "匿名旧 /Tools 和旧 adapter 模型路径拒绝"
+      - "伪造 Viewer ticket/handle/cookie 拒绝"
+      - "甲项目 Viewer 票据不能读取乙项目模型"
+      - "logout 后 Workspace 和 Viewer 同时失效"
+      - "delivery-app 可启动 JAR 只运行在 18081 并且 Flyway 关闭"
+      - "前端启动命令固定 15174 且 strictPort，端口探测通过"
+      - "8080 和正式库未变化"
+
+  - id: "INT-2"
+    title: "真实浏览器与两条用户链路"
+    status: "DONE"
+    owner: "ROOT"
+    dependsOn: ["INT-1"]
+    evidence:
+      completedAt: "2026-07-17T12:27:00+08:00"
+      browser: "OpenAI in-app Browser 26.715.21425"
+      codeCommit: "cff17498d5973a6d195e2d9022c6a87aed377520"
+      backendPid: 22207
+      backendJarSha256: "70fc53d5abb8d39904422ca07fd2c9171e56dd9aa7d41bde412a01ec2f424fdf"
+      frontendDistSha256: "78d41df698e8f602cdcbc2b976b46c7be4133e7e5762c90fbbe9fb63c60b5b95"
+      screenshots: "web-g1c-int2-20260717/01..11"
+      userFlows: "内部员工授权/撤权/恢复/负责人升降级；外部邀请预览/激活/登录/隔离/停用；自定义角色、单位与邀请生命周期"
+      security: "503/504 URL 篡改拒绝；伪造或缺失 Viewer 凭据 401；Range 206；logout 后 Workspace 与 Viewer 401"
+      audit: "本轮新增审计均 project_id=503，敏感字段扫描 0 行"
+      console: "无 error；仅开发期 Vite HMR 重连日志"
+      responsive: "1440、1024、390 无横向溢出；移动端弹窗可操作"
+    toolLimitations:
+      - "ArrowLeft/ArrowRight/Home/End 标签键盘事件通过；Browser 插件无法可靠触发原生 Enter/Esc/Tab 默认行为，保留为非产品失败的人工复核项。"
+      - "job 32 为本地安全夹具，只证明 Viewer 票据、Cookie、项目隔离与页面加载，不宣称真实三维模型渲染通过。"
+    fixtures:
+      primaryProjectId: 503
+      secondaryProjectId: 504
+      readyModelJobId: 32
+    outputs:
+      - "handoff/test-agent/卓羽项目协同WEB-G1C-QA候选清单-20260716.yaml"
+    acceptance:
+      - "真实内部员工授权、撤权、恢复和负责人升降级通过"
+      - "全量替换员工项目角色前保留其无关项目分配"
+      - "真实外部访客预览、激活、登录、隔离和停用通过"
+      - "1440/1024/390 截图、Console 和 Browser 可靠注入的键盘事件通过；原生 Enter/Esc/Tab 保留人工复核"
+      - "QA 候选清单固定 commit SHA、JAR SHA、18081 PID、前端 SHA、隔离库、fixture 和 8080 基线指纹"
+      - "候选发生任何变化时回到 INT-1 重新验证并生成清单"
+
+  - id: "QA-1"
+    title: "独立测试 Agent 黑盒验收"
+    status: "DONE"
+    owner: "INDEPENDENT_TEST_AGENT"
+    dependsOn: ["INT-2"]
+    completedAt: "2026-07-17T13:01:24+08:00"
+    conclusion: "PASS；P0=0，P1=0，P2=1（原生 Enter/Esc/Tab 人工复核）"
+    output: "handoff/test-agent/卓羽项目协同WEB-G1C独立验收-20260716.md"
+    evidence:
+      reportSha256: "699d370ebd9fffcd234038aad775226c98f59cc50092396860a98e5c3c335e37"
+      isolationGuard: "WEB-G1C ISOLATION_GUARD_PASS"
+      securityMatrix: "旧 Tools 401；旧 adapter 401；伪造 ticket 404；缺 Viewer Cookie 401；503 访问 504 被拒绝；Range 206；logout 后 Workspace/Viewer 401"
+      permissions: "PARTICIPANT/OBSERVER 团队目录 403，团队写操作 403；停用外部访客大厅为空且无法进入 503"
+      audit: "collab_audit_logs 54..80 全部 project_id=503，敏感字段匹配 0"
+      formal8080: "PID/JAR/SHA/health 开测前后一致"
+    acceptance:
+      - "开测前核对 QA 候选清单，任一指纹不一致即 BLOCKED"
+      - "旧 /Tools/旧 adapter、伪造 Viewer、跨项目 Viewer、logout 失效和低权限写拒绝全部复测"
+      - "P0 为 0"
+      - "P1 为 0"
+      - "不修改源码"
+      - "不覆盖 handoff/test-agent/latest-report.md"
+
+  - id: "HO-1"
+    title: "交给 main Agent 在 18184 合包"
+    status: "DONE"
+    owner: "ROOT_TO_MAIN"
+    dependsOn: ["QA-1"]
+    completionReason: "main Agent 已从 main@1f867f9 合入 WEB-G1C 后端与协同前端，在 18184 和两套临时隔离库完成验证；候选资源已清理，未发布。"
+    evidence:
+      branch: "codex/ho1-unified-candidate"
+      mainBase: "1f867f9"
+      collaborationBackendSource: "cff17498d5973a6d195e2d9022c6a87aed377520"
+      collaborationLogoSource: "52cfbd0c95b805931fad6cb40bd1f4623c9c7204"
+      integrationCommits: ["ce96291", "ead5429", "71a2a4a"]
+      unifiedJarSha256: "0990ded76e789d50334a46594993f02bb483d2d3f8a7ae0ec9a04aa65b21abd3"
+      dataHubDistSha256: "7c2ea37f7cda3304345d82da7946568bf52f3b7176283c0c4bd1610b9075944a"
+      collaborationDistSha256: "12f0ffb9cc741d9318a4a50987bb83d0cd3ce59478d65b60f73dcb61bd8661af"
+      backendTests: "297 tests, 0 failures, 0 errors, 2 skipped"
+      collaborationFrontendTests: "142/142"
+      freshMigration: "PASS=13 FAIL=0；空库 V1-V49，Flyway 显式启用"
+      snapshotCandidate: "PASS=34 FAIL=0；正式 V48 快照在候选库迁移到 V49"
+      webG1cCandidate: "PASS=15 FAIL=0"
+      dataHubRegressions: "M3Y-2B 52/0；M3G-8 7/0；file-access 18/0"
+      cleanup: "18184 监听、隔离 schema、受限账号和状态文件已全部清理"
+      formalRuntime: "PID 11742 / SHA-256 2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7 未变化"
+      formalDatabase: "Flyway 48:48:0 与关键业务计数未变化"
+      formalRelease: "NOT_STARTED"
+    outputs:
+      - "实施提交序列"
+      - "API 与固定错误码清单"
+      - "JAR/前端构建 SHA"
+      - "18081 隔离验收报告"
+      - "项目管理平台与协同双端回归清单"
+    acceptance:
+      - "明确不申请 Flyway、不修改 V48"
+      - "main Agent 可在 18184 构建并验证唯一统一 JAR"
+      - "18184 使用另一隔离库并显式启用 Flyway，不沿用 18081 的 Flyway 关闭配置"
+      - "main Agent 完成空库 fresh migrate 和快照库 snapshot validate"
+      - "18184 PASS 不被表述为正式 8080 已上线"
+
+completionGate:
+  - "SPEC-G1C 至 QA-1 全部 DONE"
+  - "内部同步、负责人对齐、团队自治和邀请链均为真实实现"
+  - "跨项目与 Viewer 安全场景全部通过"
+  - "正式 8080 和共享正式数据库完全未被协同 Agent 触碰"
+  - "HO-1 交接物完整"

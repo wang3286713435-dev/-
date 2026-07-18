@@ -26,10 +26,11 @@ class JdbcCollaborationPortalRepositoryTest {
     }
 
     @Test
-    void lobbyReturnsOnlyTheUsersActiveMembershipsAndNeverLeaksAnotherProject() {
+    void internalLobbyIsRootedInCoreAuthorizationAndIncludesUninitializedProjects() {
         insertProject(503L, "P-A", "甲项目", "ACTIVE", false);
         insertProject(504L, "P-B", "乙项目", "ACTIVE", false);
         insertProject(505L, "P-C", "丙项目", "ACTIVE", false);
+        insertProject(506L, "P-D", "丁项目", "ACTIVE", false);
         insertSpace(503L, "ACTIVE");
         insertSpace(504L, "ACTIVE");
         insertSpace(505L, "DISABLED");
@@ -39,30 +40,66 @@ class JdbcCollaborationPortalRepositoryTest {
         insertMember(84L, 505L, 7L, "ACTIVE");
         insertCoreAccess(503L, 7L);
         insertCoreAccess(504L, 8L);
+        insertCoreAccess(506L, 7L);
         insertRole(901L, 503L, "PROJECT_OWNER", "项目负责人", "ACTIVE");
         insertRole(902L, 503L, "BIM_MANAGER", "BIM负责人", "ACTIVE");
         assignRole(503L, 81L, 901L);
         assignRole(503L, 81L, 902L);
 
-        assertThat(repository.findActiveProjectsForUser(7L))
-            .containsExactly(new PortalDtos.ProjectSummary(
-                503L,
-                "P-A",
-                "甲项目",
-                java.util.List.of("项目负责人", "BIM负责人")
-            ));
-        assertThat(repository.findActiveProjectsForUser(8L))
+        assertThat(repository.findInternalProjectsForUser(7L))
+            .containsExactly(
+                new PortalDtos.ProjectSummary(
+                    503L,
+                    "P-A",
+                    "甲项目",
+                    java.util.List.of("项目负责人", "BIM负责人")
+                ),
+                new PortalDtos.ProjectSummary(506L, "P-D", "丁项目", java.util.List.of())
+            );
+        assertThat(repository.findInternalProjectsForUser(8L))
             .extracting(PortalDtos.ProjectSummary::projectId)
             .containsExactly(504L);
     }
 
     @Test
-    void lobbyHidesAStaleCollaborationMembershipAfterCoreProjectAccessIsRemoved() {
+    void internalLobbyHidesAStaleCollaborationMembershipAfterCoreProjectAccessIsRemoved() {
         insertProject(503L, "P-A", "甲项目", "ACTIVE", false);
         insertSpace(503L, "ACTIVE");
         insertMember(81L, 503L, 7L, "ACTIVE");
 
-        assertThat(repository.findActiveProjectsForUser(7L)).isEmpty();
+        assertThat(repository.findInternalProjectsForUser(7L)).isEmpty();
+    }
+
+    @Test
+    void reconciliationCandidatesContainOnlyActiveInternalMembersInActiveSpaces() {
+        insertSpace(503L, "ACTIVE");
+        insertSpace(504L, "ACTIVE");
+        insertSpace(505L, "ACTIVE");
+        insertSpace(506L, "DISABLED");
+        insertMember(81L, 503L, 7L, null, "INTERNAL", "ACTIVE");
+        insertMember(82L, 504L, 7L, null, "INTERNAL", "DISABLED");
+        insertMember(83L, 505L, 7L, null, "EXTERNAL", "ACTIVE");
+        insertMember(84L, 506L, 7L, null, "INTERNAL", "ACTIVE");
+
+        assertThat(repository.findActiveInternalMembershipProjectIdsForUser(7L))
+            .containsExactly(503L);
+    }
+
+    @Test
+    void externalLobbyUsesOnlyActiveExternalMembershipsFromActivatedInvitations() {
+        insertProject(503L, "P-A", "甲项目", "ACTIVE", false);
+        insertProject(504L, "P-B", "乙项目", "ACTIVE", false);
+        insertSpace(503L, "ACTIVE");
+        insertSpace(504L, "ACTIVE");
+        insertMember(81L, 503L, 7L, null, "EXTERNAL", "ACTIVE");
+        insertMember(82L, 504L, 7L, null, "EXTERNAL", "DISABLED");
+        insertRole(901L, 503L, "EXTERNAL_PARTICIPANT", "外部参与方", "ACTIVE");
+        assignRole(503L, 81L, 901L);
+
+        assertThat(repository.findExternalProjectsForUser(7L))
+            .containsExactly(new PortalDtos.ProjectSummary(
+                503L, "P-A", "甲项目", java.util.List.of("外部参与方")
+            ));
     }
 
     @Test
@@ -89,13 +126,20 @@ class JdbcCollaborationPortalRepositoryTest {
                 "建设单位",
                 java.util.List.of(901L),
                 java.util.List.of("项目负责人"),
-                "ACTIVE"
+                "ACTIVE",
+                1L
             ));
     }
 
     @Test
     void rolesContainOnlyRequestedProjectPermissionsAndSupportEveryDataScope() {
         insertRole(901L, 503L, "PROJECT_OWNER", "项目负责人", "ACTIVE");
+        jdbcTemplate.getJdbcTemplate().update(
+            "UPDATE collab_roles SET description = ?, role_type = ? WHERE id = ?",
+            "由项目管理平台负责人自动对齐",
+            "SYSTEM",
+            901L
+        );
         insertRole(902L, 504L, "PROJECT_OWNER", "乙项目负责人", "ACTIVE");
         insertPermission(503L, 901L, "TASK", "READ_SELF", "SELF");
         insertPermission(503L, 901L, "TASK", "READ_UNIT", "UNIT");
@@ -109,6 +153,9 @@ class JdbcCollaborationPortalRepositoryTest {
                 901L,
                 "PROJECT_OWNER",
                 "项目负责人",
+                "由项目管理平台负责人自动对齐",
+                "SYSTEM",
+                "ACTIVE",
                 true,
                 java.util.List.of(
                     new PortalDtos.RolePermission("TASK", "READ_SELF", "SELF"),

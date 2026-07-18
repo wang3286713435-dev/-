@@ -14,6 +14,9 @@ import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.identity.PhoneNumberNormalizer;
 import com.zhuoyu.delivery.collaboration.identity.ProviderSubjectHasher;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamWriteGuard;
+import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
 import java.time.Instant;
@@ -21,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -28,22 +32,42 @@ import org.mockito.InOrder;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class WebInvitationApplicationServiceTest {
+
+    private final ProjectTeamWriteGuard writeGuard = mock(ProjectTeamWriteGuard.class);
+    private final ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+
+    @BeforeEach
+    void setUpProjectSpaceLock() {
+        when(projectSpaces.findByProjectIdForUpdate(any())).thenAnswer(invocation -> {
+            Long projectId = invocation.getArgument(0);
+            return Optional.of(new ProjectSpace(
+                projectId,
+                projectId,
+                ProjectSpace.Status.ACTIVE,
+                7L,
+                Instant.parse("2026-07-13T07:00:00Z")
+            ));
+        });
+    }
 
     @Test
     void createsTwentyFourHourInvitationAndPersistsOnlyDigests() {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
-        when(invitations.isActiveProjectOwner(503L, 7L)).thenReturn(true);
-        when(invitations.findAssignableRole(503L, 81L)).thenReturn(Optional.of(
+        when(invitations.findAssignableRoleForUpdate(503L, 81L)).thenReturn(Optional.of(
             new WebInvitationRepository.AssignableRole(81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false)
         ));
-        when(invitations.isAssignableUnit(503L, 71L)).thenReturn(true);
+        when(invitations.isAssignableUnitForUpdate(503L, 71L)).thenReturn(true);
         when(invitations.insert(any())).thenReturn(91L);
         var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
         ProjectAuditService audit = mock(ProjectAuditService.class);
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -100,7 +124,7 @@ class WebInvitationApplicationServiceTest {
                 now.plusSeconds(3600)
             )
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             tokenCodec,
@@ -140,7 +164,7 @@ class WebInvitationApplicationServiceTest {
                 503L, "C塔项目", "张工", "138****8000", "设计院", "受邀外部方", now
             )
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             tokenCodec,
@@ -168,18 +192,20 @@ class WebInvitationApplicationServiceTest {
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
         ProjectAuditService audit = mock(ProjectAuditService.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工", phoneHash, 71L, 81L,
-                "EXTERNAL_PARTICIPANT", "ISSUED", now.plusSeconds(3600), 7L, false
-            )
-        ));
+                "ISSUED", now.plusSeconds(3600), null, null, 7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false
+            ));
         when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.empty());
         when(passwordEncoder.encode("StrongPwd!8")).thenReturn("{bcrypt}encoded-password");
         when(accounts.createExternalAccount(any())).thenReturn(42L);
         when(invitations.markActivated(503L, 91L, 42L, now)).thenReturn(true);
         when(accounts.upsertExternalMember(503L, 42L, 71L, 7L)).thenReturn(61L);
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -226,9 +252,13 @@ class WebInvitationApplicationServiceTest {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         ProjectAuditService audit = mock(ProjectAuditService.class);
-        when(invitations.isActiveProjectOwner(503L, 7L)).thenReturn(true);
+        when(invitations.findByProjectAndIdForUpdate(503L, 91L)).thenReturn(Optional.of(
+            new WebInvitationRepository.InvitationState(
+                91L, "ISSUED", now.plusSeconds(3600), null, null
+            )
+        ));
         when(invitations.revoke(503L, 91L, now)).thenReturn(true);
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -255,14 +285,13 @@ class WebInvitationApplicationServiceTest {
     void activeProjectOwnerListsOnlyProjectScopedNonSensitiveInvitations() {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
-        when(invitations.isActiveProjectOwner(503L, 7L)).thenReturn(true);
         when(invitations.findAllByProject(503L)).thenReturn(List.of(
             new WebInvitationRepository.ManagementInvitation(
                 91L, "张工", "138****8000", "设计院", "受邀外部方",
                 "ISSUED", now.plusSeconds(3600), null, null, now.minusSeconds(60)
             )
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -291,17 +320,19 @@ class WebInvitationApplicationServiceTest {
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                71L, 81L, "EXTERNAL_PARTICIPANT", "ISSUED", now.plusSeconds(3600), 7L, false
-            )
-        ));
+                71L, 81L, "ISSUED", now.plusSeconds(3600), null, null, 7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false
+            ));
         when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.of(
             new WebInvitationAccountGateway.ExistingAccount(41L, "company-hash", "ACTIVE", "COMPANY")
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -332,13 +363,13 @@ class WebInvitationApplicationServiceTest {
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 504L, "乙项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                null, 82L, "OBSERVER", "ISSUED", now.plusSeconds(3600), 8L, false
-            )
-        ));
+                null, 82L, "ISSUED", now.plusSeconds(3600), null, null, 8L
+            ),
+            new WebInvitationRepository.AssignableRole(82L, "OBSERVER", "只读观察者", false));
         when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.of(
             new WebInvitationAccountGateway.ExistingAccount(
                 42L, "{bcrypt}existing-hash", "ACTIVE", "COLLAB_EXTERNAL"
@@ -347,7 +378,7 @@ class WebInvitationApplicationServiceTest {
         when(passwordEncoder.matches("OriginalPwd!8", "{bcrypt}existing-hash")).thenReturn(true);
         when(invitations.markActivated(504L, 91L, 42L, now)).thenReturn(true);
         when(accounts.upsertExternalMember(504L, 42L, null, 8L)).thenReturn(62L);
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -382,14 +413,17 @@ class WebInvitationApplicationServiceTest {
         var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                71L, 81L, "EXTERNAL_PARTICIPANT", status, now.plusSeconds(3600), 7L, false
-            )
-        ));
-        var service = new WebInvitationApplicationService(
+                71L, 81L, status, now.plusSeconds(3600),
+                "ACTIVATED".equals(status) ? now : null,
+                "REVOKED".equals(status) ? now : null,
+                7L
+            ),
+            null);
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -418,14 +452,16 @@ class WebInvitationApplicationServiceTest {
         var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                71L, 81L, "EXTERNAL_PARTICIPANT", "ISSUED", now.plusSeconds(3600), 7L, false
-            )
-        ));
-        var service = new WebInvitationApplicationService(
+                71L, 81L, "ISSUED", now.plusSeconds(3600), null, null, 7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false
+            ));
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -450,8 +486,12 @@ class WebInvitationApplicationServiceTest {
     void nonOwnerCannotCreateInvitationEvenWhenSupplyingAnotherUsersId() {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
-        when(invitations.isActiveProjectOwner(503L, 99L)).thenReturn(false);
-        var service = new WebInvitationApplicationService(
+        when(writeGuard.requireManager(99L, 503L)).thenThrow(new BusinessException(
+            "COLLAB_PROJECT_MANAGER_REQUIRED",
+            "只有当前项目负责人可以管理项目团队",
+            HttpStatus.FORBIDDEN
+        ));
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -468,7 +508,7 @@ class WebInvitationApplicationServiceTest {
             new WebInvitationDtos.CreateRequest("张工", "13800138000", 71L, 81L)
         ))
             .isInstanceOfSatisfying(BusinessException.class, exception -> {
-                assertThat(exception.getCode()).isEqualTo("COLLAB_WEB_INVITATION_OWNER_REQUIRED");
+                assertThat(exception.getCode()).isEqualTo("COLLAB_PROJECT_MANAGER_REQUIRED");
             });
         verify(invitations, never()).insert(any());
     }
@@ -477,11 +517,10 @@ class WebInvitationApplicationServiceTest {
     void customTeamManagementRoleCannotBeAssignedToExternalInvitee() {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
-        when(invitations.isActiveProjectOwner(503L, 7L)).thenReturn(true);
-        when(invitations.findAssignableRole(503L, 88L)).thenReturn(Optional.of(
+        when(invitations.findAssignableRoleForUpdate(503L, 88L)).thenReturn(Optional.of(
             new WebInvitationRepository.AssignableRole(88L, "CUSTOM_COORDINATOR", "协同管理员", true)
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -507,8 +546,7 @@ class WebInvitationApplicationServiceTest {
     void roleWithProjectOrOrganizationalDataScopeCannotBeAssignedToExternalInvitee() {
         Instant now = Instant.parse("2026-07-13T08:00:00Z");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
-        when(invitations.isActiveProjectOwner(503L, 7L)).thenReturn(true);
-        when(invitations.findAssignableRole(503L, 89L)).thenReturn(Optional.of(
+        when(invitations.findAssignableRoleForUpdate(503L, 89L)).thenReturn(Optional.of(
             new WebInvitationRepository.AssignableRole(
                 89L,
                 "EXTERNAL_PROJECT_READER",
@@ -517,7 +555,7 @@ class WebInvitationApplicationServiceTest {
                 true
             )
         ));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             mock(WebInvitationAccountGateway.class),
             new CollaborationTokenCodec(),
@@ -547,14 +585,16 @@ class WebInvitationApplicationServiceTest {
         var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                71L, 88L, "CUSTOM_COORDINATOR", "ISSUED", now.plusSeconds(3600), 7L, true
-            )
-        ));
-        var service = new WebInvitationApplicationService(
+                71L, 88L, "ISSUED", now.plusSeconds(3600), null, null, 7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                88L, "CUSTOM_COORDINATOR", "协同管理员", true
+            ));
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -583,7 +623,7 @@ class WebInvitationApplicationServiceTest {
         var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L,
                 503L,
@@ -592,15 +632,16 @@ class WebInvitationApplicationServiceTest {
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
                 71L,
                 89L,
-                "EXTERNAL_PROJECT_READER",
                 "ISSUED",
                 now.plusSeconds(3600),
-                7L,
-                false,
-                true
-            )
-        ));
-        var service = new WebInvitationApplicationService(
+                null,
+                null,
+                7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                89L, "EXTERNAL_PROJECT_READER", "项目级外部查看人", false, true
+            ));
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -630,17 +671,19 @@ class WebInvitationApplicationServiceTest {
         WebInvitationRepository invitations = mock(WebInvitationRepository.class);
         WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
-        when(invitations.findForUpdate(tokenCodec.sha256(activationId))).thenReturn(Optional.of(
+        stubActivation(invitations, tokenCodec, activationId,
             new WebInvitationRepository.ActivationInvitation(
                 91L, 503L, "C塔项目", "张工",
                 hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
-                71L, 81L, "EXTERNAL_PARTICIPANT", "ISSUED", now.plusSeconds(3600), 7L, false
-            )
-        ));
+                71L, 81L, "ISSUED", now.plusSeconds(3600), null, null, 7L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false
+            ));
         when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.empty());
         when(passwordEncoder.encode("StrongPwd!8")).thenReturn("{bcrypt}encoded-password");
         when(accounts.createExternalAccount(any())).thenThrow(new DuplicateKeyException("sensitive raw SQL"));
-        var service = new WebInvitationApplicationService(
+        var service = service(
             invitations,
             accounts,
             tokenCodec,
@@ -663,5 +706,68 @@ class WebInvitationApplicationServiceTest {
         verify(invitations, never()).markActivated(any(), any(), any(), any());
         verify(accounts, never()).ensureProjectViewerAccess(any(), any(), any());
         verify(accounts, never()).upsertExternalMember(any(), any(), any(), any());
+    }
+
+    private static void stubActivation(
+        WebInvitationRepository invitations,
+        CollaborationTokenCodec tokenCodec,
+        String activationId,
+        WebInvitationRepository.ActivationInvitation invitation,
+        WebInvitationRepository.AssignableRole role
+    ) {
+        String tokenHash = tokenCodec.sha256(activationId);
+        when(invitations.findProjectIdByTokenHash(tokenHash)).thenReturn(Optional.of(invitation.projectId()));
+        when(invitations.isActiveCoreProjectForUpdate(invitation.projectId())).thenReturn(true);
+        when(invitations.findForUpdate(invitation.projectId(), tokenHash)).thenReturn(Optional.of(invitation));
+        if (role != null) {
+            when(invitations.findAssignableRoleForUpdate(invitation.projectId(), invitation.roleId()))
+                .thenReturn(Optional.of(role));
+        }
+        if (invitation.unitId() != null) {
+            when(invitations.isAssignableUnitForUpdate(invitation.projectId(), invitation.unitId()))
+                .thenReturn(true);
+        }
+    }
+
+    private WebInvitationApplicationService service(
+        WebInvitationRepository invitations,
+        WebInvitationAccountGateway accounts,
+        CollaborationTokenCodec tokenCodec,
+        ProviderSubjectHasher subjectHasher,
+        PhoneNumberNormalizer phoneNormalizer,
+        PasswordEncoder passwordEncoder,
+        Clock clock,
+        ProjectAuditService audit
+    ) {
+        return new WebInvitationApplicationService(
+            invitations,
+            accounts,
+            tokenCodec,
+            subjectHasher,
+            phoneNormalizer,
+            passwordEncoder,
+            clock,
+            audit,
+            writeGuard,
+            projectSpaces,
+            noOpTransactionManager()
+        );
+    }
+
+    private static PlatformTransactionManager noOpTransactionManager() {
+        return new PlatformTransactionManager() {
+            @Override
+            public TransactionStatus getTransaction(TransactionDefinition definition) {
+                return new SimpleTransactionStatus();
+            }
+
+            @Override
+            public void commit(TransactionStatus status) {
+            }
+
+            @Override
+            public void rollback(TransactionStatus status) {
+            }
+        };
     }
 }

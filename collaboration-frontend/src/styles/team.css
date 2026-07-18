@@ -1,0 +1,76 @@
+.team-workspace__content {
+  background: var(--zy-surface);
+  border: 1px solid var(--zy-line);
+  border-radius: 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.team-workspace__panels {
+  min-width: 0;
+  padding: 24px;
+}
+
+.team-workspace button:focus-visible,
+.team-workspace input:focus-visible,
+.team-workspace select:focus-visible,
+.team-workspace textarea:focus-visible,
+.team-workspace [tabindex="-1"]:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--zy-blue) 32%, transparent);
+  outline-offset: 2px;
+}
+
+.team-workspace button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+@media (max-width: 760px) {
+  .team-workspace__content {
+    border-left: 0;
+    border-radius: 0;
+    border-right: 0;
+    margin-inline: -14px;
+  }
+
+  .team-workspace__panels {
+    padding: 18px 14px 24px;
+  }
+
+  .team-workspace .unit-card {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .team-workspace .unit-panel__heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .team-workspace .unit-panel__actions {
+    flex-wrap: wrap;
+  }
+
+  .team-workspace .unit-panel__actions > button {
+    flex: 1 1 120px;
+  }
+
+  .team-workspace .unit-card > .unit-card__controls {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .team-workspace .member-card__actions > button,
+  .team-workspace .unit-card__controls > button {
+    flex: 1 1 112px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .team-workspace *,
+  .team-workspace *::before,
+  .team-workspace *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

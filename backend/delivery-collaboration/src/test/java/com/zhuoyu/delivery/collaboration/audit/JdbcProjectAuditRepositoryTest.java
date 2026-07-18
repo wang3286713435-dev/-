@@ -62,4 +62,26 @@ class JdbcProjectAuditRepositoryTest {
         assertThat(row.get("TRACE_ID")).isNull();
         assertThat(row.get("DETAILS_JSON")).isNull();
     }
+
+    @Test
+    void appendsSystemActorAndSafeChangeDetails() {
+        String detailsJson = """
+            {"before":{"status":"ACTIVE"},"after":{"status":"DISABLED"},"reason":"ACCESS_REVOKED","source":"SYSTEM_RECONCILIATION"}
+            """.trim();
+        repository.append(new ProjectAuditRepository.ProjectAuditEvent(
+            503L,
+            null,
+            "collaboration.team.member.disable",
+            "PROJECT_MEMBER",
+            81L,
+            detailsJson
+        ));
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+            SELECT actor_user_id, details_json
+            FROM collab_audit_logs
+            """, Map.of());
+        assertThat(row.get("ACTOR_USER_ID")).isNull();
+        assertThat(row).containsEntry("DETAILS_JSON", detailsJson);
+    }
 }

@@ -9,6 +9,8 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcProjectSpaceRepository implements ProjectSpaceRepository {
@@ -41,6 +43,18 @@ public class JdbcProjectSpaceRepository implements ProjectSpaceRepository {
             SELECT id, project_id, status, initialized_by, initialized_at
             FROM collab_project_spaces
             WHERE project_id = :projectId
+            """, new MapSqlParameterSource("projectId", projectId), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<ProjectSpace> findByProjectIdForUpdate(Long projectId) {
+        List<ProjectSpace> rows = jdbcTemplate.query("""
+            SELECT id, project_id, status, initialized_by, initialized_at
+            FROM collab_project_spaces
+            WHERE project_id = :projectId
+            FOR UPDATE
             """, new MapSqlParameterSource("projectId", projectId), ROW_MAPPER);
         return rows.stream().findFirst();
     }

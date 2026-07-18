@@ -5,14 +5,22 @@ import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectUnit;
 import com.zhuoyu.delivery.collaboration.membership.domain.SystemRoleCode;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.membership.repository.ProjectUnitRepository;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.session.application.ProjectSessionInvalidationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -21,58 +29,116 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ProjectTeamManagementService {
 
+    private static final String USER_TEAM_MANAGEMENT = "USER_TEAM_MANAGEMENT";
+
+    private final ProjectTeamWriteGuard writeGuard;
     private final ProjectMembershipRepository membershipRepository;
     private final ProjectRoleRepository roleRepository;
+    private final ProjectUnitRepository unitRepository;
+    private final CoreProjectMembershipSource coreMemberships;
+    private final ProjectSessionInvalidationService sessionInvalidation;
     private final ProjectAuditService audit;
 
     public ProjectTeamManagementService(
+        ProjectTeamWriteGuard writeGuard,
         ProjectMembershipRepository membershipRepository,
         ProjectRoleRepository roleRepository,
+        ProjectUnitRepository unitRepository,
+        CoreProjectMembershipSource coreMemberships,
+        ProjectSessionInvalidationService sessionInvalidation,
         ProjectAuditService audit
     ) {
+        this.writeGuard = writeGuard;
         this.membershipRepository = membershipRepository;
         this.roleRepository = roleRepository;
+        this.unitRepository = unitRepository;
+        this.coreMemberships = coreMemberships;
+        this.sessionInvalidation = sessionInvalidation;
         this.audit = audit;
     }
 
     @Transactional
-    public void replaceMemberRoles(
+    public ProjectMembership updateMemberUnit(
         Long actorUserId,
         Long projectId,
         Long targetMemberId,
-        List<Long> roleIds
+        Long unitId
     ) {
-        ProjectMembership actor = requireManager(actorUserId, projectId);
-        ProjectMembership target = membershipRepository.findByProjectAndId(projectId, targetMemberId)
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectMembership target = membershipRepository.findByProjectAndIdForUpdate(projectId, targetMemberId)
             .filter(ProjectMembership::isActive)
             .orElseThrow(ProjectTeamManagementService::memberNotFound);
-        List<Long> normalizedRoleIds = normalizeRoleIds(roleIds);
-        List<ProjectRole> roles = roleRepository.findActiveByIds(projectId, normalizedRoleIds);
-        if (roles.size() != normalizedRoleIds.size()) {
-            throw roleNotFound();
+        if (unitId != null) {
+            unitRepository.findByProjectAndIdForUpdate(projectId, unitId)
+                .filter(unit -> unit.status() == ProjectUnit.Status.ACTIVE)
+                .orElseThrow(ProjectTeamManagementService::unitNotFound);
         }
-        boolean retainsProjectOwner = roles.stream()
-            .anyMatch(role -> SystemRoleCode.PROJECT_OWNER.code().equals(role.code()));
-        if (!retainsProjectOwner
-            && membershipRepository.isLastActiveProjectOwnerForUpdate(projectId, targetMemberId)) {
-            throw lastProjectOwnerRequired();
+        if (java.util.Objects.equals(target.unitId(), unitId)) {
+            return target;
         }
-        if (target.memberType() == ProjectMembership.MemberType.EXTERNAL
-            && retainsProjectOwner) {
+        if (!membershipRepository.updateUnitAndIncrementAuthVersion(projectId, targetMemberId, unitId)) {
+            throw memberNotFound();
+        }
+        sessionInvalidation.invalidateMember(projectId, targetMemberId);
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.MEMBER_UNIT_UPDATE,
+            ProjectAuditService.Target.PROJECT_MEMBER,
+            targetMemberId,
+            new ProjectAuditService.ChangeDetails(
+                state("unitId", target.unitId()),
+                state("unitId", unitId),
+                null,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+        return membershipRepository.findByProjectAndId(projectId, targetMemberId)
+            .orElseThrow(ProjectTeamManagementService::memberNotFound);
+    }
+
+    @Transactional
+    public MemberRolesUpdate replaceMemberRoles(
+        Long actorUserId,
+        Long projectId,
+        Long targetMemberId,
+        List<Long> roleIds,
+        String changeReason
+    ) {
+        ProjectMembership actor = writeGuard.requireManager(actorUserId, projectId);
+        ProjectMembership target = membershipRepository.findByProjectAndIdForUpdate(projectId, targetMemberId)
+            .filter(ProjectMembership::isActive)
+            .orElseThrow(ProjectTeamManagementService::memberNotFound);
+        String reason = requireChangeReason(changeReason);
+        List<ProjectRole> currentRoles = roleRepository.findActiveForMemberForUpdate(projectId, targetMemberId);
+        List<Long> normalizedRoleIds = normalizeConfigurableRoleIds(roleIds);
+        List<ProjectRole> requestedRoles = lockRequestedRoles(projectId, normalizedRoleIds);
+        if (requestedRoles.stream().anyMatch(role ->
+            SystemRoleCode.PROJECT_OWNER.code().equals(role.code())
+        )) {
             throw new BusinessException(
-                "COLLAB_EXTERNAL_OWNER_FORBIDDEN",
-                "外部成员不能成为项目负责人",
-                HttpStatus.FORBIDDEN
+                "COLLAB_PROJECT_OWNER_MANAGED_BY_PROJECT_PLATFORM",
+                "项目负责人角色只能由项目管理平台管理",
+                HttpStatus.CONFLICT
             );
         }
         List<ProjectPermission> actorPermissions = roleRepository.findEffectivePermissions(projectId, actor.id());
         List<ProjectPermission> requestedPermissions = roleRepository.findPermissionsForRoles(projectId, normalizedRoleIds);
+        List<Long> requestedCustomRoleIds = requestedRoles.stream()
+            .filter(role -> role.type() == ProjectRole.Type.CUSTOM)
+            .map(ProjectRole::id)
+            .toList();
+        List<ProjectPermission> requestedCustomPermissions = requestedCustomRoleIds.isEmpty()
+            ? List.of()
+            : requestedCustomRoleIds.size() == requestedRoles.size()
+                ? requestedPermissions
+                : roleRepository.findPermissionsForRoles(projectId, requestedCustomRoleIds);
         if (target.memberType() == ProjectMembership.MemberType.EXTERNAL
             && requestedPermissions.stream().anyMatch(permission ->
-                "TEAM".equals(permission.moduleCode()) && "MANAGE".equals(permission.actionCode())
+                "TEAM".equals(permission.moduleCode()) && !"VIEW".equals(permission.actionCode())
             )) {
             throw new BusinessException(
-                "COLLAB_EXTERNAL_MANAGER_PERMISSION_FORBIDDEN",
+                "COLLAB_EXTERNAL_ROLE_PERMISSION_FORBIDDEN",
                 "外部成员不能获得项目团队管理权限",
                 HttpStatus.FORBIDDEN
             );
@@ -87,38 +153,71 @@ public class ProjectTeamManagementService {
                 HttpStatus.FORBIDDEN
             );
         }
-        requireWithinAuthorizationCeiling(actorPermissions, requestedPermissions);
-        roleRepository.replaceAssignments(projectId, targetMemberId, normalizedRoleIds, actorUserId);
+        requireWithinAuthorizationCeiling(actorPermissions, requestedCustomPermissions);
+        var finalRoles = new ArrayList<>(requestedRoles);
+        boolean authoritativeOwner = target.memberType() == ProjectMembership.MemberType.INTERNAL
+            && coreMemberships.isActiveProjectAdmin(projectId, target.userId());
+        if (authoritativeOwner) {
+            ProjectRole ownerRole = currentRoles.stream()
+                .filter(role -> SystemRoleCode.PROJECT_OWNER.code().equals(role.code()))
+                .findFirst()
+                .orElseGet(() -> roleRepository.requireByCode(projectId, SystemRoleCode.PROJECT_OWNER.code()));
+            finalRoles.add(ownerRole);
+        }
+        finalRoles.sort(Comparator.comparing(ProjectRole::id));
+        if (finalRoles.isEmpty()) {
+            throw new BusinessException(
+                "COLLAB_ROLE_REQUIRED",
+                "有效成员至少需要保留一个协同角色",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        List<Long> beforeRoleIds = sortedRoleIds(currentRoles);
+        List<Long> finalRoleIds = sortedRoleIds(finalRoles);
+        if (beforeRoleIds.equals(finalRoleIds)) {
+            return new MemberRolesUpdate(target, finalRoles);
+        }
+        roleRepository.replaceAssignments(projectId, targetMemberId, finalRoleIds, actorUserId);
         if (!membershipRepository.incrementAuthVersion(projectId, targetMemberId)) {
             throw memberNotFound();
         }
+        sessionInvalidation.invalidateMember(projectId, targetMemberId);
         audit.record(
             projectId,
             actorUserId,
             ProjectAuditService.Action.MEMBER_ROLES_REPLACE,
             ProjectAuditService.Target.PROJECT_MEMBER,
-            targetMemberId
+            targetMemberId,
+            new ProjectAuditService.ChangeDetails(
+                state("roleIds", beforeRoleIds),
+                state("roleIds", finalRoleIds),
+                reason,
+                USER_TEAM_MANAGEMENT
+            )
         );
+        ProjectMembership updated = membershipRepository.findByProjectAndId(projectId, targetMemberId)
+            .orElseThrow(ProjectTeamManagementService::memberNotFound);
+        return new MemberRolesUpdate(updated, finalRoles);
     }
 
     @Transactional
     public ProjectRole createCustomRole(
         Long actorUserId,
         Long projectId,
-        String code,
         String name,
         String description,
         List<ProjectPermission> permissions
     ) {
-        ProjectMembership actor = requireManager(actorUserId, projectId);
+        ProjectMembership actor = writeGuard.requireManager(actorUserId, projectId);
         List<ProjectPermission> requestedPermissions = normalizePermissions(permissions);
+        rejectTeamManagementPermission(requestedPermissions);
         requireWithinAuthorizationCeiling(
             roleRepository.findEffectivePermissions(projectId, actor.id()),
             requestedPermissions
         );
         ProjectRole created = roleRepository.createCustomRole(
             projectId,
-            normalizeCustomRoleCode(code),
+            newResourceCode("CUSTOM"),
             normalizeRoleName(name),
             normalizeDescription(description),
             requestedPermissions,
@@ -129,46 +228,310 @@ public class ProjectTeamManagementService {
             actorUserId,
             ProjectAuditService.Action.CUSTOM_ROLE_CREATE,
             ProjectAuditService.Target.PROJECT_ROLE,
-            created.id()
+            created.id(),
+            new ProjectAuditService.ChangeDetails(
+                java.util.Map.of(),
+                roleAuditState(created, requestedPermissions),
+                null,
+                USER_TEAM_MANAGEMENT
+            )
         );
         return created;
     }
 
     @Transactional
-    public void disableMember(Long actorUserId, Long projectId, Long targetMemberId) {
-        requireManager(actorUserId, projectId);
-        membershipRepository.findByProjectAndId(projectId, targetMemberId)
+    public ProjectRole updateCustomRole(
+        Long actorUserId,
+        Long projectId,
+        Long roleId,
+        String name,
+        String description,
+        List<ProjectPermission> permissions,
+        String changeReason
+    ) {
+        ProjectMembership actor = writeGuard.requireManager(actorUserId, projectId);
+        ProjectRole current = roleRepository.findByProjectAndIdForUpdate(projectId, roleId)
+            .orElseThrow(ProjectTeamManagementService::roleNotFound);
+        requireMutableCustomRole(current);
+        String reason = requireChangeReason(changeReason);
+        List<ProjectPermission> requestedPermissions = normalizePermissions(permissions);
+        rejectTeamManagementPermission(requestedPermissions);
+        requireWithinAuthorizationCeiling(
+            roleRepository.findEffectivePermissions(projectId, actor.id()),
+            requestedPermissions
+        );
+        List<ProjectPermission> beforePermissions = roleRepository.findPermissionsForRoles(
+            projectId,
+            List.of(roleId)
+        );
+        ProjectRoleRepository.RoleUsage usage = roleRepository.lockUsage(projectId, roleId);
+        if (usage.externalSubjectPresent()
+            && requestedPermissions.stream().anyMatch(ProjectTeamManagementService::isExternalForbidden)) {
+            throw new BusinessException(
+                "COLLAB_EXTERNAL_ROLE_PERMISSION_FORBIDDEN",
+                "外部成员或有效邀请使用的角色只能保留本人或明确共享范围",
+                HttpStatus.CONFLICT
+            );
+        }
+        ProjectRole updated = new ProjectRole(
+            current.id(),
+            current.projectId(),
+            current.code(),
+            normalizeRoleName(name),
+            normalizeDescription(description),
+            current.type(),
+            current.status()
+        );
+        if (!roleRepository.updateCustomRole(
+            projectId,
+            roleId,
+            updated.name(),
+            updated.description(),
+            requestedPermissions,
+            actorUserId
+        )) {
+            throw roleNotFound();
+        }
+        if (!Set.copyOf(beforePermissions).equals(Set.copyOf(requestedPermissions))) {
+            for (Long memberId : usage.activeMemberIds()) {
+                if (!membershipRepository.incrementAuthVersion(projectId, memberId)) {
+                    throw memberNotFound();
+                }
+                sessionInvalidation.invalidateMember(projectId, memberId);
+            }
+        }
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.CUSTOM_ROLE_UPDATE,
+            ProjectAuditService.Target.PROJECT_ROLE,
+            roleId,
+            new ProjectAuditService.ChangeDetails(
+                roleAuditState(current, beforePermissions),
+                roleAuditState(updated, requestedPermissions),
+                reason,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+        return updated;
+    }
+
+    @Transactional
+    public void disableCustomRole(
+        Long actorUserId,
+        Long projectId,
+        Long roleId,
+        String changeReason
+    ) {
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectRole current = roleRepository.findByProjectAndIdForUpdate(projectId, roleId)
+            .orElseThrow(ProjectTeamManagementService::roleNotFound);
+        requireMutableCustomRole(current);
+        String reason = requireChangeReason(changeReason);
+        ProjectRoleRepository.RoleUsage usage = roleRepository.lockUsage(projectId, roleId);
+        if (usage.inUse()) {
+            throw new BusinessException(
+                "COLLAB_ROLE_IN_USE",
+                "该角色仍有成员或有效邀请使用",
+                HttpStatus.CONFLICT
+            );
+        }
+        List<ProjectPermission> permissions = roleRepository.findPermissionsForRoles(projectId, List.of(roleId));
+        if (!roleRepository.disableCustomRole(projectId, roleId)) {
+            throw roleNotFound();
+        }
+        ProjectRole disabled = new ProjectRole(
+            current.id(),
+            current.projectId(),
+            current.code(),
+            current.name(),
+            current.description(),
+            current.type(),
+            ProjectRole.Status.DISABLED
+        );
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.CUSTOM_ROLE_DISABLE,
+            ProjectAuditService.Target.PROJECT_ROLE,
+            roleId,
+            new ProjectAuditService.ChangeDetails(
+                roleAuditState(current, permissions),
+                roleAuditState(disabled, permissions),
+                reason,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+    }
+
+    @Transactional
+    public ProjectUnit createUnit(
+        Long actorUserId,
+        Long projectId,
+        String name,
+        String unitType
+    ) {
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectUnit created = unitRepository.create(
+            projectId,
+            newResourceCode("UNIT"),
+            normalizeUnitName(name),
+            parseUnitType(unitType),
+            actorUserId
+        );
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.PROJECT_UNIT_CREATE,
+            ProjectAuditService.Target.PROJECT_UNIT,
+            created.id(),
+            new ProjectAuditService.ChangeDetails(
+                java.util.Map.of(),
+                unitAuditState(created),
+                null,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+        return created;
+    }
+
+    @Transactional
+    public ProjectUnit updateUnit(
+        Long actorUserId,
+        Long projectId,
+        Long unitId,
+        String name,
+        String unitType
+    ) {
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectUnit current = unitRepository.findByProjectAndIdForUpdate(projectId, unitId)
+            .filter(unit -> unit.status() == ProjectUnit.Status.ACTIVE)
+            .orElseThrow(ProjectTeamManagementService::unitNotFound);
+        ProjectUnit updated = new ProjectUnit(
+            current.id(),
+            current.projectId(),
+            current.code(),
+            normalizeUnitName(name),
+            parseUnitType(unitType),
+            current.status()
+        );
+        if (current.name().equals(updated.name()) && current.type() == updated.type()) {
+            return current;
+        }
+        if (!unitRepository.update(projectId, unitId, updated.name(), updated.type())) {
+            throw unitNotFound();
+        }
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.PROJECT_UNIT_UPDATE,
+            ProjectAuditService.Target.PROJECT_UNIT,
+            unitId,
+            new ProjectAuditService.ChangeDetails(
+                unitAuditState(current),
+                unitAuditState(updated),
+                null,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+        return updated;
+    }
+
+    @Transactional
+    public void disableUnit(Long actorUserId, Long projectId, Long unitId) {
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectUnit current = unitRepository.findByProjectAndIdForUpdate(projectId, unitId)
+            .filter(unit -> unit.status() == ProjectUnit.Status.ACTIVE)
+            .orElseThrow(ProjectTeamManagementService::unitNotFound);
+        ProjectUnitRepository.UnitUsage usage = unitRepository.lockUsage(projectId, unitId);
+        if (usage.inUse()) {
+            throw new BusinessException(
+                "COLLAB_UNIT_IN_USE",
+                "该单位仍有关联成员或有效邀请",
+                HttpStatus.CONFLICT
+            );
+        }
+        if (!unitRepository.disable(projectId, unitId)) {
+            throw unitNotFound();
+        }
+        ProjectUnit disabled = new ProjectUnit(
+            current.id(),
+            current.projectId(),
+            current.code(),
+            current.name(),
+            current.type(),
+            ProjectUnit.Status.DISABLED
+        );
+        audit.record(
+            projectId,
+            actorUserId,
+            ProjectAuditService.Action.PROJECT_UNIT_DISABLE,
+            ProjectAuditService.Target.PROJECT_UNIT,
+            unitId,
+            new ProjectAuditService.ChangeDetails(
+                unitAuditState(current),
+                unitAuditState(disabled),
+                null,
+                USER_TEAM_MANAGEMENT
+            )
+        );
+    }
+
+    @Transactional
+    public void disableMember(
+        Long actorUserId,
+        Long projectId,
+        Long targetMemberId,
+        String changeReason
+    ) {
+        writeGuard.requireManager(actorUserId, projectId);
+        ProjectMembership target = membershipRepository.findByProjectAndIdForUpdate(projectId, targetMemberId)
             .filter(ProjectMembership::isActive)
             .orElseThrow(ProjectTeamManagementService::memberNotFound);
-        if (membershipRepository.isLastActiveProjectOwnerForUpdate(projectId, targetMemberId)) {
-            throw lastProjectOwnerRequired();
+        if (target.memberType() == ProjectMembership.MemberType.INTERNAL) {
+            throw new BusinessException(
+                "COLLAB_INTERNAL_MEMBER_MANAGED_BY_PROJECT_PLATFORM",
+                "内部员工由项目管理平台管理，不能在协同端停用",
+                HttpStatus.CONFLICT
+            );
         }
+        String reason = requireChangeReason(changeReason);
         if (!membershipRepository.disable(projectId, targetMemberId)) {
             throw memberNotFound();
         }
+        sessionInvalidation.invalidateMember(projectId, targetMemberId);
         audit.record(
             projectId,
             actorUserId,
             ProjectAuditService.Action.MEMBER_DISABLE,
             ProjectAuditService.Target.PROJECT_MEMBER,
-            targetMemberId
+            targetMemberId,
+            new ProjectAuditService.ChangeDetails(
+                state("status", ProjectMembership.Status.ACTIVE.name()),
+                state("status", ProjectMembership.Status.DISABLED.name()),
+                reason,
+                USER_TEAM_MANAGEMENT
+            )
         );
     }
 
-    private static List<Long> normalizeRoleIds(List<Long> roleIds) {
-        if (roleIds == null || roleIds.isEmpty() || roleIds.stream().anyMatch(java.util.Objects::isNull)) {
+    private static List<Long> normalizeConfigurableRoleIds(List<Long> roleIds) {
+        if (roleIds == null || roleIds.stream().anyMatch(java.util.Objects::isNull)) {
             throw roleNotFound();
         }
-        return List.copyOf(new LinkedHashSet<>(roleIds));
+        return new LinkedHashSet<>(roleIds).stream().sorted().toList();
     }
 
-    private ProjectMembership requireManager(Long actorUserId, Long projectId) {
-        ProjectMembership actor = membershipRepository.findActiveByProjectAndUser(projectId, actorUserId)
-            .orElseThrow(ProjectTeamManagementService::managerRequired);
-        if (!roleRepository.memberHasRole(projectId, actor.id(), SystemRoleCode.PROJECT_OWNER.code())) {
-            throw managerRequired();
-        }
-        return actor;
+    private List<ProjectRole> lockRequestedRoles(Long projectId, List<Long> roleIds) {
+        return roleIds.stream()
+            .map(roleId -> roleRepository.findByProjectAndIdForUpdate(projectId, roleId)
+                .filter(role -> role.status() == ProjectRole.Status.ACTIVE)
+                .orElseThrow(ProjectTeamManagementService::roleNotFound))
+            .toList();
+    }
+
+    private static List<Long> sortedRoleIds(List<ProjectRole> roles) {
+        return roles.stream().map(ProjectRole::id).distinct().sorted().toList();
     }
 
     private static void requireWithinAuthorizationCeiling(
@@ -207,18 +570,41 @@ public class ProjectTeamManagementService {
         return List.copyOf(permissions);
     }
 
-    private static String normalizeCustomRoleCode(String code) {
-        String normalized = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
-        boolean reserved = java.util.Arrays.stream(SystemRoleCode.values())
-            .anyMatch(systemRole -> systemRole.code().equals(normalized));
-        if (reserved || !normalized.matches("[A-Z][A-Z0-9_]{2,63}")) {
+    private static void rejectTeamManagementPermission(List<ProjectPermission> permissions) {
+        if (permissions.stream().anyMatch(permission ->
+            "TEAM".equals(permission.moduleCode()) && "MANAGE".equals(permission.actionCode())
+        )) {
             throw new BusinessException(
-                "COLLAB_CUSTOM_ROLE_CODE_INVALID",
-                "自定义角色编码不合法或与系统角色重复",
-                HttpStatus.BAD_REQUEST
+                "COLLAB_PERMISSION_ESCALATION_FORBIDDEN",
+                "自定义角色不能包含项目团队管理权限",
+                HttpStatus.FORBIDDEN
             );
         }
-        return normalized;
+    }
+
+    private static boolean isExternalForbidden(ProjectPermission permission) {
+        boolean forbiddenTeamAction = "TEAM".equals(permission.moduleCode())
+            && !"VIEW".equals(permission.actionCode());
+        boolean forbiddenScope = permission.dataScope() != DataScope.SELF
+            && permission.dataScope() != DataScope.SHARED;
+        return forbiddenTeamAction || forbiddenScope;
+    }
+
+    private static void requireMutableCustomRole(ProjectRole role) {
+        if (role.type() == ProjectRole.Type.SYSTEM) {
+            throw new BusinessException(
+                "COLLAB_SYSTEM_ROLE_IMMUTABLE",
+                "系统角色不能编辑或停用",
+                HttpStatus.CONFLICT
+            );
+        }
+        if (role.status() != ProjectRole.Status.ACTIVE) {
+            throw roleNotFound();
+        }
+    }
+
+    private static String newResourceCode(String prefix) {
+        return prefix + "_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
     }
 
     private static String normalizeRoleName(String name) {
@@ -231,6 +617,31 @@ public class ProjectTeamManagementService {
             );
         }
         return normalized;
+    }
+
+    private static String normalizeUnitName(String name) {
+        String normalized = name == null ? "" : name.trim();
+        if (normalized.isEmpty() || normalized.length() > 255) {
+            throw new BusinessException(
+                "COLLAB_UNIT_NAME_INVALID",
+                "项目单位名称不合法",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalized;
+    }
+
+    private static ProjectUnit.Type parseUnitType(String unitType) {
+        String normalized = unitType == null ? "" : unitType.trim().toUpperCase(Locale.ROOT);
+        try {
+            return ProjectUnit.Type.valueOf(normalized);
+        } catch (IllegalArgumentException exception) {
+            throw new BusinessException(
+                "COLLAB_UNIT_TYPE_INVALID",
+                "项目单位类型不合法",
+                HttpStatus.BAD_REQUEST
+            );
+        }
     }
 
     private static String normalizeDescription(String description) {
@@ -248,12 +659,45 @@ public class ProjectTeamManagementService {
         return normalized;
     }
 
-    private static BusinessException managerRequired() {
-        return new BusinessException(
-            "COLLAB_PROJECT_MANAGER_REQUIRED",
-            "只有当前项目负责人可以管理项目团队",
-            HttpStatus.FORBIDDEN
-        );
+    private static String requireChangeReason(String reason) {
+        String normalized = reason == null ? "" : reason.trim();
+        if (normalized.isEmpty() || normalized.length() > 256) {
+            throw new BusinessException(
+                "COLLAB_CHANGE_REASON_REQUIRED",
+                "请填写不超过 256 个字符的变更原因",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalized;
+    }
+
+    private static java.util.Map<String, Object> state(String key, Object value) {
+        var state = new LinkedHashMap<String, Object>();
+        state.put(key, value);
+        return state;
+    }
+
+    private static java.util.Map<String, Object> roleAuditState(
+        ProjectRole role,
+        List<ProjectPermission> permissions
+    ) {
+        var state = new LinkedHashMap<String, Object>();
+        state.put("code", role.code());
+        state.put("status", role.status().name());
+        state.put("permissions", permissions.stream().map(ProjectTeamManagementService::permissionKey).sorted().toList());
+        return state;
+    }
+
+    private static String permissionKey(ProjectPermission permission) {
+        return permission.moduleCode() + ":" + permission.actionCode() + ":" + permission.dataScope().name();
+    }
+
+    private static java.util.Map<String, Object> unitAuditState(ProjectUnit unit) {
+        var state = new LinkedHashMap<String, Object>();
+        state.put("code", unit.code());
+        state.put("type", unit.type().name());
+        state.put("status", unit.status().name());
+        return state;
     }
 
     private static BusinessException memberNotFound() {
@@ -272,11 +716,18 @@ public class ProjectTeamManagementService {
         );
     }
 
-    private static BusinessException lastProjectOwnerRequired() {
+    private static BusinessException unitNotFound() {
         return new BusinessException(
-            "COLLAB_LAST_PROJECT_OWNER_REQUIRED",
-            "项目至少需要保留一名有效的项目负责人",
-            HttpStatus.CONFLICT
+            "COLLAB_UNIT_NOT_FOUND",
+            "当前项目单位不存在或已失效",
+            HttpStatus.NOT_FOUND
         );
+    }
+
+    public record MemberRolesUpdate(ProjectMembership member, List<ProjectRole> roles) {
+
+        public MemberRolesUpdate {
+            roles = List.copyOf(roles);
+        }
     }
 }

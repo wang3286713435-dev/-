@@ -25,7 +25,8 @@ public final class PortalDtos {
         String unitName,
         List<Long> roleIds,
         List<String> roleNames,
-        String status
+        String status,
+        Long authVersion
     ) {
     }
 
@@ -40,6 +41,9 @@ public final class PortalDtos {
         Long roleId,
         String roleCode,
         String roleName,
+        String description,
+        String roleType,
+        String status,
         boolean builtIn,
         List<RolePermission> permissions
     ) {

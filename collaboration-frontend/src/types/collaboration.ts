@@ -1,0 +1,223 @@
+export type ApiResponse<T> = {
+  code: string;
+  message: string;
+  data: T;
+  traceId: string;
+  timestamp: string;
+};
+
+export type CollaborationAccountType = 'COMPANY' | 'COLLAB_EXTERNAL';
+
+export type PasswordLoginRequest = {
+  loginName: string;
+  password: string;
+};
+
+export type CollaborationLoginSession = {
+  userId: number;
+  displayName: string;
+  accountType: CollaborationAccountType;
+  expiresAt: string;
+};
+
+export type WebInvitationPreview = {
+  projectId: number;
+  projectName: string;
+  inviteeName: string;
+  phoneMasked: string;
+  unitName?: string;
+  roleName: string;
+  expiresAt: string;
+};
+
+export type WebInvitationActivationRequest = {
+  activationId: string;
+  phoneNumber: string;
+  displayName: string;
+  password: string;
+};
+
+export type WebInvitationActivationResult = {
+  userId: number;
+  projectId: number;
+  projectName: string;
+  accountType: 'COLLAB_EXTERNAL';
+};
+
+export type CollaborationProjectSummary = {
+  projectId: number;
+  projectCode?: string;
+  projectName: string;
+  roleNames: string[];
+};
+
+export type ProjectReadyModel = {
+  jobId: number;
+  fileName?: string;
+};
+
+export type CollaborationProjectContext = {
+  projectId: number;
+  projectCode?: string;
+  projectName: string;
+  roleCode?: string;
+  roleName?: string;
+  permissions?: string[];
+  defaultViewerJobId?: number;
+  readyModels?: ProjectReadyModel[];
+};
+
+export type WorkspaceSessionWire = {
+  sessionToken: string;
+  projectId: number;
+  projectName: string;
+  roleCode: string;
+  roleName: string;
+  targetPath: string;
+  expiresAt: string;
+};
+
+export type ActiveCollaborationWorkspace = Omit<WorkspaceSessionWire, 'sessionToken'> & {
+  token: string;
+  /** Compatibility alias for the existing G0 Viewer page. */
+  sessionToken: string;
+};
+
+export type CollaborationProjectSession = ActiveCollaborationWorkspace;
+
+export type CollaborationProjectSessionInput = Omit<
+  CollaborationProjectSession,
+  'token' | 'sessionToken'
+> & {
+  token?: string;
+  sessionToken?: string;
+};
+
+export type ViewerSessionBootstrap = {
+  handle: string;
+  jobId: number;
+  fileName?: string;
+  modelAccessAddress: string;
+  engineStaticBase: string;
+  viewerTicket?: string;
+  expiresAt: string;
+};
+
+/** Deferred WeChat mini-program invitation contract retained for the G0 Viewer. */
+export type ProjectInvitationResult = {
+  invitationToken: string;
+  expiresAt: string;
+  entryPath: string;
+};
+
+export type CollaborationMemberType = 'INTERNAL' | 'EXTERNAL';
+export type CollaborationMemberStatus = 'ACTIVE' | 'DISABLED';
+
+export type CollaborationProjectMember = {
+  memberId: number;
+  userId: number;
+  displayName: string;
+  phoneMasked: string | null;
+  memberType: CollaborationMemberType;
+  unitId: number | null;
+  unitName: string | null;
+  roleIds: number[];
+  roleNames: string[];
+  status: CollaborationMemberStatus;
+  authVersion: number;
+};
+
+export type UpdateProjectMemberUnitRequest = {
+  unitId: number | null;
+};
+
+export type ReplaceProjectMemberRolesRequest = {
+  roleIds: number[];
+  changeReason: string;
+};
+
+export type CollaborationChangeReasonRequest = {
+  changeReason: string;
+};
+
+export type CollaborationDataScope = 'SELF' | 'UNIT' | 'DISCIPLINE' | 'SHARED' | 'PROJECT';
+
+export type CollaborationRolePermission = {
+  module: string;
+  action: string;
+  dataScope: CollaborationDataScope;
+};
+
+export type CollaborationRoleType = 'SYSTEM' | 'CUSTOM';
+export type CollaborationRoleStatus = 'ACTIVE' | 'DISABLED';
+
+export type CollaborationProjectRole = {
+  roleId: number;
+  roleCode: string;
+  roleName: string;
+  description: string | null;
+  roleType: CollaborationRoleType;
+  status: CollaborationRoleStatus;
+  builtIn: boolean;
+  permissions: CollaborationRolePermission[];
+};
+
+export type CreateProjectRoleRequest = {
+  roleName: string;
+  description: string;
+  permissions: CollaborationRolePermission[];
+};
+
+export type UpdateProjectRoleRequest = {
+  roleName: string;
+  description: string;
+  permissions: CollaborationRolePermission[];
+  changeReason: string;
+};
+
+export type CollaborationUnitStatus = 'ACTIVE' | 'DISABLED';
+
+export type CollaborationProjectUnit = {
+  unitId: number;
+  unitName: string;
+  unitType?: string;
+  status: CollaborationUnitStatus;
+};
+
+export type CreateProjectUnitRequest = {
+  unitName: string;
+  unitType?: string;
+};
+
+export type UpdateProjectUnitRequest = {
+  unitName: string;
+  unitType: string;
+};
+
+export type CreateWebInvitationRequest = {
+  phoneNumber: string;
+  inviteeName: string;
+  roleId: number;
+  unitId?: number;
+};
+
+export type CreatedWebInvitation = {
+  invitationId: number;
+  activationId: string;
+  expiresAt: string;
+};
+
+export type CollaborationWebInvitationStatus = 'ISSUED' | 'ACTIVATED' | 'REVOKED';
+
+export type CollaborationWebInvitation = {
+  invitationId: number;
+  inviteeName: string;
+  phoneMasked: string;
+  unitName: string | null;
+  roleName: string;
+  status: CollaborationWebInvitationStatus;
+  expiresAt: string;
+  activatedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+};

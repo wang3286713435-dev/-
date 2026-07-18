@@ -31,13 +31,14 @@ public class JdbcProjectAuditRepository implements ProjectAuditRepository {
                 :targetType,
                 :targetId,
                 NULL,
-                NULL
+                :detailsJson
             )
             """, new MapSqlParameterSource()
             .addValue("projectId", event.projectId())
             .addValue("actorUserId", event.actorUserId())
             .addValue("actionCode", event.actionCode())
             .addValue("targetType", event.targetType())
-            .addValue("targetId", String.valueOf(event.targetId())));
+            .addValue("targetId", String.valueOf(event.targetId()))
+            .addValue("detailsJson", event.detailsJson()));
     }
 }

@@ -17,7 +17,66 @@ public class JdbcCollaborationPortalRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public List<PortalDtos.ProjectSummary> findActiveProjectsForUser(Long userId) {
+    public List<PortalDtos.ProjectSummary> findInternalProjectsForUser(Long userId) {
+        Map<Long, ProjectAccumulator> projects = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+            SELECT p.id AS project_id,
+                   p.code AS project_code,
+                   p.name AS project_name,
+                   r.id AS role_id,
+                   r.name AS role_name
+            FROM core_user_project_roles upr
+            JOIN core_roles core_role ON core_role.id = upr.role_id
+                AND core_role.deleted = 0
+            JOIN core_projects p ON p.id = upr.project_id
+                AND p.deleted = 0
+                AND p.status = 'ACTIVE'
+            LEFT JOIN collab_project_spaces s ON s.project_id = p.id
+                AND s.status = 'ACTIVE'
+            LEFT JOIN collab_project_members m ON m.project_id = p.id
+                AND m.user_id = upr.user_id
+                AND m.member_type = 'INTERNAL'
+                AND m.status = 'ACTIVE'
+                AND s.id IS NOT NULL
+            LEFT JOIN collab_member_roles mr ON mr.project_id = m.project_id
+                AND mr.member_id = m.id
+            LEFT JOIN collab_roles r ON r.project_id = mr.project_id
+                AND r.id = mr.role_id
+                AND r.status = 'ACTIVE'
+            WHERE upr.user_id = :userId
+              AND upr.deleted = 0
+            ORDER BY p.id, r.id
+            """, new MapSqlParameterSource("userId", userId), resultSet -> {
+                Long projectId = resultSet.getLong("project_id");
+                String projectCode = resultSet.getString("project_code");
+                String projectName = resultSet.getString("project_name");
+                ProjectAccumulator project = projects.computeIfAbsent(projectId, ignored -> new ProjectAccumulator(
+                    projectId,
+                    projectCode,
+                    projectName
+                ));
+                Long roleId = (Long) resultSet.getObject("role_id");
+                if (roleId != null) {
+                    project.addRole(roleId, resultSet.getString("role_name"));
+                }
+            });
+        return projects.values().stream().map(ProjectAccumulator::toResponse).toList();
+    }
+
+    public List<Long> findActiveInternalMembershipProjectIdsForUser(Long userId) {
+        return jdbcTemplate.queryForList("""
+            SELECT DISTINCT m.project_id
+            FROM collab_project_members m
+            JOIN collab_project_spaces s ON s.project_id = m.project_id
+                AND s.status = 'ACTIVE'
+            WHERE m.user_id = :userId
+              AND m.member_type = 'INTERNAL'
+              AND m.status = 'ACTIVE'
+            ORDER BY m.project_id
+            """, new MapSqlParameterSource("userId", userId), Long.class);
+    }
+
+    public List<PortalDtos.ProjectSummary> findExternalProjectsForUser(Long userId) {
         Map<Long, ProjectAccumulator> projects = new LinkedHashMap<>();
         jdbcTemplate.query("""
             SELECT p.id AS project_id,
@@ -37,16 +96,8 @@ public class JdbcCollaborationPortalRepository {
                 AND r.id = mr.role_id
                 AND r.status = 'ACTIVE'
             WHERE m.user_id = :userId
+              AND m.member_type = 'EXTERNAL'
               AND m.status = 'ACTIVE'
-              AND EXISTS (
-                  SELECT 1
-                  FROM core_user_project_roles upr
-                  JOIN core_roles core_role ON core_role.id = upr.role_id
-                      AND core_role.deleted = 0
-                  WHERE upr.user_id = m.user_id
-                    AND upr.project_id = m.project_id
-                    AND upr.deleted = 0
-              )
             ORDER BY p.id, r.id
             """, new MapSqlParameterSource("userId", userId), resultSet -> {
                 Long projectId = resultSet.getLong("project_id");
@@ -76,6 +127,7 @@ public class JdbcCollaborationPortalRepository {
                    m.unit_id,
                    unit.name AS unit_name,
                    m.status AS member_status,
+                   m.auth_version,
                    r.id AS role_id,
                    r.name AS role_name
             FROM collab_project_members m
@@ -98,6 +150,7 @@ public class JdbcCollaborationPortalRepository {
                 Long unitId = (Long) resultSet.getObject("unit_id");
                 String unitName = resultSet.getString("unit_name");
                 String status = resultSet.getString("member_status");
+                Long authVersion = resultSet.getLong("auth_version");
                 MemberAccumulator member = members.computeIfAbsent(memberId, ignored -> new MemberAccumulator(
                     memberId,
                     userId,
@@ -106,7 +159,8 @@ public class JdbcCollaborationPortalRepository {
                     memberType,
                     unitId,
                     unitName,
-                    status
+                    status,
+                    authVersion
                 ));
                 Long roleId = (Long) resultSet.getObject("role_id");
                 if (roleId != null) {
@@ -122,7 +176,9 @@ public class JdbcCollaborationPortalRepository {
             SELECT r.id AS role_id,
                    r.code AS role_code,
                    r.name AS role_name,
+                   r.description,
                    r.role_type,
+                   r.status AS role_status,
                    rp.id AS permission_id,
                    rp.module_code,
                    rp.action_code,
@@ -137,11 +193,17 @@ public class JdbcCollaborationPortalRepository {
                 Long roleId = resultSet.getLong("role_id");
                 String roleCode = resultSet.getString("role_code");
                 String roleName = resultSet.getString("role_name");
-                boolean builtIn = "SYSTEM".equals(resultSet.getString("role_type"));
+                String description = resultSet.getString("description");
+                String roleType = resultSet.getString("role_type");
+                String status = resultSet.getString("role_status");
+                boolean builtIn = "SYSTEM".equals(roleType);
                 RoleAccumulator role = roles.computeIfAbsent(roleId, ignored -> new RoleAccumulator(
                     roleId,
                     roleCode,
                     roleName,
+                    description,
+                    roleType,
+                    status,
                     builtIn
                 ));
                 Long permissionId = (Long) resultSet.getObject("permission_id");
@@ -221,6 +283,7 @@ public class JdbcCollaborationPortalRepository {
         private final Long unitId;
         private final String unitName;
         private final String status;
+        private final Long authVersion;
         private final Map<Long, String> roles = new LinkedHashMap<>();
 
         private MemberAccumulator(
@@ -231,7 +294,8 @@ public class JdbcCollaborationPortalRepository {
             String memberType,
             Long unitId,
             String unitName,
-            String status
+            String status,
+            Long authVersion
         ) {
             this.memberId = memberId;
             this.userId = userId;
@@ -241,6 +305,7 @@ public class JdbcCollaborationPortalRepository {
             this.unitId = unitId;
             this.unitName = unitName;
             this.status = status;
+            this.authVersion = authVersion;
         }
 
         private void addRole(Long roleId, String roleName) {
@@ -258,7 +323,8 @@ public class JdbcCollaborationPortalRepository {
                 unitName,
                 new ArrayList<>(roles.keySet()),
                 new ArrayList<>(roles.values()),
-                status
+                status,
+                authVersion
             );
         }
     }
@@ -267,13 +333,27 @@ public class JdbcCollaborationPortalRepository {
         private final Long roleId;
         private final String roleCode;
         private final String roleName;
+        private final String description;
+        private final String roleType;
+        private final String status;
         private final boolean builtIn;
         private final Map<Long, PortalDtos.RolePermission> permissions = new LinkedHashMap<>();
 
-        private RoleAccumulator(Long roleId, String roleCode, String roleName, boolean builtIn) {
+        private RoleAccumulator(
+            Long roleId,
+            String roleCode,
+            String roleName,
+            String description,
+            String roleType,
+            String status,
+            boolean builtIn
+        ) {
             this.roleId = roleId;
             this.roleCode = roleCode;
             this.roleName = roleName;
+            this.description = description;
+            this.roleType = roleType;
+            this.status = status;
             this.builtIn = builtIn;
         }
 
@@ -286,6 +366,9 @@ public class JdbcCollaborationPortalRepository {
                 roleId,
                 roleCode,
                 roleName,
+                description,
+                roleType,
+                status,
                 builtIn,
                 new ArrayList<>(permissions.values())
             );

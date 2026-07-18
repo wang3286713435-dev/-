@@ -2,11 +2,17 @@ package com.zhuoyu.delivery.collaboration.project.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 
 class JdbcProjectSpaceRepositoryTest {
 
@@ -43,5 +49,44 @@ class JdbcProjectSpaceRepositoryTest {
             assertThat(space.projectId()).isEqualTo(503L);
             assertThat(space.initializedBy()).isEqualTo(7L);
         });
+    }
+
+    @Test
+    void projectLockRequiresAnExistingTransaction() throws NoSuchMethodException {
+        var method = JdbcProjectSpaceRepository.class.getMethod("findByProjectIdForUpdate", Long.class);
+        var transactionAttributes = new AnnotationTransactionAttributeSource();
+        var attribute = transactionAttributes.getTransactionAttribute(
+            method,
+            JdbcProjectSpaceRepository.class
+        );
+
+        assertThat(attribute).isNotNull();
+        assertThat(attribute.getPropagationBehavior())
+            .isEqualTo(TransactionDefinition.PROPAGATION_MANDATORY);
+    }
+
+    @Test
+    void projectLockUsesForUpdateClause() {
+        var executedSql = new AtomicReference<String>();
+        var dataSource = new DriverManagerDataSource(
+            "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
+            "sa",
+            ""
+        );
+        var capturingTemplate = new NamedParameterJdbcTemplate(dataSource) {
+            @Override
+            public <T> List<T> query(
+                String sql,
+                SqlParameterSource parameterSource,
+                RowMapper<T> rowMapper
+            ) {
+                executedSql.set(sql);
+                return List.of();
+            }
+        };
+
+        new JdbcProjectSpaceRepository(capturingTemplate).findByProjectIdForUpdate(503L);
+
+        assertThat(executedSql.get()).containsIgnoringCase("FOR UPDATE");
     }
 }

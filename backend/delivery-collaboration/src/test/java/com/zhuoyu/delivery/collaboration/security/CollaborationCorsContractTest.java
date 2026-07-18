@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtAuthenticationFilter;
 import com.zhuoyu.delivery.core.config.SecurityConfig;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import java.nio.file.Files;
@@ -26,6 +27,25 @@ class CollaborationCorsContractTest {
         assertThat(configuration).isNotNull();
         assertThat(configuration.getAllowedOriginPatterns())
             .contains("https://collab.zhuoyusmart.top");
+    }
+
+    @Test
+    void collaborationTeamWritesAllowPatchPutAndWorkspaceHeaderPreflight() {
+        SecurityConfig securityConfig = new SecurityConfig(
+            mock(JwtAuthenticationFilter.class),
+            new ObjectMapper()
+        );
+
+        var request = new MockHttpServletRequest(
+            "OPTIONS",
+            "/api/collaboration/projects/503/members/81/roles"
+        );
+        var configuration = securityConfig.corsConfigurationSource().getCorsConfiguration(request);
+
+        assertThat(configuration).isNotNull();
+        assertThat(configuration.getAllowedMethods()).contains("PATCH", "PUT", "OPTIONS");
+        assertThat(configuration.checkHeaders(List.of("X-Collaboration-Session")))
+            .containsExactly("X-Collaboration-Session");
     }
 
     @Test

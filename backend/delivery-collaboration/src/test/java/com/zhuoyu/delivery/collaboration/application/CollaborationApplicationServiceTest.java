@@ -3,12 +3,15 @@ package com.zhuoyu.delivery.collaboration.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectMembershipGuard;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamWriteGuard;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
@@ -20,6 +23,7 @@ import com.zhuoyu.delivery.core.auth.domain.AuthenticatedPrincipal;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
+import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
@@ -50,6 +54,8 @@ class CollaborationApplicationServiceTest {
     private JdbcViewerSessionRepository viewerSessions;
     private ProjectSpaceRepository projectSpaces;
     private ProjectSpaceInitializationService projectSpaceInitialization;
+    private ProjectTeamReconciliationService teamReconciliation;
+    private ProjectTeamWriteGuard teamWriteGuard;
     private ProjectMembershipGuard membershipGuard;
     private ProjectRoleRepository projectRoles;
     private ProjectAuditService audit;
@@ -74,6 +80,8 @@ class CollaborationApplicationServiceTest {
         viewerSessions = new JdbcViewerSessionRepository(jdbcTemplate);
         projectSpaces = mock(ProjectSpaceRepository.class);
         projectSpaceInitialization = mock(ProjectSpaceInitializationService.class);
+        teamReconciliation = mock(ProjectTeamReconciliationService.class);
+        teamWriteGuard = mock(ProjectTeamWriteGuard.class);
         membershipGuard = mock(ProjectMembershipGuard.class);
         projectRoles = mock(ProjectRoleRepository.class);
         audit = mock(ProjectAuditService.class);
@@ -88,12 +96,14 @@ class CollaborationApplicationServiceTest {
                 "TEAM", "VIEW", com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
             )
         ));
+        when(teamReconciliation.reconcileMember(503L, 7L)).thenReturn(unchangedReconciliation());
+        when(teamReconciliation.reconcileMemberCommitted(503L, 7L)).thenReturn(unchangedReconciliation());
         codec = new CollaborationTokenCodec();
         CollaborationProperties properties = new CollaborationProperties();
         service = new CollaborationApplicationService(
             principalAccessor, projectAccess, userAccounts, jobs,
             launchTickets, workspaceSessions, viewerSessions,
-            projectSpaces, projectSpaceInitialization, membershipGuard, projectRoles,
+            projectSpaces, projectSpaceInitialization, teamReconciliation, teamWriteGuard, membershipGuard, projectRoles,
             codec, properties,
             Clock.fixed(NOW, ZoneOffset.UTC),
             audit
@@ -142,6 +152,8 @@ class CollaborationApplicationServiceTest {
             viewerSessions,
             projectSpaces,
             projectSpaceInitialization,
+            teamReconciliation,
+            teamWriteGuard,
             membershipGuard,
             projectRoles,
             codec,
@@ -239,6 +251,8 @@ class CollaborationApplicationServiceTest {
             viewerSessions,
             projectSpaces,
             projectSpaceInitialization,
+            teamReconciliation,
+            teamWriteGuard,
             membershipGuard,
             projectRoles,
             codec,
@@ -272,6 +286,55 @@ class CollaborationApplicationServiceTest {
             assertThat(session.memberId()).isEqualTo(81L);
             assertThat(session.memberAuthVersion()).isEqualTo(4L);
         });
+        verify(teamReconciliation).reconcileMember(503L, 7L);
+    }
+
+    @Test
+    void externalEntryAndWorkspaceNeverRunInternalTeamReconciliation() {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeExternalUser()));
+        when(membershipGuard.requireActive(503L, 7L)).thenReturn(externalMember());
+
+        var workspace = service.enterProject(7L, 503L);
+
+        assertThat(service.requireContext(503L, workspace.sessionToken()).projectId()).isEqualTo(503L);
+        verify(teamReconciliation, never()).reconcileMember(503L, 7L);
+        verify(teamReconciliation, never()).reconcileMemberCommitted(503L, 7L);
+    }
+
+    @Test
+    void workspaceReturnsStaleWhenLiveOwnerReconciliationChangesAuthorization() {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(projectAdmin());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(teamReconciliation.reconcileMemberCommitted(503L, 7L))
+            .thenReturn(ownerAlignedReconciliation());
+        var workspace = service.enterProject(7L, 503L);
+
+        assertThatThrownBy(() -> service.requireContext(503L, workspace.sessionToken()))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getStatus().value()).isEqualTo(401))
+            .extracting("code")
+            .isEqualTo("COLLAB_SESSION_STALE");
+    }
+
+    @Test
+    void viewerReturnsStaleWhenLiveOwnerReconciliationChangesAuthorization() {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(projectAdmin());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(jobs.findById(503L, 12L)).thenReturn(Optional.of(readyJob(503L, 12L)));
+        when(teamReconciliation.reconcileMemberCommitted(503L, 7L)).thenReturn(
+            unchangedReconciliation(),
+            ownerAlignedReconciliation()
+        );
+        var workspace = service.enterProject(7L, 503L);
+        var grant = service.createViewerSession(
+            503L, workspace.sessionToken(), new CollaborationDtos.ViewerSessionRequest(12L)
+        );
+
+        assertThatThrownBy(() -> service.authorizeViewerAsset(grant.bootstrap().handle(), grant.cookieValue()))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_SESSION_STALE");
     }
 
     @Test
@@ -403,12 +466,27 @@ class CollaborationApplicationServiceTest {
         when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.of(activeProjectSpace()));
         when(membershipGuard.requireActive(503L, 7L)).thenReturn(activeMember());
         when(projectRoles.findActiveForMember(503L, 81L)).thenReturn(List.of(ownerRole()));
-        when(projectRoles.memberHasRole(503L, 81L, "PROJECT_OWNER")).thenReturn(true);
+        when(teamWriteGuard.requireManager(7L, 503L)).thenReturn(activeMember());
         var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
         String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
         var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
 
         assertThat(service.requireProjectAdminWorkspace(503L, workspace.sessionToken()).userId()).isEqualTo(7L);
+        verify(teamWriteGuard).requireManager(7L, 503L);
+    }
+
+    @Test
+    void publicTeamWriteAuthorizationReturnsStaleWhenCoreOwnerAuthorityDrifts() {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(projectAdmin());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectRoles.findActiveForMember(503L, 81L)).thenReturn(List.of(ownerRole()));
+        var workspace = service.enterProject(7L, 503L);
+        when(teamWriteGuard.requireManager(7L, 503L)).thenThrow(ProjectTeamWriteGuard.staleSession());
+
+        assertThatThrownBy(() -> service.requireProjectAdminWorkspace(503L, workspace.sessionToken()))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_SESSION_STALE");
     }
 
     @Test
@@ -649,7 +727,7 @@ class CollaborationApplicationServiceTest {
         when(principalAccessor.requireCurrentPrincipal())
             .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L));
         when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
-        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeExternalUser()));
         when(membershipGuard.requireActive(503L, 7L)).thenReturn(externalMember());
         when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(List.of(
             new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
@@ -781,6 +859,8 @@ class CollaborationApplicationServiceTest {
             viewerSessions,
             projectSpaces,
             projectSpaceInitialization,
+            teamReconciliation,
+            teamWriteGuard,
             membershipGuard,
             projectRoles,
             codec,
@@ -983,6 +1063,36 @@ class CollaborationApplicationServiceTest {
 
     private UserAccount activeUser() {
         return new UserAccount(7L, "manager", "hash", "张经理", "ACTIVE", "13800000000", "项目部", NOW);
+    }
+
+    private UserAccount activeExternalUser() {
+        return new UserAccount(
+            7L,
+            "external",
+            "hash",
+            "外部访客",
+            "ACTIVE",
+            UserAccountType.COLLAB_EXTERNAL,
+            "13800000000",
+            null,
+            NOW
+        );
+    }
+
+    private ProjectTeamReconciliationService.MemberReconciliationResult unchangedReconciliation() {
+        return new ProjectTeamReconciliationService.MemberReconciliationResult(
+            81L,
+            ProjectTeamReconciliationService.Outcome.UNCHANGED,
+            false
+        );
+    }
+
+    private ProjectTeamReconciliationService.MemberReconciliationResult ownerAlignedReconciliation() {
+        return new ProjectTeamReconciliationService.MemberReconciliationResult(
+            81L,
+            ProjectTeamReconciliationService.Outcome.OWNER_ALIGNED,
+            true
+        );
     }
 
     private com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace activeProjectSpace() {

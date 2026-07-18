@@ -84,7 +84,7 @@ class CollaborationPortalControllerTest {
         when(service.listMembers(503L, "workspace-token")).thenReturn(List.of(
             new PortalDtos.ProjectMember(
                 81L, 7L, "参与人", "138****8000", "INTERNAL", 301L, "建设单位",
-                List.of(901L), List.of("参与人"), "ACTIVE"
+                List.of(901L), List.of("参与人"), "ACTIVE", 4L
             )
         ));
 
@@ -95,7 +95,8 @@ class CollaborationPortalControllerTest {
             .andExpect(jsonPath("$.data[0].memberId").value(81))
             .andExpect(jsonPath("$.data[0].phoneMasked").value("138****8000"))
             .andExpect(jsonPath("$.data[0].phoneNumber").doesNotExist())
-            .andExpect(jsonPath("$.data[0].roleIds[0]").value(901));
+            .andExpect(jsonPath("$.data[0].roleIds[0]").value(901))
+            .andExpect(jsonPath("$.data[0].authVersion").value(4));
 
         verify(service).listMembers(503L, "workspace-token");
     }
@@ -104,7 +105,7 @@ class CollaborationPortalControllerTest {
     void rolesExposePermissionsIncludingDisciplineAndSharedScopes() throws Exception {
         when(service.listRoles(503L, "workspace-token")).thenReturn(List.of(
             new PortalDtos.ProjectRole(
-                901L, "DESIGN_LEAD", "专业负责人", true,
+                901L, "DESIGN_LEAD", "专业负责人", "负责设计文件复核", "CUSTOM", "ACTIVE", false,
                 List.of(
                     new PortalDtos.RolePermission("DESIGN", "READ", "DISCIPLINE"),
                     new PortalDtos.RolePermission("FILE", "READ", "SHARED")
@@ -117,7 +118,10 @@ class CollaborationPortalControllerTest {
             .andExpect(status().isOk())
             .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
             .andExpect(jsonPath("$.data[0].roleId").value(901))
-            .andExpect(jsonPath("$.data[0].builtIn").value(true))
+            .andExpect(jsonPath("$.data[0].description").value("负责设计文件复核"))
+            .andExpect(jsonPath("$.data[0].roleType").value("CUSTOM"))
+            .andExpect(jsonPath("$.data[0].status").value("ACTIVE"))
+            .andExpect(jsonPath("$.data[0].builtIn").value(false))
             .andExpect(jsonPath("$.data[0].permissions[0].module").value("DESIGN"))
             .andExpect(jsonPath("$.data[0].permissions[0].dataScope").value("DISCIPLINE"))
             .andExpect(jsonPath("$.data[0].permissions[1].dataScope").value("SHARED"));

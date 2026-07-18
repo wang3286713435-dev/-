@@ -78,4 +78,24 @@ class JdbcCoreProjectMembershipSourceTest {
         assertThat(source.isActiveProjectAdmin(503L, 8L)).isFalse();
         assertThat(source.isActiveProjectAdmin(504L, 8L)).isTrue();
     }
+
+    @Test
+    void grantsProjectAccessToAnyActiveCompanyMemberOnlyWithinTheRequestedProject() {
+        assertThat(source.hasActiveProjectAccess(503L, 7L)).isTrue();
+        assertThat(source.hasActiveProjectAccess(503L, 8L)).isTrue();
+        assertThat(source.hasActiveProjectAccess(503L, 9L)).isFalse();
+        assertThat(source.hasActiveProjectAccess(503L, 10L)).isFalse();
+        assertThat(source.hasActiveProjectAccess(504L, 7L)).isFalse();
+    }
+
+    @Test
+    void readsOneActiveCompanyMembersRolesWithinTheRequestedProject() {
+        assertThat(source.findActiveProjectMemberRoles(503L, 7L))
+            .containsExactly("PROJECT_ADMIN");
+        assertThat(source.findActiveProjectMemberRoles(503L, 8L))
+            .containsExactly("PROJECT_VIEWER");
+        assertThat(source.findActiveProjectMemberRoles(504L, 8L))
+            .containsExactly("PROJECT_ADMIN");
+        assertThat(source.findActiveProjectMemberRoles(503L, 9L)).isEmpty();
+    }
 }
