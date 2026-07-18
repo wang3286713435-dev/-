@@ -24,7 +24,7 @@
         <div>
           <span class="reconciliation-panel__eyebrow">仅超级管理员</span>
           <h2>历史台账治理</h2>
-          <p>先生成可复核草案，只记录匹配建议和业务引用；本页不会替换路径或退役历史台账。</p>
+          <p>先复核匹配证据；只有人工确认的唯一重复记录，才可小批预览并二次确认软退役。</p>
         </div>
         <div class="reconciliation-panel__actions">
           <el-select
@@ -101,6 +101,7 @@
           <el-tag v-if="selectedBatch" :type="batchStatusTag(selectedBatch.status)">
             {{ batchStatusLabel(selectedBatch.status) }}
           </el-tag>
+          <el-button text :disabled="!selectedBatchId" @click="openExecutionDrawer">执行记录</el-button>
         </div>
         <el-popconfirm
           v-if="selectedBatch && selectedBatch.status !== 'CANCELED'"
@@ -125,16 +126,65 @@
             <el-option label="待复核" value="PENDING" />
             <el-option label="已标记不处理" value="REJECTED" />
             <el-option label="业务引用阻塞" value="BLOCKED" />
+            <el-option label="已确认重复" value="APPROVED" />
+            <el-option label="已软退役" value="RETIRED" />
+            <el-option label="已回滚" value="ROLLED_BACK" />
           </el-select>
           <el-checkbox v-model="governanceFilters.blockedOnly" @change="resetGovernancePage">仅看业务引用阻塞</el-checkbox>
         </div>
 
+        <div class="soft-retirement-toolbar">
+          <div>
+            <strong>已选 {{ selectedGovernanceItems.length }} 条</strong>
+            <span>仅处理当前页已勾选记录，每批最多 100 条</span>
+          </div>
+          <div class="soft-retirement-toolbar__actions">
+            <el-button
+              :disabled="!pendingSelectedItems.length"
+              :loading="governanceReviewLoading"
+              @click="approveSelectedItems"
+            >
+              确认重复
+            </el-button>
+            <el-button
+              :disabled="!approvedSelectionReady"
+              :loading="softRetirementPreviewLoading"
+              @click="previewSoftRetirement"
+            >
+              预览软退役
+            </el-button>
+            <el-button
+              type="danger"
+              plain
+              :disabled="!softRetirementExecutable"
+              :loading="softRetirementExecuting"
+              @click="executeSoftRetirement"
+            >
+              执行软退役
+            </el-button>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="softRetirementPreview"
+          :title="`只读预览：${softRetirementPreview.eligibleCount} 条可执行，${softRetirementPreview.blockedCount} 条已阻断`"
+          :type="softRetirementPreview.blockedCount ? 'warning' : 'success'"
+          :closable="false"
+          show-icon
+        >
+          <template #default>预览没有修改台账，也没有读取或改动 NAS 文件内容。</template>
+        </el-alert>
+
         <el-table
+          ref="governanceTableRef"
           v-loading="governanceItemsLoading"
           :data="governanceItems"
           class="master-table"
           empty-text="当前筛选条件下暂无治理条目"
+          row-key="itemId"
+          @selection-change="handleGovernanceSelectionChange"
         >
+          <el-table-column type="selection" width="46" :selectable="isGovernanceItemSelectable" />
           <el-table-column label="历史记录" min-width="260">
             <template #default="{ row }">
               <div class="reconciliation-file-cell">
@@ -180,10 +230,19 @@
               <el-tag :type="reviewStatusTag(row.reviewStatus)">{{ reviewStatusLabel(row.reviewStatus) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="210" fixed="right">
             <template #default="{ row }">
               <el-button
-                v-if="row.reviewStatus !== 'REJECTED'"
+                v-if="row.reviewStatus === 'PENDING' && isGovernanceItemApprovable(row)"
+                text
+                type="primary"
+                :disabled="selectedBatch?.status === 'CANCELED'"
+                @click="reviewGovernanceItem(row, 'APPROVED')"
+              >
+                确认重复
+              </el-button>
+              <el-button
+                v-if="!['REJECTED', 'RETIRED', 'ROLLED_BACK'].includes(row.reviewStatus)"
                 text
                 type="danger"
                 :disabled="selectedBatch?.status === 'CANCELED'"
@@ -192,7 +251,7 @@
                 标记不处理
               </el-button>
               <el-button
-                v-else
+                v-if="row.reviewStatus === 'REJECTED'"
                 text
                 :disabled="Boolean(row.blockCode) || selectedBatch?.status === 'CANCELED'"
                 @click="reviewGovernanceItem(row, 'PENDING')"
@@ -222,6 +281,37 @@
         :image-size="72"
         description="该项目尚未生成治理草案，可先执行只读预览。"
       />
+
+      <el-drawer v-model="executionDrawerVisible" title="软退役执行记录" size="min(720px, 92vw)">
+        <div v-loading="executionLoading" class="execution-list">
+          <el-empty v-if="!executionLoading && !softRetirementExecutions.length" description="暂无执行记录" />
+          <article
+            v-for="execution in softRetirementExecutions"
+            :key="execution.executionId"
+            class="execution-record"
+          >
+            <div class="execution-record__header">
+              <div>
+                <strong>执行 #{{ execution.executionId }}</strong>
+                <span>{{ formatDate(execution.executedAt) }} · {{ execution.itemCount }} 条</span>
+              </div>
+              <el-tag :type="executionStatusTag(execution.status)">
+                {{ executionStatusLabel(execution.status) }}
+              </el-tag>
+            </div>
+            <p v-if="execution.failureReason" class="execution-record__failure">{{ execution.failureReason }}</p>
+            <ul v-if="execution.items.length" class="execution-record__items">
+              <li v-for="item in execution.items" :key="item.executionItemId">
+                <span>{{ item.sourceFileName }}</span>
+                <small>{{ item.status === 'ROLLED_BACK' ? '已恢复旧台账状态' : '旧台账已软退役' }}</small>
+              </li>
+            </ul>
+            <div v-if="execution.status === 'SUCCEEDED'" class="execution-record__actions">
+              <el-button text type="danger" @click="rollbackSoftRetirement(execution)">回滚本次执行</el-button>
+            </div>
+          </article>
+        </div>
+      </el-drawer>
     </section>
 
     <section class="quality-grid">
@@ -340,16 +430,22 @@ import { Refresh } from '@element-plus/icons-vue';
 import {
   cancelReconciliationGovernanceBatch,
   createReconciliationGovernanceBatch,
+  executeReconciliationSoftRetirement,
   fetchAssetQualityOverview,
   fetchReconciliationGovernanceBatches,
   fetchReconciliationGovernanceItems,
+  fetchReconciliationSoftRetirementExecutions,
   fetchStorageReconciliationOverview,
+  previewReconciliationSoftRetirement,
   previewReconciliationGovernance,
   reviewReconciliationGovernanceItem,
+  rollbackReconciliationSoftRetirement,
   type AssetQualityOverview,
   type ReconciliationGovernanceBatch,
   type ReconciliationGovernanceItem,
   type ReconciliationGovernancePreview,
+  type ReconciliationSoftRetirementExecution,
+  type ReconciliationSoftRetirementPreview,
   type StorageReconciliationOverview
 } from '@/modules/data-steward/api/dataSteward';
 import { useAuthStore } from '@/stores/auth';
@@ -369,6 +465,15 @@ const governanceBatches = ref<ReconciliationGovernanceBatch[]>([]);
 const selectedProjectId = ref<number | null>(null);
 const selectedBatchId = ref<number | null>(null);
 const governanceItems = ref<ReconciliationGovernanceItem[]>([]);
+const governanceTableRef = ref<{ clearSelection: () => void } | null>(null);
+const selectedGovernanceItems = ref<ReconciliationGovernanceItem[]>([]);
+const governanceReviewLoading = ref(false);
+const softRetirementPreviewLoading = ref(false);
+const softRetirementExecuting = ref(false);
+const softRetirementPreview = ref<ReconciliationSoftRetirementPreview | null>(null);
+const softRetirementExecutions = ref<ReconciliationSoftRetirementExecution[]>([]);
+const executionDrawerVisible = ref(false);
+const executionLoading = ref(false);
 const governanceItemsTotal = ref(0);
 const governancePageNo = ref(1);
 const governancePageSize = ref(20);
@@ -388,6 +493,21 @@ const selectedBatch = computed(() => governanceBatches.value.find(
   (batch) => batch.batchId === selectedBatchId.value
 ) ?? null);
 const governanceSummary = computed(() => selectedBatch.value ?? governancePreview.value);
+const pendingSelectedItems = computed(() => selectedGovernanceItems.value.filter(
+  (item) => item.reviewStatus === 'PENDING'
+));
+const approvedSelectionReady = computed(() => selectedGovernanceItems.value.length > 0
+  && selectedGovernanceItems.value.length <= 100
+  && selectedGovernanceItems.value.every((item) => item.reviewStatus === 'APPROVED')
+  && selectedBatch.value?.status !== 'CANCELED');
+const softRetirementExecutable = computed(() => {
+  const preview = softRetirementPreview.value;
+  if (!preview || !approvedSelectionReady.value || preview.blockedCount > 0) return false;
+  if (preview.batchVersion !== selectedBatch.value?.batchVersion) return false;
+  const selectedIds = selectedGovernanceItems.value.map((item) => item.itemId).sort((a, b) => a - b);
+  const previewIds = preview.rows.map((item) => item.itemId).sort((a, b) => a - b);
+  return selectedIds.join(',') === previewIds.join(',');
+});
 
 const cards = computed(() => {
   const item = overview.value;
@@ -448,6 +568,7 @@ async function handleGovernanceProjectChange() {
   selectedBatchId.value = null;
   governancePageNo.value = 1;
   governanceItems.value = [];
+  clearGovernanceSelection();
   governanceItemsTotal.value = 0;
   await loadGovernanceBatches();
 }
@@ -478,6 +599,7 @@ async function loadGovernanceBatches(preferredBatchId?: number) {
 
 async function handleBatchChange() {
   governancePageNo.value = 1;
+  clearGovernanceSelection();
   await loadGovernanceItems();
 }
 
@@ -494,6 +616,7 @@ async function loadGovernanceItems() {
     });
     governanceItems.value = page.items;
     governanceItemsTotal.value = page.total;
+    clearGovernanceSelection();
   } catch (error) {
     ElMessage.error(errorMessage(error, '治理条目加载失败'));
   } finally {
@@ -544,12 +667,17 @@ async function createGovernanceBatch() {
 
 async function reviewGovernanceItem(
   item: ReconciliationGovernanceItem,
-  reviewStatus: 'PENDING' | 'REJECTED'
+  reviewStatus: 'PENDING' | 'REJECTED' | 'APPROVED'
 ) {
-  const action = reviewStatus === 'REJECTED' ? '标记不处理' : '恢复待复核';
+  const action = reviewStatus === 'REJECTED'
+    ? '标记不处理'
+    : reviewStatus === 'APPROVED' ? '确认重复' : '恢复待复核';
+  const explanation = reviewStatus === 'APPROVED'
+    ? '确认后仅获得进入软退役预览的资格，不会立即修改旧台账或文件。'
+    : '此操作只更新草案复核状态。';
   try {
     await ElMessageBox.confirm(
-      `${action}“${item.sourceFileName}”？此操作只更新草案复核状态。`,
+      `${action}“${item.sourceFileName}”？${explanation}`,
       action,
       { confirmButtonText: '确认', cancelButtonText: '取消', type: 'warning' }
     );
@@ -567,6 +695,175 @@ async function reviewGovernanceItem(
   } catch (error) {
     ElMessage.error(errorMessage(error, `${action}失败`));
   }
+}
+
+function handleGovernanceSelectionChange(rows: ReconciliationGovernanceItem[]) {
+  selectedGovernanceItems.value = rows.slice(0, 100);
+  softRetirementPreview.value = null;
+}
+
+function clearGovernanceSelection() {
+  selectedGovernanceItems.value = [];
+  softRetirementPreview.value = null;
+  governanceTableRef.value?.clearSelection();
+}
+
+function isGovernanceItemApprovable(item: ReconciliationGovernanceItem) {
+  const references = item.ownershipReferenceCount + item.deliveryReferenceCount
+    + item.modelReferenceCount + item.activeObjectVersionCount;
+  return item.matchStatus === 'UNIQUE'
+    && item.candidateCount === 1
+    && Boolean(item.candidateFileId)
+    && !item.blockCode
+    && references === 0
+    && ['SOURCE_MISSING_CONFIRMED', 'SOURCE_RELOCATED_CANDIDATE'].includes(item.sourceStateBefore);
+}
+
+function isGovernanceItemSelectable(item: ReconciliationGovernanceItem) {
+  return selectedBatch.value?.status !== 'CANCELED'
+    && ['PENDING', 'APPROVED'].includes(item.reviewStatus)
+    && isGovernanceItemApprovable(item);
+}
+
+async function approveSelectedItems() {
+  const items = pendingSelectedItems.value;
+  if (!items.length) return;
+  try {
+    await ElMessageBox.confirm(
+      `确认将所选 ${items.length} 条唯一匹配记录标记为“确认重复”？这一步不会软退役台账，也不会改动 NAS 文件。`,
+      '批量确认重复',
+      { confirmButtonText: '确认重复', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch {
+    return;
+  }
+  governanceReviewLoading.value = true;
+  try {
+    for (const item of items) {
+      await reviewReconciliationGovernanceItem(item.batchId, item.itemId, {
+        reviewStatus: 'APPROVED',
+        rowVersion: item.rowVersion
+      });
+    }
+    await loadGovernanceBatches(selectedBatchId.value ?? undefined);
+    ElMessage.success(`${items.length} 条记录已确认重复，可重新勾选后执行只读预览。`);
+  } catch (error) {
+    await loadGovernanceBatches(selectedBatchId.value ?? undefined);
+    ElMessage.error(errorMessage(error, '批量确认重复失败'));
+  } finally {
+    governanceReviewLoading.value = false;
+  }
+}
+
+async function previewSoftRetirement() {
+  if (!selectedBatch.value || !approvedSelectionReady.value) return;
+  softRetirementPreviewLoading.value = true;
+  try {
+    softRetirementPreview.value = await previewReconciliationSoftRetirement(selectedBatch.value.batchId, {
+      itemIds: selectedGovernanceItems.value.map((item) => item.itemId),
+      batchVersion: selectedBatch.value.batchVersion,
+      requestId: createRequestId()
+    });
+    const preview = softRetirementPreview.value;
+    if (preview.blockedCount > 0) {
+      ElMessage.warning('预览发现证据变化，当前批次不可执行，请刷新后重新复核。');
+    } else {
+      ElMessage.success(`只读预览通过：${preview.eligibleCount} 条可进入人工确认执行。`);
+    }
+  } catch (error) {
+    softRetirementPreview.value = null;
+    ElMessage.error(errorMessage(error, '软退役预览失败'));
+  } finally {
+    softRetirementPreviewLoading.value = false;
+  }
+}
+
+async function executeSoftRetirement() {
+  const batch = selectedBatch.value;
+  const preview = softRetirementPreview.value;
+  if (!batch || !preview || !softRetirementExecutable.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `将软退役 ${preview.eligibleCount} 条已确认的旧台账记录。操作只做数据库软删除并保留回滚快照，不会移动、删除、改名或覆盖 NAS/MinIO 文件。`,
+      '二次确认软退役',
+      { confirmButtonText: '确认执行', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch {
+    return;
+  }
+  softRetirementExecuting.value = true;
+  try {
+    const execution = await executeReconciliationSoftRetirement(batch.batchId, {
+      itemIds: preview.rows.map((item) => item.itemId),
+      batchVersion: preview.batchVersion,
+      requestId: preview.requestId
+    });
+    ElMessage.success(`执行 #${execution.executionId} 已完成，共软退役 ${execution.itemCount} 条旧台账。`);
+    await loadGovernanceBatches(batch.batchId);
+    await openExecutionDrawer();
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '软退役执行失败，平台未执行部分成功'));
+  } finally {
+    softRetirementExecuting.value = false;
+  }
+}
+
+async function openExecutionDrawer() {
+  if (!selectedBatchId.value) return;
+  executionDrawerVisible.value = true;
+  executionLoading.value = true;
+  try {
+    softRetirementExecutions.value = await fetchReconciliationSoftRetirementExecutions(selectedBatchId.value);
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '执行记录加载失败'));
+  } finally {
+    executionLoading.value = false;
+  }
+}
+
+async function rollbackSoftRetirement(execution: ReconciliationSoftRetirementExecution) {
+  try {
+    await ElMessageBox.confirm(
+      `回滚执行 #${execution.executionId}，恢复其中 ${execution.itemCount} 条旧台账状态？如记录或业务引用已变化，后端会拒绝回滚。`,
+      '确认回滚',
+      { confirmButtonText: '确认回滚', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch {
+    return;
+  }
+  executionLoading.value = true;
+  try {
+    await rollbackReconciliationSoftRetirement(execution.executionId, {
+      executionVersion: execution.executionVersion,
+      requestId: createRequestId()
+    });
+    ElMessage.success(`执行 #${execution.executionId} 已回滚。`);
+    await loadGovernanceBatches(execution.batchId);
+    await openExecutionDrawer();
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '回滚失败'));
+  } finally {
+    executionLoading.value = false;
+  }
+}
+
+function createRequestId() {
+  const cryptoApi = typeof globalThis.crypto === 'undefined' ? null : globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (cryptoApi) {
+    cryptoApi.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
 async function cancelGovernanceBatch() {
@@ -685,14 +982,46 @@ function matchStatusTag(value: ReconciliationGovernanceItem['matchStatus']) {
 }
 
 function reviewStatusLabel(value: ReconciliationGovernanceItem['reviewStatus']) {
-  return { PENDING: '待复核', REJECTED: '不处理', BLOCKED: '引用阻塞' }[value] ?? value;
+  return {
+    PENDING: '待复核',
+    REJECTED: '不处理',
+    BLOCKED: '引用阻塞',
+    APPROVED: '已确认重复',
+    RETIRED: '已软退役',
+    ROLLED_BACK: '已回滚'
+  }[value] ?? value;
 }
 
 function reviewStatusTag(value: ReconciliationGovernanceItem['reviewStatus']) {
-  const tags: Record<ReconciliationGovernanceItem['reviewStatus'], 'warning' | 'info' | 'danger'> = {
+  const tags: Record<ReconciliationGovernanceItem['reviewStatus'], 'warning' | 'info' | 'danger' | 'success'> = {
     PENDING: 'warning',
     REJECTED: 'info',
-    BLOCKED: 'danger'
+    BLOCKED: 'danger',
+    APPROVED: 'success',
+    RETIRED: 'info',
+    ROLLED_BACK: 'success'
+  };
+  return tags[value];
+}
+
+function executionStatusLabel(value: ReconciliationSoftRetirementExecution['status']) {
+  return {
+    EXECUTING: '执行中',
+    SUCCEEDED: '已软退役',
+    FAILED: '执行失败',
+    ROLLED_BACK: '已回滚'
+  }[value] ?? value;
+}
+
+function executionStatusTag(value: ReconciliationSoftRetirementExecution['status']) {
+  const tags: Record<
+    ReconciliationSoftRetirementExecution['status'],
+    'warning' | 'success' | 'danger' | 'info'
+  > = {
+    EXECUTING: 'warning',
+    SUCCEEDED: 'success',
+    FAILED: 'danger',
+    ROLLED_BACK: 'info'
   };
   return tags[value];
 }
@@ -863,6 +1192,35 @@ function severityTag(value: string) {
   width: 180px;
 }
 
+.soft-retirement-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--zy-border);
+  border-radius: 6px;
+  background: var(--zy-surface-soft);
+}
+
+.soft-retirement-toolbar > div:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.soft-retirement-toolbar span {
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.soft-retirement-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .reconciliation-file-cell {
   min-width: 0;
   display: grid;
@@ -895,6 +1253,74 @@ function severityTag(value: string) {
 .reconciliation-pagination > span {
   color: var(--zy-muted);
   font-size: 13px;
+}
+
+.execution-list {
+  min-height: 160px;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.execution-record {
+  padding: 14px;
+  border: 1px solid var(--zy-border);
+  border-radius: 6px;
+  background: var(--zy-surface);
+}
+
+.execution-record__header,
+.execution-record__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.execution-record__header > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.execution-record__header span,
+.execution-record__items small {
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.execution-record__items {
+  max-height: 240px;
+  margin: 12px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.execution-record__items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--zy-border);
+}
+
+.execution-record__items span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.execution-record__failure {
+  margin: 10px 0 0;
+  color: var(--el-color-danger);
+  font-size: 13px;
+}
+
+.execution-record__actions {
+  margin-top: 10px;
+  justify-content: flex-end;
 }
 
 .quality-project-cell {
@@ -941,7 +1367,8 @@ function severityTag(value: string) {
   }
 
   .reconciliation-toolbar,
-  .reconciliation-pagination {
+  .reconciliation-pagination,
+  .soft-retirement-toolbar {
     align-items: flex-start;
     flex-direction: column;
   }

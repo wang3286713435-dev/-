@@ -53,6 +53,7 @@ public final class StorageReconciliationGovernanceDtos {
         long ambiguousCount,
         long noMatchCount,
         long blockedCount,
+        long batchVersion,
         Long createdBy,
         Long updatedBy,
         Instant createdAt,

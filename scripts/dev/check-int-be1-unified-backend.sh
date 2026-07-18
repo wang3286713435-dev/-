@@ -331,8 +331,9 @@ if grep -Eq '^BOOT-INF/lib/delivery-collaboration-[^/]+\.jar$' <<<"${JAR_ENTRIES
   && grep -Fxq 'BOOT-INF/classes/db/migration/V45__m3y1_nas_source_state.sql' <<<"${JAR_ENTRIES}" \
   && grep -Fxq 'BOOT-INF/classes/db/migration/V46__collaboration_identity.sql' <<<"${JAR_ENTRIES}" \
   && grep -Fxq 'BOOT-INF/classes/db/migration/V47__m3y2_reconciliation_governance_drafts.sql' <<<"${JAR_ENTRIES}" \
-  && grep -Fxq 'BOOT-INF/classes/db/migration/V48__collaboration_web_foundation.sql' <<<"${JAR_ENTRIES}"; then
-  pass "统一 JAR 包含 collaboration 模块与 V34/V36/V45-V48"
+  && grep -Fxq 'BOOT-INF/classes/db/migration/V48__collaboration_web_foundation.sql' <<<"${JAR_ENTRIES}" \
+  && grep -Fxq 'BOOT-INF/classes/db/migration/V49__m3y2b_reconciliation_soft_retirement.sql' <<<"${JAR_ENTRIES}"; then
+  pass "统一 JAR 包含 collaboration 模块与 V34/V36/V45-V49"
 else
   fail "统一 JAR 模块或迁移档案不完整"
   exit 1
@@ -528,7 +529,7 @@ if wait_for_health; then
   write_state_value CANDIDATE_PID "${CANDIDATE_PID}"
 fi
 if [[ -n "${CANDIDATE_PID}" ]] && kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; then
-  pass "18184 隔离候选健康，PID 与监听进程一致"
+  pass "${CANDIDATE_PORT} 隔离候选健康，PID 与监听进程一致"
 else
   fail "18184 隔离候选启动失败"
   exit 1
@@ -541,6 +542,9 @@ import os
 paths = json.loads(os.environ["OPENAPI"]).get("paths", {})
 required = [
     "/api/data-steward/projects/{projectId}/storage-reconciliation-batches:preview",
+    "/api/data-steward/storage-reconciliation-batches/{batchId}/soft-retirement:preview",
+    "/api/data-steward/storage-reconciliation-batches/{batchId}/soft-retirement:execute",
+    "/api/data-steward/storage-reconciliation-executions/{executionId}:rollback",
     "/api/collaboration/me/projects",
     "/api/collaboration/projects/{projectId}/viewer-sessions",
 ]

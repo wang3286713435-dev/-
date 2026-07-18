@@ -1,140 +1,138 @@
-# INT-BE-1-F1 旧回归脚本隔离数据库自动绑定开发报告
+# M3Y-2B-F1 旧回归脚本候选库 fail-closed 开发报告
 
 更新时间：2026-07-17（Asia/Shanghai）
 
-## 1. 本轮结论
+## 1. 本轮目标与结论
 
-INT-BE-1-F1 已完成开发和自测。三支旧回归脚本在请求指向本机 `18184` 或显式开启候选模式时，会自动绑定 INT-BE-1 隔离 schema 和临时受限账号，不再回落到正式 `delivery_platform`。
+本轮只修复两支旧回归脚本在 `BASE_URL` 指向 INT-BE-1 候选后端时，SQL 仍可能沿用正式库默认参数的问题：
 
-本轮没有修改产品 Java/Vue 代码、数据库迁移、`docs/**` 或正式部署配置，没有停止、替换或重载正式 `8080`。
+- `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
+- `scripts/dev/check-m3xq-objectification-background-queue.sh`
 
-## 2. 根因
+两支脚本现在会在任何 cleanup trap、夹具 SQL 或业务 SQL 之前绑定 `18184/18185` 候选状态中的隔离 schema 和受限账号；状态或显式参数不安全时立即 fail-closed。
 
-三支旧回归脚本原来将 API 地址和 SQL 数据库分别配置：
+最终专项结果为 `PASS=39 FAIL=0`。正式 `8080` 未替换、停止或重启，真实项目 518 未写入。本轮没有修改产品代码、数据库迁移、前端、API、`docs/**` 或正式部署配置。
 
-- `BASE_URL=18184` 只会让 HTTP 请求进入候选后端。
-- `DB_NAME` / `DB_USER` 仍默认为 `delivery_platform` / `root`。
-- M3G-8 还在候选安全校验前注册了可执行 SQL 的 `EXIT` 清理 trap。
+是否正式收口仍由主 agent 与测试 agent 裁决。
 
-因此可能出现“API 在隔离库，测试夹具却写正式库”的错位。
+## 2. 修改文件
 
-## 3. 实现内容
+本轮只修改或新增以下允许文件：
 
-### 3.1 候选状态文件
-
-`check-int-be1-unified-backend.sh run` 现在将后续回归所需的信息写入受控状态文件：
-
-- 候选端口、PID、schema 和受限账号。
-- 临时数据库凭据。
-- 数据库容器和正式 schema 名称。
-- 正式 `8080` 与数据库启动前指纹。
-
-默认文件为 `/tmp/delivery-int-be1-runtime/state.env`，支持 `INT_BE1_STATE_DIR` / `INT_BE1_STATE_FILE` 覆盖。运行时状态文件权限为 `0600`，临时凭据没有打印到终端、报告或 Git。
-
-### 3.2 共享 fail-closed 门禁
-
-新增 `scripts/dev/lib/int-be1-candidate-db.sh`，三支旧回归在任何可能写数据库的 trap、夹具或 SQL 之前执行它。它会：
-
-1. 识别本机 `18184` 或 `INT_BE1_CANDIDATE_MODE=1`。
-2. 拒绝缺失、不可读、符号链接或非当前用户 `0600` 的状态文件。
-3. 校验 schema 名称必须符合 `delivery_int_be1_*`。
-4. 校验候选 PID 存活且确实占用状态文件中的端口。
-5. 拒绝显式 `DB_NAME=delivery_platform`、schema 不匹配、root/其他账号或凭据不匹配。
-6. 动态确认受限账号能访问候选 schema，且不能访问正式 schema。
-7. 通过后才覆盖旧脚本的 `DB_NAME` / `DB_USER` / `DB_PASSWORD`。
-
-旧脚本的 MySQL 调用同时改为 `MYSQL_PWD` 环境变量传递，不再使用 `-p<password>` 命令参数。普通 `8080` 回归未进入候选模式时，仍保持原有默认用法。
-
-### 3.3 专项负向验证
-
-新增 `scripts/dev/check-int-be1-f1-candidate-db-binding.sh`，覆盖：
-
-- 三支脚本显式指向正式 schema 时全部拒绝。
-- 三支脚本缺少状态文件时全部拒绝。
-- `0644` 状态文件、失效 PID 和显式 root 账号全部拒绝。
-- 每次负向测试后重新校验正式数据库与 `8080` 指纹。
-- 静态确认候选门禁早于三支脚本的 `EXIT` trap。
-
-## 4. 修改文件
-
-1. `scripts/dev/check-int-be1-unified-backend.sh`
-2. `scripts/dev/check-int-be1-f1-candidate-db-binding.sh`
+1. `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
+2. `scripts/dev/check-m3xq-objectification-background-queue.sh`
 3. `scripts/dev/lib/int-be1-candidate-db.sh`
-4. `scripts/dev/check-m3y2a-ledger-governance-draft.sh`
-5. `scripts/dev/check-m3g8-object-first-read-fallback.sh`
-6. `scripts/dev/check-phase2-batch4-file-access.sh`
-7. `handoff/dev-agent/latest-report.md`
+4. `scripts/dev/check-m3y2b-f1-candidate-db-guards.sh`
+5. `handoff/dev-agent/latest-report.md`
 
-## 5. 自测结果
+当前工作区内既有的 V49、Java、Vue、API、M3Y-2B 专项及其他已暂存产品文件均未被本轮修改或重置。测试 agent 报告、当前 prompt 和未跟踪 DB-BASE/Hermes 文档未纳入本轮暂存。
 
-### 5.1 后端测试
+## 3. 候选绑定顺序
 
-```bash
-cd backend
-./mvnw -pl delivery-app -am -DskipTests=false test
-```
+两支旧脚本顶部统一调整为：
 
-结果：9 模块 `BUILD SUCCESS`，共 210 项测试，Failures=0、Errors=0、Skipped=0。
+1. 在设置默认值前记录调用方是否显式传入 `BASE_URL / DB_CONTAINER / DB_NAME / DB_USER / DB_PASSWORD`。
+2. 设置旧脚本原有默认值，保证普通 `8080` 回归行为不变。
+3. source `scripts/dev/lib/int-be1-candidate-db.sh`。
+4. 立即执行 `int_be1_bind_candidate_db`。
+5. 绑定成功后才初始化测试计数、定义或注册 cleanup trap、创建夹具及执行 SQL。
 
-### 5.2 INT-BE-1 候选与 F1 门禁
+候选模式只传 `BASE_URL` 和受控状态文件位置、不传任何 DB 参数时，会自动绑定候选 schema、受限账号和候选凭据。普通 `8080` 不进入候选逻辑。
 
-- `bash scripts/dev/check-int-be1-unified-backend.sh run`：`PASS=34 FAIL=0`。
-- `bash scripts/dev/check-int-be1-f1-candidate-db-binding.sh`：`PASS=23 FAIL=0`。
-- 只设置 `INT_BE1_CANDIDATE_MODE=1` 且缺少状态文件时：立即拒绝，证明显式候选模式生效。
-- 普通 `BASE_URL=8080` 时：不进入候选绑定，历史用法保持。
+## 4. Fail-closed 加固
 
-### 5.3 三支旧回归原样执行
+`int-be1-candidate-db.sh` 不再直接 `source` 或 `eval` 状态文件，而是逐行白名单解析：
 
-```bash
-BASE_URL=http://127.0.0.1:18184 bash scripts/dev/check-m3y2a-ledger-governance-draft.sh
-BASE_URL=http://127.0.0.1:18184 bash scripts/dev/check-m3g8-object-first-read-fallback.sh
-bash scripts/dev/check-phase2-batch4-file-access.sh http://127.0.0.1:18184 admin 123456 503 506
-```
+- 拒绝未知键、重复键、非法记录和危险控制字符。
+- 要求状态文件为普通文件、非符号链接、当前用户所有且权限为 `0600`。
+- 校验候选 PID 正在运行并实际占有状态文件声明的候选端口。
+- 校验显式 `BASE_URL` 与候选端口一致。
+- 拒绝正式 schema、错误候选 schema、root/错误账号、错误凭据和错误容器。
+- 先验证受限账号可读候选 schema，再验证其不能访问正式 schema。
+- 只有全部检查通过后才覆盖脚本的 DB 变量。
 
-结果：
+状态文件中的 `APP_JAR` 使用 shell 转义以兼容中文路径。为避免重新引入 `source/eval`，本轮改为从已验证占有候选端口的 Java 进程读取 `-jar` 参数，并与状态文件中的 SHA-256 比对；M3Y-2B 临时空库回归因此保持兼容。
 
-- M3Y-2A：`PASS=52 FAIL=2`。前 52 项与隔离夹具闭环全部通过；仅真实项目 518 因完整扫描证据未就绪返回 `STORAGE_RECONCILIATION_GATE_NOT_READY`，batch 保持 0，符合 prompt 允许口径。
+两支脚本的 MySQL 调用均改为 `docker exec -e MYSQL_PWD=... mysql -u...`，不再通过 `-p...` 暴露凭据参数。
+
+## 5. 负向门禁结果
+
+F1 专项对两支目标脚本分别验证以下输入均在业务 SQL 和 cleanup trap 前非零退出：
+
+- 显式 `DB_NAME=delivery_platform`。
+- 显式错误候选 schema。
+- 显式 root/错误账号。
+- 显式错误密码。
+- 状态文件缺失。
+- 状态文件权限为 `0644`。
+- 状态文件含伪造命令内容。
+- 候选 PID 失效。
+- `BASE_URL` 与状态端口不一致。
+
+伪造状态中的 shell payload 未执行。候选受限账号可访问候选 schema，但不能读取正式 schema。
+
+## 6. 正向链路结果
+
+F1 专项在不传 DB 参数的条件下完成真实旧脚本链路：
+
+- M3Y-1：`PASS=47 FAIL=0`；夹具在候选 schema 中可观察，结束后无残留。
+- M3X-Q：`PASS=43 FAIL=0`；临时项目、job、item 和对象版本只写候选 schema，3 个临时可读文件均完成对象化。
+- 候选应用 JAR 从受控进程解析，SHA-256 与状态摘要一致。
+- F1 汇总：`PASS=39 FAIL=0`。
+
+M3X-Q 使用一次性 MinIO 和 `/tmp` 下 3 个文本夹具；没有读取 PDF、Office、DWG、RVT 正文，也没有访问或修改真实 NAS 文件。
+
+## 7. 正式库不变证据
+
+专项在每组负向门禁、M3Y-1、M3X-Q、候选恢复和临时资源清理后重复比较正式库脱敏快照。以下项目从专项开始到结束完全一致：
+
+- 关键行数：`core_projects=808`、`core_users=178`、`core_user_project_roles=1004`、`data_file_resources=109093`、`data_storage_objects=45576`、`data_file_object_versions=45435`、`data_asset_scan_tasks=6045`、`data_asset_scan_candidates=9931670`、`data_objectification_jobs=809`、`data_objectification_job_items=39186`。
+- 相关 AUTO_INCREMENT：`core_projects=841`、`core_users=473`、`core_user_project_roles=1347`、`data_asset_project_path_mappings=922`、`data_file_resources=114703`、`data_storage_objects=45609`、`data_file_object_versions=45466`、`data_asset_scan_tasks=6163`、`data_asset_scan_candidates=9920907`、`data_objectification_jobs=810`、`data_objectification_job_items=39187`。
+- 正式 Flyway：迁移记录 `48` 条，最高版本 `48`，摘要不变。
+- 真实项目 518：file/batch/item 关键计数始终为 `7695/0/0`。
+- 正式服务 PID：`11742`。
+- 正式 JAR SHA-256：`2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7`。
+
+专项中的快照诊断只输出表名、计数、自增值和不可逆摘要，不输出 SQL raw row、数据库凭据或底层存储位置。
+
+## 8. 必跑验证
+
+- Shell 语法：4 个本轮脚本 `bash -n` 通过。
+- M3Y-2B-F1：`PASS=39 FAIL=0`。
+- M3Y-1：F1 内以仅候选 `BASE_URL`、无 DB 参数运行，`PASS=47 FAIL=0`。
+- M3X-Q：F1 内以仅候选 `BASE_URL`、无 DB 参数运行，`PASS=43 FAIL=0`。
+- M3Y-2B：`PASS=52 FAIL=0`。
 - M3G-8：`PASS=7 FAIL=0`。
-- file-access：`PASS=18 FAIL=0`。
-- 三支命令均未显式传入 `DB_NAME` / `DB_USER` / `DB_PASSWORD`。
-- 候选中的 M3Y-2A、M3G-8 和 file-access 活跃夹具数最终均为 0。
-
-### 5.4 清理与正式环境不变性
-
-`bash scripts/dev/check-int-be1-unified-backend.sh cleanup`：`PASS=4 FAIL=0`。
-
-清理后：
-
-- `18184` 无监听。
-- `delivery_int_be1_*` schema 数量为 0。
-- `intbe1_*` 临时数据库账号数量为 0。
-- `/tmp/delivery-int-be1-runtime/state.env` 不存在，临时凭据一并删除。
-- 正式 `8080` 仍为 PID `45816`。
-- 正式 JAR 仍为 `/Users/vc/.zhuoyu-delivery/deployments/delivery-app-collaboration-web-g1-065f6bd2e3f3.jar`。
-- 正式 JAR SHA-256 仍为 `065f6bd2e3f31b30d87d51acb99eebe295794c4db71c96d9e6658f39a6c3a99e`。
-- `curl http://127.0.0.1:8080/actuator/health` 返回 `UP`。
-- 正式库 Flyway 摘要和关键业务计数与候选启动前完全一致。
-
-### 5.5 Git 检查
-
-- `bash -n`：6 支修改/新增脚本和 helper 全部通过。
-- `shellcheck`：当前机器未安装，未执行。
+- Phase2 file-access：`PASS=18 FAIL=0`。
+- INT-BE-1 候选清理：`PASS=4 FAIL=0`。
 - `git diff --check`：通过。
 - `git diff --cached --check`：通过。
 
-## 6. 安全边界
+本轮没有产品代码变化，当前 prompt 未要求重新构建后端或前端，因此未重复执行构建；M3Y-2B、M3G-8 和 file-access 均已在候选运行时完成接口级回归。
 
-- 没有对正式 schema 创建或清理任何测试夹具。
-- 没有执行 Flyway repair 或正式迁移推进。
-- 没有停止、替换或重载正式 `8080`。
-- 没有修改、移动、删除或覆盖真实 NAS/MinIO 文件。
-- 没有在输出、报告或 Git 中写入临时数据库密码真值。
+## 9. 资源清理与运行状态
 
-## 7. 暂存范围
+验证结束后已清理：
 
-本轮只应新增或更新第 4 节列出的 7 个脚本/报告文件。原已暂存的 INT-BE-1 产品代码继续保留；未将 main-agent/test-agent 文档、Hermes 文档、`tmp/**`、前端或新的数据库迁移混入本轮暂存。
+- 候选 `18185` 监听和 PID。
+- 候选 screen、日志、配置和 `0600` 状态文件。
+- 候选隔离 schema 和受限临时账号。
+- 一次性 MinIO 容器。
+- M3Y-1/M3X-Q 临时项目、任务、文件和 `/tmp` 夹具。
 
-## 8. 未完成项与风险
+清理后：
 
-- 项目 518 完整扫描门禁仍未就绪，M3Y-2A 真实项目预览保持受控阻塞。这是 prompt 允许的真实数据前置状态，不是 F1 隔离绑定失败。
-- 本轮仅完成开发 agent 自测，是否收口由主 agent 与测试 agent 裁决。
+- `/tmp/delivery-m3y2b-f1` 不存在。
+- 没有 `delivery-m3y2b-f1-minio-*` 容器残留。
+- `18185` 无监听。
+- 正式后端 `127.0.0.1:8080` 健康状态为 `UP`。
+- 前端 `127.0.0.1:5173` 返回 HTTP 200，继续运行供人工检查。
+
+## 10. 安全边界与未完成项
+
+- 没有向正式数据库写入测试夹具，也没有以“写入后清理”冒充隔离通过。
+- 没有触碰真实项目 518、真实 NAS 或正式 MinIO 数据。
+- 没有暴露真实 NAS 路径、storage URI、bucket、object key、SQL raw row、token、secret 或密码真值。
+- 没有修改产品能力、权限模型、Hermes、BIM、parser、indexing 或 `docs/**`。
+- 没有创建 commit；只按 prompt 暂存本轮脚本与本报告。
+- 本报告不自行宣布 M3Y-2B-F1 正式收口。

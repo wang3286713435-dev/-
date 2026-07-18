@@ -38,7 +38,8 @@ public class StorageReconciliationGovernanceApplicationService {
     private static final String SOURCE_UNREADABLE_BLOCK_CODE = "SOURCE_UNREADABLE_REQUIRES_RECOVERY";
     private static final String REFERENCE_BLOCK_CODE = "BLOCKED_BY_REFERENCE";
     private static final Set<String> MATCH_STATUSES = Set.of("UNIQUE", "AMBIGUOUS", "NO_MATCH");
-    private static final Set<String> REVIEW_STATUSES = Set.of("PENDING", "REJECTED", "BLOCKED");
+    private static final Set<String> REVIEW_STATUSES = Set.of(
+        "PENDING", "REJECTED", "BLOCKED", "APPROVED", "RETIRED", "ROLLED_BACK");
     private static final Set<String> HISTORICAL_MISSING_SOURCE_STATES = Set.of(
         "SOURCE_MISSING_PENDING",
         "SOURCE_MISSING_CONFIRMED",
@@ -178,10 +179,10 @@ public class StorageReconciliationGovernanceApplicationService {
         requireConfirmed(request == null ? null : request.confirmed());
         String requestedStatus = request == null || request.reviewStatus() == null
             ? "" : request.reviewStatus().trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("PENDING", "REJECTED").contains(requestedStatus)) {
+        if (!Set.of("PENDING", "REJECTED", "APPROVED").contains(requestedStatus)) {
             throw new BusinessException(
                 "STORAGE_RECONCILIATION_REVIEW_STATUS_INVALID",
-                "M3Y-2A 只允许标记不处理或恢复待复核。",
+                "复核状态只允许确认重复、标记不处理或恢复待复核。",
                 HttpStatus.BAD_REQUEST
             );
         }
@@ -208,6 +209,23 @@ public class StorageReconciliationGovernanceApplicationService {
                 message,
                 HttpStatus.CONFLICT
             );
+        }
+        if ("APPROVED".equals(requestedStatus)) {
+            long referenceCount = item.ownershipReferenceCount()
+                + item.deliveryReferenceCount()
+                + item.modelReferenceCount()
+                + item.activeObjectVersionCount();
+            referenceCount += liveReferenceCount(item.sourceFileId());
+            String blockReason = StorageReconciliationSoftRetirementPolicy.approvalBlockReason(
+                item.matchStatus(), item.candidateCount(), item.blockCode(), referenceCount,
+                item.sourceStateBefore());
+            if (blockReason != null) {
+                throw new BusinessException(
+                    "STORAGE_RECONCILIATION_ITEM_NOT_APPROVABLE",
+                    approvalBlockMessage(blockReason),
+                    HttpStatus.CONFLICT
+                );
+            }
         }
         String note = normalizeNote(request.note());
         int updated = jdbcTemplate.update("""
@@ -238,7 +256,7 @@ public class StorageReconciliationGovernanceApplicationService {
         }
         jdbcTemplate.update("""
             UPDATE data_storage_reconciliation_batches
-            SET status = 'REVIEWING', updated_by = :userId
+            SET status = 'REVIEWING', updated_by = :userId, row_version = row_version + 1
             WHERE id = :batchId AND status <> 'CANCELED' AND deleted = 0
             """, new MapSqlParameterSource().addValue("userId", userId).addValue("batchId", batchId));
         auditLogApplicationService.record(
@@ -256,7 +274,7 @@ public class StorageReconciliationGovernanceApplicationService {
         BatchRecord batch = requireBatchRecord(batchId);
         jdbcTemplate.update("""
             UPDATE data_storage_reconciliation_batches
-            SET status = 'CANCELED', updated_by = :userId
+            SET status = 'CANCELED', updated_by = :userId, row_version = row_version + 1
             WHERE id = :batchId AND deleted = 0
             """, new MapSqlParameterSource().addValue("userId", userId).addValue("batchId", batchId));
         auditLogApplicationService.record(
@@ -403,12 +421,14 @@ public class StorageReconciliationGovernanceApplicationService {
 
     private BatchRecord requireBatchRecord(Long batchId) {
         List<BatchRecord> rows = jdbcTemplate.query("""
-            SELECT id, project_id, status
+            SELECT id, project_id, status, row_version
             FROM data_storage_reconciliation_batches
             WHERE id = :batchId AND deleted = 0
             LIMIT 1
             """, new MapSqlParameterSource("batchId", batchId),
-            (rs, rowNum) -> new BatchRecord(rs.getLong("id"), rs.getLong("project_id"), rs.getString("status")));
+            (rs, rowNum) -> new BatchRecord(
+                rs.getLong("id"), rs.getLong("project_id"), rs.getString("status"),
+                rs.getLong("row_version")));
         if (rows.isEmpty()) {
             throw notFound("治理草案不存在");
         }
@@ -417,14 +437,21 @@ public class StorageReconciliationGovernanceApplicationService {
 
     private ItemRecord requireItemRecord(Long batchId, Long itemId) {
         List<ItemRecord> rows = jdbcTemplate.query("""
-            SELECT id, batch_id, project_id, review_status, block_code, source_state_before, row_version
+            SELECT id, batch_id, project_id, source_file_id, match_status, candidate_count,
+                   review_status, block_code, ownership_reference_count,
+                   delivery_reference_count, model_reference_count,
+                   active_object_version_count, source_state_before, row_version
             FROM data_storage_reconciliation_items
             WHERE id = :itemId AND batch_id = :batchId AND deleted = 0
             LIMIT 1
             """, new MapSqlParameterSource().addValue("itemId", itemId).addValue("batchId", batchId),
             (rs, rowNum) -> new ItemRecord(
                 rs.getLong("id"), rs.getLong("batch_id"), rs.getLong("project_id"),
+                rs.getLong("source_file_id"),
+                rs.getString("match_status"), rs.getInt("candidate_count"),
                 rs.getString("review_status"), rs.getString("block_code"),
+                rs.getLong("ownership_reference_count"), rs.getLong("delivery_reference_count"),
+                rs.getLong("model_reference_count"), rs.getLong("active_object_version_count"),
                 rs.getString("source_state_before"), rs.getLong("row_version")));
         if (rows.isEmpty()) {
             throw notFound("治理草案条目不存在");
@@ -449,7 +476,7 @@ public class StorageReconciliationGovernanceApplicationService {
                    project.name AS project_name, batch.scan_gate_version,
                    batch.scan_completed_at, batch.evidence_hash, batch.status,
                    batch.total_count, batch.unique_count, batch.ambiguous_count,
-                   batch.no_match_count, batch.blocked_count, batch.created_by,
+                   batch.no_match_count, batch.blocked_count, batch.row_version, batch.created_by,
                    batch.updated_by, batch.created_at, batch.updated_at
             FROM data_storage_reconciliation_batches batch
             JOIN core_projects project ON project.id = batch.project_id
@@ -482,7 +509,8 @@ public class StorageReconciliationGovernanceApplicationService {
             rs.getString("project_name"), rs.getString("scan_gate_version"),
             instant(rs, "scan_completed_at"), rs.getString("evidence_hash"), rs.getString("status"),
             rs.getLong("total_count"), rs.getLong("unique_count"), rs.getLong("ambiguous_count"),
-            rs.getLong("no_match_count"), rs.getLong("blocked_count"), nullableLong(rs, "created_by"),
+            rs.getLong("no_match_count"), rs.getLong("blocked_count"), rs.getLong("row_version"),
+            nullableLong(rs, "created_by"),
             nullableLong(rs, "updated_by"), instant(rs, "created_at"), instant(rs, "updated_at")
         );
     }
@@ -569,15 +597,56 @@ public class StorageReconciliationGovernanceApplicationService {
         return rs.wasNull() ? null : value;
     }
 
-    private record BatchRecord(Long id, Long projectId, String status) {
+    private String approvalBlockMessage(String blockReason) {
+        return switch (blockReason) {
+            case "ITEM_BLOCKED" -> "该条目仍有业务引用或治理阻塞，不能确认重复。";
+            case "MATCH_NOT_UNIQUE" -> "只有唯一候选的条目才能确认重复。";
+            case "SOURCE_UNREADABLE" -> "源文件当前不可读，必须先恢复并重新扫描。";
+            default -> "源文件缺失状态尚未确认，不能进入软退役。";
+        };
+    }
+
+    private long liveReferenceCount(Long fileId) {
+        MapSqlParameterSource params = new MapSqlParameterSource("fileId", fileId);
+        return count("""
+            SELECT COUNT(1) FROM data_file_ownership_assignments
+            WHERE file_id = :fileId AND deleted = 0
+            """, params)
+            + count("""
+                SELECT COUNT(1) FROM work_delivery_bindings
+                WHERE file_resource_id = :fileId AND deleted = 0
+                """, params)
+            + count("""
+                SELECT COUNT(1) FROM data_model_integrations
+                WHERE model_file_id = :fileId AND deleted = 0
+                """, params)
+            + count("""
+                SELECT COUNT(1) FROM data_file_object_versions
+                WHERE file_id = :fileId AND active = 1 AND deleted = 0
+                """, params);
+    }
+
+    private long count(String sql, MapSqlParameterSource params) {
+        Long value = jdbcTemplate.queryForObject(sql, params, Long.class);
+        return value == null ? 0 : value;
+    }
+
+    private record BatchRecord(Long id, Long projectId, String status, long rowVersion) {
     }
 
     private record ItemRecord(
         Long id,
         Long batchId,
         Long projectId,
+        Long sourceFileId,
+        String matchStatus,
+        int candidateCount,
         String reviewStatus,
         String blockCode,
+        long ownershipReferenceCount,
+        long deliveryReferenceCount,
+        long modelReferenceCount,
+        long activeObjectVersionCount,
         String sourceStateBefore,
         long rowVersion
     ) {

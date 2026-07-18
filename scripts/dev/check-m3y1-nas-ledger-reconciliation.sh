@@ -2,6 +2,11 @@
 # M3Y-1: read-only NAS ledger reconciliation and source-state smoke.
 set -euo pipefail
 
+INT_BE1_BASE_URL_EXPLICIT="${BASE_URL+x}"
+INT_BE1_DB_CONTAINER_EXPLICIT="${DB_CONTAINER+x}"
+INT_BE1_DB_NAME_EXPLICIT="${DB_NAME+x}"
+INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
+INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
 BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
@@ -13,6 +18,10 @@ DB_NAME="${DB_NAME:-delivery_platform}"
 DB_USER="${DB_USER:-root}"
 DB_PASSWORD="${DB_PASSWORD:-root123}"
 MANIFEST_DIR="${MANIFEST_DIR:-tmp/m3y}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
+source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
+int_be1_bind_candidate_db
 
 PASS=0
 FAIL=0
@@ -35,8 +44,8 @@ fail() {
 }
 
 mysql_exec() {
-  docker exec "${DB_CONTAINER}" mysql --default-character-set=utf8mb4 \
-    -u"${DB_USER}" -p"${DB_PASSWORD}" "${DB_NAME}" -N -B -e "$1"
+  docker exec -e MYSQL_PWD="${DB_PASSWORD}" "${DB_CONTAINER}" \
+    mysql --default-character-set=utf8mb4 -u"${DB_USER}" "${DB_NAME}" -N -B -e "$1"
 }
 
 json_value() {
@@ -432,6 +441,10 @@ mysql_exec "
   );
 "
 pass "隔离项目、NAS/对象原生/METADATA 三类记录和旧扫描证据已准备"
+
+# The project role is created after the initial login, so refresh the token's project scope.
+ADMIN_LOGIN="$(login "${ADMIN_USER}" "${ADMIN_PASSWORD}")"
+ADMIN_TOKEN="$(json_value "${ADMIN_LOGIN}" "data['accessToken']")"
 
 OLD_GATE_RESPONSE="$(api_post "${ADMIN_TOKEN}" "/api/data-steward/projects/${FIXTURE_PROJECT_ID}/storage-reconciliation:dry-run")"
 assert_data "旧 SUCCEEDED 扫描不能打开 M3Y-2" "${OLD_GATE_RESPONSE}" \

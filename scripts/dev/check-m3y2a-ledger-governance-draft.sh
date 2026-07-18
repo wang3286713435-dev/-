@@ -528,9 +528,20 @@ FS_AFTER="$(fixture_fs_snapshot)"
   || fail "隔离 NAS 文件发生变化"
 
 REAL_PREVIEW="$(api_post "${ADMIN_TOKEN}" "/api/data-steward/projects/${REAL_PROJECT_ID}/storage-reconciliation-batches:preview" '{}')"
-assert_ok "真实项目 ${REAL_PROJECT_ID} 只读预览返回 OK" "${REAL_PREVIEW}"
-assert_data "真实项目预览数量守恒且未持久化" "${REAL_PREVIEW}" \
-  "data['dryRun'] is True and data['persisted'] is False and int(data['totalCount']) == int(data['uniqueCount']) + int(data['ambiguousCount']) + int(data['noMatchCount'])"
+REAL_PREVIEW_CODE="$(json_value "${REAL_PREVIEW}" "payload['code']")"
+if [[ "${REAL_PREVIEW_CODE}" == "OK" || "${REAL_PREVIEW_CODE}" == "STORAGE_RECONCILIATION_GATE_NOT_READY" ]]; then
+  pass "真实项目 ${REAL_PROJECT_ID} 只读预览成功或按扫描门禁受控阻断"
+else
+  fail "真实项目 ${REAL_PROJECT_ID} 只读预览返回非预期状态"
+fi
+if [[ "${REAL_PREVIEW_CODE}" == "OK" ]]; then
+  assert_data "真实项目预览数量守恒且未持久化" "${REAL_PREVIEW}" \
+    "data['dryRun'] is True and data['persisted'] is False and int(data['totalCount']) == int(data['uniqueCount']) + int(data['ambiguousCount']) + int(data['noMatchCount'])"
+elif [[ "$(json_value "${REAL_PREVIEW}" "payload['data'] is None and bool(payload['traceId'])")" == "true" ]]; then
+  pass "真实项目扫描资格不足时 fail-closed 且未伪造预览数据"
+else
+  fail "真实项目扫描门禁响应不符合 fail-closed 约束"
+fi
 assert_forbidden_free "真实项目预览禁出字段扫描通过" "${REAL_PREVIEW}"
 REAL_BATCH_COUNT="$(mysql_exec "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_PROJECT_ID} AND deleted=0;")"
 [[ "${REAL_BATCH_COUNT}" == "0" ]] \

@@ -578,6 +578,7 @@ export interface ReconciliationGovernanceBatch {
   ambiguousCount: number;
   noMatchCount: number;
   blockedCount: number;
+  batchVersion: number;
   createdBy: number | null;
   updatedBy: number | null;
   createdAt: string;
@@ -601,7 +602,7 @@ export interface ReconciliationGovernanceItem {
   candidateFileIds: number[];
   candidateCount: number;
   matchStatus: 'UNIQUE' | 'AMBIGUOUS' | 'NO_MATCH';
-  reviewStatus: 'PENDING' | 'REJECTED' | 'BLOCKED';
+  reviewStatus: 'PENDING' | 'REJECTED' | 'BLOCKED' | 'APPROVED' | 'RETIRED' | 'ROLLED_BACK';
   blockCode: string | null;
   ownershipReferenceCount: number;
   deliveryReferenceCount: number;
@@ -622,6 +623,72 @@ export interface ReconciliationGovernanceItemsPage {
   pageNo: number;
   pageSize: number;
   total: number;
+}
+
+export interface ReconciliationSoftRetirementRequest {
+  itemIds: number[];
+  batchVersion: number;
+  requestId: string;
+  confirmed?: boolean;
+  note?: string;
+}
+
+export interface ReconciliationSoftRetirementPreviewItem {
+  itemId: number;
+  sourceFileId: number;
+  sourceAssetUuid: string;
+  sourceFileName: string;
+  candidateFileId: number | null;
+  candidateAssetUuid: string | null;
+  candidateFileName: string | null;
+  sourceState: string;
+  reviewStatus: string;
+  eligible: boolean;
+  blockedReason: string | null;
+}
+
+export interface ReconciliationSoftRetirementPreview {
+  dryRun: boolean;
+  persisted: boolean;
+  batchId: number;
+  projectId: number;
+  batchVersion: number;
+  requestId: string;
+  totalCount: number;
+  eligibleCount: number;
+  blockedCount: number;
+  rows: ReconciliationSoftRetirementPreviewItem[];
+  checkedAt: string;
+}
+
+export interface ReconciliationSoftRetirementExecutionItem {
+  executionItemId: number;
+  governanceItemId: number;
+  sourceFileId: number;
+  sourceAssetUuid: string;
+  sourceFileName: string;
+  candidateFileId: number;
+  candidateAssetUuid: string;
+  candidateFileName: string;
+  status: 'RETIRED' | 'ROLLED_BACK';
+}
+
+export interface ReconciliationSoftRetirementExecution {
+  executionId: number;
+  batchId: number;
+  projectId: number;
+  requestId: string;
+  status: 'EXECUTING' | 'SUCCEEDED' | 'FAILED' | 'ROLLED_BACK';
+  itemCount: number;
+  note: string | null;
+  failureCode: string | null;
+  failureReason: string | null;
+  executedBy: number;
+  executedAt: string | null;
+  rolledBackBy: number | null;
+  rolledBackAt: string | null;
+  executionVersion: number;
+  items: ReconciliationSoftRetirementExecutionItem[];
 }
 
 export interface FileAsset {
@@ -2103,7 +2170,7 @@ export async function fetchReconciliationGovernanceItems(
 export async function reviewReconciliationGovernanceItem(
   batchId: number,
   itemId: number,
-  payload: { reviewStatus: 'PENDING' | 'REJECTED'; rowVersion: number; note?: string }
+  payload: { reviewStatus: 'PENDING' | 'REJECTED' | 'APPROVED'; rowVersion: number; note?: string }
 ) {
   const { data } = await http.put<ApiResponse<ReconciliationGovernanceItem>>(
     `/api/data-steward/storage-reconciliation-batches/${batchId}/items/${itemId}/review`,
@@ -2117,6 +2184,50 @@ export async function cancelReconciliationGovernanceBatch(batchId: number) {
   const { data } = await http.post<ApiResponse<ReconciliationGovernanceBatch>>(
     `/api/data-steward/storage-reconciliation-batches/${batchId}:cancel`,
     { confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function previewReconciliationSoftRetirement(
+  batchId: number,
+  payload: ReconciliationSoftRetirementRequest
+) {
+  const { data } = await http.post<ApiResponse<ReconciliationSoftRetirementPreview>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}/soft-retirement:preview`,
+    payload,
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function executeReconciliationSoftRetirement(
+  batchId: number,
+  payload: ReconciliationSoftRetirementRequest
+) {
+  const { data } = await http.post<ApiResponse<ReconciliationSoftRetirementExecution>>(
+    `/api/data-steward/storage-reconciliation-batches/${batchId}/soft-retirement:execute`,
+    { ...payload, confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchReconciliationSoftRetirementExecutions(batchId: number) {
+  const { data } = await http.get<ApiResponse<ReconciliationSoftRetirementExecution[]>>(
+    '/api/data-steward/storage-reconciliation-executions',
+    { ...reconciliationRequest, params: { batchId } }
+  );
+  return data.data;
+}
+
+export async function rollbackReconciliationSoftRetirement(
+  executionId: number,
+  payload: { executionVersion: number; requestId: string; note?: string }
+) {
+  const { data } = await http.post<ApiResponse<ReconciliationSoftRetirementExecution>>(
+    `/api/data-steward/storage-reconciliation-executions/${executionId}:rollback`,
+    { ...payload, confirmed: true },
     reconciliationRequest
   );
   return data.data;
