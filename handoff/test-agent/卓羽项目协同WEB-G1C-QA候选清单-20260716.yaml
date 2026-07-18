@@ -1,0 +1,120 @@
+version: "1.0"
+product: "卓羽项目协同"
+batch: "WEB-G1C"
+generatedAt: "2026-07-17T12:27:00+08:00"
+decision: "READY_FOR_INDEPENDENT_QA"
+
+scope:
+  description: "团队自治、外部邀请、单项目隔离、BIM Viewer 安全链与响应式 Web"
+  realThreeDimensionalModelRenderingAccepted: false
+  note: "job 32 是本地安全夹具；本候选只验收票据、Cookie、项目隔离、Range 和页面加载。"
+
+source:
+  branch: "codex/collaboration-g0-real-poc"
+  codeCommit: "cff17498d5973a6d195e2d9022c6a87aed377520"
+  cleanCandidatePaths:
+    - "backend/delivery-collaboration/**"
+    - "collaboration-frontend/**"
+  unrelatedWorkingTreeChangesExcluded: true
+
+runtime:
+  collaborationBackend:
+    port: 18081
+    pid: 22207
+    jar: "/Users/vc/.codex/worktrees/a31f/数字化交付平台/backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar"
+    jarSizeBytes: 76206556
+    jarSha256: "70fc53d5abb8d39904422ca07fd2c9171e56dd9aa7d41bde412a01ec2f424fdf"
+    health: "UP"
+    flywayEnabled: false
+  collaborationFrontend:
+    port: 15174
+    pid: 52475
+    distSha256: "78d41df698e8f602cdcbc2b976b46c7be4133e7e5762c90fbbe9fb63c60b5b95"
+  viewerFixture:
+    port: 19032
+    pid: 50734
+    readyModelJobId: 32
+  isolatedMysql:
+    port: 13316
+    database: "delivery_platform_collab_g1c_20260717"
+    container: "delivery-mysql-collab-g1c-20260717"
+    containerId: "4e8c475a8150c5217a328ef83b028cafe533dd281ac366e8ab76fa936a6b8934"
+    image: "mysql:8.0.39"
+    tableCount: 14
+    applicationPrivileges: "SELECT, INSERT, UPDATE, DELETE；无 DDL"
+
+formal8080ReadOnlyBaseline:
+  port: 8080
+  pid: 11742
+  jar: "/Users/vc/.zhuoyu-delivery/deployments/delivery-app-unified-int-be-r1-f38a255-2d48c331526c.jar"
+  jarSha256: "2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7"
+  health: "UP"
+  changedByCollaborationAgent: false
+
+fixtures:
+  primaryProjectId: 503
+  secondaryProjectId: 504
+  internalAdminUserId: 7001
+  internalEmployeeUserId: 7002
+  externalVisitorUserId: 7006
+  readyModelJobId: 32
+  cleanupState:
+    internalEmployeeCoreRole: "DELIVERY_ENGINEER"
+    internalEmployeeCollaborationRole: "PARTICIPANT"
+    externalVisitorMembership: "DISABLED"
+    browserCustomRole: "DISABLED"
+    browserCreatedUnits: "DISABLED"
+
+automatedEvidence:
+  backend: "delivery-collaboration 259 passed / 0 failed / 2 environment skips；delivery-app 6 passed"
+  frontend: "139 passed；typecheck passed；production build passed"
+  isolationGuard: "WEB-G1C ISOLATION_GUARD_PASS"
+  prefreezeReview: "PASS；P0=0，P1=0"
+  audit:
+    range: "collab_audit_logs id 54..78"
+    projectIds: [503]
+    sensitiveDetailsMatches: 0
+
+browserEvidence:
+  client: "OpenAI in-app Browser 26.715.21425"
+  directory: "/Users/vc/.codex/visualizations/2026/07/13/019f595a-9b85-7a60-80b3-94a6eb42baa0/web-g1c-int2-20260717"
+  preFixDefectEvidence:
+    - "04-custom-role-missing-assignment.png"
+  screenshots:
+    - "01-project-lobby-1440.png"
+    - "02-team-members-1440.png"
+    - "03-roles-1440.png"
+    - "05-invitation-link-once.png"
+    - "08-bim-security-chain.png"
+    - "09-team-members-1024.png"
+    - "10-team-members-390.png"
+    - "11-mobile-member-dialog-390.png"
+  passed:
+    - "项目大厅只显示授权项目，工作区固定 503，无项目切换器"
+    - "自定义角色创建、编辑、分配、占用拒绝、解绑和停用闭环"
+    - "单位创建、编辑、停用闭环；邀请明文只显示一次"
+    - "撤销邀请立即失效；同一标签页撤销链接切换有效链接不保留旧错误"
+    - "外部访客激活、登录、仅见 503、无团队死链、直接团队地址前置拒绝、停用后旧会话失效"
+    - "内部员工撤权后大厅触发真实 DISABLED；PROJECT_VIEWER 恢复为仅 OBSERVER；重复刷新幂等"
+    - "PROJECT_ADMIN 升级出现负责人能力；降级后旧 Workspace/BIM 会话失效"
+    - "503 Workspace 改址 504 overview/team/bim 均拒绝且不展示乙项目上下文"
+    - "BIM 页面安全夹具加载；Range=206；缺 Cookie/伪造 handle/logout 后均 401"
+    - "1440/1024/390 无横向溢出，移动端底部导航和弹窗可操作"
+    - "Console 无 error，仅有开发期 Vite HMR 重连日志"
+
+toolLimitations:
+  nativeKeyboard:
+    status: "TOOL_LIMITED_NON_BLOCKING"
+    passed: "ArrowLeft/ArrowRight/Home/End 标签切换；弹窗打开后首字段自动聚焦"
+    notReliablyInjectable: "原生 Enter/Esc/Tab 默认动作"
+    releaseFollowUp: "正式发布前用真人键盘或能发送原生按键的工具补一次 5 分钟复核。"
+
+qaRequiredRechecks:
+  - "核对 codeCommit、JAR SHA、前端 dist SHA、18081 PID、隔离库和 8080 基线；任一不一致立即 BLOCKED。"
+  - "匿名旧 /Tools 与旧 adapter 模型路径拒绝。"
+  - "伪造 Viewer、跨项目 503/504、logout 失效和低权限团队写拒绝。"
+  - "内部撤权大厅同步 DISABLED，查看者恢复仅 OBSERVER。"
+  - "外部邀请撤销、激活、停用和团队目录不可达。"
+  - "审计不包含密码、手机号原文、activationId、token、Cookie、ticket 或 handle。"
+
+invalidationRule: "候选代码、JAR、dist、18081 进程或隔离库 fixture 任一变化，回到 INT-1 重建并重新生成本清单。"
