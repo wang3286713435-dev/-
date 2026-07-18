@@ -56,7 +56,7 @@
 
 ## BIM-LW 多引擎轻量化与可回退架构
 
-状态：`BIM-LW0 / BIM-LW1A / BIM-LW1B / M3Y-1 / M3Y-2A / M3Y-2B 已收口；M3Y-3 等待批准；LW2 保持阻塞`。
+状态：`BIM-LW0 / BIM-LW1A / BIM-LW1B / M3Y-1 / M3Y-2A / M3Y-2B 已收口；M3Y-3 已批准并进入开发准备；LW2 保持阻塞`。
 
 唯一任务图：
 
