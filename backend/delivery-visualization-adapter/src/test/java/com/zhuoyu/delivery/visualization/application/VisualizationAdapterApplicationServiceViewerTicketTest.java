@@ -52,6 +52,9 @@ class VisualizationAdapterApplicationServiceViewerTicketTest {
         assertThat(response.viewerTicket()).isEqualTo("abcdefghijklmnopqrstuvwxyzABCDEFGH123456789");
         assertThat(response.modelAccessAddress()).startsWith("/api/visualization-adapter/viewer-assets/");
         assertThat(response.launchUrl()).isEqualTo(response.modelAccessAddress());
+        assertThat(response.engineStaticBase())
+            .isEqualTo("/api/visualization-adapter/glandar/static/ThreeJsEngine")
+            .doesNotContain("station");
         assertThat(response.lightweightName()).isNull();
     }
 

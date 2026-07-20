@@ -722,18 +722,10 @@ public class VisualizationAdapterApplicationService {
     }
 
     private String glandarEngineStaticBase(String modelAccessAddress) {
-        String stationWebBase = glandarEngineSettings.stationWebBase();
-        if (!hasText(stationWebBase)) {
-            stationWebBase = inferGlandarStationWebBase(modelAccessAddress);
-        }
-        if (!hasText(stationWebBase)) {
+        if (!hasText(glandarEngineSettings.stationWebBase()) && !hasText(inferGlandarStationWebBase(modelAccessAddress))) {
             return null;
         }
-        String trimmed = stationWebBase.endsWith("/") ? stationWebBase.substring(0, stationWebBase.length() - 1) : stationWebBase;
-        if (trimmed.endsWith("/static/ThreeJsEngine")) {
-            return trimmed;
-        }
-        return trimmed + "/static/ThreeJsEngine";
+        return "/api/visualization-adapter/glandar/static/ThreeJsEngine";
     }
 
     private String inferGlandarStationWebBase(String modelAccessAddress) {
