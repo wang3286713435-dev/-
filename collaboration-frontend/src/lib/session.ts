@@ -28,6 +28,7 @@ export function clearActiveProjectSession(storage: SessionStorageLike): void {
 
 const INVALID_WORKSPACE_CODES = new Set([
   'COLLABORATION_SESSION_INVALID',
+  'COLLAB_SESSION_EXPIRED',
   'COLLAB_SESSION_STALE',
   'COLLAB_PROJECT_CONTEXT_MISMATCH',
   'COLLAB_VIEWER_CONTEXT_MISMATCH'
@@ -35,6 +36,21 @@ const INVALID_WORKSPACE_CODES = new Set([
 
 export function isWorkspaceSessionInvalid(error: unknown): boolean {
   return error instanceof ApiError && INVALID_WORKSPACE_CODES.has(error.code);
+}
+
+export function activeProjectSessionWasReplaced(
+  storage: SessionStorageLike,
+  expected: Pick<CollaborationProjectSession, 'projectId' | 'token'>
+): boolean {
+  const serialized = storage.getItem(ACTIVE_WORKSPACE_SESSION_KEY);
+  if (!serialized) return false;
+
+  try {
+    const value = JSON.parse(serialized) as Partial<CollaborationProjectSession>;
+    return value.projectId !== expected.projectId || value.token !== expected.token;
+  } catch {
+    return false;
+  }
 }
 
 export function saveProjectSession(

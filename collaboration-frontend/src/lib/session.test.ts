@@ -38,6 +38,9 @@ test('an action denial keeps the valid workspace while real session failures cle
   assert.equal(isWorkspaceSessionInvalid(
     new ApiError('COLLAB_SESSION_STALE', '权限已变化')
   ), true);
+  assert.equal(isWorkspaceSessionInvalid(
+    new ApiError('COLLAB_SESSION_EXPIRED', '会话已过期')
+  ), true);
 });
 
 test('projectSessionKey keeps the compatibility API but resolves to the one active workspace slot', () => {

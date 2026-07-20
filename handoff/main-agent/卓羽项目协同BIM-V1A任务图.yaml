@@ -3,9 +3,9 @@ product: "卓羽项目协同"
 batch: "COLLAB-BIM-V1A"
 name: "模型版本、项目文件、工程树与经营权限"
 updatedAt: "2026-07-20"
-status: "REVIEW"
-implementationAuthorized: false
-userDecisionRequired: "CONFIRM_TASK_GRAPH"
+status: "IN_PROGRESS"
+implementationAuthorized: true
+userDecisionRequired: "ACCEPTED_2026-07-20"
 formalRelease: "NOT_STARTED"
 releaseRule: "先报告，不直接发布；正式 8080 切换必须另获用户明确批准"
 
@@ -18,12 +18,51 @@ source:
   requiredImplementationBaseline: "LATEST_MAIN_AFTER_M3Y4"
 
 decision: >-
-  书面规格已由用户确认。本图等待用户确认后才授权功能开发。
+  书面规格与任务图已由用户确认，授权从 Loop A 开始开发。
   本批完成项目文件、模型新增、模型版本历史、按版本 Viewer、工程树挂接和负责人经营页面；
-  质量问题、小程序、企业微信和正式发布不属于本批。
+  质量问题、小程序、企业微信和正式发布不属于本批。main 的 M3Y-4/V51 尚未提交前，
+  协同侧只做不冲突的只读审计与协同专属准备，不修改共享热点文件。
+
+executionState:
+  currentLoop: "LOOP-A_PRE_GATE_CANDIDATE_READY"
+  startedAt: "2026-07-20"
+  mainGate: "WAITING_M3Y4_COMMIT_AND_FILE_FREEZE"
+  formalRelease: "NOT_STARTED"
+
+preGateWork:
+  status: "CANDIDATE_READY"
+  purpose: "只推进与 M3Y-4/miniapp 不重叠且不依赖正式迁移号的准备工作"
+  allowed:
+    - "独立 WorkspaceAccessService/Context 与单元测试，不接旧入口"
+    - "DefaultProjectRoleCatalog 权限白名单与单元测试"
+    - "协同前端 raw PUT、ApiError.data、workspace composable 与 API 类型契约"
+    - "无编号迁移申请、预检 SQL 和契约文档"
+  completionRule: "只能形成可复核候选；MAIN-M3Y4-GATE 和 CONTRACT-0 未完成前不得宣称 COLLAB-ACCESS/FE-CONTRACT 完成"
+  forbidden:
+    - "修改 CollaborationApplicationService.java"
+    - "修改 Viewer、Storage、SecurityConfig 或正式 Flyway"
+    - "停止或覆盖 miniapp 占用的 18184"
+
+preGateEvidence:
+  backend:
+    command: "cd backend && ./mvnw -pl delivery-collaboration -am test"
+    result: "PASS; delivery-collaboration 273 tests, 0 failures, 0 errors, 2 environment skips"
+    workspaceAccess: "11/11 PASS"
+    roleCatalog: "4/4 PASS"
+  frontend:
+    tests: "178/178 PASS"
+    typecheck: "PASS"
+    build: "PASS"
+  securityReview: "P0=0; P1=0 for pre-gate candidate code and SQL"
+  frontendReview: "P0=0; P1=0; P2=0 after workspace lifecycle race fixes"
+  migration: "无编号 SQL 候选；未写 Flyway、未执行任何数据库"
+  integrationBoundary: >-
+    WorkspaceAccessService 尚未接入生产 Controller；CONTRACT-0、main 共享基线与路由级负向测试完成前，
+    COLLAB-ACCESS、COLLAB-PERM、FE-CONTRACT 均保持 BLOCKED，不能宣称可上线。
 
 statusLegend:
   DONE: "已完成且有证据"
+  CANDIDATE_READY: "不冲突候选已完成，但尚未接入或通过 main 集成门禁"
   REVIEW: "等待用户确认"
   READY: "依赖已满足，可启动"
   IN_PROGRESS: "正在执行"
@@ -108,9 +147,41 @@ databaseDecision:
   migrationRequired: true
   flywayVersion: "UNALLOCATED_BY_MAIN"
   V51ReservedBy: "M3Y-4"
+  candidateVersionsTemporarilyOccupied:
+    - "V52 miniapp-v1"
+    - "V53 miniapp upload hardening"
+    - "V54 miniapp BIM source object version"
   collaborationDeliverable: "迁移申请、无编号 SQL 候选、预检 SQL、兼容与清理说明"
   mainDeliverable: "M3Y-4 合入后分配正式 Vxx，并在 fresh 与 snapshot 候选库验证"
   strategy: "expand -> 保守回填或治理清单 -> constraints；候选阶段不对正式库执行 down"
+
+activeConflicts:
+  m3y4:
+    mainSha: "33e1293bf4e3f19d1823582dd4826f6aa1a4dbde"
+    qa: "PASS_P0_0_P1_0_BUT_STAGED_NOT_COMMITTED"
+    occupied: ["V51", "AssetDtos.java", "StorageMigrationApplicationService.java", "frontend/**"]
+  miniapp:
+    branch: "codex/miniapp-v1"
+    candidatePort: 18184
+    candidateMysqlPort: 13326
+    occupied:
+      - "V52-V54"
+      - "StorageService.java"
+      - "CollaborationApplicationService.java"
+      - "VisualizationAdapterApplicationService.java"
+      - "GlandarModelOutputAccessService.java"
+      - "LightweightJobRepository.java"
+    rule: "不得停止候选、覆盖文件或假定迁移号可用；等待 main 统一裁决"
+
+mainActionRequired:
+  title: "完成 MAIN-M3Y4-GATE 后再交权"
+  request:
+    - "复核并提交已通过独立 QA 的 M3Y-4/F1 暂存范围，公布冻结 SHA"
+    - "裁决 miniapp-v1 的 V52-V54、18184 与协同/Viewer 热点文件是合入、重编号还是释放"
+    - "为 COLLAB-BIM-V1A 分配 M3Y-4 与 miniapp 之后的正式 Flyway 号"
+    - "给出协同分支允许同步的共享提交清单，不要求协同 agent 手工改共享文件"
+  forbidden:
+    - "不得因为完成门禁就发布 V51、启动正式全项目对象化或切换 8080"
 
 contractDecisions:
   identityHeader: "X-Collaboration-Session"
@@ -123,6 +194,7 @@ contractDecisions:
     httpStatus: 409
     code: "COLLAB_BUSINESS_VERSION_CONFLICT"
     responseData: "LATEST_BUSINESS_PROFILE"
+  businessMoneySerialization: "PENDING_MAIN_CONTRACT_0_BIGDECIMAL_SAFE"
   protectedActions:
     - "BUSINESS:VIEW"
     - "BUSINESS:EDIT"
@@ -238,8 +310,8 @@ tasks:
 
   - id: "PLAN-0"
     title: "实施计划与任务图确认"
-    status: "REVIEW"
-    owner: "USER"
+    status: "DONE"
+    owner: "USER+ROOT"
     dependsOn: ["SPEC-0"]
     outputs:
       - "docs/superpowers/plans/2026-07-20-collaboration-bim-v1a-model-revision-implementation-plan.md"
@@ -249,7 +321,7 @@ tasks:
 
   - id: "MAIN-M3Y4-GATE"
     title: "M3Y-4 合入与共享热点文件交权"
-    status: "BLOCKED"
+    status: "WAITING_MAIN"
     owner: "MAIN"
     dependsOn: ["PLAN-0"]
     acceptance:
@@ -308,6 +380,10 @@ tasks:
       - "冻结 content URL、Range、上传头和日志脱敏"
       - "冻结经营 409 携带最新数据"
       - "提交迁移申请和无编号 SQL 候选"
+    candidateStatus: "ROOT_CANDIDATE_READY_WAITING_MAIN_FREEZE"
+    candidateEvidence:
+      - "无编号 SQL 候选已覆盖预检、expand、保守回填、角色精确 reconcile 与 constraints"
+      - "金额精确序列化和 Java DTO 仍待 main CONTRACT-0 冻结"
 
   - id: "SHARED-REV"
     title: "业务版本账本、幂等、并发和当前版本指针"
@@ -383,6 +459,11 @@ tasks:
     acceptance:
       - "新门面共用 WorkspaceAccessService"
       - "project/member/authVersion/action/resource 校验一致"
+    candidateStatus: "SERVICE_AND_UNIT_TESTS_READY_NOT_WIRED"
+    candidateEvidence:
+      - "实时校验 ACTIVE 公司账号、Core 项目访问、ACTIVE 协同空间、成员 reconcile、authVersion、动作和资源项目"
+      - "WorkspaceAccessServiceTest 11/11 PASS"
+      - "生产 Controller 尚无调用点；接线和路由级负向测试前保持 BLOCKED"
 
   - id: "COLLAB-PERM"
     title: "协同权限目录、受保护动作和旧空间对齐"
@@ -395,6 +476,11 @@ tasks:
       - "外部成员默认拒绝资产"
       - "经营、移节点、归档在服务层 owner-only"
       - "既有项目空间权限完成 reconcile"
+    candidateStatus: "CATALOG_AND_SQL_CANDIDATE_READY"
+    candidateEvidence:
+      - "新角色目录测试 4/4 PASS"
+      - "历史 PARTICIPANT 的 FILE/BIM 超额权限先删除，再精确形成七项 PROJECT 白名单"
+      - "正式角色回填仍待 main 分配 Flyway 并在隔离库验证"
 
   - id: "COLLAB-FACADE"
     title: "工程树、文件和经营协同门面"
@@ -491,6 +577,12 @@ tasks:
       - "route project 变化、session stale 和 mismatch 只有一套逻辑"
       - "raw PUT 不经过 JSON.stringify"
       - "ApiError 保留 409 data"
+    candidateStatus: "CLIENT_CANDIDATE_READY_WAITING_CONTRACT_0"
+    candidateEvidence:
+      - "前端 178/178 tests PASS；typecheck PASS；build PASS"
+      - "过期码、页面卸载旧请求和同项目 token 替换均不会保留或误删 workspace secret"
+      - "未接业务页面、未使用 localStorage 推断 projectId"
+      - "精确 Java DTO 字段与 BigDecimal 金额序列化待 main CONTRACT-0 冻结"
 
   - id: "FE-ROUTES"
     title: "文件、模型、详情和经营路由与导航"

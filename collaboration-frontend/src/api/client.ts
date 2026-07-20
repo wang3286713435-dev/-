@@ -6,9 +6,15 @@ import {
 } from '@/lib/api';
 
 export type CollaborationRequestOptions = {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   workspaceToken?: string;
+};
+
+export type CollaborationRawPutOptions = {
+  workspaceToken: string;
+  uploadTicket: string;
+  contentType?: string;
 };
 
 export async function collaborationRequest<T>(
@@ -23,7 +29,35 @@ export async function collaborationRequest<T>(
     credentials: 'same-origin',
     cache: 'no-store'
   });
+  return readApiResponse<T>(response);
+}
 
+export async function collaborationRawPut<T>(
+  path: string,
+  body: BodyInit,
+  options: CollaborationRawPutOptions,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<T> {
+  const headers = new Headers({
+    Accept: 'application/json',
+    'Content-Type': options.contentType
+      || (body instanceof Blob ? body.type : '')
+      || 'application/octet-stream',
+    'X-Collaboration-Session': options.workspaceToken,
+    'X-Collaboration-Upload-Ticket': options.uploadTicket
+  });
+  const response = await fetcher(path, {
+    method: 'PUT',
+    headers,
+    body,
+    credentials: 'same-origin',
+    cache: 'no-store'
+  });
+
+  return readApiResponse<T>(response);
+}
+
+async function readApiResponse<T>(response: Response): Promise<T> {
   let payload: ApiResponse<T>;
   try {
     payload = (await response.json()) as ApiResponse<T>;

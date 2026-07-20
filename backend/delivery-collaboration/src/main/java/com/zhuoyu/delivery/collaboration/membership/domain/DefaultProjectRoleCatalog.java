@@ -28,11 +28,7 @@ public final class DefaultProjectRoleCatalog {
         new RoleTemplate(
             SystemRoleCode.PARTICIPANT,
             "创建和处理本人职责内事项",
-            permissions(
-                DataScope.SELF,
-                List.of("HOME", "PLAN", "DESIGN", "DOCUMENT", "MEETING", "SITE", "BIM", "FILE", "DELIVERY"),
-                "VIEW", "CREATE", "EDIT", "SUBMIT", "COMMENT"
-            )
+            participantPermissions()
         ),
         new RoleTemplate(
             SystemRoleCode.REVIEWER,
@@ -66,7 +62,7 @@ public final class DefaultProjectRoleCatalog {
             "仅处理邀请或明确共享范围内事项",
             permissions(
                 DataScope.SHARED,
-                List.of("HOME", "DESIGN", "DOCUMENT", "SITE", "BIM", "FILE", "DELIVERY"),
+                List.of("HOME", "DESIGN", "DOCUMENT", "SITE", "DELIVERY"),
                 "VIEW", "CREATE", "EDIT", "SUBMIT", "COMMENT"
             )
         ),
@@ -108,7 +104,25 @@ public final class DefaultProjectRoleCatalog {
         }
         addPermissions(result, DataScope.PROJECT, "REPORT", "VIEW", "EXPORT");
         addPermissions(result, DataScope.PROJECT, "TEAM", "VIEW", "MANAGE");
-        result.add(new ProjectPermission("BUSINESS", "VIEW", DataScope.PROJECT));
+        addPermissions(result, DataScope.PROJECT, "FILE", "PREVIEW");
+        addPermissions(result, DataScope.PROJECT, "BIM", "UPLOAD_VERSION", "MOVE_NODE", "ARCHIVE", "RESTORE");
+        addPermissions(result, DataScope.PROJECT, "BUSINESS", "VIEW", "EDIT");
+        return List.copyOf(result);
+    }
+
+    private static List<ProjectPermission> participantPermissions() {
+        List<ProjectPermission> result = new ArrayList<>(permissions(
+            DataScope.SELF,
+            List.of("HOME", "PLAN", "DESIGN", "DOCUMENT", "MEETING", "SITE", "DELIVERY"),
+            "VIEW", "CREATE", "EDIT", "SUBMIT", "COMMENT"
+        ));
+        addPermissions(result, DataScope.PROJECT, "FILE", "VIEW", "PREVIEW", "DOWNLOAD");
+        addPermissions(
+            result,
+            DataScope.PROJECT,
+            "BIM",
+            "VIEW", "DOWNLOAD", "CREATE", "UPLOAD_VERSION"
+        );
         return List.copyOf(result);
     }
 

@@ -2,7 +2,7 @@
 
 更新时间：2026-07-20
 
-文档状态：`REVIEW`，等待用户确认任务图；尚未授权功能开发、合包或发布
+文档状态：`APPROVED`；用户已确认任务图并授权启动 Loop A，合包与正式发布仍按独立门禁执行
 
 来源规格：`docs/superpowers/specs/2026-07-20-collaboration-model-revision-business-boundary-design.md`
 
@@ -100,6 +100,10 @@ flowchart TD
 2. 共享版本底座不得占用 V51，不得在 M3Y-4 文件未冻结时改同一文件。
 3. main agent 完成 M3Y-4 合入后，在 `BASE-0` 重新给出主线 SHA、共享文件 owner 和可用 Flyway 号。
 4. `M3Y-4` 的等待时间单独记录，不伪装成协同开发工时。
+
+Loop A 启动审计又发现 `codex/miniapp-v1` 候选正在使用 V52–V54、`18184`、`CollaborationApplicationService.java` 和部分 Viewer/存储文件。当前执行因此追加以下保护：V52–V54 视为在途占用但不认定已进入 main；不停止或覆盖该 `18184` 候选；`WorkspaceAccessService` 先以独立新文件和测试落地，旧入口接线等 miniapp/main 给出冻结提交后再做。
+
+截至 2026-07-20，Loop A 的不冲突预门禁候选已完成：后端协同模块 273 项测试通过（2 项既有环境跳过），其中统一门禁 11 项、角色目录 4 项；前端 178 项测试、类型检查和生产构建通过；SQL 与安全复审为 P0=0、P1=0。这里的“候选已完成”不等于业务接口已接线：main 尚未冻结共享基线、正式迁移号和 Java DTO，`COLLAB-ACCESS`、`COLLAB-PERM`、`FE-CONTRACT` 仍按任务图保持 `BLOCKED`。
 
 ## 5. 开工前必须冻结的契约
 
@@ -201,7 +205,7 @@ flowchart TD
 
 ### Task SPEC-0：记录用户确认并冻结本计划
 
-状态：`DONE`（规格已确认；本任务图仍待确认）
+状态：`DONE`（规格和任务图均已确认，Loop A 已获开发授权）
 
 文件：
 
@@ -262,6 +266,8 @@ flowchart TD
 - 内容读取 URL、Range、缓存头、最大上传大小、允许 MIME 和校验值规则。
 
 门禁：契约测试先失败；后续任务不得自行改名或增加另一套语义。
+
+当前协同侧已经提交无编号 SQL、前端 TypeScript 类型和 API 路径候选；金额字段的 BigDecimal 精确序列化、Java DTO 和存量数据处置仍由 main 在 `CONTRACT-0` 冻结。候选 SQL 没有写入 Flyway，也没有对任何数据库执行。
 
 ### Task SHARED-REV：共享业务版本账本
 
@@ -376,7 +382,9 @@ flowchart TD
 - `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/portal/CollaborationPortalService.java`
 - `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/membership/controller/ProjectTeamController.java`
 
-实现：所有新门面复用同一处 session/project/member/authVersion/action/resource 校验，避免各页面复制不同门禁。
+实现：所有新门面复用同一处门禁，依次实时检查公司账号仍为 ACTIVE、Core 项目访问仍有效、协同空间仍为 ACTIVE、内部成员已按权威项目授权 reconcile、成员与 `authVersion` 未变化、角色允许当前动作，最后确认目标资源也属于当前项目。这样避免各页面复制不同门禁。
+
+当前 Loop A 预门禁小步只新增 `WorkspaceAccessService`、`WorkspaceAccessContext` 和 11 项独立测试，不修改已被 miniapp 候选占用的 `CollaborationApplicationService.java`。安全复审确认该候选类 P0=0、P1=0，但仓库生产 Controller 尚无调用点；本任务只有在冻结基线完成真实路由接线、旧入口委托和路由级负向测试后才能标记 DONE。
 
 ### Task COLLAB-PERM：权限目录、旧空间对齐和服务层保护
 
@@ -384,11 +392,13 @@ flowchart TD
 
 修改：
 
-- `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/membership/application/DefaultProjectRoleCatalog.java`
+- `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/membership/domain/DefaultProjectRoleCatalog.java`
 - `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/membership/application/ProjectTeamManagementService.java`
 - 对应角色、同步和既有空间测试
 
 实现：更新系统角色模板；补显式 reconcile 调用或迁移候选；受保护动作在服务层再次校验 `PROJECT_OWNER`。
+
+当前预门禁已完成系统角色目录和测试，并在无编号 SQL 中把历史 `PARTICIPANT` 的 FILE/BIM 旧权限精确收敛为七项项目级白名单；正式回填仍需 main 分配 Flyway、在隔离快照验证，因此本任务仍未 DONE。
 
 ### Task COLLAB-FACADE：工程树、文件和经营协同门面
 
@@ -502,6 +512,8 @@ flowchart TD
 - Overview、Team、Bim 迁移到公共 workspace composable
 
 目标测试：路由 projectId 变化、session stale、project mismatch、raw PUT 上传头、409 最新数据均只有一套行为。
+
+当前预门禁已完成公共 composable、raw PUT、DELETE、409 `data` 保留和 files/models/business API 候选，前端 178 项测试、类型检查和生产构建通过。公共工作区同时处理服务端过期码、组件卸载后的旧请求以及同项目 token 被新会话替换的竞态；旧页面不能清掉新页面的标签页凭证，旧 token 的成功响应也不会覆盖新会话。为避免与现有页面和 miniapp 热点并发冲突，本小步没有接业务 View，也没有改路由或 `WorkspaceShell`；文件/模型精确 DTO、校验值格式、部分请求字段和 BigDecimal 金额序列化仍标记为 `CONTRACT-0` 待定。
 
 ### Task FE-ROUTES / FE-FILES / FE-MODELS / FE-BUSINESS
 
