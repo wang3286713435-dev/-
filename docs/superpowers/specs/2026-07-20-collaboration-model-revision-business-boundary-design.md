@@ -2,9 +2,11 @@
 
 更新时间：2026-07-20
 
-文档状态：对话设计已确认，书面规格待用户复核，尚未进入实施计划
+文档状态：书面规格已由用户确认，待实施任务图确认，尚未进入功能开发
 
-设计基线：统一主线 Git 对象 `cb4c6e4378a8c88047837e9c77d24a4ce0795c2a`
+规格审计基线：统一主线 Git 对象 `cb4c6e4378a8c88047837e9c77d24a4ce0795c2a`
+
+实施基线：规划时观测到本地 `main` 为 `33e1293bf4e3f19d1823582dd4826f6aa1a4dbde`，且 M3Y-4 正在修改共享存储、Viewer 和 V51 迁移；实际开发必须等待 M3Y-4 文件冻结或合入后，由 main agent 重新确认 SHA、共享文件责任区和 Flyway 版本号。
 
 适用范围：项目管理平台共享资产底座、`delivery-collaboration`、`collaboration-frontend` 及隔离验证环境
 
@@ -434,7 +436,7 @@ flowchart TD
 - `GET /api/collaboration/projects/{projectId}/business-profile`
 - `PUT /api/collaboration/projects/{projectId}/business-profile`
 
-所有接口沿用现有 `X-Collaboration-Session` 工作区会话方式，不新增第三种认证头。
+所有接口继续使用 `X-Collaboration-Session` 作为用户身份与工作区认证方式，不新增第三种身份认证头。仅 content PUT 额外携带 `X-Collaboration-Upload-Ticket`：它是 prepare 签发的短时、单次上传操作能力，不代表用户身份，使用后立即失效，并且必须从访问日志、错误信息和监控标签中脱敏。
 
 ### 10.2 共享资产服务
 
