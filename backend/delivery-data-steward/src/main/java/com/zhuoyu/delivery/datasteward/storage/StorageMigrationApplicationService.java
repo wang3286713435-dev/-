@@ -19,6 +19,10 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificatio
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCoverageSummaryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationDistributionItem;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailureSummary;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailurePoolResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailureRetryRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailureRetryResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCircuitResetRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationIntegrityIssue;
@@ -77,6 +81,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -138,18 +145,22 @@ public class StorageMigrationApplicationService {
     private static final int QUEUE_DEFAULT_TOTAL_FILES = 20;
     private static final int QUEUE_MAX_TOTAL_FILES = 200;
     private static final long QUEUE_DEFAULT_TOTAL_BYTES = 200L * 1024L * 1024L;
-    private static final long QUEUE_MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
+    private static final long QUEUE_MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
     private static final int QUEUE_DEFAULT_FILES_PER_TICK = 5;
     private static final int QUEUE_MAX_FILES_PER_TICK = 20;
     private static final long QUEUE_DEFAULT_BYTES_PER_TICK = 50L * 1024L * 1024L;
     private static final long QUEUE_MAX_BYTES_PER_TICK = 200L * 1024L * 1024L;
-    private static final long QUEUE_LEASE_SECONDS = 60L;
+    private static final long QUEUE_MAX_FILE_SIZE_BYTES = 2L * 1024L * 1024L * 1024L;
+    private static final long QUEUE_LEASE_SECONDS = 180L;
+    private static final long QUEUE_HEARTBEAT_SECONDS = 30L;
+    private static final long QUEUE_STALE_HEARTBEAT_SECONDS = 360L;
     private static final int QUEUE_ITEM_LIMIT = 200;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
     private final Map<Long, Instant> pausedLongRuns = new ConcurrentHashMap<>();
     private volatile Instant objectificationRunPausedAt;
 
@@ -1587,6 +1598,9 @@ public class StorageMigrationApplicationService {
             counts.pausedJobCount(),
             counts.failedJobCount(),
             counts.completedJobCount(),
+            counts.completedWithFailuresJobCount(),
+            counts.circuitOpenJobCount(),
+            retryWaitItemCount(),
             objectificationQueueWarnings(),
             queueProjectProgressRows(runOverview.projects()),
             recentQueueJobs(10),
@@ -1692,6 +1706,184 @@ public class StorageMigrationApplicationService {
         );
     }
 
+    public StorageObjectificationFailurePoolResponse objectificationFailurePool(
+        Long userId,
+        Long projectId,
+        String failureCategory,
+        String retryDisposition,
+        Integer pageNo,
+        Integer pageSize
+    ) {
+        requireSuperAdminForQueue(userId);
+        int safePageNo = pageNo == null ? 1 : Math.max(1, pageNo);
+        int safePageSize = pageSize == null ? 20 : Math.max(1, Math.min(100, pageSize));
+        String category = normalizeOptionalQueueFilter(failureCategory);
+        String disposition = normalizeOptionalQueueFilter(retryDisposition);
+        String projectFilter = projectId == null ? "" : " AND i.project_id = :projectId\n";
+        String categoryFilter = category == null ? "" : " AND i.failure_category = :failureCategory\n";
+        String dispositionFilter = disposition == null ? "" : " AND i.retry_disposition = :retryDisposition\n";
+        MapSqlParameterSource params = new MapSqlParameterSource()
+            .addValue("limit", safePageSize)
+            .addValue("offset", (safePageNo - 1L) * safePageSize);
+        if (projectId != null) {
+            params.addValue("projectId", projectId);
+        }
+        if (category != null) {
+            params.addValue("failureCategory", category);
+        }
+        if (disposition != null) {
+            params.addValue("retryDisposition", disposition);
+        }
+        String where = """
+            FROM data_objectification_job_items i
+            JOIN core_projects p ON p.id = i.project_id
+            JOIN data_file_resources f ON f.id = i.file_id
+            JOIN data_objectification_jobs j ON j.id = i.job_id AND j.deleted = 0
+            LEFT JOIN data_file_object_versions fov
+              ON fov.file_id = i.file_id
+             AND fov.active = 1
+             AND fov.deleted = 0
+             AND fov.storage_state = 'OBJECT_STORED'
+            WHERE i.deleted = 0
+              AND i.item_status IN ('FAILED', 'RETRY_WAIT')
+            """ + projectFilter + categoryFilter + dispositionFilter;
+        Long total = jdbcTemplate.queryForObject("SELECT COUNT(1) " + where, params, Long.class);
+        List<StorageObjectificationQueueJobItemResponse> items = jdbcTemplate.query("""
+            SELECT i.id, i.job_id, i.project_id, p.code AS project_code, p.name AS project_name,
+                   i.file_id, f.original_name, i.item_status, i.failure_reason,
+                   i.failure_code, i.failure_category, i.retry_disposition,
+                   i.retry_count, i.auto_retry_count, i.next_retry_at, i.last_failed_at,
+                   i.size_bytes, i.migration_task_id,
+                   CASE WHEN fov.file_id IS NULL THEN 0 ELSE 1 END AS object_stored,
+                   i.started_at, i.completed_at, i.updated_at
+            """ + where + """
+            ORDER BY COALESCE(i.next_retry_at, i.last_failed_at, i.updated_at) DESC, i.id DESC
+            LIMIT :limit OFFSET :offset
+            """, params, (rs, rowNum) -> mapQueueItem(rs));
+        return new StorageObjectificationFailurePoolResponse(
+            safePageNo,
+            safePageSize,
+            total == null ? 0L : total,
+            items
+        );
+    }
+
+    public StorageObjectificationFailureRetryResponse retryObjectificationFailurePoolItems(
+        Long userId,
+        StorageObjectificationFailureRetryRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_FAILURE_RETRY_CONFIRM_REQUIRED",
+                "重试失败池项必须 confirmed=true。", HttpStatus.BAD_REQUEST);
+        }
+        List<Long> itemIds = request.itemIds() == null
+            ? List.of()
+            : request.itemIds().stream().filter(Objects::nonNull).distinct().toList();
+        if (itemIds.isEmpty() || itemIds.size() > 100) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_FAILURE_RETRY_ITEM_LIMIT",
+                "每次必须选择 1 至 100 个失败项。", HttpStatus.BAD_REQUEST);
+        }
+        List<RetryableQueueItem> retryable = jdbcTemplate.query("""
+            SELECT i.id, i.job_id, i.retry_disposition
+            FROM data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id
+            WHERE i.id IN (:itemIds)
+              AND i.deleted = 0
+              AND i.item_status = 'FAILED'
+              AND j.deleted = 0
+              AND j.circuit_state = 'CLOSED'
+            """, new MapSqlParameterSource("itemIds", itemIds), (rs, rowNum) -> new RetryableQueueItem(
+            rs.getLong("id"),
+            rs.getLong("job_id"),
+            rs.getString("retry_disposition")
+        ));
+        List<Long> retryableItemIds = retryable.stream()
+            .filter(item -> queuePolicy.canManuallyRetry(item.retryDisposition()))
+            .map(RetryableQueueItem::itemId)
+            .toList();
+        Set<Long> affectedJobIds = retryable.stream()
+            .filter(item -> retryableItemIds.contains(item.itemId()))
+            .map(RetryableQueueItem::jobId)
+            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        if (!retryableItemIds.isEmpty()) {
+            jdbcTemplate.update("""
+                UPDATE data_objectification_job_items
+                SET item_status = 'PENDING',
+                    failure_reason = NULL,
+                    retry_count = retry_count + 1,
+                    auto_retry_count = 0,
+                    next_retry_at = NULL,
+                    started_at = NULL,
+                    completed_at = NULL
+                WHERE id IN (:itemIds)
+                  AND deleted = 0
+                  AND item_status = 'FAILED'
+                """, new MapSqlParameterSource("itemIds", retryableItemIds));
+            jdbcTemplate.update("""
+                UPDATE data_objectification_jobs
+                SET job_status = 'QUEUED',
+                    finished_at = NULL,
+                    worker_lease_until = NULL,
+                    worker_lease_owner = NULL,
+                    worker_heartbeat_at = NULL,
+                    updated_by = :userId
+                WHERE id IN (:jobIds)
+                  AND deleted = 0
+                  AND circuit_state = 'CLOSED'
+                """, new MapSqlParameterSource()
+                .addValue("jobIds", affectedJobIds)
+                .addValue("userId", userId));
+            affectedJobIds.forEach(jobId -> refreshQueueJobProgress(jobId, "QUEUED"));
+        }
+        auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.failure-pool.retry",
+            "OBJECTIFICATION_ITEM_SET", String.valueOf(itemIds.size()), userId,
+            Map.of("requestedCount", itemIds.size(), "retriedCount", retryableItemIds.size()));
+        return new StorageObjectificationFailureRetryResponse(
+            itemIds.size(),
+            retryableItemIds.size(),
+            itemIds.size() - retryableItemIds.size(),
+            List.copyOf(affectedJobIds)
+        );
+    }
+
+    public StorageObjectificationQueueJobDetailResponse resetObjectificationQueueCircuit(
+        Long userId,
+        Long jobId,
+        StorageObjectificationCircuitResetRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_CIRCUIT_RESET_CONFIRM_REQUIRED",
+                "解除熔断必须 confirmed=true。", HttpStatus.BAD_REQUEST);
+        }
+        int updated = jdbcTemplate.update("""
+            UPDATE data_objectification_jobs
+            SET job_status = 'COMPLETED_WITH_FAILURES',
+                circuit_state = 'CLOSED',
+                terminal_reason = NULL,
+                consecutive_failed_batches = 0,
+                worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
+                updated_by = :userId
+            WHERE id = :jobId
+              AND deleted = 0
+              AND job_status = 'CIRCUIT_OPEN'
+              AND circuit_state = 'OPEN'
+            """, new MapSqlParameterSource()
+            .addValue("jobId", jobId)
+            .addValue("userId", userId));
+        if (updated <= 0) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_CIRCUIT_NOT_OPEN",
+                "当前队列链路未处于可解除的熔断状态。", HttpStatus.CONFLICT);
+        }
+        auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.circuit.reset",
+            "OBJECTIFICATION_JOB", String.valueOf(jobId), userId, Map.of("jobId", jobId));
+        autoContinueProjectQueueIfNeeded(jobId, "COMPLETED_WITH_FAILURES");
+        return objectificationQueueJobDetail(userId, jobId);
+    }
+
     public StorageObjectificationQueueJobDetailResponse pauseObjectificationQueueJob(Long userId, Long jobId) {
         requireSuperAdminForQueue(userId);
         jdbcTemplate.update("""
@@ -1699,6 +1891,8 @@ public class StorageMigrationApplicationService {
             SET job_status = 'PAUSED',
                 paused_at = CURRENT_TIMESTAMP,
                 worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
                 updated_by = :userId
             WHERE id = :jobId
               AND deleted = 0
@@ -1718,6 +1912,8 @@ public class StorageMigrationApplicationService {
             SET job_status = 'QUEUED',
                 paused_at = NULL,
                 worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
                 updated_by = :userId
             WHERE id = :jobId
               AND deleted = 0
@@ -1732,32 +1928,62 @@ public class StorageMigrationApplicationService {
 
     public StorageObjectificationQueueJobDetailResponse retryFailedObjectificationQueueJob(Long userId, Long jobId) {
         requireSuperAdminForQueue(userId);
-        jdbcTemplate.update("""
+        int retried = jdbcTemplate.update("""
             UPDATE data_objectification_job_items
             SET item_status = 'PENDING',
                 failure_reason = NULL,
                 retry_count = retry_count + 1,
+                next_retry_at = NULL,
                 started_at = NULL,
                 completed_at = NULL
             WHERE job_id = :jobId
               AND deleted = 0
               AND item_status = 'FAILED'
+              AND (retry_disposition IS NULL OR retry_disposition IN ('AUTO_RETRY', 'MANUAL_RETRY'))
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_objectification_jobs retry_job
+                  WHERE retry_job.id = data_objectification_job_items.job_id
+                    AND retry_job.deleted = 0
+                    AND retry_job.circuit_state = 'CLOSED'
+              )
             """, new MapSqlParameterSource("jobId", jobId));
+        if (retried <= 0) {
+            Long failedCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(1)
+                FROM data_objectification_job_items
+                WHERE job_id = :jobId
+                  AND deleted = 0
+                  AND item_status = 'FAILED'
+                """, new MapSqlParameterSource("jobId", jobId), Long.class);
+            if (failedCount != null && failedCount > 0) {
+                throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_NO_RETRYABLE_FAILURES",
+                    "当前任务没有允许重试的失败项；治理类失败需先人工处理原因。", HttpStatus.CONFLICT);
+            }
+            auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.job.retry-failed",
+                "OBJECTIFICATION_JOB", String.valueOf(jobId), userId,
+                Map.of("jobId", jobId, "retriedItemCount", 0));
+            return objectificationQueueJobDetail(userId, jobId);
+        }
         jdbcTemplate.update("""
             UPDATE data_objectification_jobs
             SET job_status = 'QUEUED',
                 finished_at = NULL,
                 worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
                 updated_by = :userId
             WHERE id = :jobId
               AND deleted = 0
-              AND job_status IN ('FAILED', 'COMPLETED', 'PAUSED', 'RUNNING', 'QUEUED')
+              AND circuit_state = 'CLOSED'
+              AND job_status IN ('FAILED', 'COMPLETED', 'COMPLETED_WITH_FAILURES', 'PAUSED', 'RUNNING', 'QUEUED')
             """, new MapSqlParameterSource()
             .addValue("jobId", jobId)
             .addValue("userId", userId));
         refreshQueueJobProgress(jobId, null);
         auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.job.retry-failed",
-            "OBJECTIFICATION_JOB", String.valueOf(jobId), userId, Map.of("jobId", jobId));
+            "OBJECTIFICATION_JOB", String.valueOf(jobId), userId,
+            Map.of("jobId", jobId, "retriedItemCount", retried));
         return objectificationQueueJobDetail(userId, jobId);
     }
 
@@ -1770,12 +1996,14 @@ public class StorageMigrationApplicationService {
                 completed_at = CURRENT_TIMESTAMP
             WHERE job_id = :jobId
               AND deleted = 0
-              AND item_status IN ('PENDING', 'RUNNING')
+              AND item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
             """, new MapSqlParameterSource("jobId", jobId));
         jdbcTemplate.update("""
             UPDATE data_objectification_jobs
             SET job_status = 'CANCELED',
                 worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
                 finished_at = CURRENT_TIMESTAMP,
                 updated_by = :userId
             WHERE id = :jobId
@@ -1789,10 +2017,11 @@ public class StorageMigrationApplicationService {
         return objectificationQueueJobDetail(userId, jobId);
     }
 
-    public void pollObjectificationQueue() {
+    public void pollObjectificationQueue(String workerLeaseOwner) {
         normalizeCanceledQueueItems();
+        promoteDueRetryWaitItems();
         recoverStaleQueueItems();
-        QueueJobWorkRow job = leaseNextQueueJob();
+        QueueJobWorkRow job = leaseNextQueueJob(workerLeaseOwner);
         if (job == null) {
             return;
         }
@@ -2162,19 +2391,36 @@ public class StorageMigrationApplicationService {
     }
 
     private Long insertQueueJob(Long userId, ObjectificationQueueConfig config, ObjectificationRunSelection selection) {
+        return insertQueueJob(userId, config, selection, null);
+    }
+
+    private Long insertQueueJob(
+        Long userId,
+        ObjectificationQueueConfig config,
+        ObjectificationRunSelection selection,
+        QueueChainMetadata chain
+    ) {
         String code = QUEUE_CODE + "-" + Instant.now().toEpochMilli();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO data_objectification_jobs (
+                parent_job_id, continuation_root_id, continuation_sequence, consecutive_failed_batches,
                 job_code, job_name, scope_type, project_ids_json, job_status, target_provider,
-                total_files, total_bytes, max_files_per_tick, max_bytes_per_tick,
+                total_files, total_bytes, max_total_files, max_total_bytes,
+                max_files_per_tick, max_bytes_per_tick,
                 max_file_size_bytes, continue_on_failure, created_by, updated_by
             ) VALUES (
+                :parentJobId, :continuationRootId, :continuationSequence, :consecutiveFailedBatches,
                 :jobCode, :jobName, :scopeType, :projectIdsJson, 'QUEUED', :targetProvider,
-                :totalFiles, :totalBytes, :maxFilesPerTick, :maxBytesPerTick,
+                :totalFiles, :totalBytes, :maxTotalFiles, :maxTotalBytes,
+                :maxFilesPerTick, :maxBytesPerTick,
                 :maxFileSizeBytes, :continueOnFailure, :userId, :userId
             )
             """, new MapSqlParameterSource()
+            .addValue("parentJobId", chain == null ? null : chain.parentJobId())
+            .addValue("continuationRootId", chain == null ? null : chain.continuationRootId())
+            .addValue("continuationSequence", chain == null ? 0 : chain.continuationSequence())
+            .addValue("consecutiveFailedBatches", chain == null ? 0 : chain.consecutiveFailedBatches())
             .addValue("jobCode", code)
             .addValue("jobName", config.jobName())
             .addValue("scopeType", config.scopeType())
@@ -2182,12 +2428,23 @@ public class StorageMigrationApplicationService {
             .addValue("targetProvider", config.targetProvider())
             .addValue("totalFiles", selection.selectedFileCount())
             .addValue("totalBytes", selection.selectedTotalBytes())
+            .addValue("maxTotalFiles", config.maxTotalFiles())
+            .addValue("maxTotalBytes", config.maxTotalBytes())
             .addValue("maxFilesPerTick", config.maxFilesPerTick())
             .addValue("maxBytesPerTick", config.maxBytesPerTick())
             .addValue("maxFileSizeBytes", config.maxFileSizeBytes())
             .addValue("continueOnFailure", config.continueOnFailure() ? 1 : 0)
             .addValue("userId", userId), keyHolder);
-        return Objects.requireNonNull(keyHolder.getKey()).longValue();
+        Long jobId = Objects.requireNonNull(keyHolder.getKey()).longValue();
+        if (chain == null || chain.continuationRootId() == null) {
+            jdbcTemplate.update("""
+                UPDATE data_objectification_jobs
+                SET continuation_root_id = id
+                WHERE id = :jobId
+                  AND continuation_root_id IS NULL
+                """, new MapSqlParameterSource("jobId", jobId));
+        }
+        return jobId;
     }
 
     private void insertQueueItems(Long jobId, ObjectificationRunSelection selection) {
@@ -2216,7 +2473,8 @@ public class StorageMigrationApplicationService {
         }
     }
 
-    private QueueJobWorkRow leaseNextQueueJob() {
+    private QueueJobWorkRow leaseNextQueueJob(String workerLeaseOwner) {
+        String safeLeaseOwner = hasText(workerLeaseOwner) ? truncate(workerLeaseOwner, 120) : "queue-worker";
         List<QueueJobWorkRow> rows = jdbcTemplate.query("""
             SELECT id, job_code, job_name, job_status, target_provider,
                    max_files_per_tick, max_bytes_per_tick, max_file_size_bytes,
@@ -2224,7 +2482,15 @@ public class StorageMigrationApplicationService {
             FROM data_objectification_jobs
             WHERE deleted = 0
               AND job_status IN ('QUEUED', 'RUNNING')
+              AND circuit_state = 'CLOSED'
               AND (worker_lease_until IS NULL OR worker_lease_until < CURRENT_TIMESTAMP)
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_objectification_job_items pending_item
+                  WHERE pending_item.job_id = data_objectification_jobs.id
+                    AND pending_item.deleted = 0
+                    AND pending_item.item_status = 'PENDING'
+              )
             ORDER BY created_at, id
             LIMIT 1
             """, new MapSqlParameterSource(), (rs, rowNum) -> new QueueJobWorkRow(
@@ -2237,7 +2503,8 @@ public class StorageMigrationApplicationService {
             rs.getLong("max_bytes_per_tick"),
             rs.getLong("max_file_size_bytes"),
             rs.getBoolean("continue_on_failure"),
-            rs.getLong("created_by")
+            rs.getLong("created_by"),
+            safeLeaseOwner
         ));
         if (rows.isEmpty()) {
             return null;
@@ -2248,6 +2515,8 @@ public class StorageMigrationApplicationService {
             SET job_status = 'RUNNING',
                 started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
                 worker_lease_until = :leaseUntil,
+                worker_lease_owner = :leaseOwner,
+                worker_heartbeat_at = CURRENT_TIMESTAMP,
                 updated_by = COALESCE(updated_by, created_by)
             WHERE id = :jobId
               AND deleted = 0
@@ -2255,6 +2524,7 @@ public class StorageMigrationApplicationService {
               AND (worker_lease_until IS NULL OR worker_lease_until < CURRENT_TIMESTAMP)
             """, new MapSqlParameterSource()
             .addValue("jobId", row.jobId())
+            .addValue("leaseOwner", safeLeaseOwner)
             .addValue("leaseUntil", Timestamp.from(Instant.now().plusSeconds(QUEUE_LEASE_SECONDS))));
         return updated > 0 ? row : null;
     }
@@ -2266,7 +2536,7 @@ public class StorageMigrationApplicationService {
             return;
         }
         for (QueueItemWorkRow item : items) {
-            if (!isQueueJobRunning(job.jobId())) {
+            if (!isQueueJobRunning(job.jobId(), job.workerLeaseOwner())) {
                 break;
             }
             processQueueItem(job, item);
@@ -2277,7 +2547,8 @@ public class StorageMigrationApplicationService {
 
     private List<QueueItemWorkRow> pendingQueueItems(QueueJobWorkRow job) {
         List<QueueItemWorkRow> candidates = jdbcTemplate.query("""
-            SELECT id, project_id, file_id, COALESCE(size_bytes, 0) AS size_bytes
+            SELECT id, project_id, file_id, COALESCE(size_bytes, 0) AS size_bytes,
+                   auto_retry_count
             FROM data_objectification_job_items
             WHERE job_id = :jobId
               AND deleted = 0
@@ -2292,7 +2563,8 @@ public class StorageMigrationApplicationService {
             rs.getLong("id"),
             rs.getLong("project_id"),
             rs.getLong("file_id"),
-            rs.getLong("size_bytes")
+            rs.getLong("size_bytes"),
+            rs.getInt("auto_retry_count")
         ));
         List<QueueItemWorkRow> result = new ArrayList<>();
         long bytes = 0L;
@@ -2314,7 +2586,9 @@ public class StorageMigrationApplicationService {
             UPDATE data_objectification_job_items
             SET item_status = 'RUNNING',
                 started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
-                failure_reason = NULL
+                failure_reason = NULL,
+                next_retry_at = NULL,
+                last_heartbeat_at = CURRENT_TIMESTAMP
             WHERE id = :itemId
               AND item_status = 'PENDING'
               AND deleted = 0
@@ -2322,6 +2596,17 @@ public class StorageMigrationApplicationService {
         if (marked <= 0) {
             return;
         }
+        ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "objectification-lease-heartbeat-" + item.itemId());
+            thread.setDaemon(true);
+            return thread;
+        });
+        ScheduledFuture<?> heartbeat = heartbeatExecutor.scheduleAtFixedRate(
+            () -> renewQueueLease(job, item.itemId()),
+            QUEUE_HEARTBEAT_SECONDS,
+            QUEUE_HEARTBEAT_SECONDS,
+            TimeUnit.SECONDS
+        );
         try {
             StorageMigrationTaskDetailResponse detail = createTask(
                 job.userId(),
@@ -2337,13 +2622,87 @@ public class StorageMigrationApplicationService {
                 markQueueItemDone(item.itemId(), "SKIPPED", detail.taskId(),
                     row == null ? "ALREADY_STORED:文件已对象化，队列跳过。" : row.resultCode() + ":" + row.message());
             } else {
-                String reason = row == null ? safeMessage(detail.message(), detail.taskStatus())
-                    : row.resultCode() + ":" + row.message();
-                markQueueItemDone(item.itemId(), "FAILED", detail.taskId(), reason);
+                String failureCode = row == null ? "STORAGE_MIGRATION_FAILED" : row.resultCode();
+                handleQueueItemFailure(item, detail.taskId(), failureCode);
             }
+        } catch (BusinessException exception) {
+            handleQueueItemFailure(item, null, exception.getCode());
         } catch (Exception exception) {
-            markQueueItemDone(item.itemId(), "FAILED", null, "QUEUE_ITEM_FAILED:对象化队列处理失败。");
+            handleQueueItemFailure(item, null, "QUEUE_ITEM_FAILED");
+        } finally {
+            heartbeat.cancel(false);
+            heartbeatExecutor.shutdownNow();
         }
+    }
+
+    private void renewQueueLease(QueueJobWorkRow job, Long itemId) {
+        Instant now = Instant.now();
+        jdbcTemplate.update("""
+            UPDATE data_objectification_jobs
+            SET worker_lease_until = :leaseUntil,
+                worker_heartbeat_at = :heartbeatAt
+            WHERE id = :jobId
+              AND deleted = 0
+              AND job_status = 'RUNNING'
+              AND worker_lease_owner = :leaseOwner
+            """, new MapSqlParameterSource()
+            .addValue("jobId", job.jobId())
+            .addValue("leaseOwner", job.workerLeaseOwner())
+            .addValue("leaseUntil", Timestamp.from(now.plusSeconds(QUEUE_LEASE_SECONDS)))
+            .addValue("heartbeatAt", Timestamp.from(now)));
+        jdbcTemplate.update("""
+            UPDATE data_objectification_job_items
+            SET last_heartbeat_at = :heartbeatAt
+            WHERE id = :itemId
+              AND deleted = 0
+              AND item_status = 'RUNNING'
+            """, new MapSqlParameterSource()
+            .addValue("itemId", itemId)
+            .addValue("heartbeatAt", Timestamp.from(now)));
+    }
+
+    private void handleQueueItemFailure(QueueItemWorkRow item, Long taskId, String rawFailureCode) {
+        String failureCode = normalizeQueueFailureCode(rawFailureCode);
+        StorageObjectificationQueuePolicy.FailureDecision decision = queuePolicy.classify(failureCode);
+        Instant failedAt = Instant.now();
+        int nextAutomaticRetryCount = item.autoRetryCount();
+        Instant nextRetryAt = null;
+        String retryDisposition = decision.retryDisposition();
+        if ("AUTO_RETRY".equals(retryDisposition)) {
+            nextAutomaticRetryCount++;
+            nextRetryAt = queuePolicy.nextRetryAt(failedAt, nextAutomaticRetryCount);
+            if (nextRetryAt == null) {
+                retryDisposition = "MANUAL_RETRY";
+            }
+        }
+        String status = nextRetryAt == null ? "FAILED" : "RETRY_WAIT";
+        jdbcTemplate.update("""
+            UPDATE data_objectification_job_items
+            SET item_status = :status,
+                migration_task_id = :taskId,
+                failure_reason = :failureReason,
+                failure_code = :failureCode,
+                failure_category = :failureCategory,
+                retry_disposition = :retryDisposition,
+                auto_retry_count = :autoRetryCount,
+                next_retry_at = :nextRetryAt,
+                last_failed_at = :failedAt,
+                last_heartbeat_at = :failedAt,
+                completed_at = :completedAt
+            WHERE id = :itemId
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("itemId", item.itemId())
+            .addValue("status", status)
+            .addValue("taskId", taskId)
+            .addValue("failureReason", queueFailureMessage(decision.failureCategory(), retryDisposition))
+            .addValue("failureCode", failureCode)
+            .addValue("failureCategory", decision.failureCategory())
+            .addValue("retryDisposition", retryDisposition)
+            .addValue("autoRetryCount", nextAutomaticRetryCount)
+            .addValue("nextRetryAt", nextRetryAt == null ? null : Timestamp.from(nextRetryAt))
+            .addValue("failedAt", Timestamp.from(failedAt))
+            .addValue("completedAt", nextRetryAt == null ? Timestamp.from(failedAt) : null));
     }
 
     private void markQueueItemDone(Long itemId, String status, Long taskId, String reason) {
@@ -2357,6 +2716,11 @@ public class StorageMigrationApplicationService {
                 migration_task_id = :taskId,
                 storage_object_id = :objectId,
                 failure_reason = :reason,
+                failure_code = NULL,
+                failure_category = NULL,
+                retry_disposition = NULL,
+                next_retry_at = NULL,
+                last_heartbeat_at = CURRENT_TIMESTAMP,
                 completed_at = CURRENT_TIMESTAMP
             WHERE id = :itemId
             """, new MapSqlParameterSource()
@@ -2383,6 +2747,23 @@ public class StorageMigrationApplicationService {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    private void promoteDueRetryWaitItems() {
+        jdbcTemplate.update("""
+            UPDATE data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id
+            SET i.item_status = 'PENDING',
+                i.next_retry_at = NULL,
+                i.completed_at = NULL
+            WHERE i.deleted = 0
+              AND j.deleted = 0
+              AND j.circuit_state = 'CLOSED'
+              AND j.job_status IN ('QUEUED', 'RUNNING')
+              AND i.item_status = 'RETRY_WAIT'
+              AND i.next_retry_at IS NOT NULL
+              AND i.next_retry_at <= CURRENT_TIMESTAMP
+            """, new MapSqlParameterSource());
+    }
+
     private void recoverStaleQueueItems() {
         jdbcTemplate.update("""
             UPDATE data_objectification_job_items i
@@ -2390,14 +2771,20 @@ public class StorageMigrationApplicationService {
             SET i.item_status = 'PENDING',
                 i.failure_reason = 'WORKER_RECOVERED:后台 worker 重启后恢复待处理。',
                 i.started_at = NULL,
+                i.last_heartbeat_at = NULL,
                 j.worker_lease_until = NULL,
+                j.worker_lease_owner = NULL,
+                j.worker_heartbeat_at = NULL,
                 j.job_status = 'QUEUED'
             WHERE i.deleted = 0
               AND j.deleted = 0
               AND i.item_status = 'RUNNING'
-              AND i.updated_at < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 MINUTE)
               AND j.job_status = 'RUNNING'
-            """, new MapSqlParameterSource());
+              AND j.worker_lease_until IS NOT NULL
+              AND j.worker_lease_until < CURRENT_TIMESTAMP
+              AND (i.last_heartbeat_at IS NULL
+                   OR i.last_heartbeat_at < TIMESTAMPADD(SECOND, -:staleSeconds, CURRENT_TIMESTAMP))
+            """, new MapSqlParameterSource("staleSeconds", QUEUE_STALE_HEARTBEAT_SECONDS));
     }
 
     private void normalizeCanceledQueueItems() {
@@ -2408,7 +2795,7 @@ public class StorageMigrationApplicationService {
             WHERE j.deleted = 0
               AND i.deleted = 0
               AND j.job_status = 'CANCELED'
-              AND i.item_status IN ('PENDING', 'RUNNING')
+              AND i.item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
             """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
         if (jobIds.isEmpty()) {
             return;
@@ -2422,7 +2809,7 @@ public class StorageMigrationApplicationService {
             WHERE i.deleted = 0
               AND j.deleted = 0
               AND j.job_status = 'CANCELED'
-              AND i.item_status IN ('PENDING', 'RUNNING')
+              AND i.item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
             """, new MapSqlParameterSource());
         for (Long jobId : jobIds) {
             refreshQueueJobProgress(jobId, "CANCELED");
@@ -2454,19 +2841,52 @@ public class StorageMigrationApplicationService {
 
     private void finalizeQueueJobIfDone(Long jobId) {
         QueueItemCounts counts = queueItemCounts(jobId);
-        if (counts.pendingFiles() > 0 || counts.runningFiles() > 0) {
+        if (counts.pendingFiles() > 0 || counts.runningFiles() > 0 || counts.retryWaitFiles() > 0) {
             jdbcTemplate.update("""
                 UPDATE data_objectification_jobs
-                SET worker_lease_until = NULL
+                SET job_status = CASE WHEN :retryWaitFiles > 0 THEN 'QUEUED' ELSE job_status END,
+                    worker_lease_until = NULL,
+                    worker_lease_owner = NULL,
+                    worker_heartbeat_at = NULL
                 WHERE id = :jobId
                   AND deleted = 0
                   AND job_status = 'RUNNING'
-                """, new MapSqlParameterSource("jobId", jobId));
+                """, new MapSqlParameterSource()
+                .addValue("jobId", jobId)
+                .addValue("retryWaitFiles", counts.retryWaitFiles()));
             return;
         }
-        String status = counts.failedFiles() > 0 && counts.successFiles() == 0 && counts.skippedFiles() == 0
-            ? "FAILED"
-            : "COMPLETED";
+        QueueContinuationSource source = queueContinuationSource(jobId);
+        if (source == null) {
+            return;
+        }
+        String dominantFailureCategory = dominantFailureCategory(jobId);
+        boolean allFailed = counts.failedFiles() > 0
+            && counts.successFiles() == 0
+            && counts.skippedFiles() == 0;
+        int consecutiveFailedBatches = allFailed
+            ? Objects.equals(dominantFailureCategory, source.previousFailureCategory())
+                ? source.consecutiveFailedBatches() + 1
+                : 1
+            : 0;
+        String status = queuePolicy.terminalJobStatus(counts.failedFiles(), source.continueOnFailure());
+        String circuitState = "CLOSED";
+        String terminalReason = null;
+        if ("COMPLETED_WITH_FAILURES".equals(status) && source.continueOnFailure()) {
+            long sameCategoryFailures = consecutiveTerminalFailureCount(
+                source.continuationRootId(), dominantFailureCategory
+            );
+            StorageObjectificationQueuePolicy.CircuitDecision circuit = queuePolicy.evaluateCircuit(
+                source.continuationSequence(),
+                consecutiveFailedBatches,
+                sameCategoryFailures
+            );
+            if (circuit.open()) {
+                status = "CIRCUIT_OPEN";
+                circuitState = "OPEN";
+                terminalReason = circuit.reason();
+            }
+        }
         jdbcTemplate.update("""
             UPDATE data_objectification_jobs
             SET job_status = :status,
@@ -2475,7 +2895,13 @@ public class StorageMigrationApplicationService {
                 failed_files = :failedFiles,
                 skipped_files = :skippedFiles,
                 processed_bytes = :processedBytes,
+                consecutive_failed_batches = :consecutiveFailedBatches,
+                dominant_failure_category = :dominantFailureCategory,
+                circuit_state = :circuitState,
+                terminal_reason = :terminalReason,
                 worker_lease_until = NULL,
+                worker_lease_owner = NULL,
+                worker_heartbeat_at = NULL,
                 finished_at = CURRENT_TIMESTAMP
             WHERE id = :jobId
               AND deleted = 0
@@ -2487,12 +2913,16 @@ public class StorageMigrationApplicationService {
             .addValue("successFiles", counts.successFiles())
             .addValue("failedFiles", counts.failedFiles())
             .addValue("skippedFiles", counts.skippedFiles())
-            .addValue("processedBytes", counts.processedBytes()));
+            .addValue("processedBytes", counts.processedBytes())
+            .addValue("consecutiveFailedBatches", consecutiveFailedBatches)
+            .addValue("dominantFailureCategory", dominantFailureCategory)
+            .addValue("circuitState", circuitState)
+            .addValue("terminalReason", terminalReason));
         autoContinueProjectQueueIfNeeded(jobId, status);
     }
 
     private void autoContinueProjectQueueIfNeeded(Long jobId, String completedStatus) {
-        if (!"COMPLETED".equals(completedStatus)) {
+        if (!("COMPLETED".equals(completedStatus) || "COMPLETED_WITH_FAILURES".equals(completedStatus))) {
             return;
         }
         QueueContinuationSource source = queueContinuationSource(jobId);
@@ -2500,15 +2930,17 @@ public class StorageMigrationApplicationService {
             return;
         }
         List<Long> projectIds = parseStoredProjectIds(source.projectIdsJson());
-        if (projectIds.size() != 1 || hasActiveContinuousProjectJob(jobId, source.projectIdsJson())) {
+        if (projectIds.size() != 1
+            || hasContinuationChild(jobId)
+            || hasActiveContinuousProjectJob(jobId, source.projectIdsJson())) {
             return;
         }
         ObjectificationQueueConfig nextConfig = new ObjectificationQueueConfig(
             source.jobName(),
             "PROJECT_CONTINUOUS",
             projectIds,
-            QUEUE_MAX_TOTAL_FILES,
-            QUEUE_MAX_TOTAL_BYTES,
+            source.maxTotalFiles(),
+            source.maxTotalBytes(),
             source.maxFilesPerTick(),
             source.maxBytesPerTick(),
             source.maxFileSizeBytes(),
@@ -2517,10 +2949,21 @@ public class StorageMigrationApplicationService {
         );
         try {
             ObjectificationRunSelection selection = selectObjectificationRunFiles(source.userId(), queueRunConfig(nextConfig), false);
+            selection = excludeContinuationFailurePool(selection, source.continuationRootId());
             if (selection.selectedFileCount() <= 0) {
                 return;
             }
-            Long nextJobId = insertQueueJob(source.userId(), nextConfig, selection);
+            Long nextJobId = insertQueueJob(
+                source.userId(),
+                nextConfig,
+                selection,
+                new QueueChainMetadata(
+                    jobId,
+                    source.continuationRootId(),
+                    source.continuationSequence() + 1,
+                    source.consecutiveFailedBatches()
+                )
+            );
             insertQueueItems(nextJobId, selection);
             auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.project-continuation",
                 "PROJECT", String.valueOf(projectIds.getFirst()), source.userId(),
@@ -2530,14 +2973,132 @@ public class StorageMigrationApplicationService {
         }
     }
 
+    private String dominantFailureCategory(Long jobId) {
+        List<String> rows = jdbcTemplate.query("""
+            SELECT COALESCE(NULLIF(failure_category, ''), 'UNKNOWN') AS category
+            FROM data_objectification_job_items
+            WHERE job_id = :jobId
+              AND deleted = 0
+              AND item_status = 'FAILED'
+            GROUP BY COALESCE(NULLIF(failure_category, ''), 'UNKNOWN')
+            ORDER BY COUNT(1) DESC, category
+            LIMIT 1
+            """, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) -> rs.getString("category"));
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private long consecutiveTerminalFailureCount(Long continuationRootId, String category) {
+        if (continuationRootId == null || !hasText(category)) {
+            return 0L;
+        }
+        List<String> rows = jdbcTemplate.query("""
+            SELECT COALESCE(NULLIF(i.failure_category, ''), 'UNKNOWN') AS category
+            FROM data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id
+            WHERE j.continuation_root_id = :rootId
+              AND j.deleted = 0
+              AND i.deleted = 0
+              AND i.item_status = 'FAILED'
+            ORDER BY j.continuation_sequence DESC, i.id DESC
+            LIMIT 20
+            """, new MapSqlParameterSource("rootId", continuationRootId),
+            (rs, rowNum) -> rs.getString("category"));
+        long count = 0L;
+        for (String rowCategory : rows) {
+            if (!category.equals(rowCategory)) {
+                break;
+            }
+            count++;
+        }
+        return count;
+    }
+
+    private boolean hasContinuationChild(Long jobId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_objectification_jobs
+            WHERE parent_job_id = :jobId
+              AND deleted = 0
+            """, new MapSqlParameterSource("jobId", jobId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    private ObjectificationRunSelection excludeContinuationFailurePool(
+        ObjectificationRunSelection selection,
+        Long continuationRootId
+    ) {
+        if (selection.selectedFileCount() <= 0 || continuationRootId == null) {
+            return selection;
+        }
+        List<Long> excludedFileIds = jdbcTemplate.query("""
+            SELECT DISTINCT i.file_id
+            FROM data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id
+            WHERE j.continuation_root_id = :rootId
+              AND j.deleted = 0
+              AND i.deleted = 0
+              AND i.item_status = 'FAILED'
+            """, new MapSqlParameterSource("rootId", continuationRootId),
+            (rs, rowNum) -> rs.getLong("file_id"));
+        if (excludedFileIds.isEmpty()) {
+            return selection;
+        }
+        Set<Long> excluded = Set.copyOf(excludedFileIds);
+        long selectedFileCount = 0L;
+        long selectedTotalBytes = 0L;
+        List<ObjectificationRunProjectSelection> projects = new ArrayList<>();
+        for (ObjectificationRunProjectSelection project : selection.projects()) {
+            project.fileIds.removeIf(excluded::contains);
+            project.selectedFileCount = project.fileIds.size();
+            project.selectedTotalBytes = selectedBytes(project.fileIds);
+            if (!project.fileIds.isEmpty()) {
+                projects.add(project);
+                selectedFileCount += project.selectedFileCount;
+                selectedTotalBytes += project.selectedTotalBytes;
+            }
+        }
+        return new ObjectificationRunSelection(
+            projects.size(),
+            selectedFileCount,
+            selectedTotalBytes,
+            selection.objectStoredSkipCount(),
+            selection.missingChecksumCount(),
+            selection.oversizedCount(),
+            selection.unreadableRiskCount(),
+            selection.governanceItemCount(),
+            selection.caps(),
+            projects
+        );
+    }
+
+    private long selectedBytes(List<Long> fileIds) {
+        if (fileIds.isEmpty()) {
+            return 0L;
+        }
+        Long bytes = jdbcTemplate.queryForObject("""
+            SELECT COALESCE(SUM(size_bytes), 0)
+            FROM data_file_resources
+            WHERE id IN (:fileIds)
+              AND deleted = 0
+            """, new MapSqlParameterSource("fileIds", fileIds), Long.class);
+        return bytes == null ? 0L : bytes;
+    }
+
     private QueueContinuationSource queueContinuationSource(Long jobId) {
         List<QueueContinuationSource> rows = jdbcTemplate.query("""
-            SELECT id, job_name, scope_type, project_ids_json, target_provider,
-                   max_files_per_tick, max_bytes_per_tick, max_file_size_bytes,
-                   continue_on_failure, created_by
-            FROM data_objectification_jobs
-            WHERE id = :jobId
-              AND deleted = 0
+            SELECT current_job.id, current_job.job_name, current_job.scope_type,
+                   current_job.project_ids_json, current_job.target_provider,
+                   current_job.max_total_files, current_job.max_total_bytes,
+                   current_job.max_files_per_tick, current_job.max_bytes_per_tick,
+                   current_job.max_file_size_bytes, current_job.continue_on_failure,
+                   current_job.created_by, current_job.parent_job_id,
+                   current_job.continuation_root_id, current_job.continuation_sequence,
+                   current_job.consecutive_failed_batches,
+                   parent_job.dominant_failure_category AS previous_failure_category
+            FROM data_objectification_jobs current_job
+            LEFT JOIN data_objectification_jobs parent_job ON parent_job.id = current_job.parent_job_id
+            WHERE current_job.id = :jobId
+              AND current_job.deleted = 0
             LIMIT 1
             """, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) -> new QueueContinuationSource(
             rs.getLong("id"),
@@ -2545,11 +3106,18 @@ public class StorageMigrationApplicationService {
             rs.getString("scope_type"),
             rs.getString("project_ids_json"),
             rs.getString("target_provider"),
+            rs.getInt("max_total_files"),
+            rs.getLong("max_total_bytes"),
             rs.getInt("max_files_per_tick"),
             rs.getLong("max_bytes_per_tick"),
             rs.getLong("max_file_size_bytes"),
             rs.getBoolean("continue_on_failure"),
-            rs.getLong("created_by")
+            rs.getLong("created_by"),
+            rs.getLong("parent_job_id") == 0 ? null : rs.getLong("parent_job_id"),
+            rs.getLong("continuation_root_id") == 0 ? rs.getLong("id") : rs.getLong("continuation_root_id"),
+            rs.getInt("continuation_sequence"),
+            rs.getInt("consecutive_failed_batches"),
+            rs.getString("previous_failure_category")
         ));
         return rows.isEmpty() ? null : rows.getFirst();
     }
@@ -2595,14 +3163,17 @@ public class StorageMigrationApplicationService {
         return ids;
     }
 
-    private boolean isQueueJobRunning(Long jobId) {
+    private boolean isQueueJobRunning(Long jobId, String workerLeaseOwner) {
         Integer running = jdbcTemplate.queryForObject("""
             SELECT COUNT(1)
             FROM data_objectification_jobs
             WHERE id = :jobId
               AND deleted = 0
               AND job_status = 'RUNNING'
-            """, new MapSqlParameterSource("jobId", jobId), Integer.class);
+              AND worker_lease_owner = :leaseOwner
+            """, new MapSqlParameterSource()
+            .addValue("jobId", jobId)
+            .addValue("leaseOwner", workerLeaseOwner), Integer.class);
         return running != null && running > 0;
     }
 
@@ -2610,6 +3181,7 @@ public class StorageMigrationApplicationService {
         return jdbcTemplate.queryForObject("""
             SELECT
                 SUM(CASE WHEN item_status = 'PENDING' THEN 1 ELSE 0 END) AS pending_files,
+                SUM(CASE WHEN item_status = 'RETRY_WAIT' THEN 1 ELSE 0 END) AS retry_wait_files,
                 SUM(CASE WHEN item_status = 'RUNNING' THEN 1 ELSE 0 END) AS running_files,
                 SUM(CASE WHEN item_status = 'OBJECT_STORED' THEN 1 ELSE 0 END) AS success_files,
                 SUM(CASE WHEN item_status = 'FAILED' THEN 1 ELSE 0 END) AS failed_files,
@@ -2621,6 +3193,7 @@ public class StorageMigrationApplicationService {
               AND deleted = 0
             """, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) -> new QueueItemCounts(
             rs.getLong("pending_files"),
+            rs.getLong("retry_wait_files"),
             rs.getLong("running_files"),
             rs.getLong("success_files"),
             rs.getLong("failed_files"),
@@ -2637,7 +3210,9 @@ public class StorageMigrationApplicationService {
                 SUM(CASE WHEN job_status = 'RUNNING' THEN 1 ELSE 0 END) AS running_jobs,
                 SUM(CASE WHEN job_status = 'PAUSED' THEN 1 ELSE 0 END) AS paused_jobs,
                 SUM(CASE WHEN job_status = 'FAILED' THEN 1 ELSE 0 END) AS failed_jobs,
-                SUM(CASE WHEN job_status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_jobs
+                SUM(CASE WHEN job_status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_jobs,
+                SUM(CASE WHEN job_status = 'COMPLETED_WITH_FAILURES' THEN 1 ELSE 0 END) AS completed_with_failures_jobs,
+                SUM(CASE WHEN job_status = 'CIRCUIT_OPEN' THEN 1 ELSE 0 END) AS circuit_open_jobs
             FROM data_objectification_jobs
             WHERE deleted = 0
             """, new MapSqlParameterSource(), (rs, rowNum) -> new QueueStatusCounts(
@@ -2645,8 +3220,20 @@ public class StorageMigrationApplicationService {
             rs.getLong("running_jobs"),
             rs.getLong("paused_jobs"),
             rs.getLong("failed_jobs"),
-            rs.getLong("completed_jobs")
+            rs.getLong("completed_jobs"),
+            rs.getLong("completed_with_failures_jobs"),
+            rs.getLong("circuit_open_jobs")
         ));
+    }
+
+    private long retryWaitItemCount() {
+        Long count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_objectification_job_items
+            WHERE deleted = 0
+              AND item_status = 'RETRY_WAIT'
+            """, new MapSqlParameterSource(), Long.class);
+        return count == null ? 0L : count;
     }
 
     private StorageObjectificationQueueJobSummary queueJobSummary(Long jobId) {
@@ -2654,7 +3241,10 @@ public class StorageMigrationApplicationService {
             SELECT id, job_code, job_name, scope_type, job_status, target_provider,
                    total_files, processed_files, success_files, failed_files, skipped_files,
                    total_bytes, processed_bytes, max_files_per_tick, max_bytes_per_tick,
-                   max_file_size_bytes, continue_on_failure, started_at, paused_at,
+                   max_file_size_bytes, continue_on_failure, parent_job_id,
+                   continuation_root_id, continuation_sequence, consecutive_failed_batches,
+                   dominant_failure_category, circuit_state, terminal_reason,
+                   worker_lease_until, worker_heartbeat_at, started_at, paused_at,
                    finished_at, updated_at
             FROM data_objectification_jobs
             WHERE id = :jobId
@@ -2673,7 +3263,10 @@ public class StorageMigrationApplicationService {
             SELECT id, job_code, job_name, scope_type, job_status, target_provider,
                    total_files, processed_files, success_files, failed_files, skipped_files,
                    total_bytes, processed_bytes, max_files_per_tick, max_bytes_per_tick,
-                   max_file_size_bytes, continue_on_failure, started_at, paused_at,
+                   max_file_size_bytes, continue_on_failure, parent_job_id,
+                   continuation_root_id, continuation_sequence, consecutive_failed_batches,
+                   dominant_failure_category, circuit_state, terminal_reason,
+                   worker_lease_until, worker_heartbeat_at, started_at, paused_at,
                    finished_at, updated_at
             FROM data_objectification_jobs
             WHERE deleted = 0
@@ -2706,6 +3299,16 @@ public class StorageMigrationApplicationService {
             rs.getLong("max_bytes_per_tick"),
             rs.getLong("max_file_size_bytes"),
             rs.getBoolean("continue_on_failure"),
+            nullableLong(rs, "parent_job_id"),
+            nullableLong(rs, "continuation_root_id"),
+            rs.getInt("continuation_sequence"),
+            rs.getInt("consecutive_failed_batches"),
+            rs.getString("dominant_failure_category"),
+            rs.getString("circuit_state"),
+            rs.getString("terminal_reason"),
+            rs.getTimestamp("worker_lease_until") != null
+                && rs.getTimestamp("worker_lease_until").toInstant().isAfter(Instant.now()),
+            instant(rs.getTimestamp("worker_heartbeat_at")),
             instant(rs.getTimestamp("started_at")),
             instant(rs.getTimestamp("paused_at")),
             instant(rs.getTimestamp("finished_at")),
@@ -2717,14 +3320,16 @@ public class StorageMigrationApplicationService {
     private List<StorageObjectificationQueueJobItemResponse> queueItems(Long jobId, boolean failedOnly, int limit) {
         String jobFilter = jobId == null ? "" : " AND i.job_id = :jobId\n";
         String canceledFilter = jobId == null ? " AND j.job_status <> 'CANCELED'\n" : "";
-        String failedFilter = failedOnly ? " AND i.item_status = 'FAILED'\n" : "";
+        String failedFilter = failedOnly ? " AND i.item_status IN ('FAILED', 'RETRY_WAIT')\n" : "";
         MapSqlParameterSource params = new MapSqlParameterSource("limit", limit);
         if (jobId != null) {
             params.addValue("jobId", jobId);
         }
         return jdbcTemplate.query("""
             SELECT i.id, i.job_id, i.project_id, p.code AS project_code, p.name AS project_name,
-                   i.file_id, f.original_name, i.item_status, i.failure_reason, i.retry_count,
+                   i.file_id, f.original_name, i.item_status, i.failure_reason,
+                   i.failure_code, i.failure_category, i.retry_disposition,
+                   i.retry_count, i.auto_retry_count, i.next_retry_at, i.last_failed_at,
                    i.size_bytes, i.migration_task_id,
                    CASE WHEN fov.file_id IS NULL THEN 0 ELSE 1 END AS object_stored,
                    i.started_at, i.completed_at, i.updated_at
@@ -2743,7 +3348,12 @@ public class StorageMigrationApplicationService {
             """ + jobFilter + canceledFilter + failedFilter + """
             ORDER BY i.updated_at DESC, i.id DESC
             LIMIT :limit
-            """, params, (rs, rowNum) -> new StorageObjectificationQueueJobItemResponse(
+            """, params, (rs, rowNum) -> mapQueueItem(rs));
+    }
+
+    private StorageObjectificationQueueJobItemResponse mapQueueItem(java.sql.ResultSet rs)
+        throws java.sql.SQLException {
+        return new StorageObjectificationQueueJobItemResponse(
             rs.getLong("id"),
             rs.getLong("job_id"),
             rs.getLong("project_id"),
@@ -2753,14 +3363,20 @@ public class StorageMigrationApplicationService {
             rs.getString("original_name"),
             rs.getString("item_status"),
             safeMessage(rs.getString("failure_reason"), rs.getString("item_status")),
+            rs.getString("failure_code"),
+            rs.getString("failure_category"),
+            rs.getString("retry_disposition"),
             rs.getInt("retry_count"),
+            rs.getInt("auto_retry_count"),
+            instant(rs.getTimestamp("next_retry_at")),
+            instant(rs.getTimestamp("last_failed_at")),
             rs.getLong("size_bytes"),
             rs.getLong("migration_task_id") == 0 ? null : rs.getLong("migration_task_id"),
             rs.getBoolean("object_stored"),
             instant(rs.getTimestamp("started_at")),
             instant(rs.getTimestamp("completed_at")),
             instant(rs.getTimestamp("updated_at"))
-        ));
+        );
     }
 
     private List<StorageObjectificationQueueProjectProgress> queueProjectProgressRows(
@@ -2793,7 +3409,7 @@ public class StorageMigrationApplicationService {
     private Map<Long, QueueProjectCounts> queueProjectCounts() {
         List<QueueProjectCountRow> rows = jdbcTemplate.query("""
             SELECT i.project_id,
-                   SUM(CASE WHEN i.item_status = 'PENDING' THEN 1 ELSE 0 END) AS queued_files,
+                   SUM(CASE WHEN i.item_status IN ('PENDING', 'RETRY_WAIT') THEN 1 ELSE 0 END) AS queued_files,
                    SUM(CASE WHEN i.item_status = 'RUNNING' THEN 1 ELSE 0 END) AS running_files,
                    SUM(CASE WHEN i.item_status = 'FAILED' THEN 1 ELSE 0 END) AS failed_files
             FROM data_objectification_job_items i
@@ -2854,7 +3470,7 @@ public class StorageMigrationApplicationService {
             normalizeQueueMaxTotalBytes(request == null ? null : request.maxTotalBytes()),
             normalizeQueueMaxFilesPerTick(request == null ? null : request.maxFilesPerTick()),
             normalizeQueueMaxBytesPerTick(request == null ? null : request.maxBytesPerTick()),
-            normalizeRunMaxFileSizeBytes(request == null ? null : request.maxFileSizeBytes()),
+            normalizeQueueMaxFileSizeBytes(request == null ? null : request.maxFileSizeBytes()),
             !Boolean.FALSE.equals(request == null ? null : request.continueOnFailure()),
             normalizeTargetProvider(request == null ? null : request.targetProvider())
         );
@@ -2877,7 +3493,7 @@ public class StorageMigrationApplicationService {
         }
         if (value <= 0 || value > QUEUE_MAX_TOTAL_BYTES) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_TOTAL_BYTES_LIMIT_EXCEEDED",
-                "后台任务单次排队容量不能超过 2GB。", HttpStatus.BAD_REQUEST);
+                "后台任务单次排队容量不能超过 4GB。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
@@ -2900,6 +3516,17 @@ public class StorageMigrationApplicationService {
         if (value <= 0 || value > QUEUE_MAX_BYTES_PER_TICK) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_TICK_BYTES_LIMIT_EXCEEDED",
                 "后台 worker 单次处理容量不能超过 200MB。", HttpStatus.BAD_REQUEST);
+        }
+        return value;
+    }
+
+    private long normalizeQueueMaxFileSizeBytes(Long value) {
+        if (value == null) {
+            return QUEUE_MAX_FILE_SIZE_BYTES;
+        }
+        if (value <= 0 || value > QUEUE_MAX_FILE_SIZE_BYTES) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_FILE_SIZE_LIMIT_EXCEEDED",
+                "后台队列单文件上限为 2GiB。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
@@ -6283,12 +6910,55 @@ public class StorageMigrationApplicationService {
         return message;
     }
 
+    private String normalizeQueueFailureCode(String rawFailureCode) {
+        if (!hasText(rawFailureCode)) {
+            return "QUEUE_ITEM_FAILED";
+        }
+        String normalized = rawFailureCode.trim().toUpperCase(Locale.ROOT)
+            .replaceAll("[^A-Z0-9_]", "_");
+        return hasText(normalized) ? truncate(normalized, 64) : "QUEUE_ITEM_FAILED";
+    }
+
+    private String normalizeOptionalQueueFilter(String value) {
+        if (!hasText(value)) {
+            return null;
+        }
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z0-9_]{1,64}")) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_FAILURE_FILTER_INVALID",
+                "失败池筛选值不合法。", HttpStatus.BAD_REQUEST);
+        }
+        return normalized;
+    }
+
+    private String queueFailureMessage(String category, String retryDisposition) {
+        String action = "AUTO_RETRY".equals(retryDisposition)
+            ? "系统将按有限次数自动重试。"
+            : "GOVERNANCE_REQUIRED".equals(retryDisposition)
+                ? "请先人工治理原因，当前不会自动重试。"
+                : "可由超级管理员在确认原因后手工重试。";
+        String reason = switch (category == null ? "UNKNOWN" : category) {
+            case "OBJECT_STORE_TEMPORARY" -> "对象存储临时不可用或写入未完成。";
+            case "INTEGRITY_CHECK" -> "对象大小或校验信息未通过验证。";
+            case "SOURCE_UNREADABLE" -> "NAS 源文件当前缺失或不可读。";
+            case "PERMISSION_DENIED" -> "当前权限不允许处理该项。";
+            case "UNSUPPORTED_SOURCE" -> "当前来源或目标存储类型不受支持。";
+            case "SAFETY_LIMIT" -> "文件超过当前受控安全上限。";
+            case "LEDGER_GOVERNANCE" -> "资产台账状态需要人工治理。";
+            default -> "队列项未完成，未向前端暴露底层异常。";
+        };
+        return category + ":" + reason + action;
+    }
+
     private String safeMessage(String message, String status) {
         if (message == null || message.isBlank()) {
             return switch (status == null ? "" : status.toUpperCase(Locale.ROOT)) {
                 case "COMPLETED" -> "迁移任务已完成。";
                 case "FAILED" -> "迁移任务失败。";
                 case "PARTIAL_FAILED" -> "部分文件迁移失败。";
+                case "COMPLETED_WITH_FAILURES" -> "本批已处理完成，失败项已进入失败池。";
+                case "CIRCUIT_OPEN" -> "当前连续链路已熔断，需管理员排查后受控继续。";
+                case "RETRY_WAIT" -> "可恢复失败正在等待下一次有限自动重试。";
                 case "RUNNING" -> "迁移任务执行中。";
                 default -> "迁移任务已记录。";
             };
@@ -6317,6 +6987,11 @@ public class StorageMigrationApplicationService {
 
     private Instant instant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
+    }
+
+    private Long nullableLong(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 
     private record Counts(int successCount, int failureCount, int skippedCount) {
@@ -6611,7 +7286,8 @@ public class StorageMigrationApplicationService {
         long maxBytesPerTick,
         long maxFileSizeBytes,
         boolean continueOnFailure,
-        Long userId
+        Long userId,
+        String workerLeaseOwner
     ) {
     }
 
@@ -6621,11 +7297,18 @@ public class StorageMigrationApplicationService {
         String scopeType,
         String projectIdsJson,
         String targetProvider,
+        int maxTotalFiles,
+        long maxTotalBytes,
         int maxFilesPerTick,
         long maxBytesPerTick,
         long maxFileSizeBytes,
         boolean continueOnFailure,
-        Long userId
+        Long userId,
+        Long parentJobId,
+        Long continuationRootId,
+        int continuationSequence,
+        int consecutiveFailedBatches,
+        String previousFailureCategory
     ) {
     }
 
@@ -6633,12 +7316,14 @@ public class StorageMigrationApplicationService {
         Long itemId,
         Long projectId,
         Long fileId,
-        Long sizeBytes
+        Long sizeBytes,
+        int autoRetryCount
     ) {
     }
 
     private record QueueItemCounts(
         Long pendingFiles,
+        Long retryWaitFiles,
         Long runningFiles,
         Long successFiles,
         Long failedFiles,
@@ -6648,12 +7333,29 @@ public class StorageMigrationApplicationService {
     ) {
     }
 
+    private record QueueChainMetadata(
+        Long parentJobId,
+        Long continuationRootId,
+        int continuationSequence,
+        int consecutiveFailedBatches
+    ) {
+    }
+
+    private record RetryableQueueItem(
+        Long itemId,
+        Long jobId,
+        String retryDisposition
+    ) {
+    }
+
     private record QueueStatusCounts(
         Long queuedJobCount,
         Long runningJobCount,
         Long pausedJobCount,
         Long failedJobCount,
-        Long completedJobCount
+        Long completedJobCount,
+        Long completedWithFailuresJobCount,
+        Long circuitOpenJobCount
     ) {
     }
 

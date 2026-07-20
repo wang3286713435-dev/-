@@ -232,6 +232,11 @@ public class StorageService {
                 throw new BusinessException("STORAGE_MIGRATION_VERIFY_FAILED",
                     "对象存储校验失败：文件大小不一致", HttpStatus.PRECONDITION_FAILED);
             }
+            String objectChecksum = sha256Object(provider.client(), bucket, objectKey);
+            if (!checksum.equalsIgnoreCase(objectChecksum)) {
+                throw new BusinessException("STORAGE_MIGRATION_CHECKSUM_FAILED",
+                    "对象存储校验失败：内容校验值不一致", HttpStatus.PRECONDITION_FAILED);
+            }
             Instant verifiedAt = Instant.now();
             return new ObjectMirrorResult(
                 providerCode,
@@ -967,6 +972,28 @@ public class StorageService {
 
     private String sha256File(Path path) {
         try (InputStream inputStream = Files.newInputStream(path)) {
+            return sha256Stream(inputStream);
+        } catch (IOException exception) {
+            throw new BusinessException("ASSET_FILE_NOT_READABLE", "文件不存在或不可读取", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    private String sha256Object(MinioClient client, String bucket, String objectKey) {
+        try (InputStream inputStream = client.getObject(GetObjectArgs.builder()
+            .bucket(bucket)
+            .object(objectKey)
+            .build())) {
+            return sha256Stream(inputStream);
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException("STORAGE_MIGRATION_CHECKSUM_FAILED",
+                "对象存储校验值读取失败", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    private String sha256Stream(InputStream inputStream) {
+        try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[8192];
             int read;
@@ -974,11 +1001,9 @@ public class StorageService {
                 digest.update(buffer, 0, read);
             }
             return hex(digest.digest());
-        } catch (IOException exception) {
-            throw new BusinessException("ASSET_FILE_NOT_READABLE", "文件不存在或不可读取", HttpStatus.PRECONDITION_FAILED);
-        } catch (NoSuchAlgorithmException exception) {
+        } catch (IOException | NoSuchAlgorithmException exception) {
             throw new BusinessException("STORAGE_MIGRATION_CHECKSUM_FAILED",
-                "文件校验值计算失败", HttpStatus.INTERNAL_SERVER_ERROR);
+                "文件校验值计算失败", HttpStatus.PRECONDITION_FAILED);
         }
     }
 

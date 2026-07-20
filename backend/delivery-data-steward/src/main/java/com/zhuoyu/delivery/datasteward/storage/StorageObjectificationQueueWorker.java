@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +17,7 @@ public class StorageObjectificationQueueWorker {
     private static final int POLL_INTERVAL_SECONDS = 3;
 
     private final StorageMigrationApplicationService storageMigrationApplicationService;
+    private final String leaseOwner = "queue-worker-" + UUID.randomUUID().toString();
     private ScheduledExecutorService scheduler;
 
     public StorageObjectificationQueueWorker(StorageMigrationApplicationService storageMigrationApplicationService) {
@@ -43,7 +45,7 @@ public class StorageObjectificationQueueWorker {
 
     void pollSafely() {
         try {
-            storageMigrationApplicationService.pollObjectificationQueue();
+            storageMigrationApplicationService.pollObjectificationQueue(leaseOwner);
         } catch (Exception exception) {
             log.warn("Storage objectification queue poll failed: {}", exception.getMessage());
         }

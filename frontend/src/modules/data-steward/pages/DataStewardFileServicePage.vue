@@ -214,6 +214,14 @@
               <strong>{{ formatCount(queueOverview?.queuedJobCount) }}</strong>
             </div>
             <div>
+              <span>等待重试</span>
+              <strong>{{ formatCount(queueOverview?.retryWaitItemCount) }}</strong>
+            </div>
+            <div>
+              <span>熔断链路</span>
+              <strong>{{ formatCount(queueOverview?.circuitOpenJobCount) }}</strong>
+            </div>
+            <div>
               <span>已对象化</span>
               <strong>{{ formatCount(queueObjectStoredFiles) }}</strong>
             </div>
@@ -275,7 +283,7 @@
             </label>
             <label class="long-run-field">
               <span>单文件 MB</span>
-              <el-input-number v-model="queueForm.maxFileSizeMb" :min="1" :max="500" controls-position="right" :disabled="!canManageObjectificationQueue" />
+              <el-input-number v-model="queueForm.maxFileSizeMb" :min="1" :max="2048" controls-position="right" :disabled="!canManageObjectificationQueue" />
             </label>
             <el-switch v-model="queueForm.continueOnFailure" active-text="失败后继续" inactive-text="失败即停" :disabled="!canManageObjectificationQueue" />
           </div>
@@ -307,6 +315,7 @@
                 <div class="coverage-project-cell">
                   <strong>{{ row.jobName }}</strong>
                   <span>{{ row.progressMessage }}</span>
+                  <span v-if="row.continuationRootId">链路 #{{ row.continuationRootId }} · 第 {{ row.continuationSequence + 1 }} 批</span>
                 </div>
               </template>
             </el-table-column>
@@ -324,12 +333,13 @@
             <el-table-column label="最近更新" width="170">
               <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="260" fixed="right">
+            <el-table-column label="操作" width="330" fixed="right">
               <template #default="{ row }">
                 <el-button size="small" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || (row.jobStatus !== 'RUNNING' && row.jobStatus !== 'QUEUED')" @click="pauseQueueJob(row.jobId)">暂停</el-button>
-                <el-button size="small" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || (row.jobStatus !== 'PAUSED' && row.jobStatus !== 'FAILED')" @click="resumeQueueJob(row.jobId)">继续</el-button>
+                <el-button size="small" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || row.jobStatus !== 'PAUSED'" @click="resumeQueueJob(row.jobId)">继续</el-button>
                 <el-button size="small" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || !row.failedFiles" @click="retryQueueJob(row.jobId)">重试失败</el-button>
-                <el-button size="small" type="danger" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || row.jobStatus === 'COMPLETED' || row.jobStatus === 'CANCELED'" @click="cancelQueueJob(row.jobId)">取消</el-button>
+                <el-button v-if="row.jobStatus === 'CIRCUIT_OPEN'" size="small" type="warning" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue" @click="resetQueueCircuit(row.jobId)">解除熔断</el-button>
+                <el-button size="small" type="danger" plain :loading="queueActionLoading" :disabled="!canManageObjectificationQueue || ['COMPLETED', 'COMPLETED_WITH_FAILURES', 'CIRCUIT_OPEN', 'CANCELED'].includes(row.jobStatus)" @click="cancelQueueJob(row.jobId)">取消</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -365,7 +375,7 @@
       </el-collapse>
     </section>
 
-    <el-drawer v-model="queueFailuresVisible" title="对象化失败项" size="640px">
+    <el-drawer v-model="queueFailuresVisible" title="对象化失败池" size="860px">
       <div class="queue-failure-drawer">
         <el-alert
           type="warning"
@@ -374,7 +384,27 @@
           title="这里只展示脱敏失败信息"
           description="失败项不会展示对象 key、底层路径、storage_uri 或 NAS 原始路径；重试仍走后台队列和权限门禁。"
         />
-        <el-table :data="queueFailureRows" row-key="itemId" empty-text="暂无可查看的失败项">
+        <div class="queue-failure-toolbar">
+          <el-select v-model="failurePoolFilters.failureCategory" clearable placeholder="失败分类" @change="reloadFailurePoolFromFirstPage">
+            <el-option v-for="option in failureCategoryOptions" :key="option.value" :label="option.label" :value="option.value" />
+          </el-select>
+          <el-select v-model="failurePoolFilters.retryDisposition" clearable placeholder="处置方式" @change="reloadFailurePoolFromFirstPage">
+            <el-option label="有限自动重试" value="AUTO_RETRY" />
+            <el-option label="可手工重试" value="MANUAL_RETRY" />
+            <el-option label="需人工治理" value="GOVERNANCE_REQUIRED" />
+          </el-select>
+          <el-button type="primary" plain :loading="failurePoolRetryLoading" :disabled="selectedFailureItems.length === 0" @click="retrySelectedFailureItems">
+            重试已选 {{ selectedFailureItems.length }} 项
+          </el-button>
+          <el-button :loading="failurePoolLoading" @click="loadFailurePool">刷新</el-button>
+        </div>
+        <el-table
+          :data="failurePoolRows"
+          row-key="itemId"
+          empty-text="暂无可查看的失败项"
+          @selection-change="handleFailureSelectionChange"
+        >
+          <el-table-column type="selection" width="44" :selectable="isFailureItemRetryable" />
           <el-table-column label="项目 / 文件" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">
               <div class="coverage-project-cell">
@@ -388,17 +418,31 @@
               <el-tag :type="queueStatusTagType(row.itemStatus)" size="small">{{ queueStateLabel(row.itemStatus) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="失败原因" min-width="220" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.failureReason || '对象化失败，请重试或转入治理。' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column label="分类 / 处置" min-width="180">
             <template #default="{ row }">
-              <el-button text type="primary" :loading="queueActionLoading" :disabled="!canManageObjectificationQueue" @click="retryQueueJob(row.jobId)">
-                重试
-              </el-button>
+              <div class="coverage-project-cell">
+                <strong>{{ failureCategoryLabel(row.failureCategory) }}</strong>
+                <span>{{ retryDispositionLabel(row.retryDisposition) }}</span>
+              </div>
             </template>
           </el-table-column>
+          <el-table-column label="下次重试" width="170">
+            <template #default="{ row }">{{ row.nextRetryAt ? formatDate(row.nextRetryAt) : '不会自动重试' }}</template>
+          </el-table-column>
+          <el-table-column label="失败原因" min-width="230" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.failureReason || '对象化失败，请重试或转入治理。' }}</template>
+          </el-table-column>
         </el-table>
+        <el-pagination
+          v-if="failurePoolTotal > 0"
+          v-model:current-page="failurePoolFilters.pageNo"
+          v-model:page-size="failurePoolFilters.pageSize"
+          :total="failurePoolTotal"
+          :page-sizes="[20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadFailurePool"
+          @size-change="reloadFailurePoolFromFirstPage"
+        />
       </div>
     </el-drawer>
 
@@ -1932,6 +1976,7 @@ import {
   executeMultiProjectStorageObjectificationPlan,
   fetchCatalogFiles,
   fetchNasLedgerHealth,
+  fetchStorageObjectificationFailurePool,
   fetchStorageObjectificationCoverage,
   fetchStorageObjectificationQueueOverview,
   fetchStorageObjectificationRunOverview,
@@ -1947,11 +1992,13 @@ import {
   fetchStorageProviderReadiness,
   fetchStorageReadPolicy,
   pauseStorageObjectificationQueueJob,
+  resetStorageObjectificationQueueCircuit,
   retryStorageMigrationTask,
   pauseStorageObjectificationRun,
   pauseStorageObjectificationLongRun,
   retryFailedStorageObjectificationRun,
   retryFailedStorageObjectificationQueueJob,
+  retryStorageObjectificationFailureItems,
   resumeStorageObjectificationQueueJob,
   resumeStorageObjectificationLongRun,
   retryStorageObjectificationLongRunFailures,
@@ -1969,6 +2016,8 @@ import {
   type StorageObjectificationInventory,
   type StorageObjectificationLongRun,
   type StorageObjectificationQueueDryRun,
+  type StorageObjectificationFailurePool,
+  type StorageObjectificationQueueJobItem,
   type StorageObjectificationQueueOverview,
   type StorageObjectificationRunOverview,
   type StorageObjectificationRunProjects,
@@ -2014,6 +2063,16 @@ const queueActionLoading = ref(false);
 const queueDiagnosticsSections = ref<string[]>([]);
 const coverageDiagnosticSections = ref<string[]>([]);
 const queueFailuresVisible = ref(false);
+const failurePoolLoading = ref(false);
+const failurePoolRetryLoading = ref(false);
+const failurePool = ref<StorageObjectificationFailurePool | null>(null);
+const selectedFailureItems = ref<StorageObjectificationQueueJobItem[]>([]);
+const failurePoolFilters = reactive({
+  failureCategory: '',
+  retryDisposition: '',
+  pageNo: 1,
+  pageSize: 20
+});
 const selectedQueueProjectId = ref<number | null>(null);
 const legacyRunDiagnosticsSections = ref<string[]>([]);
 const detailVisible = ref(false);
@@ -2054,7 +2113,7 @@ const queueForm = reactive({
   maxTotalFiles: 200,
   maxFilesPerTick: 5,
   maxBytesPerTickMb: 20,
-  maxFileSizeMb: 50,
+  maxFileSizeMb: 2048,
   continueOnFailure: true
 });
 
@@ -2409,13 +2468,16 @@ const queueJobs = computed(() => queueOverview.value?.activeJobs ?? []);
 const queueRunningJob = computed(() => queueJobs.value.find((job) => job.jobStatus === 'RUNNING'));
 const queueQueuedJob = computed(() => queueJobs.value.find((job) => job.jobStatus === 'QUEUED'));
 const queuePauseableJob = computed(() => queueRunningJob.value ?? queueQueuedJob.value ?? null);
-const queuePausedJob = computed(() => queueJobs.value.find((job) => ['PAUSED', 'FAILED'].includes(job.jobStatus)));
+const queuePausedJob = computed(() => queueJobs.value.find((job) => job.jobStatus === 'PAUSED'));
 const queueCurrentJob = computed(() => queueRunningJob.value ?? queueQueuedJob.value ?? queuePausedJob.value ?? queueJobs.value[0] ?? null);
 const queueFailureRows = computed(() => queueOverview.value?.failedItems ?? []);
+const failurePoolRows = computed(() => failurePool.value?.items ?? queueFailureRows.value);
+const failurePoolTotal = computed(() => Number(failurePool.value?.totalCount ?? queueFailureRows.value.length));
 const nasLedgerProjectRows = computed(() => [...(nasLedgerHealth.value?.projects ?? [])]
   .filter((project) => project.status !== 'OK' || Number(project.nasOnlyFiles ?? 0) > 0 || Number(project.failedObjectificationItems ?? 0) > 0)
   .slice(0, 8));
 const queueFailureCount = computed(() => Math.max(
+  failurePoolTotal.value,
   queueFailureRows.value.length,
   Number(queueOverview.value?.failedJobCount ?? 0),
   queueJobs.value.reduce((total, job) => total + Number(job.failedFiles ?? 0), 0)
@@ -2609,6 +2671,12 @@ watch(
   { immediate: true }
 );
 
+watch(queueFailuresVisible, (visible) => {
+  if (visible && canManageObjectificationQueue.value) {
+    void loadFailurePool();
+  }
+});
+
 onMounted(() => {
   void refresh();
   queueRefreshTimer = window.setInterval(() => {
@@ -2785,6 +2853,40 @@ async function loadQueueOverview() {
   } finally {
     queueLoading.value = false;
   }
+}
+
+async function loadFailurePool() {
+  if (!canManageObjectificationQueue.value) {
+    failurePool.value = null;
+    selectedFailureItems.value = [];
+    return;
+  }
+  failurePoolLoading.value = true;
+  try {
+    failurePool.value = await fetchStorageObjectificationFailurePool({
+      failureCategory: failurePoolFilters.failureCategory || undefined,
+      retryDisposition: failurePoolFilters.retryDisposition || undefined,
+      pageNo: failurePoolFilters.pageNo,
+      pageSize: failurePoolFilters.pageSize
+    });
+    selectedFailureItems.value = [];
+  } finally {
+    failurePoolLoading.value = false;
+  }
+}
+
+function reloadFailurePoolFromFirstPage() {
+  failurePoolFilters.pageNo = 1;
+  void loadFailurePool();
+}
+
+function handleFailureSelectionChange(rows: StorageObjectificationQueueJobItem[]) {
+  selectedFailureItems.value = rows;
+}
+
+function isFailureItemRetryable(row: StorageObjectificationQueueJobItem) {
+  return row.itemStatus === 'FAILED'
+    && ['AUTO_RETRY', 'MANUAL_RETRY'].includes(row.retryDisposition || '');
 }
 
 async function loadNasLedgerHealth() {
@@ -3077,10 +3179,10 @@ function queuePayload(confirmed = false) {
     scopeType: project ? 'PROJECT_CONTINUOUS' : 'ALL_REAL_PROJECTS',
     projectIds: project ? [Number(project.projectId)] : undefined,
     maxTotalFiles: Math.min(Math.max(1, Number(queueForm.maxTotalFiles || 200)), 200),
-    maxTotalBytes: Math.min(queueMaxTotalBytes.value, 2 * 1024 * 1024 * 1024),
+    maxTotalBytes: Math.min(queueMaxTotalBytes.value, 4 * 1024 * 1024 * 1024),
     maxFilesPerTick: Math.min(Math.max(1, Number(queueForm.maxFilesPerTick || 1)), 20),
     maxBytesPerTick: Math.min(queueMaxBytesPerTick.value, 200 * 1024 * 1024),
-    maxFileSizeBytes: Math.min(queueMaxFileSizeBytes.value, 500 * 1024 * 1024),
+    maxFileSizeBytes: Math.min(queueMaxFileSizeBytes.value, 2 * 1024 * 1024 * 1024),
     continueOnFailure: queueForm.continueOnFailure,
     confirmed,
     targetProvider: 'MINIO'
@@ -3201,6 +3303,45 @@ async function retryQueueJob(jobId: number) {
   try {
     await retryFailedStorageObjectificationQueueJob(jobId);
     ElMessage.success('后台对象化失败项已重新入队');
+    await refreshQueueConsoleSnapshot();
+  } finally {
+    queueActionLoading.value = false;
+  }
+}
+
+async function retrySelectedFailureItems() {
+  const itemIds = selectedFailureItems.value
+    .filter(isFailureItemRetryable)
+    .map((item) => item.itemId);
+  if (itemIds.length === 0) {
+    ElMessage.warning('已选项均为待治理项，不能直接重试。');
+    return;
+  }
+  const confirmed = await confirmAction(
+    `将把 ${itemIds.length} 个允许重试的失败项重新入队；待治理项不会被绕过。`,
+    '重试已选失败项？'
+  );
+  if (!confirmed) return;
+  failurePoolRetryLoading.value = true;
+  try {
+    const result = await retryStorageObjectificationFailureItems(itemIds);
+    ElMessage.success(`已重新入队 ${result.retriedCount} 项，跳过 ${result.skippedCount} 项`);
+    await Promise.all([loadFailurePool(), refreshQueueConsoleSnapshot()]);
+  } finally {
+    failurePoolRetryLoading.value = false;
+  }
+}
+
+async function resetQueueCircuit(jobId: number) {
+  const confirmed = await confirmAction(
+    '只有在确认导致连续失败的原因已处理后才应解除熔断。解除后会继续下一批，不会自动重试待治理文件。',
+    '解除当前队列熔断？'
+  );
+  if (!confirmed) return;
+  queueActionLoading.value = true;
+  try {
+    await resetStorageObjectificationQueueCircuit(jobId);
+    ElMessage.success('熔断已受控解除，连续链路将尝试下一批');
     await refreshQueueConsoleSnapshot();
   } finally {
     queueActionLoading.value = false;
@@ -3523,6 +3664,9 @@ function queueStateLabel(value: string | null | undefined) {
     RUNNING: '运行中',
     PAUSED: '已暂停',
     COMPLETED: '已完成',
+    COMPLETED_WITH_FAILURES: '完成且有失败项',
+    CIRCUIT_OPEN: '已熔断',
+    RETRY_WAIT: '等待重试',
     FAILED: '待治理',
     CANCELED: '已取消',
     EXECUTABLE: '可排队',
@@ -3533,10 +3677,33 @@ function queueStateLabel(value: string | null | undefined) {
 
 function queueStatusTagType(value: string | null | undefined) {
   if (value === 'RUNNING' || value === 'EXECUTABLE') return 'success';
-  if (value === 'QUEUED' || value === 'PAUSED') return 'warning';
-  if (value === 'FAILED' || value === 'GOVERNANCE_REQUIRED') return 'danger';
-  if (value === 'COMPLETED') return 'info';
+  if (value === 'QUEUED' || value === 'PAUSED' || value === 'RETRY_WAIT' || value === 'COMPLETED_WITH_FAILURES') return 'warning';
+  if (value === 'FAILED' || value === 'GOVERNANCE_REQUIRED' || value === 'CIRCUIT_OPEN') return 'danger';
+  if (value === 'COMPLETED') return 'success';
   return 'info';
+}
+
+const failureCategoryOptions = [
+  { value: 'OBJECT_STORE_TEMPORARY', label: '对象存储临时异常' },
+  { value: 'INTEGRITY_CHECK', label: '大小 / checksum 校验' },
+  { value: 'SOURCE_UNREADABLE', label: 'NAS 源不可读' },
+  { value: 'PERMISSION_DENIED', label: '权限拒绝' },
+  { value: 'UNSUPPORTED_SOURCE', label: '来源不支持' },
+  { value: 'SAFETY_LIMIT', label: '超过安全上限' },
+  { value: 'LEDGER_GOVERNANCE', label: '台账待治理' },
+  { value: 'UNKNOWN', label: '未分类失败' }
+];
+
+function failureCategoryLabel(value: string | null | undefined) {
+  return failureCategoryOptions.find((option) => option.value === value)?.label ?? value ?? '未分类';
+}
+
+function retryDispositionLabel(value: string | null | undefined) {
+  return ({
+    AUTO_RETRY: '有限自动重试',
+    MANUAL_RETRY: '可手工重试',
+    GOVERNANCE_REQUIRED: '需人工治理'
+  } as Record<string, string>)[value || ''] ?? value ?? '待判定';
 }
 
 function waveExclusionReasonLabel(value: string | null | undefined) {
@@ -4205,6 +4372,17 @@ function formatDate(value: string | null | undefined) {
 .queue-failure-drawer {
   display: grid;
   gap: 14px;
+}
+
+.queue-failure-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.queue-failure-toolbar .el-select {
+  width: 190px;
 }
 
 .service-grid {

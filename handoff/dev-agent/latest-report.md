@@ -1,138 +1,189 @@
-# M3Y-2B-F1 旧回归脚本候选库 fail-closed 开发报告
+# M3Y-3 队列连续推进与失败池开发报告
 
-更新时间：2026-07-17（Asia/Shanghai）
+更新时间：2026-07-20（Asia/Shanghai）
 
 ## 1. 本轮目标与结论
 
-本轮只修复两支旧回归脚本在 `BASE_URL` 指向 INT-BE-1 候选后端时，SQL 仍可能沿用正式库默认参数的问题：
+本轮在现有 M3X-Q 持久化对象化队列上补齐：
 
-- `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
-- `scripts/dev/check-m3xq-objectification-background-queue.sh`
+- 单文件失败隔离到结构化失败池，不阻塞后续文件。
+- `continueOnFailure=true` 时，首批 100% 失败仍可续批。
+- 同项目链路按阈值熔断，不影响其他项目任务。
+- 临时对象存储故障自动退避重试，治理类失败不自动循环。
+- 单文件 2 GiB、单 job 4 GiB 的流式对象化、checksum 校验、lease owner 和心跳续租。
+- 现有“资产治理 / 对象存储”页面增加链路、重试、失败池和熔断诊断，未新增菜单。
 
-两支脚本现在会在任何 cleanup trap、夹具 SQL 或业务 SQL 之前绑定 `18184/18185` 候选状态中的隔离 schema 和受限账号；状态或显式参数不安全时立即 fail-closed。
-
-最终专项结果为 `PASS=39 FAIL=0`。正式 `8080` 未替换、停止或重启，真实项目 518 未写入。本轮没有修改产品代码、数据库迁移、前端、API、`docs/**` 或正式部署配置。
-
-是否正式收口仍由主 agent 与测试 agent 裁决。
+开发自测已通过，但不自行宣布 M3Y-3 收口；仍需测试 agent 进行正式复验。
 
 ## 2. 修改文件
 
-本轮只修改或新增以下允许文件：
+### 数据库与后端
 
-1. `scripts/dev/check-m3y1-nas-ledger-reconciliation.sh`
-2. `scripts/dev/check-m3xq-objectification-background-queue.sh`
-3. `scripts/dev/lib/int-be1-candidate-db.sh`
-4. `scripts/dev/check-m3y2b-f1-candidate-db-guards.sh`
-5. `handoff/dev-agent/latest-report.md`
+- `backend/delivery-app/src/main/resources/db/migration/V50__m3y3_queue_continuation_failure_pool.sql`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/asset/dto/AssetDtos.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationController.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageObjectificationQueuePolicy.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageObjectificationQueueWorker.java`
+- `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java`
+- `backend/delivery-data-steward/src/test/java/com/zhuoyu/delivery/datasteward/storage/StorageObjectificationQueuePolicyTest.java`
 
-当前工作区内既有的 V49、Java、Vue、API、M3Y-2B 专项及其他已暂存产品文件均未被本轮修改或重置。测试 agent 报告、当前 prompt 和未跟踪 DB-BASE/Hermes 文档未纳入本轮暂存。
+### 前端
 
-## 3. 候选绑定顺序
+- `frontend/src/modules/data-steward/api/dataSteward.ts`
+- `frontend/src/modules/data-steward/pages/DataStewardFileServicePage.vue`
 
-两支旧脚本顶部统一调整为：
+### 验收与报告
 
-1. 在设置默认值前记录调用方是否显式传入 `BASE_URL / DB_CONTAINER / DB_NAME / DB_USER / DB_PASSWORD`。
-2. 设置旧脚本原有默认值，保证普通 `8080` 回归行为不变。
-3. source `scripts/dev/lib/int-be1-candidate-db.sh`。
-4. 立即执行 `int_be1_bind_candidate_db`。
-5. 绑定成功后才初始化测试计数、定义或注册 cleanup trap、创建夹具及执行 SQL。
+- `scripts/dev/check-int-be1-unified-backend.sh`
+- `scripts/dev/check-m3y3-queue-continuation-failure-pool.sh`
+- `handoff/dev-agent/latest-report.md`
 
-候选模式只传 `BASE_URL` 和受控状态文件位置、不传任何 DB 参数时，会自动绑定候选 schema、受限账号和候选凭据。普通 `8080` 不进入候选逻辑。
+未修改 `docs/**`，未修改旧迁移 V34/V36/V45/V47/V49。
 
-## 4. Fail-closed 加固
+## 3. V50 迁移
 
-`int-be1-candidate-db.sh` 不再直接 `source` 或 `eval` 状态文件，而是逐行白名单解析：
+V50 为队列 job 新增：
 
-- 拒绝未知键、重复键、非法记录和危险控制字符。
-- 要求状态文件为普通文件、非符号链接、当前用户所有且权限为 `0600`。
-- 校验候选 PID 正在运行并实际占有状态文件声明的候选端口。
-- 校验显式 `BASE_URL` 与候选端口一致。
-- 拒绝正式 schema、错误候选 schema、root/错误账号、错误凭据和错误容器。
-- 先验证受限账号可读候选 schema，再验证其不能访问正式 schema。
-- 只有全部检查通过后才覆盖脚本的 DB 变量。
+- `parent_job_id`、`continuation_root_id`、`continuation_sequence`：连续批次链路。
+- `consecutive_failed_batches`、`dominant_failure_category`、`circuit_state`、`terminal_reason`：熔断证据。
+- `max_total_files`、`max_total_bytes`：保证续批继承父任务硬上限，不会在子批次变成全量处理。
+- `worker_lease_owner`、`worker_heartbeat_at`：工作者归属与心跳。
 
-状态文件中的 `APP_JAR` 使用 shell 转义以兼容中文路径。为避免重新引入 `source/eval`，本轮改为从已验证占有候选端口的 Java 进程读取 `-jar` 参数，并与状态文件中的 SHA-256 比对；M3Y-2B 临时空库回归因此保持兼容。
+V50 为 item 新增：
 
-两支脚本的 MySQL 调用均改为 `docker exec -e MYSQL_PWD=... mysql -u...`，不再通过 `-p...` 暴露凭据参数。
+- `failure_code`、`failure_category`、`retry_disposition`。
+- `auto_retry_count`、`next_retry_at`、`last_failed_at`、`last_heartbeat_at`。
+- 到期重试、失败池、心跳回收对应索引。
 
-## 5. 负向门禁结果
+V50 只在 18185 隔离 schema 及临时空库验证，未迁移正式数据库。
 
-F1 专项对两支目标脚本分别验证以下输入均在业务 SQL 和 cleanup trap 前非零退出：
+## 4. 状态机、分类与重试
 
-- 显式 `DB_NAME=delivery_platform`。
-- 显式错误候选 schema。
-- 显式 root/错误账号。
-- 显式错误密码。
-- 状态文件缺失。
-- 状态文件权限为 `0644`。
-- 状态文件含伪造命令内容。
-- 候选 PID 失效。
-- `BASE_URL` 与状态端口不一致。
+item 状态链路：
 
-伪造状态中的 shell payload 未执行。候选受限账号可访问候选 schema，但不能读取正式 schema。
+`PENDING -> RUNNING -> OBJECT_STORED / SKIPPED / RETRY_WAIT / FAILED`
 
-## 6. 正向链路结果
+- 对象存储临时不可用、连接/写入超时、size/checksum 校验失败：`AUTO_RETRY`。
+- 退避为 15 / 60 / 300 秒，最多三次自动重试；用尽后进入终态失败池。
+- 源缺失/不可读、权限拒绝、不支持来源、超过安全上限、M3Y 治理项：`GOVERNANCE_REQUIRED`，不自动重试。
+- 未知可恢复错误：`MANUAL_RETRY`，仅允许超级管理员选中重试。
+- 返回失败只包含业务 code/category/disposition 和脱敏文案，不返回底层异常栈或路径。
 
-F1 专项在不传 DB 参数的条件下完成真实旧脚本链路：
+job 终态：
 
-- M3Y-1：`PASS=47 FAIL=0`；夹具在候选 schema 中可观察，结束后无残留。
-- M3X-Q：`PASS=43 FAIL=0`；临时项目、job、item 和对象版本只写候选 schema，3 个临时可读文件均完成对象化。
-- 候选应用 JAR 从受控进程解析，SHA-256 与状态摘要一致。
-- F1 汇总：`PASS=39 FAIL=0`。
+- 无失败：`COMPLETED`。
+- 有失败且继续：`COMPLETED_WITH_FAILURES`。
+- 有失败且不继续：`FAILED`。
+- 命中链路阈值：`CIRCUIT_OPEN`。
 
-M3X-Q 使用一次性 MinIO 和 `/tmp` 下 3 个文本夹具；没有读取 PDF、Office、DWG、RVT 正文，也没有访问或修改真实 NAS 文件。
+## 5. 续批、熔断与 worker
 
-## 7. 正式库不变证据
+- `COMPLETED` 和 `COMPLETED_WITH_FAILURES` 都可继续 `PROJECT_CONTINUOUS` 下一批。
+- 同链路已进入失败池的 fileId 不会再被自动选中。
+- 续批继承 `maxTotalFiles/maxTotalBytes/maxFilesPerTick/maxBytesPerTick/maxFileSizeBytes`，不扩大处理范围。
+- 首批 100% 失败豁免熔断，至少尝试一次下一批。
+- 同主要分类连续 3 个全失败批次，或连续 20 个同类终态失败项时熔断。
+- 熔断只影响当前项目链路；其他项目 job 仍可完成。
+- 解除熔断要求超级管理员 `confirmed=true`，并写审计。
+- worker 使用不可猜 UUID lease owner，处理长文件时定时续租并写 item 心跳。
+- stale recovery 只回收 lease 已过期且心跳超时的 `RUNNING` 项，避免抢占正在执行的长任务。
 
-专项在每组负向门禁、M3Y-1、M3X-Q、候选恢复和临时资源清理后重复比较正式库脱敏快照。以下项目从专项开始到结束完全一致：
+给非技术同学的简化理解：“失败池”是把有问题的文件单独放到待处理清单，不让它卡住整队；“熔断”是同一项目连续出现同类问题时主动停下该项目，防止无限重试；“lease 心跳”是 worker 定期告诉平台“这个大文件还在处理”，避免另一个 worker 重复执行。
 
-- 关键行数：`core_projects=808`、`core_users=178`、`core_user_project_roles=1004`、`data_file_resources=109093`、`data_storage_objects=45576`、`data_file_object_versions=45435`、`data_asset_scan_tasks=6045`、`data_asset_scan_candidates=9931670`、`data_objectification_jobs=809`、`data_objectification_job_items=39186`。
-- 相关 AUTO_INCREMENT：`core_projects=841`、`core_users=473`、`core_user_project_roles=1347`、`data_asset_project_path_mappings=922`、`data_file_resources=114703`、`data_storage_objects=45609`、`data_file_object_versions=45466`、`data_asset_scan_tasks=6163`、`data_asset_scan_candidates=9920907`、`data_objectification_jobs=810`、`data_objectification_job_items=39187`。
-- 正式 Flyway：迁移记录 `48` 条，最高版本 `48`，摘要不变。
-- 真实项目 518：file/batch/item 关键计数始终为 `7695/0/0`。
-- 正式服务 PID：`11742`。
-- 正式 JAR SHA-256：`2d48c331526c8786d5d473d7ad207e0e3cc0203410b16e372e06f7324b15f6c7`。
+## 6. API 与前端
 
-专项中的快照诊断只输出表名、计数、自增值和不可逆摘要，不输出 SQL raw row、数据库凭据或底层存储位置。
+新增管理 API：
 
-## 8. 必跑验证
+- `GET /api/data-steward/storage-objectification-queue/failures`
+- `POST /api/data-steward/storage-objectification-queue/failures:retry`
+- `POST /api/data-steward/storage-objectification-queue/jobs/{jobId}:reset-circuit`
 
-- Shell 语法：4 个本轮脚本 `bash -n` 通过。
-- M3Y-2B-F1：`PASS=39 FAIL=0`。
-- M3Y-1：F1 内以仅候选 `BASE_URL`、无 DB 参数运行，`PASS=47 FAIL=0`。
-- M3X-Q：F1 内以仅候选 `BASE_URL`、无 DB 参数运行，`PASS=43 FAIL=0`。
+边界：
+
+- 三个 API 均由后端强制超级管理员门禁；普通用户实测全部 403。
+- 失败池支持项目、failure category、retry disposition 筛选和分页。
+- 选中重试不能绕过 `GOVERNANCE_REQUIRED`，旧 job 级 `retry-failed` 也保持同一门禁。
+- 前端在现有对象存储页面显示 `RETRY_WAIT`、`COMPLETED_WITH_FAILURES`、`CIRCUIT_OPEN`、链路批次、下次重试时间和脱敏失败原因。
+- 失败池抽屉支持筛选、分页、选中可重试项和受控熔断重置。
+
+## 7. 2 GiB 流式证据
+
+- 单文件上限：2 GiB。
+- 单 job 总容量上限：4 GiB。
+- 使用 2 GiB sparse 临时文件在一次性 MinIO 上执行真实流式上传。
+- 上传后通过流式读取对象再计算 SHA-256，同时校验 size 和源 checksum。
+- 产品路径静态扫描无 `readAllBytes()` 或等价整文件缓存。
+- 上传期间持续采样 JVM RSS，增量低于专项脚本的 768 MiB 安全上限。
+- 对象化后通过受控 file-access `Range: bytes=0-31` 返回 206/32 bytes。
+- 重复执行后仍只有一个 active object version。
+- 临时源文件 size/mtime 保持不变，临时文件和对象验收后已清理。
+
+## 8. 验证结果
+
+### 构建与单测
+
+- `./mvnw clean test`：通过。
+  - data-steward：9 个测试通过，其中新增队列策略测试 7 个。
+  - collaboration：259 个测试，0 失败，2 跳过。
+  - 全 reactor `BUILD SUCCESS`。
+- `./mvnw -pl delivery-app -am -DskipTests package`：通过。
+- `corepack pnpm --dir frontend build`：通过。
+- `curl http://127.0.0.1:8080/actuator/health`：`UP`。
+
+### 隔离候选与回归
+
+- INT-BE 统一候选启动：`PASS=34 FAIL=0`。
+  - 覆盖 OpenAPI、数据中台登录/项目切换、协同登录/项目隔离、Viewer ticket/Range、logout 后会话失效。
+- M3Y-3 专项：`PASS=27 FAIL=0`。
 - M3Y-2B：`PASS=52 FAIL=0`。
+- M3Y-1：`PASS=47 FAIL=0`。
+- M3Y-2B-F1 候选库门禁：`PASS=39 FAIL=0`；其内 M3X-Q 正向回归为 `PASS=43 FAIL=0`。
 - M3G-8：`PASS=7 FAIL=0`。
-- Phase2 file-access：`PASS=18 FAIL=0`。
-- INT-BE-1 候选清理：`PASS=4 FAIL=0`。
-- `git diff --check`：通过。
-- `git diff --cached --check`：通过。
+- Phase2 file-access（隔离库项目 503/506）：`PASS=18 FAIL=0`。
+- `git diff --check`、`git diff --cached --check`、两个 shell 脚本 `bash -n`：通过。
 
-本轮没有产品代码变化，当前 prompt 未要求重新构建后端或前端，因此未重复执行构建；M3Y-2B、M3G-8 和 file-access 均已在候选运行时完成接口级回归。
+## 9. 隔离与安全边界
 
-## 9. 资源清理与运行状态
+本轮候选运行：
 
-验证结束后已清理：
+- 候选端口：`18185`。
+- 候选 JAR SHA-256：`ac7a7db345abedcad3856f69d7cda41fb276094c2bc480b5f40448e62020de62`。
+- 候选使用隔离 schema、受限数据库账号和一次性 MinIO。
+- 验收后 18185 进程、schema、账号、状态文件、临时 MinIO/对象和 `/tmp` 专项夹具已清理。
 
-- 候选 `18185` 监听和 PID。
-- 候选 screen、日志、配置和 `0600` 状态文件。
-- 候选隔离 schema 和受限临时账号。
-- 一次性 MinIO 容器。
-- M3Y-1/M3X-Q 临时项目、任务、文件和 `/tmp` 夹具。
+正式环境前后一致：
 
-清理后：
+- 8080 PID：`11085`。
+- JAR：`/Users/vc/.zhuoyu-delivery/deployments/delivery-app-glandar-viewer-lan-fix-6097aa82e1c5.jar`。
+- JAR SHA-256：`6097aa82e1c5f0527e0778418896a5098fdc40cc8a34aeab11ea829d23dba0a7`。
+- 正式库关键行数、AUTO_INCREMENT、Flyway 版本/摘要前后一致。
+- 真实项目 518 的 file/batch/item 关键计数前后一致。
+- 未发布正式 JAR、正式静态站点或 V50。
 
-- `/tmp/delivery-m3y2b-f1` 不存在。
-- 没有 `delivery-m3y2b-f1-minio-*` 容器残留。
-- `18185` 无监听。
-- 正式后端 `127.0.0.1:8080` 健康状态为 `UP`。
-- 前端 `127.0.0.1:5173` 返回 HTTP 200，继续运行供人工检查。
+严格保持：
 
-## 10. 安全边界与未完成项
+- 未对真实项目 518 执行对象化、软退役或 NAS 写入。
+- 未移动、删除、重命名、覆盖真实 NAS 文件。
+- 未读取 PDF/Office/DWG/RVT 正文，未触发 Hermes、BIM、parser、indexing 或 documents/chunks 写入。
+- API 禁出扫描未发现 `/Volumes`、`smb://`、`nas://`、`storage_uri`、bucket、object key、SQL、raw row、token 或 secret 真值泄露。
 
-- 没有向正式数据库写入测试夹具，也没有以“写入后清理”冒充隔离通过。
-- 没有触碰真实项目 518、真实 NAS 或正式 MinIO 数据。
-- 没有暴露真实 NAS 路径、storage URI、bucket、object key、SQL raw row、token、secret 或密码真值。
-- 没有修改产品能力、权限模型、Hermes、BIM、parser、indexing 或 `docs/**`。
-- 没有创建 commit；只按 prompt 暂存本轮脚本与本报告。
-- 本报告不自行宣布 M3Y-2B-F1 正式收口。
+## 10. 过程问题、风险与未完成项
+
+过程中定位并修复两个验收问题：
+
+1. `unzip | grep -q` 在 `pipefail` 下因管道提前关闭误报 V50 未打包；已改为完整读取 JAR 清单后匹配。
+2. 续批未持久化 `maxTotalFiles/maxTotalBytes`，会让子批次扩大。V50 已增加两个硬上限字段并让续批完整继承，熔断三批阈值实测通过。
+
+环境中断：Docker Desktop 曾退出，导致 MySQL/MinIO 暂时不可达、正式后端连库失败。恢复 Docker 后 8080 自动恢复；此为环境问题，不计为代码失败。专项故障注入后续改为临时 stop/start 一次性 MinIO，避免 `docker pause` 形成无响应 TCP 黑洞。
+
+旧回归脚本调用说明：M3X-Q 在当前候选快照没有可读 NAS_ONLY 小样本时，直跑会被产品门禁以 `PROJECT_NOT_EXECUTABLE` 受控拒绝；改用 M3Y-2B-F1 一次性 MinIO 与隔离文件夹具后通过 `43/0`。file-access 脚本默认项目 `1/2` 在候选快照中不存在，改用候选库存在的 `503/506` 后通过 `18/0`。两次都是脚本夹具/参数条件，没有放宽产品权限或写入正式库。
+
+剩余风险与未完成项：
+
+- V50 尚未正式发布，仅完成隔离候选验证。
+- 前端已通过类型检查和生产构建，本轮未执行测试 agent 的正式浏览器人工验收。
+- 本轮只完成 M3Y-3，未实现 M3Y-4 每小时扫描自动入队或真实全项目推进。
+- 当前正式后端与前端仍分别运行于 `127.0.0.1:8080` 和 `*:5173`，未为验收关闭项目。
+
+待测试 agent 确认无 P0/P1 后，再由主 agent 判断是否收口。

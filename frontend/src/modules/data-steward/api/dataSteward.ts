@@ -1453,6 +1453,15 @@ export interface StorageObjectificationQueueJobSummary {
   maxBytesPerTick: number;
   maxFileSizeBytes: number;
   continueOnFailure: boolean;
+  parentJobId: number | null;
+  continuationRootId: number | null;
+  continuationSequence: number;
+  consecutiveFailedBatches: number;
+  dominantFailureCategory: string | null;
+  circuitState: string;
+  terminalReason: string | null;
+  leaseActive: boolean;
+  workerHeartbeatAt: string | null;
   startedAt: string | null;
   pausedAt: string | null;
   finishedAt: string | null;
@@ -1470,7 +1479,13 @@ export interface StorageObjectificationQueueJobItem {
   fileName: string;
   itemStatus: string;
   failureReason: string | null;
+  failureCode: string | null;
+  failureCategory: string | null;
+  retryDisposition: string | null;
   retryCount: number;
+  autoRetryCount: number;
+  nextRetryAt: string | null;
+  lastFailedAt: string | null;
   sizeBytes: number;
   migrationTaskId: number | null;
   objectStored: boolean;
@@ -1493,6 +1508,9 @@ export interface StorageObjectificationQueueOverview {
   pausedJobCount: number;
   failedJobCount: number;
   completedJobCount: number;
+  completedWithFailuresJobCount: number;
+  circuitOpenJobCount: number;
+  retryWaitItemCount: number;
   warnings: string[];
   projects: StorageObjectificationQueueProjectProgress[];
   activeJobs: StorageObjectificationQueueJobSummary[];
@@ -1505,6 +1523,28 @@ export interface StorageObjectificationQueueJobDetail {
   items: StorageObjectificationQueueJobItem[];
   failedItems: StorageObjectificationQueueJobItem[];
   warnings: string[];
+}
+
+export interface StorageObjectificationFailurePool {
+  pageNo: number;
+  pageSize: number;
+  totalCount: number;
+  items: StorageObjectificationQueueJobItem[];
+}
+
+export interface StorageObjectificationFailurePoolFilters {
+  projectId?: number;
+  failureCategory?: string;
+  retryDisposition?: string;
+  pageNo?: number;
+  pageSize?: number;
+}
+
+export interface StorageObjectificationFailureRetryResult {
+  requestedCount: number;
+  retriedCount: number;
+  skippedCount: number;
+  affectedJobIds: number[];
 }
 
 export interface StorageObjectificationQueueDryRun {
@@ -2602,6 +2642,34 @@ export async function retryFailedStorageObjectificationQueueJob(jobId: number) {
   const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
     `/api/data-steward/storage-objectification-queue/jobs/${jobId}:retry-failed`,
     {},
+    objectificationWriteRequest
+  );
+  return data.data;
+}
+
+export async function fetchStorageObjectificationFailurePool(
+  filters: StorageObjectificationFailurePoolFilters = {}
+) {
+  const { data } = await http.get<ApiResponse<StorageObjectificationFailurePool>>(
+    '/api/data-steward/storage-objectification-queue/failures',
+    { ...objectificationReadRequest, params: filters }
+  );
+  return data.data;
+}
+
+export async function retryStorageObjectificationFailureItems(itemIds: number[]) {
+  const { data } = await http.post<ApiResponse<StorageObjectificationFailureRetryResult>>(
+    '/api/data-steward/storage-objectification-queue/failures:retry',
+    { itemIds, confirmed: true },
+    objectificationWriteRequest
+  );
+  return data.data;
+}
+
+export async function resetStorageObjectificationQueueCircuit(jobId: number) {
+  const { data } = await http.post<ApiResponse<StorageObjectificationQueueJobDetail>>(
+    `/api/data-steward/storage-objectification-queue/jobs/${jobId}:reset-circuit`,
+    { confirmed: true },
     objectificationWriteRequest
   );
   return data.data;

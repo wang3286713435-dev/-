@@ -9,6 +9,10 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.NasLedgerHealthRespon
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFullPlanResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCoverageReportResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCircuitResetRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailurePoolResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailureRetryRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationFailureRetryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationInventoryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationLongRunRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationLongRunResponse;
@@ -312,6 +316,35 @@ public class StorageMigrationController {
     @PostMapping("/storage-objectification-queue/jobs/{jobId}:retry-failed")
     public ApiResponse<StorageObjectificationQueueJobDetailResponse> retryFailedObjectificationQueueJob(@PathVariable Long jobId) {
         return ApiResponse.success(storageMigrationApplicationService.retryFailedObjectificationQueueJob(currentUserId(), jobId));
+    }
+
+    @GetMapping("/storage-objectification-queue/failures")
+    public ApiResponse<StorageObjectificationFailurePoolResponse> objectificationFailurePool(
+        @RequestParam(required = false) Long projectId,
+        @RequestParam(required = false) String failureCategory,
+        @RequestParam(required = false) String retryDisposition,
+        @RequestParam(defaultValue = "1") Integer pageNo,
+        @RequestParam(defaultValue = "20") Integer pageSize
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.objectificationFailurePool(
+            currentUserId(), projectId, failureCategory, retryDisposition, pageNo, pageSize));
+    }
+
+    @PostMapping("/storage-objectification-queue/failures:retry")
+    public ApiResponse<StorageObjectificationFailureRetryResponse> retryObjectificationFailurePoolItems(
+        @RequestBody StorageObjectificationFailureRetryRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.retryObjectificationFailurePoolItems(
+            currentUserId(), request));
+    }
+
+    @PostMapping("/storage-objectification-queue/jobs/{jobId}:reset-circuit")
+    public ApiResponse<StorageObjectificationQueueJobDetailResponse> resetObjectificationQueueCircuit(
+        @PathVariable Long jobId,
+        @RequestBody StorageObjectificationCircuitResetRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.resetObjectificationQueueCircuit(
+            currentUserId(), jobId, request));
     }
 
     @PostMapping("/storage-objectification-queue/jobs/{jobId}:cancel")

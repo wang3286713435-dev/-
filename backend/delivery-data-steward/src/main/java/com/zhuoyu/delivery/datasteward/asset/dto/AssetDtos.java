@@ -2375,6 +2375,9 @@ public final class AssetDtos {
         Long pausedJobCount,
         Long failedJobCount,
         Long completedJobCount,
+        Long completedWithFailuresJobCount,
+        Long circuitOpenJobCount,
+        Long retryWaitItemCount,
         List<String> warnings,
         List<StorageObjectificationQueueProjectProgress> projects,
         List<StorageObjectificationQueueJobSummary> activeJobs,
@@ -2417,6 +2420,15 @@ public final class AssetDtos {
         Long maxBytesPerTick,
         Long maxFileSizeBytes,
         Boolean continueOnFailure,
+        Long parentJobId,
+        Long continuationRootId,
+        Integer continuationSequence,
+        Integer consecutiveFailedBatches,
+        String dominantFailureCategory,
+        String circuitState,
+        String terminalReason,
+        Boolean leaseActive,
+        Instant workerHeartbeatAt,
         Instant startedAt,
         Instant pausedAt,
         Instant finishedAt,
@@ -2443,13 +2455,46 @@ public final class AssetDtos {
         String fileName,
         String itemStatus,
         String failureReason,
+        String failureCode,
+        String failureCategory,
+        String retryDisposition,
         Integer retryCount,
+        Integer autoRetryCount,
+        Instant nextRetryAt,
+        Instant lastFailedAt,
         Long sizeBytes,
         Long migrationTaskId,
         Boolean objectStored,
         Instant startedAt,
         Instant completedAt,
         Instant updatedAt
+    ) {
+    }
+
+    public record StorageObjectificationFailurePoolResponse(
+        Integer pageNo,
+        Integer pageSize,
+        Long totalCount,
+        List<StorageObjectificationQueueJobItemResponse> items
+    ) {
+    }
+
+    public record StorageObjectificationFailureRetryRequest(
+        List<Long> itemIds,
+        Boolean confirmed
+    ) {
+    }
+
+    public record StorageObjectificationFailureRetryResponse(
+        Integer requestedCount,
+        Integer retriedCount,
+        Integer skippedCount,
+        List<Long> affectedJobIds
+    ) {
+    }
+
+    public record StorageObjectificationCircuitResetRequest(
+        Boolean confirmed
     ) {
     }
 

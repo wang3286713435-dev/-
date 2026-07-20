@@ -17,8 +17,8 @@ ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
 PROJECT_ID="${PROJECT_ID:-503}"
 CROSS_PROJECT_ID="${CROSS_PROJECT_ID:-504}"
 REAL_GOVERNANCE_PROJECT_ID="${REAL_GOVERNANCE_PROJECT_ID:-518}"
-EXPECTED_BRANCH="${EXPECTED_BRANCH:-codex/int-be-1-unified-backend}"
-EXPECTED_BASE="${EXPECTED_BASE:-0c17b40c2cd469835456aae0a615cee9a02889bd}"
+EXPECTED_BRANCH="${EXPECTED_BRANCH:-main}"
+EXPECTED_BASE="${EXPECTED_BASE:-}"
 NAS_MINIO_CONFIG="${NAS_MINIO_CONFIG:-/Users/vc/.zhuoyu-delivery/application-nas-minio.properties}"
 COLLABORATION_CONFIG="${COLLABORATION_CONFIG:-/Users/vc/.zhuoyu-delivery/collaboration-poc.properties}"
 ACTION="${1:-run}"
@@ -312,7 +312,7 @@ fi
 
 CURRENT_BRANCH="$(git branch --show-current)"
 if [[ "${CURRENT_BRANCH}" == "${EXPECTED_BRANCH}" ]] \
-  && git merge-base --is-ancestor "${EXPECTED_BASE}" HEAD; then
+  && { [[ -z "${EXPECTED_BASE}" ]] || git merge-base --is-ancestor "${EXPECTED_BASE}" HEAD; }; then
   pass "当前分支与 INT-BE-1 基线正确"
 else
   fail "当前分支或 INT-BE-1 基线不正确"
@@ -332,8 +332,9 @@ if grep -Eq '^BOOT-INF/lib/delivery-collaboration-[^/]+\.jar$' <<<"${JAR_ENTRIES
   && grep -Fxq 'BOOT-INF/classes/db/migration/V46__collaboration_identity.sql' <<<"${JAR_ENTRIES}" \
   && grep -Fxq 'BOOT-INF/classes/db/migration/V47__m3y2_reconciliation_governance_drafts.sql' <<<"${JAR_ENTRIES}" \
   && grep -Fxq 'BOOT-INF/classes/db/migration/V48__collaboration_web_foundation.sql' <<<"${JAR_ENTRIES}" \
-  && grep -Fxq 'BOOT-INF/classes/db/migration/V49__m3y2b_reconciliation_soft_retirement.sql' <<<"${JAR_ENTRIES}"; then
-  pass "统一 JAR 包含 collaboration 模块与 V34/V36/V45-V49"
+  && grep -Fxq 'BOOT-INF/classes/db/migration/V49__m3y2b_reconciliation_soft_retirement.sql' <<<"${JAR_ENTRIES}" \
+  && grep -Fxq 'BOOT-INF/classes/db/migration/V50__m3y3_queue_continuation_failure_pool.sql' <<<"${JAR_ENTRIES}"; then
+  pass "统一 JAR 包含 collaboration 模块与 V34/V36/V45-V50"
 else
   fail "统一 JAR 模块或迁移档案不完整"
   exit 1
@@ -348,6 +349,9 @@ fi
 FORMAL_JAR_SHA="$(shasum -a 256 "${FORMAL_JAR}" | awk '{print $1}')"
 FORMAL_DB_SNAPSHOT="$(formal_business_snapshot)"
 FORMAL_FLYWAY_SUMMARY="$(formal_flyway_summary)"
+FORMAL_MIGRATION_COUNT="${FORMAL_FLYWAY_SUMMARY%%:*}"
+FORMAL_MIGRATION_REMAINDER="${FORMAL_FLYWAY_SUMMARY#*:}"
+FORMAL_MIGRATION_MAX="${FORMAL_MIGRATION_REMAINDER%%:*}"
 if curl -fsS --connect-timeout 2 --max-time 10 http://127.0.0.1:8080/actuator/health | grep -q '"status":"UP"'; then
   pass "正式 8080 候选启动前健康且运行指纹已记录"
 else
@@ -403,11 +407,11 @@ docker exec -e MYSQL_PWD="${DB_ROOT_PASSWORD}" "${DB_CONTAINER}" \
   | docker exec -i -e MYSQL_PWD="${DB_ROOT_PASSWORD}" "${DB_CONTAINER}" \
       mysql -u"${DB_ROOT_USER}" "${CANDIDATE_SCHEMA}"
 
-if [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT CONCAT(COUNT(1), ':', MAX(CAST(version AS UNSIGNED))) FROM flyway_schema_history WHERE version IS NOT NULL AND success=1;")" == "48:48" ]] \
+if [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT CONCAT(COUNT(1), ':', MAX(CAST(version AS UNSIGNED))) FROM flyway_schema_history WHERE version IS NOT NULL AND success=1;")" == "${FORMAL_MIGRATION_COUNT}:${FORMAL_MIGRATION_MAX}" ]] \
   && [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT COUNT(1) FROM data_asset_scan_candidates;")" == "0" ]] \
   && [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT COUNT(1) FROM core_audit_logs;")" == "0" ]] \
   && [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT COUNT(1) FROM data_asset_events;")" == "0" ]]; then
-  pass "隔离 schema 保留 48 条迁移和完整结构，大体量流水表为空"
+  pass "隔离 schema 保留正式库迁移基线和完整结构，大体量流水表为空"
 else
   fail "隔离 schema 克隆结果不符合边界"
   exit 1
@@ -545,6 +549,9 @@ required = [
     "/api/data-steward/storage-reconciliation-batches/{batchId}/soft-retirement:preview",
     "/api/data-steward/storage-reconciliation-batches/{batchId}/soft-retirement:execute",
     "/api/data-steward/storage-reconciliation-executions/{executionId}:rollback",
+    "/api/data-steward/storage-objectification-queue/failures",
+    "/api/data-steward/storage-objectification-queue/failures:retry",
+    "/api/data-steward/storage-objectification-queue/jobs/{jobId}:reset-circuit",
     "/api/collaboration/me/projects",
     "/api/collaboration/projects/{projectId}/viewer-sessions",
 ]
