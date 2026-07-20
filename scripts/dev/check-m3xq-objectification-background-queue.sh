@@ -21,6 +21,7 @@ MAX_FILES_PER_TICK="${MAX_FILES_PER_TICK:-1}"
 MAX_BYTES_PER_TICK="${MAX_BYTES_PER_TICK:-10485760}"
 MAX_FILE_SIZE_BYTES="${MAX_FILE_SIZE_BYTES:-10485760}"
 MAX_TOTAL_BYTES="${MAX_TOTAL_BYTES:-31457280}"
+M3XQ_CANDIDATE_SAMPLE_FILE_IDS="${M3XQ_CANDIDATE_SAMPLE_FILE_IDS:-}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
 source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
@@ -361,8 +362,33 @@ PY
 }
 
 discover_readable_samples() {
-  local candidates project_id file_id size_bytes
-  candidates="$(mysql_exec "SELECT f.project_id, f.id, COALESCE(f.size_bytes, 0) AS size_bytes
+  local candidates project_id file_id size_bytes uri_predicate
+  uri_predicate="f.storage_uri LIKE 'nas:///Volumes/%'"
+  if [[ "${INT_BE1_BOUND_CANDIDATE_DB:-0}" == "1" ]]; then
+    uri_predicate="(f.storage_uri LIKE 'nas:///Volumes/%' OR f.storage_uri LIKE 'nas:///tmp/%')"
+  fi
+  if [[ -n "${M3XQ_CANDIDATE_SAMPLE_FILE_IDS}" ]]; then
+    if [[ "${INT_BE1_BOUND_CANDIDATE_DB:-0}" != "1" \
+      || ! "${M3XQ_CANDIDATE_SAMPLE_FILE_IDS}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+      fail "显式队列样本只允许用于已绑定的隔离候选数据库"
+      return
+    fi
+    candidates="$(mysql_exec "SELECT f.project_id, f.id, COALESCE(f.size_bytes, 0) AS size_bytes
+FROM data_file_resources f
+LEFT JOIN data_file_object_versions fov
+  ON fov.file_id = f.id
+ AND fov.active = 1
+ AND fov.deleted = 0
+ AND fov.storage_state = 'OBJECT_STORED'
+WHERE f.deleted = 0
+  AND f.project_id NOT IN (1, 503)
+  AND f.id IN (${M3XQ_CANDIDATE_SAMPLE_FILE_IDS})
+  AND fov.id IS NULL
+  AND ${uri_predicate}
+  AND COALESCE(f.size_bytes, 0) BETWEEN 1 AND ${MAX_FILE_SIZE_BYTES}
+ORDER BY f.project_id, f.id;" 2>/dev/null)"
+  else
+    candidates="$(mysql_exec "SELECT f.project_id, f.id, COALESCE(f.size_bytes, 0) AS size_bytes
 FROM data_file_resources f
 LEFT JOIN data_file_object_versions fov
   ON fov.file_id = f.id
@@ -372,10 +398,11 @@ LEFT JOIN data_file_object_versions fov
 WHERE f.deleted = 0
   AND f.project_id NOT IN (1, 503)
   AND fov.id IS NULL
-  AND f.storage_uri LIKE 'nas:///Volumes/%'
+  AND ${uri_predicate}
   AND COALESCE(f.size_bytes, 0) BETWEEN 1 AND ${MAX_FILE_SIZE_BYTES}
 ORDER BY f.project_id, f.id
 LIMIT 500;" 2>/dev/null)"
+  fi
   while IFS=$'\t' read -r project_id file_id size_bytes; do
     [[ -z "${project_id:-}" || -z "${file_id:-}" || -z "${size_bytes:-}" ]] && continue
     [[ "${#SAMPLE_IDS[@]}" -ge "${MAX_TOTAL_FILES}" ]] && break

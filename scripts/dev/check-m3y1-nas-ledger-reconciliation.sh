@@ -249,6 +249,16 @@ api_post_json() {
 
 cleanup_fixture() {
   if [[ -n "${FIXTURE_PROJECT_ID}" ]]; then
+    if [[ "$(mysql_exec "SELECT COUNT(1) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='data_objectification_autopilot';" 2>/dev/null || true)" == "1" ]]; then
+      mysql_exec "UPDATE data_objectification_autopilot
+SET last_scan_task_id = NULL,
+    last_scan_project_id = NULL,
+    last_project_id = CASE WHEN last_project_id=${FIXTURE_PROJECT_ID} THEN NULL ELSE last_project_id END
+WHERE last_scan_project_id=${FIXTURE_PROJECT_ID} OR last_project_id=${FIXTURE_PROJECT_ID};" >/dev/null 2>&1 || true
+    fi
+    if [[ "$(mysql_exec "SELECT COUNT(1) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='data_objectification_scan_observations';" 2>/dev/null || true)" == "1" ]]; then
+      mysql_exec "DELETE FROM data_objectification_scan_observations WHERE project_id=${FIXTURE_PROJECT_ID};" >/dev/null 2>&1 || true
+    fi
     mysql_exec "DELETE version FROM data_file_object_versions version JOIN data_file_resources file ON file.id=version.file_id WHERE file.project_id=${FIXTURE_PROJECT_ID};" >/dev/null 2>&1 || true
     if [[ -n "${FIXTURE_OBJECT_ID}" ]]; then
       mysql_exec "DELETE FROM data_storage_objects WHERE id=${FIXTURE_OBJECT_ID};" >/dev/null 2>&1 || true

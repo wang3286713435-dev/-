@@ -1576,6 +1576,46 @@ export interface StorageObjectificationQueueJobPayload {
   targetProvider?: string;
 }
 
+export interface StorageObjectificationAutopilotProject {
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  totalFiles: number;
+  objectStoredFiles: number;
+  nasOnlyFiles: number;
+  eligibleCandidateFiles: number;
+  failurePoolFiles: number;
+  sourceUnavailableFiles: number;
+  ambiguousGovernanceFiles: number;
+  governanceItemCount: number;
+  objectificationCoverageRate: number;
+  status: string;
+  activeJobId: number | null;
+}
+
+export interface StorageObjectificationAutopilotStatus {
+  autopilotStatus: 'STOPPED' | 'RUNNING' | 'PAUSED';
+  enabled: boolean;
+  objectStoreReady: boolean;
+  objectStoreStatus: string;
+  eligibleCandidateCount: number;
+  totalFiles: number;
+  objectStoredFiles: number;
+  nasOnlyFiles: number;
+  failurePoolFiles: number;
+  governanceItemCount: number;
+  objectificationCoverageRate: number;
+  currentProject: StorageObjectificationAutopilotProject | null;
+  nextProject: StorageObjectificationAutopilotProject | null;
+  activeJobId: number | null;
+  lastScanCompletedAt: string | null;
+  lastTickAt: string | null;
+  lastOutcomeCode: string | null;
+  lastOutcomeMessage: string | null;
+  warnings: string[];
+  projects: StorageObjectificationAutopilotProject[];
+}
+
 export interface StorageMigrationTaskPayload {
   fileIds: number[];
   targetProvider?: string;
@@ -2592,6 +2632,39 @@ export async function fetchStorageObjectificationQueueOverview() {
     objectificationReadRequest
   );
   return data.data;
+}
+
+export async function fetchStorageObjectificationAutopilotStatus() {
+  const { data } = await http.get<ApiResponse<StorageObjectificationAutopilotStatus>>(
+    '/api/data-steward/storage-objectification-autopilot/status',
+    objectificationReadRequest
+  );
+  return data.data;
+}
+
+async function updateStorageObjectificationAutopilot(action: 'start' | 'pause' | 'resume' | 'tick') {
+  const { data } = await http.post<ApiResponse<StorageObjectificationAutopilotStatus>>(
+    `/api/data-steward/storage-objectification-autopilot:${action}`,
+    { confirmed: true },
+    objectificationWriteRequest
+  );
+  return data.data;
+}
+
+export function startStorageObjectificationAutopilot() {
+  return updateStorageObjectificationAutopilot('start');
+}
+
+export function pauseStorageObjectificationAutopilot() {
+  return updateStorageObjectificationAutopilot('pause');
+}
+
+export function resumeStorageObjectificationAutopilot() {
+  return updateStorageObjectificationAutopilot('resume');
+}
+
+export function tickStorageObjectificationAutopilot() {
+  return updateStorageObjectificationAutopilot('tick');
 }
 
 export async function fetchNasLedgerHealth() {

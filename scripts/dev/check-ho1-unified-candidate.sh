@@ -11,6 +11,7 @@ DB_ROOT_PASSWORD="${DB_ROOT_PASSWORD:-root123}"
 FORMAL_DB="${FORMAL_DB:-delivery_platform}"
 EXPECTED_BRANCH="${EXPECTED_BRANCH:-codex/ho1-unified-candidate}"
 EXPECTED_BASE="${EXPECTED_BASE:-1f867f9}"
+EXPECTED_FLYWAY_VERSION="${EXPECTED_FLYWAY_VERSION:-51}"
 
 PASS=0
 FAIL=0
@@ -252,8 +253,8 @@ else
 fi
 
 FLYWAY_STATE="$(mysql_exec "${SCHEMA_NAME}" "SELECT CONCAT(COUNT(1), ':', MAX(CAST(version AS UNSIGNED)), ':', SUM(CASE WHEN success=0 THEN 1 ELSE 0 END)) FROM flyway_schema_history WHERE version IS NOT NULL;")"
-if [[ "${FLYWAY_STATE}" == "49:49:0" ]]; then
-  pass "临时空库完整迁移至 V49 且无失败记录"
+if [[ "${FLYWAY_STATE}" == "${EXPECTED_FLYWAY_VERSION}:${EXPECTED_FLYWAY_VERSION}:0" ]]; then
+  pass "临时空库完整迁移至 V${EXPECTED_FLYWAY_VERSION} 且无失败记录"
 else
   fail "临时空库 Flyway 状态异常：${FLYWAY_STATE}"
 fi

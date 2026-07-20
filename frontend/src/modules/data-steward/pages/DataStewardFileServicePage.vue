@@ -58,101 +58,99 @@
           <h2>后台对象化控制台</h2>
           <span>对象化只复制一份对象存储副本，NAS 原文件不会被移动、删除、改名或覆盖。</span>
         </div>
-        <el-tag :type="queueConsoleTagType" effect="plain">{{ queueConsoleStateLabel }}</el-tag>
+        <el-tag :type="autopilotStatusTagType(autopilotStatus?.autopilotStatus)" effect="plain">
+          {{ autopilotStatusLabel(autopilotStatus?.autopilotStatus) }}
+        </el-tag>
       </div>
 
       <div v-loading="queueLoading" class="queue-console">
         <div class="queue-console__main">
           <div class="queue-console__status">
-            <span class="queue-console__eyebrow">全平台对象化</span>
-            <strong>{{ queueConsoleHeadline }}</strong>
-            <p>{{ queueConsoleDescription }}</p>
+            <span class="queue-console__eyebrow">全平台自动对象化</span>
+            <strong>{{ autopilotHeadline }}</strong>
+            <p>{{ autopilotDescription }}</p>
             <div class="queue-console__meta">
-              <span>队列：{{ queueStateLabel(queueOverview?.queueState) }}</span>
-              <span>最近更新：{{ queueLastActivityLabel }}</span>
-              <span>最近处理：{{ queueRecentItemLabel }}</span>
+              <span>自动巡检：{{ autopilotStatusLabel(autopilotStatus?.autopilotStatus) }}</span>
+              <span>最近扫描：{{ formatDate(autopilotStatus?.lastScanCompletedAt) }}</span>
+              <span>候选文件：{{ formatCount(autopilotStatus?.eligibleCandidateCount) }}</span>
             </div>
           </div>
           <div class="queue-console__meter" aria-label="全平台对象化进度">
-            <span>{{ formatPercent(queueProgressPercent) }}%</span>
-            <el-progress :percentage="queueProgressPercent" :stroke-width="10" :show-text="false" />
+            <span>{{ formatPercent(autopilotProgressPercent) }}%</span>
+            <el-progress :percentage="autopilotProgressPercent" :stroke-width="10" :show-text="false" />
           </div>
         </div>
 
         <div class="queue-progress-grid">
           <article>
             <span>已对象化</span>
-            <strong>{{ formatCount(queueObjectStoredFiles) }}</strong>
+            <strong>{{ formatCount(autopilotStatus?.objectStoredFiles ?? queueOverview?.objectStoredFiles) }}</strong>
             <p>已具备对象优先读取副本。</p>
           </article>
           <article>
             <span>仍在 NAS</span>
-            <strong>{{ formatCount(queueNasOnlyFiles) }}</strong>
+            <strong>{{ formatCount(autopilotStatus?.nasOnlyFiles ?? queueOverview?.nasOnlyFiles) }}</strong>
             <p>未完成对象化时仍走受控 NAS 读取。</p>
           </article>
           <article>
             <span>当前任务</span>
-            <strong>{{ queueCurrentJobTitle }}</strong>
-            <p>{{ queueCurrentJobHint }}</p>
+            <strong>{{ autopilotProjectLabel(autopilotStatus?.currentProject) }}</strong>
+            <p>{{ autopilotCurrentHint }}</p>
           </article>
           <article>
-            <span>失败项</span>
-            <strong>{{ formatCount(queueFailureCount) }}</strong>
-            <p>{{ queueFailureHint }}</p>
+            <span>下一项目</span>
+            <strong>{{ autopilotProjectLabel(autopilotStatus?.nextProject) }}</strong>
+            <p>{{ autopilotNextHint }}</p>
           </article>
           <article>
-            <span>MinIO 状态</span>
-            <strong>{{ readinessReady ? '已就绪' : readinessStatusLabel(readiness?.readinessStatus) }}</strong>
-            <p>{{ endpointTypeLabel(readiness?.endpointType) }}</p>
+            <span>失败 / 治理</span>
+            <strong>{{ formatCount(autopilotStatus?.failurePoolFiles) }} / {{ formatCount(autopilotStatus?.governanceItemCount) }}</strong>
+            <p>失败与治理项不会被伪装成已完成。</p>
           </article>
         </div>
 
         <div v-if="canManageObjectificationQueue" class="queue-action-bar">
           <div class="queue-project-picker">
-            <span>对象化项目</span>
-            <el-select
-              v-model="selectedQueueProjectId"
-              filterable
-              placeholder="选择要对象化的项目"
-              :disabled="Boolean(queuePauseableJob || queuePausedJob)"
-            >
-              <el-option
-                v-for="project in queueProjectOptions"
-                :key="project.projectId"
-                :label="`${project.projectCode} ${project.projectName} · 剩余 ${formatCount(project.nasOnlyFiles)} 个`"
-                :value="project.projectId"
-              />
-            </el-select>
-            <small>{{ queueActionHint }}</small>
+            <span>巡检入队控制</span>
+            <strong>{{ autopilotStatus?.lastOutcomeMessage || '开启后，平台会在 NAS 巡检完成后自动选择一个项目入队。' }}</strong>
+            <small>同一时刻只推进一条项目链；源不可读、对账歧义和超限文件保持阻塞。</small>
           </div>
           <div class="queue-action-bar__buttons">
             <el-button
-              v-if="queuePrimaryAction === 'start'"
+              v-if="autopilotStatus?.autopilotStatus === 'STOPPED'"
               type="primary"
-              :loading="queueCreateLoading"
-              :disabled="!canStartQueueFromConsole"
-              @click="startQueueFromConsole"
+              :loading="autopilotActionLoading"
+              :disabled="!readinessReady"
+              @click="startAutopilot"
             >
-              开始当前项目
+              开启自动对象化
             </el-button>
             <el-button
-              v-if="queuePrimaryAction === 'pause'"
+              v-if="autopilotStatus?.autopilotStatus === 'RUNNING'"
               plain
-              :loading="queueActionLoading"
-              :disabled="!canPauseRelevantQueueJob"
-              @click="pauseRelevantQueueJob"
+              :loading="autopilotActionLoading"
+              @click="pauseAutopilot"
             >
-              暂停对象化
+              暂停自动入队
             </el-button>
             <el-button
-              v-if="queuePrimaryAction === 'resume'"
+              v-if="autopilotStatus?.autopilotStatus === 'PAUSED'"
               type="primary"
               plain
-              :loading="queueActionLoading"
-              :disabled="!canResumeRelevantQueueJob"
-              @click="resumeRelevantQueueJob"
+              :loading="autopilotActionLoading"
+              :disabled="!readinessReady"
+              @click="resumeAutopilot"
             >
-              继续对象化
+              继续自动入队
+            </el-button>
+            <el-button
+              v-if="autopilotStatus?.autopilotStatus === 'RUNNING'"
+              plain
+              :loading="autopilotActionLoading"
+              :disabled="!readinessReady"
+              @click="tickAutopilot"
+            >
+              立即检查一次
             </el-button>
             <el-button
               v-if="queueFailureCount > 0"
@@ -183,6 +181,53 @@
           title="安全边界"
           :description="(queueOverview?.warnings ?? ['只复制对象存储副本；不移动、不删除、不重命名、不覆盖 NAS 原文件；不读取文件正文。']).join(' ')"
         />
+
+        <div class="autopilot-project-table">
+          <div class="autopilot-project-table__header">
+            <div>
+              <strong>全项目收口进度</strong>
+              <span>按可执行候选数排队，当前项目完成后再进入下一项目。</span>
+            </div>
+            <el-tag :type="autopilotStatusTagType(autopilotStatus?.autopilotStatus)" effect="plain">
+              {{ autopilotStatusLabel(autopilotStatus?.autopilotStatus) }}
+            </el-tag>
+          </div>
+          <el-table :data="autopilotStatus?.projects ?? []" row-key="projectId" empty-text="暂无可展示项目">
+            <el-table-column label="项目" min-width="230" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.projectCode }} {{ row.projectName }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag :type="autopilotProjectStatusTagType(row.status)" size="small" effect="plain">
+                  {{ autopilotProjectStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="总文件" width="100" align="right">
+              <template #default="{ row }">{{ formatCount(row.totalFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="已对象化" width="110" align="right">
+              <template #default="{ row }">{{ formatCount(row.objectStoredFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="NAS_ONLY" width="110" align="right">
+              <template #default="{ row }">{{ formatCount(row.nasOnlyFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="可入队" width="100" align="right">
+              <template #default="{ row }">{{ formatCount(row.eligibleCandidateFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="失败" width="90" align="right">
+              <template #default="{ row }">{{ formatCount(row.failurePoolFiles) }}</template>
+            </el-table-column>
+            <el-table-column label="治理" width="90" align="right">
+              <template #default="{ row }">{{ formatCount(row.governanceItemCount) }}</template>
+            </el-table-column>
+            <el-table-column label="覆盖率" width="150">
+              <template #default="{ row }">
+                <el-progress :percentage="Number(row.objectificationCoverageRate || 0)" :stroke-width="7" />
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
       </div>
 
       <el-collapse v-model="queueDiagnosticsSections" class="queue-diagnostics">
@@ -265,6 +310,22 @@
           </el-table>
 
           <div class="multi-plan-form run-plan-form">
+            <label class="long-run-field">
+              <span>手工任务项目</span>
+              <el-select
+                v-model="selectedQueueProjectId"
+                filterable
+                placeholder="选择排障项目"
+                :disabled="!canManageObjectificationQueue || Boolean(queuePauseableJob || queuePausedJob)"
+              >
+                <el-option
+                  v-for="project in queueProjectOptions"
+                  :key="project.projectId"
+                  :label="`${project.projectCode} ${project.projectName} · 剩余 ${formatCount(project.nasOnlyFiles)} 个`"
+                  :value="project.projectId"
+                />
+              </el-select>
+            </label>
             <label class="long-run-field">
               <span>任务名称</span>
               <el-input v-model="queueForm.jobName" placeholder="全平台对象化后台任务" :disabled="!canManageObjectificationQueue" />
@@ -1977,6 +2038,7 @@ import {
   fetchCatalogFiles,
   fetchNasLedgerHealth,
   fetchStorageObjectificationFailurePool,
+  fetchStorageObjectificationAutopilotStatus,
   fetchStorageObjectificationCoverage,
   fetchStorageObjectificationQueueOverview,
   fetchStorageObjectificationRunOverview,
@@ -1992,6 +2054,7 @@ import {
   fetchStorageProviderReadiness,
   fetchStorageReadPolicy,
   pauseStorageObjectificationQueueJob,
+  pauseStorageObjectificationAutopilot,
   resetStorageObjectificationQueueCircuit,
   retryStorageMigrationTask,
   pauseStorageObjectificationRun,
@@ -2000,10 +2063,13 @@ import {
   retryFailedStorageObjectificationQueueJob,
   retryStorageObjectificationFailureItems,
   resumeStorageObjectificationQueueJob,
+  resumeStorageObjectificationAutopilot,
   resumeStorageObjectificationLongRun,
   retryStorageObjectificationLongRunFailures,
   startStorageObjectificationLongRun,
   startStorageObjectificationRun,
+  startStorageObjectificationAutopilot,
+  tickStorageObjectificationAutopilot,
   type CatalogFile,
   type MultiProjectStorageObjectificationDryRun,
   type MultiProjectStorageObjectificationExecuteResult,
@@ -2019,6 +2085,8 @@ import {
   type StorageObjectificationFailurePool,
   type StorageObjectificationQueueJobItem,
   type StorageObjectificationQueueOverview,
+  type StorageObjectificationAutopilotProject,
+  type StorageObjectificationAutopilotStatus,
   type StorageObjectificationRunOverview,
   type StorageObjectificationRunProjects,
   type StorageObjectificationWaveCandidates,
@@ -2060,6 +2128,7 @@ const queueLoading = ref(false);
 const queueDryRunLoading = ref(false);
 const queueCreateLoading = ref(false);
 const queueActionLoading = ref(false);
+const autopilotActionLoading = ref(false);
 const queueDiagnosticsSections = ref<string[]>([]);
 const coverageDiagnosticSections = ref<string[]>([]);
 const queueFailuresVisible = ref(false);
@@ -2096,6 +2165,7 @@ const runProjects = ref<StorageObjectificationRunProjects | null>(null);
 const runPlanResult = ref<MultiProjectStorageObjectificationDryRun | null>(null);
 const runExecutionResult = ref<MultiProjectStorageObjectificationExecuteResult | null>(null);
 const queueOverview = ref<StorageObjectificationQueueOverview | null>(null);
+const autopilotStatus = ref<StorageObjectificationAutopilotStatus | null>(null);
 const nasLedgerHealth = ref<NasLedgerHealth | null>(null);
 const queuePlanResult = ref<StorageObjectificationQueueDryRun | null>(null);
 const tasks = ref<StorageMigrationTaskListItem[]>([]);
@@ -2585,6 +2655,38 @@ const queueCurrentJobHint = computed(() => {
 const queueFailureHint = computed(() => (
   queueFailureCount.value > 0 ? '可查看失败原因并重试。' : '暂无失败项。'
 ));
+const autopilotProgressPercent = computed(() => {
+  const value = Number(autopilotStatus.value?.objectificationCoverageRate ?? queueProgressPercent.value ?? 0);
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(100, Math.max(0, Number(value.toFixed(2))));
+});
+const autopilotHeadline = computed(() => {
+  if (!canManageObjectificationQueue.value) return '全项目对象化进度可查看';
+  if (!autopilotStatus.value) return '正在读取自动巡检入队状态';
+  if (!autopilotStatus.value.objectStoreReady) return '对象存储未就绪，自动入队保持阻塞';
+  if (autopilotStatus.value.autopilotStatus === 'PAUSED') return '自动对象化已暂停';
+  if (autopilotStatus.value.autopilotStatus === 'STOPPED') return '自动对象化尚未开启';
+  if (autopilotStatus.value.currentProject) return `正在推进 ${autopilotProjectLabel(autopilotStatus.value.currentProject)}`;
+  if (Number(autopilotStatus.value.eligibleCandidateCount ?? 0) > 0) return '已开启，等待下一条项目链入队';
+  return '已开启，当前没有符合安全条件的候选文件';
+});
+const autopilotDescription = computed(() => {
+  const status = autopilotStatus.value;
+  if (!status) return '平台会结合巡检证据、源状态和治理结果判断是否可以安全入队。';
+  if (status.lastOutcomeMessage) return status.lastOutcomeMessage;
+  if (status.nextProject) return `下一候选是 ${autopilotProjectLabel(status.nextProject)}，当前项目链终态后才会入队。`;
+  return '没有符合条件的文件时不会创建空任务，也不会绕过失败治理。';
+});
+const autopilotCurrentHint = computed(() => {
+  const current = autopilotStatus.value?.currentProject;
+  if (!current) return '暂无正在运行的自动项目链。';
+  return `${autopilotProjectStatusLabel(current.status)}，可入队 ${formatCount(current.eligibleCandidateFiles)} 个。`;
+});
+const autopilotNextHint = computed(() => {
+  const next = autopilotStatus.value?.nextProject;
+  if (!next) return '暂无下一个安全候选项目。';
+  return `剩余 NAS_ONLY ${formatCount(next.nasOnlyFiles)} 个，可入队 ${formatCount(next.eligibleCandidateFiles)} 个。`;
+});
 const queuePrimaryAction = computed(() => {
   if (!canManageObjectificationQueue.value) return 'none';
   if (queuePauseableJob.value) return 'pause';
@@ -2682,6 +2784,7 @@ onMounted(() => {
   queueRefreshTimer = window.setInterval(() => {
     const shouldRefreshQueue = canManageObjectificationQueue.value && (
       ['RUNNING', 'QUEUED', 'PAUSED'].includes(queueBackendState.value)
+      || ['RUNNING', 'PAUSED'].includes(autopilotStatus.value?.autopilotStatus ?? '')
       || Boolean(queueOverview.value?.runningJobCount)
       || Boolean(queueOverview.value?.queuedJobCount)
       || Boolean(queueOverview.value?.pausedJobCount)
@@ -2713,8 +2816,10 @@ async function refresh() {
     if (canManageObjectificationQueue.value) {
       requests.push(loadRunOverview());
       requests.push(loadQueueOverview());
+      requests.push(loadAutopilotStatus());
     } else {
       queueOverview.value = null;
+      autopilotStatus.value = null;
       nasLedgerHealth.value = null;
       queuePlanResult.value = null;
       runOverview.value = null;
@@ -2855,6 +2960,14 @@ async function loadQueueOverview() {
   }
 }
 
+async function loadAutopilotStatus() {
+  if (!canManageObjectificationQueue.value) {
+    autopilotStatus.value = null;
+    return;
+  }
+  autopilotStatus.value = await fetchStorageObjectificationAutopilotStatus();
+}
+
 async function loadFailurePool() {
   if (!canManageObjectificationQueue.value) {
     failurePool.value = null;
@@ -2900,6 +3013,7 @@ async function loadNasLedgerHealth() {
 async function refreshQueueConsoleSnapshot() {
   await Promise.allSettled([
     loadQueueOverview(),
+    loadAutopilotStatus(),
     loadNasLedgerHealth(),
     loadCoverageReport(),
     loadInventory(),
@@ -3215,6 +3329,69 @@ async function createQueueJob() {
     await Promise.all([refreshQueueConsoleSnapshot(), loadRunOverview()]);
   } finally {
     queueCreateLoading.value = false;
+  }
+}
+
+async function startAutopilot() {
+  if (!canManageObjectificationQueue.value) return;
+  const confirmed = await confirmAction(
+    '开启后，平台只会把巡检确认可读且稳定的 NAS_ONLY 文件按项目顺序加入后台队列；不会移动、删除、改名或覆盖 NAS 原文件。',
+    '开启自动对象化？'
+  );
+  if (!confirmed) return;
+  autopilotActionLoading.value = true;
+  try {
+    autopilotStatus.value = await startStorageObjectificationAutopilot();
+    ElMessage.success('自动对象化已开启');
+    await refreshQueueConsoleSnapshot();
+  } finally {
+    autopilotActionLoading.value = false;
+  }
+}
+
+async function pauseAutopilot() {
+  if (!canManageObjectificationQueue.value) return;
+  const confirmed = await confirmAction(
+    '暂停后仍会保留巡检报告和已完成对象副本，但不会创建新的自动任务。',
+    '暂停自动对象化？'
+  );
+  if (!confirmed) return;
+  autopilotActionLoading.value = true;
+  try {
+    autopilotStatus.value = await pauseStorageObjectificationAutopilot();
+    ElMessage.success('自动对象化已暂停');
+    await refreshQueueConsoleSnapshot();
+  } finally {
+    autopilotActionLoading.value = false;
+  }
+}
+
+async function resumeAutopilot() {
+  if (!canManageObjectificationQueue.value || !readinessReady.value) return;
+  const confirmed = await confirmAction(
+    '继续后会恢复已暂停任务，并按稳定候选顺序推进后续项目。',
+    '继续自动对象化？'
+  );
+  if (!confirmed) return;
+  autopilotActionLoading.value = true;
+  try {
+    autopilotStatus.value = await resumeStorageObjectificationAutopilot();
+    ElMessage.success('自动对象化已继续');
+    await refreshQueueConsoleSnapshot();
+  } finally {
+    autopilotActionLoading.value = false;
+  }
+}
+
+async function tickAutopilot() {
+  if (!canManageObjectificationQueue.value) return;
+  autopilotActionLoading.value = true;
+  try {
+    autopilotStatus.value = await tickStorageObjectificationAutopilot();
+    ElMessage.success('已执行一次受控调度检查');
+    await refreshQueueConsoleSnapshot();
+  } finally {
+    autopilotActionLoading.value = false;
   }
 }
 
@@ -3673,6 +3850,44 @@ function queueStateLabel(value: string | null | undefined) {
     GOVERNANCE_REQUIRED: '需治理',
     SKIPPED: '跳过'
   } as Record<string, string>)[value || ''] ?? value ?? '待确认';
+}
+
+function autopilotStatusLabel(value: string | null | undefined) {
+  return ({
+    STOPPED: '未开启',
+    RUNNING: '自动运行中',
+    PAUSED: '已暂停'
+  } as Record<string, string>)[value || ''] ?? '状态待确认';
+}
+
+function autopilotStatusTagType(value: string | null | undefined) {
+  if (value === 'RUNNING') return 'success';
+  if (value === 'PAUSED') return 'warning';
+  return 'info';
+}
+
+function autopilotProjectLabel(project: StorageObjectificationAutopilotProject | null | undefined) {
+  if (!project) return '等待调度';
+  return `${project.projectCode} ${project.projectName}`;
+}
+
+function autopilotProjectStatusLabel(value: string | null | undefined) {
+  return ({
+    PROCESSING: '处理中',
+    PAUSED: '已暂停',
+    READY: '可入队',
+    COMPLETED: '已完成',
+    CIRCUIT_OPEN: '已熔断',
+    GOVERNANCE_REQUIRED: '需要治理',
+    WAITING_FOR_SCAN: '等待巡检'
+  } as Record<string, string>)[value || ''] ?? value ?? '待确认';
+}
+
+function autopilotProjectStatusTagType(value: string | null | undefined) {
+  if (value === 'PROCESSING' || value === 'COMPLETED') return 'success';
+  if (value === 'READY' || value === 'PAUSED' || value === 'WAITING_FOR_SCAN') return 'warning';
+  if (value === 'CIRCUIT_OPEN' || value === 'GOVERNANCE_REQUIRED') return 'danger';
+  return 'info';
 }
 
 function queueStatusTagType(value: string | null | undefined) {
@@ -4332,6 +4547,13 @@ function formatDate(value: string | null | undefined) {
   font-weight: 700;
 }
 
+.queue-project-picker > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .queue-project-picker small {
   grid-column: 2;
   color: var(--zy-muted);
@@ -4349,6 +4571,37 @@ function formatDate(value: string | null | undefined) {
 .queue-boundary-alert,
 .queue-permission-alert {
   margin-top: 0;
+}
+
+.autopilot-project-table {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.autopilot-project-table__header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.autopilot-project-table__header > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.autopilot-project-table__header strong {
+  color: var(--zy-ink);
+  font-size: 14px;
+}
+
+.autopilot-project-table__header span {
+  color: var(--zy-muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .queue-diagnostics :deep(.el-collapse-item__content) {
@@ -4503,8 +4756,15 @@ function formatDate(value: string | null | undefined) {
     grid-template-columns: 1fr;
   }
 
+  .queue-project-picker > strong,
   .queue-project-picker small {
     grid-column: auto;
+    white-space: normal;
+  }
+
+  .autopilot-project-table__header {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .queue-action-bar__buttons,

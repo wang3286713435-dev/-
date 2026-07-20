@@ -23,6 +23,8 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificatio
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationQueueJobRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationQueueJobSummary;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationQueueOverviewResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationAutopilotCommandRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationAutopilotStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageMigrationTaskCreateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageMigrationTaskDetailResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageMigrationTaskListItemResponse;
@@ -270,6 +272,43 @@ public class StorageMigrationController {
     @GetMapping("/storage-objectification-queue/overview")
     public ApiResponse<StorageObjectificationQueueOverviewResponse> objectificationQueueOverview() {
         return ApiResponse.success(storageMigrationApplicationService.objectificationQueueOverview(currentUserId()));
+    }
+
+    @GetMapping("/storage-objectification-autopilot/status")
+    public ApiResponse<StorageObjectificationAutopilotStatusResponse> objectificationAutopilotStatus() {
+        return ApiResponse.success(storageMigrationApplicationService.objectificationAutopilotStatus(currentUserId()));
+    }
+
+    @PostMapping("/storage-objectification-autopilot:start")
+    public ApiResponse<StorageObjectificationAutopilotStatusResponse> startObjectificationAutopilot(
+        @RequestBody StorageObjectificationAutopilotCommandRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.startObjectificationAutopilot(
+            currentUserId(), request));
+    }
+
+    @PostMapping("/storage-objectification-autopilot:pause")
+    public ApiResponse<StorageObjectificationAutopilotStatusResponse> pauseObjectificationAutopilot(
+        @RequestBody StorageObjectificationAutopilotCommandRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.pauseObjectificationAutopilot(
+            currentUserId(), request));
+    }
+
+    @PostMapping("/storage-objectification-autopilot:resume")
+    public ApiResponse<StorageObjectificationAutopilotStatusResponse> resumeObjectificationAutopilot(
+        @RequestBody StorageObjectificationAutopilotCommandRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.resumeObjectificationAutopilot(
+            currentUserId(), request));
+    }
+
+    @PostMapping("/storage-objectification-autopilot:tick")
+    public ApiResponse<StorageObjectificationAutopilotStatusResponse> tickObjectificationAutopilot(
+        @RequestBody StorageObjectificationAutopilotCommandRequest request
+    ) {
+        return ApiResponse.success(storageMigrationApplicationService.tickObjectificationAutopilot(
+            currentUserId(), request));
     }
 
     @GetMapping("/nas-ledger/health")

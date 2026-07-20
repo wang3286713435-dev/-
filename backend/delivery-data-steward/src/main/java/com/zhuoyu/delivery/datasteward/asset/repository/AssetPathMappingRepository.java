@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
@@ -151,7 +152,7 @@ public class AssetPathMappingRepository {
         return jdbcTemplate.query(sb.toString(), params, ROW_MAPPER);
     }
 
-    public List<PathMappingResponse> listEnabledPatrolMappings(int limit) {
+    public List<PathMappingResponse> listEnabledPatrolMappings(int limit, Instant recentCutoff) {
         return jdbcTemplate.query("""
             SELECT m.id, m.project_id, p.code AS project_code, p.name AS project_name,
                    m.provider_code, m.nas_path, m.match_strategy, m.enabled,
@@ -166,9 +167,41 @@ public class AssetPathMappingRepository {
               AND UPPER(p.name) NOT LIKE '%样例%'
               AND UPPER(p.name) NOT LIKE '%模板%'
               AND UPPER(p.name) NOT LIKE '%测试%'
-            ORDER BY p.id, m.sort_order, m.id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_asset_scan_tasks recent_scan
+                  WHERE recent_scan.deleted = 0
+                    AND recent_scan.project_id = m.project_id
+                    AND recent_scan.root_path = m.nas_path
+                    AND (
+                        recent_scan.status IN ('PENDING', 'RUNNING')
+                        OR COALESCE(recent_scan.completed_at, recent_scan.started_at,
+                            recent_scan.created_at) >= :recentCutoff
+                    )
+              )
+            ORDER BY CASE WHEN m.last_patrol_attempt_at IS NULL THEN 0 ELSE 1 END,
+                     m.last_patrol_attempt_at,
+                     p.id, m.sort_order, m.id
             LIMIT :limit
-            """, new MapSqlParameterSource("limit", Math.max(1, Math.min(limit, 200))), ROW_MAPPER);
+            """, new MapSqlParameterSource()
+            .addValue("recentCutoff", Timestamp.from(recentCutoff))
+            .addValue("limit", Math.max(1, Math.min(limit, 200))), ROW_MAPPER);
+    }
+
+    public int markPatrolAttempted(Long mappingId) {
+        return jdbcTemplate.update("""
+            UPDATE data_asset_project_path_mappings
+            SET last_patrol_attempt_at = CURRENT_TIMESTAMP
+            WHERE id = :mappingId AND deleted = 0 AND enabled = 1
+            """, new MapSqlParameterSource("mappingId", mappingId));
+    }
+
+    public int markPatrolCompleted(Long mappingId) {
+        return jdbcTemplate.update("""
+            UPDATE data_asset_project_path_mappings
+            SET last_patrol_completed_at = CURRENT_TIMESTAMP
+            WHERE id = :mappingId AND deleted = 0
+            """, new MapSqlParameterSource("mappingId", mappingId));
     }
 
     public List<PathMappingResponse> findEnabledByNasPath(String nasPath) {

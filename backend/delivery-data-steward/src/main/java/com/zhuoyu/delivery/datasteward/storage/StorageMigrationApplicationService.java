@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
+import com.zhuoyu.delivery.datasteward.asset.application.NasScanCompletedEvent;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileStorageStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.MultiProjectStorageObjectificationExecuteRequest;
@@ -15,6 +16,9 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.NasLedgerProjectHealt
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectStorageObjectificationInventoryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectStorageObjectificationCoverageResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationClosureAssessmentResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationAutopilotCommandRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationAutopilotProject;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationAutopilotStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCoverageReportResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationCoverageSummaryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageObjectificationDistributionItem;
@@ -76,6 +80,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -155,12 +160,17 @@ public class StorageMigrationApplicationService {
     private static final long QUEUE_HEARTBEAT_SECONDS = 30L;
     private static final long QUEUE_STALE_HEARTBEAT_SECONDS = 360L;
     private static final int QUEUE_ITEM_LIMIT = 200;
+    private static final int AUTOPILOT_SINGLETON_ID = 1;
+    private static final long AUTOPILOT_SCHEDULER_LEASE_SECONDS = 60L;
+    private static final int AUTOPILOT_SELECTION_QUERY_LIMIT = 1000;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
     private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
+    private final StorageObjectificationAutopilotPolicy autopilotPolicy =
+        new StorageObjectificationAutopilotPolicy();
     private final Map<Long, Instant> pausedLongRuns = new ConcurrentHashMap<>();
     private volatile Instant objectificationRunPausedAt;
 
@@ -1609,6 +1619,146 @@ public class StorageMigrationApplicationService {
         );
     }
 
+    public StorageObjectificationAutopilotStatusResponse objectificationAutopilotStatus(Long userId) {
+        requireSuperAdminForQueue(userId);
+        return buildObjectificationAutopilotStatus(userId);
+    }
+
+    public StorageObjectificationAutopilotStatusResponse startObjectificationAutopilot(
+        Long userId,
+        StorageObjectificationAutopilotCommandRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        requireAutopilotConfirmed(request, "启动");
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET autopilot_status = 'RUNNING',
+                operator_user_id = :userId,
+                pause_reason = NULL,
+                last_outcome_code = 'AUTOPILOT_STARTED',
+                last_outcome_message = '自动对象化已启动，等待受控调度。'
+            WHERE id = :id
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("userId", userId));
+        auditAutopilotAction(userId, "storage.objectification.autopilot.start", "RUNNING");
+        runObjectificationAutopilotTick("ADMIN_START");
+        return buildObjectificationAutopilotStatus(userId);
+    }
+
+    public StorageObjectificationAutopilotStatusResponse pauseObjectificationAutopilot(
+        Long userId,
+        StorageObjectificationAutopilotCommandRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        requireAutopilotConfirmed(request, "暂停");
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET autopilot_status = 'PAUSED',
+                pause_reason = 'ADMIN_PAUSED',
+                scheduler_lease_owner = NULL,
+                scheduler_lease_until = NULL,
+                last_outcome_code = 'AUTOPILOT_PAUSED',
+                last_outcome_message = '自动对象化已暂停，不会创建新的后台任务。'
+            WHERE id = :id
+            """, new MapSqlParameterSource("id", AUTOPILOT_SINGLETON_ID));
+        jdbcTemplate.update("""
+            UPDATE data_objectification_jobs
+            SET job_status = 'PAUSED',
+                paused_at = CURRENT_TIMESTAMP,
+                worker_lease_owner = NULL,
+                worker_lease_until = NULL,
+                worker_heartbeat_at = NULL,
+                updated_by = :userId
+            WHERE deleted = 0
+              AND autopilot_managed = 1
+              AND job_status IN ('QUEUED', 'RUNNING')
+            """, new MapSqlParameterSource("userId", userId));
+        auditAutopilotAction(userId, "storage.objectification.autopilot.pause", "PAUSED");
+        return buildObjectificationAutopilotStatus(userId);
+    }
+
+    public StorageObjectificationAutopilotStatusResponse resumeObjectificationAutopilot(
+        Long userId,
+        StorageObjectificationAutopilotCommandRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        requireAutopilotConfirmed(request, "继续");
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET autopilot_status = 'RUNNING',
+                operator_user_id = :userId,
+                pause_reason = NULL,
+                last_outcome_code = 'AUTOPILOT_RESUMED',
+                last_outcome_message = '自动对象化已继续。'
+            WHERE id = :id
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("userId", userId));
+        jdbcTemplate.update("""
+            UPDATE data_objectification_jobs
+            SET job_status = 'QUEUED',
+                paused_at = NULL,
+                worker_lease_owner = NULL,
+                worker_lease_until = NULL,
+                worker_heartbeat_at = NULL,
+                updated_by = :userId
+            WHERE deleted = 0
+              AND autopilot_managed = 1
+              AND job_status = 'PAUSED'
+            """, new MapSqlParameterSource("userId", userId));
+        auditAutopilotAction(userId, "storage.objectification.autopilot.resume", "RUNNING");
+        runObjectificationAutopilotTick("ADMIN_RESUME");
+        return buildObjectificationAutopilotStatus(userId);
+    }
+
+    public StorageObjectificationAutopilotStatusResponse tickObjectificationAutopilot(
+        Long userId,
+        StorageObjectificationAutopilotCommandRequest request
+    ) {
+        requireSuperAdminForQueue(userId);
+        requireAutopilotConfirmed(request, "调度");
+        auditAutopilotAction(userId, "storage.objectification.autopilot.tick", "REQUESTED");
+        runObjectificationAutopilotTick("ADMIN_TICK");
+        return buildObjectificationAutopilotStatus(userId);
+    }
+
+    public void handleNasScanCompleted(NasScanCompletedEvent event) {
+        if (event == null || event.scanTaskId() == null) {
+            return;
+        }
+        Long projectId = event.projectIds() == null || event.projectIds().size() != 1
+            ? null
+            : event.projectIds().getFirst();
+        AutopilotStateRow state = autopilotState();
+        long candidateCount = state.operatorUserId() == null
+            ? 0L
+            : executableAutopilotCandidateCount(autopilotProjectRows(state.operatorUserId()));
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET last_scan_task_id = :scanTaskId,
+                last_scan_project_id = :projectId,
+                last_scan_completed_at = :completedAt,
+                last_candidate_count = :candidateCount,
+                last_outcome_code = :outcomeCode,
+                last_outcome_message = :outcomeMessage
+            WHERE id = :id
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("scanTaskId", event.scanTaskId())
+            .addValue("projectId", projectId)
+            .addValue("completedAt", Timestamp.from(event.completedAt()))
+            .addValue("candidateCount", candidateCount)
+            .addValue("outcomeCode", event.successful() && event.completeMappingScan()
+                ? "SCAN_COMPLETED" : "SCAN_REPORTED_NO_SCHEDULE")
+            .addValue("outcomeMessage", event.successful() && event.completeMappingScan()
+                ? "巡检完成，已更新自动对象化候选报告。" : "巡检未形成完整成功证据，本次只更新报告。"));
+        if (event.successful() && event.completeMappingScan()
+            && "RUNNING".equals(state.autopilotStatus())) {
+            runObjectificationAutopilotTick("NAS_SCAN_COMPLETED");
+        }
+    }
+
     public NasLedgerHealthResponse nasLedgerHealth(Long userId) {
         requireSuperAdminForQueue(userId);
         NasLedgerHealthSnapshot snapshot = nasLedgerHealthSnapshot();
@@ -1881,6 +2031,7 @@ public class StorageMigrationApplicationService {
         auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.circuit.reset",
             "OBJECTIFICATION_JOB", String.valueOf(jobId), userId, Map.of("jobId", jobId));
         autoContinueProjectQueueIfNeeded(jobId, "COMPLETED_WITH_FAILURES");
+        runObjectificationAutopilotTick("CIRCUIT_RESET");
         return objectificationQueueJobDetail(userId, jobId);
     }
 
@@ -2408,13 +2559,13 @@ public class StorageMigrationApplicationService {
                 job_code, job_name, scope_type, project_ids_json, job_status, target_provider,
                 total_files, total_bytes, max_total_files, max_total_bytes,
                 max_files_per_tick, max_bytes_per_tick,
-                max_file_size_bytes, continue_on_failure, created_by, updated_by
+                max_file_size_bytes, continue_on_failure, autopilot_managed, created_by, updated_by
             ) VALUES (
                 :parentJobId, :continuationRootId, :continuationSequence, :consecutiveFailedBatches,
                 :jobCode, :jobName, :scopeType, :projectIdsJson, 'QUEUED', :targetProvider,
                 :totalFiles, :totalBytes, :maxTotalFiles, :maxTotalBytes,
                 :maxFilesPerTick, :maxBytesPerTick,
-                :maxFileSizeBytes, :continueOnFailure, :userId, :userId
+                :maxFileSizeBytes, :continueOnFailure, :autopilotManaged, :userId, :userId
             )
             """, new MapSqlParameterSource()
             .addValue("parentJobId", chain == null ? null : chain.parentJobId())
@@ -2434,6 +2585,7 @@ public class StorageMigrationApplicationService {
             .addValue("maxBytesPerTick", config.maxBytesPerTick())
             .addValue("maxFileSizeBytes", config.maxFileSizeBytes())
             .addValue("continueOnFailure", config.continueOnFailure() ? 1 : 0)
+            .addValue("autopilotManaged", config.autopilotManaged() ? 1 : 0)
             .addValue("userId", userId), keyHolder);
         Long jobId = Objects.requireNonNull(keyHolder.getKey()).longValue();
         if (chain == null || chain.continuationRootId() == null) {
@@ -2919,6 +3071,9 @@ public class StorageMigrationApplicationService {
             .addValue("circuitState", circuitState)
             .addValue("terminalReason", terminalReason));
         autoContinueProjectQueueIfNeeded(jobId, status);
+        if (source.autopilotManaged()) {
+            runObjectificationAutopilotTick("QUEUE_TERMINAL");
+        }
     }
 
     private void autoContinueProjectQueueIfNeeded(Long jobId, String completedStatus) {
@@ -2945,10 +3100,13 @@ public class StorageMigrationApplicationService {
             source.maxBytesPerTick(),
             source.maxFileSizeBytes(),
             source.continueOnFailure(),
-            source.targetProvider()
+            source.targetProvider(),
+            source.autopilotManaged()
         );
         try {
-            ObjectificationRunSelection selection = selectObjectificationRunFiles(source.userId(), queueRunConfig(nextConfig), false);
+            ObjectificationRunSelection selection = source.autopilotManaged()
+                ? selectAutopilotObjectificationRunFiles(source.userId(), projectIds.getFirst(), nextConfig)
+                : selectObjectificationRunFiles(source.userId(), queueRunConfig(nextConfig), false);
             selection = excludeContinuationFailurePool(selection, source.continuationRootId());
             if (selection.selectedFileCount() <= 0) {
                 return;
@@ -3091,6 +3249,7 @@ public class StorageMigrationApplicationService {
                    current_job.max_total_files, current_job.max_total_bytes,
                    current_job.max_files_per_tick, current_job.max_bytes_per_tick,
                    current_job.max_file_size_bytes, current_job.continue_on_failure,
+                   current_job.autopilot_managed,
                    current_job.created_by, current_job.parent_job_id,
                    current_job.continuation_root_id, current_job.continuation_sequence,
                    current_job.consecutive_failed_batches,
@@ -3112,6 +3271,7 @@ public class StorageMigrationApplicationService {
             rs.getLong("max_bytes_per_tick"),
             rs.getLong("max_file_size_bytes"),
             rs.getBoolean("continue_on_failure"),
+            rs.getBoolean("autopilot_managed"),
             rs.getLong("created_by"),
             rs.getLong("parent_job_id") == 0 ? null : rs.getLong("parent_job_id"),
             rs.getLong("continuation_root_id") == 0 ? rs.getLong("id") : rs.getLong("continuation_root_id"),
@@ -3472,7 +3632,8 @@ public class StorageMigrationApplicationService {
             normalizeQueueMaxBytesPerTick(request == null ? null : request.maxBytesPerTick()),
             normalizeQueueMaxFileSizeBytes(request == null ? null : request.maxFileSizeBytes()),
             !Boolean.FALSE.equals(request == null ? null : request.continueOnFailure()),
-            normalizeTargetProvider(request == null ? null : request.targetProvider())
+            normalizeTargetProvider(request == null ? null : request.targetProvider()),
+            false
         );
     }
 
@@ -3529,6 +3690,613 @@ public class StorageMigrationApplicationService {
                 "后台队列单文件上限为 2GiB。", HttpStatus.BAD_REQUEST);
         }
         return value;
+    }
+
+    private void requireAutopilotConfirmed(
+        StorageObjectificationAutopilotCommandRequest request,
+        String action
+    ) {
+        if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
+            throw new BusinessException("STORAGE_OBJECTIFICATION_AUTOPILOT_CONFIRM_REQUIRED",
+                action + "自动对象化必须 confirmed=true。", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private void auditAutopilotAction(Long userId, String action, String status) {
+        auditLogApplicationService.record(null, MODULE_CODE, action,
+            "OBJECTIFICATION_AUTOPILOT", String.valueOf(AUTOPILOT_SINGLETON_ID), userId,
+            Map.of("autopilotStatus", status));
+    }
+
+    private StorageObjectificationAutopilotStatusResponse buildObjectificationAutopilotStatus(Long userId) {
+        AutopilotStateRow state = autopilotState();
+        StorageProviderReadinessResponse readiness = storageService.minioReadiness();
+        boolean objectStoreReady = Boolean.TRUE.equals(readiness.writable())
+            && "READY".equals(readiness.readinessStatus());
+        List<StorageObjectificationAutopilotProject> projects = autopilotProjectRows(userId);
+        StorageObjectificationAutopilotProject currentProject = projects.stream()
+            .filter(project -> project.activeJobId() != null)
+            .findFirst()
+            .orElse(null);
+        StorageObjectificationAutopilotProject nextProject = projects.stream()
+            .filter(project -> "READY".equals(project.status()))
+            .sorted(Comparator
+                .comparingLong((StorageObjectificationAutopilotProject project) ->
+                    nullToZero(project.eligibleCandidateFiles())).reversed()
+                .thenComparing(StorageObjectificationAutopilotProject::projectId))
+            .findFirst()
+            .orElse(null);
+        long totalFiles = projects.stream().mapToLong(project -> nullToZero(project.totalFiles())).sum();
+        long objectStoredFiles = projects.stream().mapToLong(project -> nullToZero(project.objectStoredFiles())).sum();
+        long nasOnlyFiles = projects.stream().mapToLong(project -> nullToZero(project.nasOnlyFiles())).sum();
+        long eligibleCandidates = executableAutopilotCandidateCount(projects);
+        long failurePoolFiles = projects.stream().mapToLong(project -> nullToZero(project.failurePoolFiles())).sum();
+        long governanceItems = projects.stream().mapToLong(project -> nullToZero(project.governanceItemCount())).sum();
+        List<String> warnings = new ArrayList<>();
+        if (!objectStoreReady) {
+            warnings.add("对象存储当前不可写，autopilot 只更新报告，不会创建任务。");
+        }
+        if ("PAUSED".equals(state.autopilotStatus())) {
+            warnings.add("autopilot 已暂停；巡检仍更新候选报告，但不会新建任务。");
+        }
+        if (governanceItems > 0) {
+            warnings.add("源缺失、不可读、失败池和歧义项保留为治理项，不会自动入队。");
+        }
+        warnings.add("自动对象化只复制对象存储副本，不移动、删除、重命名或覆盖 NAS 原文件。");
+        BigDecimal coverageRate = totalFiles == 0
+            ? BigDecimal.ZERO
+            : BigDecimal.valueOf(objectStoredFiles * 100.0 / totalFiles).setScale(2, RoundingMode.HALF_UP);
+        return new StorageObjectificationAutopilotStatusResponse(
+            state.autopilotStatus(),
+            "RUNNING".equals(state.autopilotStatus()),
+            objectStoreReady,
+            readiness.readinessStatus(),
+            eligibleCandidates,
+            totalFiles,
+            objectStoredFiles,
+            nasOnlyFiles,
+            failurePoolFiles,
+            governanceItems,
+            coverageRate,
+            currentProject,
+            nextProject,
+            currentProject == null ? null : currentProject.activeJobId(),
+            state.lastScanCompletedAt(),
+            state.lastTickAt(),
+            state.lastOutcomeCode(),
+            state.lastOutcomeMessage(),
+            warnings,
+            projects
+        );
+    }
+
+    private void runObjectificationAutopilotTick(String trigger) {
+        AutopilotStateRow initialState = autopilotState();
+        if (!"RUNNING".equals(initialState.autopilotStatus())) {
+            updateAutopilotOutcome("AUTOPILOT_NOT_RUNNING",
+                "autopilot 当前未运行，本次只保留候选报告。", null, null, false);
+            return;
+        }
+        String leaseOwner = "autopilot-" + UUID.randomUUID();
+        if (!acquireAutopilotLease(leaseOwner)) {
+            updateAutopilotOutcome("SCHEDULER_LEASE_BUSY",
+                "另一调度 tick 正在执行，本次未创建重复任务。", null, null, false);
+            return;
+        }
+        try {
+            AutopilotStateRow state = autopilotState();
+            if (!"RUNNING".equals(state.autopilotStatus()) || state.operatorUserId() == null) {
+                updateAutopilotOutcome("AUTOPILOT_NOT_RUNNING",
+                    "autopilot 当前未运行，本次未创建任务。", null, null, true);
+                return;
+            }
+            StorageProviderReadinessResponse readiness = storageService.minioReadiness();
+            if (!Boolean.TRUE.equals(readiness.writable()) || !"READY".equals(readiness.readinessStatus())) {
+                updateAutopilotOutcome("OBJECT_STORE_NOT_READY",
+                    "对象存储当前不可写，本次只更新报告，未创建任务。", null, null, true);
+                return;
+            }
+            AutopilotActiveJobRow activeJob = activeQueueJob(false);
+            if (activeJob != null) {
+                updateAutopilotOutcome("ACTIVE_JOB_EXISTS",
+                    "已有后台对象化任务，本次未创建重复任务。", activeJob.jobId(), activeJob.projectId(), true);
+                return;
+            }
+            List<StorageObjectificationAutopilotProject> projects = autopilotProjectRows(state.operatorUserId());
+            StorageObjectificationAutopilotProject nextProject = projects.stream()
+                .filter(project -> "READY".equals(project.status()))
+                .sorted(Comparator
+                    .comparingLong((StorageObjectificationAutopilotProject project) ->
+                        nullToZero(project.eligibleCandidateFiles())).reversed()
+                    .thenComparing(StorageObjectificationAutopilotProject::projectId))
+                .findFirst()
+                .orElse(null);
+            long candidateCount = projects.stream()
+                .mapToLong(project -> nullToZero(project.eligibleCandidateFiles())).sum();
+            if (nextProject == null) {
+                updateAutopilotCandidateCount(candidateCount);
+                updateAutopilotOutcome("NO_EXECUTABLE_CANDIDATE",
+                    "当前没有满足自动入队规则的可执行文件。", null, null, true);
+                return;
+            }
+            ObjectificationQueueConfig config = new ObjectificationQueueConfig(
+                nextProject.projectCode() + " " + nextProject.projectName() + " 自动对象化",
+                "PROJECT_CONTINUOUS",
+                List.of(nextProject.projectId()),
+                QUEUE_MAX_TOTAL_FILES,
+                QUEUE_MAX_TOTAL_BYTES,
+                QUEUE_DEFAULT_FILES_PER_TICK,
+                QUEUE_MAX_BYTES_PER_TICK,
+                QUEUE_MAX_FILE_SIZE_BYTES,
+                true,
+                "MINIO",
+                true
+            );
+            ObjectificationRunSelection selection = selectAutopilotObjectificationRunFiles(
+                state.operatorUserId(), nextProject.projectId(), config);
+            if (selection.selectedFileCount() <= 0) {
+                updateAutopilotOutcome("CANDIDATE_CHANGED_BEFORE_ENQUEUE",
+                    "候选状态在调度前发生变化，本次未创建任务。", null, nextProject.projectId(), true);
+                return;
+            }
+            Long jobId = insertQueueJob(state.operatorUserId(), config, selection);
+            insertQueueItems(jobId, selection);
+            refreshQueueJobProgress(jobId, null);
+            jdbcTemplate.update("""
+                UPDATE data_objectification_autopilot
+                SET last_created_job_id = :jobId,
+                    last_project_id = :projectId,
+                    last_candidate_count = :candidateCount,
+                    last_outcome_code = 'JOB_CREATED',
+                    last_outcome_message = :message,
+                    last_tick_at = CURRENT_TIMESTAMP
+                WHERE id = :id
+                """, new MapSqlParameterSource()
+                .addValue("id", AUTOPILOT_SINGLETON_ID)
+                .addValue("jobId", jobId)
+                .addValue("projectId", nextProject.projectId())
+                .addValue("candidateCount", candidateCount)
+                .addValue("message", "已为下一个可执行项目创建受控连续对象化任务。"));
+            auditLogApplicationService.record(nextProject.projectId(), MODULE_CODE,
+                "storage.objectification.autopilot.job.create", "OBJECTIFICATION_JOB",
+                String.valueOf(jobId), state.operatorUserId(),
+                Map.of("jobId", jobId, "projectId", nextProject.projectId(),
+                    "fileCount", selection.selectedFileCount(), "trigger", trigger));
+        } finally {
+            releaseAutopilotLease(leaseOwner);
+        }
+    }
+
+    private boolean acquireAutopilotLease(String leaseOwner) {
+        return jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET scheduler_lease_owner = :leaseOwner,
+                scheduler_lease_until = TIMESTAMPADD(SECOND, :leaseSeconds, CURRENT_TIMESTAMP),
+                last_tick_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+              AND (scheduler_lease_until IS NULL
+                   OR scheduler_lease_until < CURRENT_TIMESTAMP
+                   OR scheduler_lease_owner = :leaseOwner)
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("leaseOwner", leaseOwner)
+            .addValue("leaseSeconds", AUTOPILOT_SCHEDULER_LEASE_SECONDS)) == 1;
+    }
+
+    private void releaseAutopilotLease(String leaseOwner) {
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET scheduler_lease_owner = NULL,
+                scheduler_lease_until = NULL
+            WHERE id = :id
+              AND scheduler_lease_owner = :leaseOwner
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("leaseOwner", leaseOwner));
+    }
+
+    private void updateAutopilotCandidateCount(long candidateCount) {
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET last_candidate_count = :candidateCount
+            WHERE id = :id
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("candidateCount", Math.max(0L, candidateCount)));
+    }
+
+    private void updateAutopilotOutcome(
+        String code,
+        String message,
+        Long jobId,
+        Long projectId,
+        boolean tickRecorded
+    ) {
+        jdbcTemplate.update("""
+            UPDATE data_objectification_autopilot
+            SET last_outcome_code = :code,
+                last_outcome_message = :message,
+                last_created_job_id = COALESCE(:jobId, last_created_job_id),
+                last_project_id = COALESCE(:projectId, last_project_id),
+                last_tick_at = CASE WHEN :tickRecorded = 1 THEN CURRENT_TIMESTAMP ELSE last_tick_at END
+            WHERE id = :id
+            """, new MapSqlParameterSource()
+            .addValue("id", AUTOPILOT_SINGLETON_ID)
+            .addValue("code", code)
+            .addValue("message", message)
+            .addValue("jobId", jobId)
+            .addValue("projectId", projectId)
+            .addValue("tickRecorded", tickRecorded ? 1 : 0));
+    }
+
+    private AutopilotStateRow autopilotState() {
+        return jdbcTemplate.queryForObject("""
+            SELECT autopilot_status, operator_user_id, last_scan_completed_at,
+                   last_tick_at, last_created_job_id, last_project_id,
+                   last_candidate_count, last_outcome_code, last_outcome_message
+            FROM data_objectification_autopilot
+            WHERE id = :id
+            """, new MapSqlParameterSource("id", AUTOPILOT_SINGLETON_ID), (rs, rowNum) -> new AutopilotStateRow(
+            rs.getString("autopilot_status"),
+            nullableLong(rs, "operator_user_id"),
+            instant(rs.getTimestamp("last_scan_completed_at")),
+            instant(rs.getTimestamp("last_tick_at")),
+            nullableLong(rs, "last_created_job_id"),
+            nullableLong(rs, "last_project_id"),
+            rs.getLong("last_candidate_count"),
+            rs.getString("last_outcome_code"),
+            rs.getString("last_outcome_message")
+        ));
+    }
+
+    private AutopilotActiveJobRow activeQueueJob(boolean autopilotOnly) {
+        String autopilotFilter = autopilotOnly ? " AND autopilot_managed = 1\n" : "";
+        List<AutopilotActiveJobRow> rows = jdbcTemplate.query("""
+            SELECT id, project_ids_json, job_status, autopilot_managed
+            FROM data_objectification_jobs
+            WHERE deleted = 0
+              AND job_status IN ('QUEUED', 'RUNNING', 'PAUSED')
+            """ + autopilotFilter + """
+            ORDER BY created_at, id
+            LIMIT 1
+            """, new MapSqlParameterSource(), (rs, rowNum) -> {
+            List<Long> projectIds = parseStoredProjectIds(rs.getString("project_ids_json"));
+            return new AutopilotActiveJobRow(
+                rs.getLong("id"),
+                projectIds.size() == 1 ? projectIds.getFirst() : null,
+                rs.getString("job_status"),
+                rs.getBoolean("autopilot_managed")
+            );
+        });
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private List<StorageObjectificationAutopilotProject> autopilotProjectRows(Long userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        Map<Long, Long> eligibleCounts = autopilotCandidateCounts(userId);
+        Map<Long, Long> failurePoolCounts = autopilotFailurePoolCounts(userId);
+        Map<Long, Long> sourceUnavailableCounts = autopilotSourceUnavailableCounts(userId);
+        Map<Long, Long> ambiguityCounts = autopilotAmbiguityCounts(userId);
+        Set<Long> circuitProjects = autopilotCircuitProjects();
+        AutopilotActiveJobRow activeJob = activeQueueJob(true);
+        List<StorageObjectificationAutopilotProject> rows = new ArrayList<>();
+        for (StorageObjectificationRunProject project : objectificationRunProjectRows(userId)) {
+            long eligible = eligibleCounts.getOrDefault(project.projectId(), 0L);
+            long failurePool = failurePoolCounts.getOrDefault(project.projectId(), 0L);
+            long sourceUnavailable = sourceUnavailableCounts.getOrDefault(project.projectId(), 0L);
+            long ambiguous = ambiguityCounts.getOrDefault(project.projectId(), 0L);
+            long governance = Math.max(nullToZero(project.governanceItemCount()),
+                sourceUnavailable + ambiguous + failurePool);
+            Long activeJobId = activeJob != null && Objects.equals(activeJob.projectId(), project.projectId())
+                ? activeJob.jobId() : null;
+            String status;
+            if (activeJobId != null) {
+                status = "PAUSED".equals(activeJob.jobStatus()) ? "PAUSED" : "PROCESSING";
+            } else if (circuitProjects.contains(project.projectId())) {
+                status = "CIRCUIT_OPEN";
+            } else if (eligible > 0 && Boolean.TRUE.equals(project.executable())) {
+                status = "READY";
+            } else if (nullToZero(project.nasOnlyFiles()) == 0 && failurePool == 0) {
+                status = "COMPLETED";
+            } else if (governance > 0 || "GOVERNANCE_REQUIRED".equals(project.queueStatus())) {
+                status = "GOVERNANCE_REQUIRED";
+            } else {
+                status = "WAITING_FOR_SCAN";
+            }
+            rows.add(new StorageObjectificationAutopilotProject(
+                project.projectId(), project.projectCode(), project.projectName(),
+                project.totalFiles(), project.objectStoredFiles(), project.nasOnlyFiles(),
+                eligible, failurePool, sourceUnavailable, ambiguous, governance,
+                project.objectificationCoverageRate(), status, activeJobId
+            ));
+        }
+        return rows;
+    }
+
+    private Map<Long, Long> autopilotCandidateCounts(Long userId) {
+        return projectCountMap("""
+            SELECT f.project_id, COUNT(1) AS row_count
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            JOIN core_user_project_roles upr
+              ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            JOIN data_objectification_scan_observations observation
+              ON observation.file_id = f.id
+             AND observation.project_id = f.project_id
+             AND observation.readable = 1
+             AND observation.stable = 1
+             AND observation.observed_size_bytes = f.size_bytes
+             AND observation.complete_mapping_scan = 1
+             AND observation.source_state_gate_applied = 1
+            JOIN data_asset_scan_tasks evidence_task
+              ON evidence_task.id = observation.scan_task_id
+             AND evidence_task.deleted = 0
+             AND evidence_task.status = 'SUCCEEDED'
+             AND evidence_task.`recursive` = 1
+             AND evidence_task.cancel_requested = 0
+             AND evidence_task.failed_count = 0
+             AND evidence_task.completed_at IS NOT NULL
+             AND JSON_UNQUOTE(JSON_EXTRACT(
+                 evidence_task.scan_report_json, '$.sourceStateGateApplied')) = 'true'
+            LEFT JOIN data_file_object_versions object_version
+              ON object_version.file_id = f.id
+             AND object_version.active = 1
+             AND object_version.deleted = 0
+             AND object_version.storage_state = 'OBJECT_STORED'
+            WHERE f.deleted = 0
+              AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND f.source_state = 'SOURCE_ACTIVE'
+              AND UPPER(COALESCE(f.storage_provider, 'NAS')) = 'NAS'
+              AND f.storage_key IS NOT NULL AND f.storage_key <> ''
+              AND object_version.file_id IS NULL
+              AND COALESCE(f.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
+              AND NOT EXISTS (
+                  SELECT 1 FROM data_object_migration_tasks migration
+                  WHERE migration.file_id = f.id AND migration.deleted = 0
+                    AND migration.migration_status IN ('PENDING', 'RUNNING', 'FAILED')
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_objectification_job_items queue_item
+                  JOIN data_objectification_jobs queue_job ON queue_job.id = queue_item.job_id
+                  WHERE queue_item.file_id = f.id
+                    AND queue_item.deleted = 0 AND queue_job.deleted = 0
+                    AND (queue_item.item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT', 'FAILED')
+                         OR queue_item.retry_disposition = 'GOVERNANCE_REQUIRED')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM data_storage_reconciliation_items governance
+                  WHERE governance.deleted = 0
+                    AND governance.match_status = 'AMBIGUOUS'
+                    AND (governance.source_file_id = f.id OR governance.candidate_file_id = f.id)
+              )
+            GROUP BY f.project_id
+            """, userId, true);
+    }
+
+    private long executableAutopilotCandidateCount(List<StorageObjectificationAutopilotProject> projects) {
+        return projects.stream()
+            .filter(project -> List.of("READY", "PROCESSING", "PAUSED").contains(project.status()))
+            .mapToLong(project -> nullToZero(project.eligibleCandidateFiles()))
+            .sum();
+    }
+
+    private Map<Long, Long> autopilotFailurePoolCounts(Long userId) {
+        return projectCountMap("""
+            SELECT i.project_id, COUNT(DISTINCT i.file_id) AS row_count
+            FROM data_objectification_job_items i
+            JOIN data_objectification_jobs j ON j.id = i.job_id AND j.deleted = 0
+            JOIN core_user_project_roles upr
+              ON upr.project_id = i.project_id AND upr.user_id = :userId AND upr.deleted = 0
+            WHERE i.deleted = 0
+              AND i.item_status IN ('FAILED', 'RETRY_WAIT')
+            GROUP BY i.project_id
+            """, userId, false);
+    }
+
+    private Map<Long, Long> autopilotSourceUnavailableCounts(Long userId) {
+        return projectCountMap("""
+            SELECT f.project_id, COUNT(1) AS row_count
+            FROM data_file_resources f
+            JOIN core_user_project_roles upr
+              ON upr.project_id = f.project_id AND upr.user_id = :userId AND upr.deleted = 0
+            LEFT JOIN data_file_object_versions object_version
+              ON object_version.file_id = f.id AND object_version.active = 1
+             AND object_version.deleted = 0 AND object_version.storage_state = 'OBJECT_STORED'
+            WHERE f.deleted = 0
+              AND object_version.file_id IS NULL
+              AND f.source_state IN ('SOURCE_UNREADABLE', 'SOURCE_MISSING_PENDING',
+                  'SOURCE_MISSING_CONFIRMED', 'SOURCE_RELOCATED_CANDIDATE', 'SOURCE_RETIRED')
+            GROUP BY f.project_id
+            """, userId, false);
+    }
+
+    private Map<Long, Long> autopilotAmbiguityCounts(Long userId) {
+        return projectCountMap("""
+            SELECT governance.project_id, COUNT(DISTINCT governance.source_file_id) AS row_count
+            FROM data_storage_reconciliation_items governance
+            JOIN core_user_project_roles upr
+              ON upr.project_id = governance.project_id AND upr.user_id = :userId AND upr.deleted = 0
+            WHERE governance.deleted = 0
+              AND governance.match_status = 'AMBIGUOUS'
+            GROUP BY governance.project_id
+            """, userId, false);
+    }
+
+    private Map<Long, Long> projectCountMap(String sql, Long userId, boolean includeFileLimit) {
+        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        if (includeFileLimit) {
+            params.addValue("maxFileSizeBytes", QUEUE_MAX_FILE_SIZE_BYTES);
+        }
+        Map<Long, Long> result = new HashMap<>();
+        List<Map.Entry<Long, Long>> rows = jdbcTemplate.query(sql, params,
+            (rs, rowNum) -> Map.entry(rs.getLong("project_id"), rs.getLong("row_count")));
+        rows.forEach(row -> result.put(row.getKey(), row.getValue()));
+        return result;
+    }
+
+    private Set<Long> autopilotCircuitProjects() {
+        Set<Long> result = new LinkedHashSet<>();
+        List<String> projectIdRows = jdbcTemplate.query("""
+            SELECT project_ids_json
+            FROM data_objectification_jobs
+            WHERE deleted = 0
+              AND autopilot_managed = 1
+              AND circuit_state = 'OPEN'
+              AND job_status = 'CIRCUIT_OPEN'
+            """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getString("project_ids_json"));
+        for (String projectIdRow : projectIdRows) {
+            List<Long> ids = parseStoredProjectIds(projectIdRow);
+            if (ids.size() == 1) {
+                result.add(ids.getFirst());
+            }
+        }
+        return result;
+    }
+
+    private ObjectificationRunSelection selectAutopilotObjectificationRunFiles(
+        Long userId,
+        Long projectId,
+        ObjectificationQueueConfig config
+    ) {
+        StorageObjectificationRunProject project = objectificationRunProjectRows(userId).stream()
+            .filter(row -> Objects.equals(row.projectId(), projectId))
+            .findFirst()
+            .orElseThrow(() -> new BusinessException("STORAGE_OBJECTIFICATION_AUTOPILOT_PROJECT_NOT_FOUND",
+                "自动对象化项目不在当前管理员范围内。", HttpStatus.BAD_REQUEST));
+        ObjectificationRunProjectSelection selection = new ObjectificationRunProjectSelection(project);
+        long selectedBytes = 0L;
+        for (AutopilotCandidateRow candidate : autopilotCandidateRows(userId, projectId,
+            Math.min(AUTOPILOT_SELECTION_QUERY_LIMIT, Math.max(config.maxTotalFiles() * 4, config.maxTotalFiles())))) {
+            StorageObjectificationAutopilotPolicy.CandidateDecision decision = autopilotPolicy.evaluate(
+                candidate.toFacts(config.maxFileSizeBytes()));
+            if (!decision.eligible()) {
+                continue;
+            }
+            long sizeBytes = Math.max(0L, candidate.sizeBytes());
+            if (selection.fileIds.size() >= config.maxTotalFiles()
+                || selectedBytes + sizeBytes > config.maxTotalBytes()) {
+                break;
+            }
+            selection.fileIds.add(candidate.fileId());
+            selection.selectedFileCount++;
+            selection.selectedTotalBytes += sizeBytes;
+            selectedBytes += sizeBytes;
+            if (selection.sampleItems.size() < 20) {
+                selection.sampleItems.add(new StorageObjectificationPlanSampleItem(
+                    candidate.fileId(), candidate.assetUuid(), candidate.fileName(), candidate.fileKind(),
+                    candidate.extension(), candidate.sizeBytes(), candidate.checksum() == null
+                        ? "MISSING_CHECKSUM" : "HAS_CHECKSUM", "NAS_ONLY", decision.reason()));
+            }
+        }
+        List<ObjectificationRunProjectSelection> projects = selection.fileIds.isEmpty()
+            ? List.of() : List.of(selection);
+        return new ObjectificationRunSelection(
+            1, selection.selectedFileCount, selection.selectedTotalBytes,
+            0, selection.missingChecksumCount, 0, 0, 0, List.of(), projects);
+    }
+
+    private List<AutopilotCandidateRow> autopilotCandidateRows(Long userId, Long projectId, int limit) {
+        return jdbcTemplate.query("""
+            SELECT f.id AS file_id, f.asset_uuid, f.original_name, f.file_kind,
+                   LOWER(SUBSTRING_INDEX(f.original_name, '.', -1)) AS extension,
+                   COALESCE(f.size_bytes, 0) AS size_bytes, f.checksum, f.source_state,
+                   CASE WHEN f.deleted = 0 THEN 1 ELSE 0 END AS ledger_active,
+                   CASE WHEN COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+                          AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+                        THEN 1 ELSE 0 END AS project_active,
+                   CASE WHEN object_version.file_id IS NULL
+                          AND COALESCE(migration.pending_or_failed, 0) = 0 THEN 1 ELSE 0 END AS nas_only,
+                   CASE WHEN object_version.file_id IS NOT NULL THEN 1 ELSE 0 END AS active_object_version,
+                   CASE WHEN COALESCE(failure_pool.blocked, 0) = 1
+                          OR COALESCE(migration.failed, 0) = 1 THEN 1 ELSE 0 END AS terminal_governance_failure,
+                   COALESCE(ambiguity.ambiguous, 0) AS ambiguous_governance_item,
+                   CASE WHEN observation.readable = 1 AND observation.stable = 1
+                          AND observation.observed_size_bytes = f.size_bytes THEN 1 ELSE 0 END AS stable_scan_evidence,
+                   observation.complete_mapping_scan AS complete_mapping_scan_evidence,
+                   observation.source_state_gate_applied AS source_state_gate_applied
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            JOIN core_user_project_roles upr
+              ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            JOIN data_objectification_scan_observations observation
+              ON observation.file_id = f.id
+             AND observation.project_id = f.project_id
+            JOIN data_asset_scan_tasks evidence_task
+              ON evidence_task.id = observation.scan_task_id
+             AND evidence_task.deleted = 0
+             AND evidence_task.status = 'SUCCEEDED'
+             AND evidence_task.`recursive` = 1
+             AND evidence_task.cancel_requested = 0
+             AND evidence_task.failed_count = 0
+             AND evidence_task.completed_at IS NOT NULL
+             AND JSON_UNQUOTE(JSON_EXTRACT(
+                 evidence_task.scan_report_json, '$.sourceStateGateApplied')) = 'true'
+            LEFT JOIN (
+                SELECT DISTINCT file_id FROM data_file_object_versions
+                WHERE active = 1 AND deleted = 0 AND storage_state = 'OBJECT_STORED'
+            ) object_version ON object_version.file_id = f.id
+            LEFT JOIN (
+                SELECT file_id,
+                       MAX(CASE WHEN migration_status IN ('PENDING', 'RUNNING', 'FAILED') THEN 1 ELSE 0 END) AS pending_or_failed,
+                       MAX(CASE WHEN migration_status = 'FAILED' THEN 1 ELSE 0 END) AS failed
+                FROM data_object_migration_tasks WHERE deleted = 0 GROUP BY file_id
+            ) migration ON migration.file_id = f.id
+            LEFT JOIN (
+                SELECT item.file_id, 1 AS blocked
+                FROM data_objectification_job_items item
+                JOIN data_objectification_jobs job ON job.id = item.job_id AND job.deleted = 0
+                WHERE item.deleted = 0
+                  AND (item.item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT', 'FAILED')
+                       OR item.retry_disposition = 'GOVERNANCE_REQUIRED')
+                GROUP BY item.file_id
+            ) failure_pool ON failure_pool.file_id = f.id
+            LEFT JOIN (
+                SELECT governed_file_id, 1 AS ambiguous
+                FROM (
+                    SELECT source_file_id AS governed_file_id
+                    FROM data_storage_reconciliation_items
+                    WHERE deleted = 0 AND match_status = 'AMBIGUOUS'
+                    UNION
+                    SELECT candidate_file_id AS governed_file_id
+                    FROM data_storage_reconciliation_items
+                    WHERE deleted = 0 AND match_status = 'AMBIGUOUS' AND candidate_file_id IS NOT NULL
+                ) governed GROUP BY governed_file_id
+            ) ambiguity ON ambiguity.governed_file_id = f.id
+            WHERE f.project_id = :projectId
+              AND f.deleted = 0
+              AND f.source_state = 'SOURCE_ACTIVE'
+              AND UPPER(COALESCE(f.storage_provider, 'NAS')) = 'NAS'
+              AND f.storage_key IS NOT NULL AND f.storage_key <> ''
+              AND object_version.file_id IS NULL
+              AND COALESCE(migration.pending_or_failed, 0) = 0
+              AND COALESCE(failure_pool.blocked, 0) = 0
+              AND COALESCE(ambiguity.ambiguous, 0) = 0
+              AND observation.readable = 1 AND observation.stable = 1
+              AND observation.observed_size_bytes = f.size_bytes
+              AND observation.complete_mapping_scan = 1
+              AND observation.source_state_gate_applied = 1
+              AND COALESCE(f.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
+            ORDER BY f.id
+            LIMIT :limit
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectId", projectId)
+            .addValue("maxFileSizeBytes", QUEUE_MAX_FILE_SIZE_BYTES)
+            .addValue("limit", Math.max(1, Math.min(AUTOPILOT_SELECTION_QUERY_LIMIT, limit))),
+            (rs, rowNum) -> new AutopilotCandidateRow(
+                rs.getLong("file_id"), rs.getString("asset_uuid"), rs.getString("original_name"),
+                rs.getString("file_kind"), normalizeExtension(rs.getString("extension")),
+                rs.getLong("size_bytes"), rs.getString("checksum"), rs.getString("source_state"),
+                rs.getBoolean("ledger_active"), rs.getBoolean("project_active"), rs.getBoolean("nas_only"),
+                rs.getBoolean("active_object_version"), rs.getBoolean("terminal_governance_failure"),
+                rs.getBoolean("ambiguous_governance_item"), rs.getBoolean("stable_scan_evidence"),
+                rs.getBoolean("complete_mapping_scan_evidence"),
+                rs.getBoolean("source_state_gate_applied")
+            ));
     }
 
     private List<String> objectificationQueueWarnings() {
@@ -7272,7 +8040,8 @@ public class StorageMigrationApplicationService {
         long maxBytesPerTick,
         long maxFileSizeBytes,
         boolean continueOnFailure,
-        String targetProvider
+        String targetProvider,
+        boolean autopilotManaged
     ) {
     }
 
@@ -7303,6 +8072,7 @@ public class StorageMigrationApplicationService {
         long maxBytesPerTick,
         long maxFileSizeBytes,
         boolean continueOnFailure,
+        boolean autopilotManaged,
         Long userId,
         Long parentJobId,
         Long continuationRootId,
@@ -7372,6 +8142,64 @@ public class StorageMigrationApplicationService {
         Long runningFiles,
         Long failedFiles
     ) {
+    }
+
+    private record AutopilotStateRow(
+        String autopilotStatus,
+        Long operatorUserId,
+        Instant lastScanCompletedAt,
+        Instant lastTickAt,
+        Long lastCreatedJobId,
+        Long lastProjectId,
+        Long lastCandidateCount,
+        String lastOutcomeCode,
+        String lastOutcomeMessage
+    ) {
+    }
+
+    private record AutopilotActiveJobRow(
+        Long jobId,
+        Long projectId,
+        String jobStatus,
+        boolean autopilotManaged
+    ) {
+    }
+
+    private record AutopilotCandidateRow(
+        Long fileId,
+        String assetUuid,
+        String fileName,
+        String fileKind,
+        String extension,
+        long sizeBytes,
+        String checksum,
+        String sourceState,
+        boolean ledgerActive,
+        boolean projectActive,
+        boolean nasOnly,
+        boolean activeObjectVersion,
+        boolean terminalGovernanceFailure,
+        boolean ambiguousGovernanceItem,
+        boolean stableScanEvidence,
+        boolean completeMappingScanEvidence,
+        boolean sourceStateGateApplied
+    ) {
+        private StorageObjectificationAutopilotPolicy.CandidateFacts toFacts(long maxFileSizeBytes) {
+            return new StorageObjectificationAutopilotPolicy.CandidateFacts(
+                ledgerActive,
+                projectActive,
+                sourceState,
+                nasOnly,
+                activeObjectVersion,
+                terminalGovernanceFailure,
+                ambiguousGovernanceItem,
+                stableScanEvidence,
+                completeMappingScanEvidence,
+                sourceStateGateApplied,
+                sizeBytes,
+                maxFileSizeBytes
+            );
+        }
     }
 
     private record StorageReadPolicyCounts(

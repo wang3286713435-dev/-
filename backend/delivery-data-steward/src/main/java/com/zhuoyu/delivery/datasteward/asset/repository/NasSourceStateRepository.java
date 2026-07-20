@@ -48,6 +48,75 @@ public class NasSourceStateRepository {
             .addValue("operatorId", operatorId));
     }
 
+    public int recordObjectificationScanObservation(
+        Long scanTaskId,
+        Long projectId,
+        String storageKey,
+        long observedSizeBytes,
+        long observedMtimeMillis,
+        boolean readable,
+        boolean stable
+    ) {
+        if (scanTaskId == null || projectId == null || storageKey == null || storageKey.isBlank()) {
+            return 0;
+        }
+        return jdbcTemplate.update("""
+            INSERT INTO data_objectification_scan_observations (
+                file_id, project_id, scan_task_id, observed_size_bytes,
+                observed_mtime_millis, readable, stable, complete_mapping_scan,
+                source_state_gate_applied, observed_at
+            )
+            SELECT f.id, f.project_id, :scanTaskId, :observedSizeBytes,
+                   :observedMtimeMillis, :readable, :stable, 0, 0, CURRENT_TIMESTAMP
+            FROM data_file_resources f
+            WHERE f.project_id = :projectId
+              AND f.storage_key = :storageKey
+              AND f.deleted = 0
+            ON DUPLICATE KEY UPDATE
+                project_id = VALUES(project_id),
+                scan_task_id = VALUES(scan_task_id),
+                observed_size_bytes = VALUES(observed_size_bytes),
+                observed_mtime_millis = VALUES(observed_mtime_millis),
+                readable = VALUES(readable),
+                stable = VALUES(stable),
+                complete_mapping_scan = 0,
+                source_state_gate_applied = 0,
+                observed_at = CURRENT_TIMESTAMP
+            """, new MapSqlParameterSource()
+            .addValue("scanTaskId", scanTaskId)
+            .addValue("projectId", projectId)
+            .addValue("storageKey", storageKey)
+            .addValue("observedSizeBytes", Math.max(0L, observedSizeBytes))
+            .addValue("observedMtimeMillis", Math.max(0L, observedMtimeMillis))
+            .addValue("readable", readable ? 1 : 0)
+            .addValue("stable", stable ? 1 : 0));
+    }
+
+    public int confirmObjectificationScanEvidence(Long scanTaskId) {
+        if (scanTaskId == null) {
+            return 0;
+        }
+        return jdbcTemplate.update("""
+            UPDATE data_objectification_scan_observations observation
+            SET observation.complete_mapping_scan = 1,
+                observation.source_state_gate_applied = 1
+            WHERE observation.scan_task_id = :scanTaskId
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_asset_scan_tasks task
+                  WHERE task.id = observation.scan_task_id
+                    AND task.deleted = 0
+                    AND task.status = 'SUCCEEDED'
+                    AND task.`recursive` = 1
+                    AND task.cancel_requested = 0
+                    AND task.failed_count = 0
+                    AND task.completed_at IS NOT NULL
+                    AND JSON_UNQUOTE(JSON_EXTRACT(
+                        task.scan_report_json, '$.sourceStateGateApplied')) = 'true'
+              )
+            """, new MapSqlParameterSource("scanTaskId", scanTaskId));
+    }
+
     public int recordSuccessfulMappingScan(
         PathMappingResponse mapping,
         Instant seenCutoff,

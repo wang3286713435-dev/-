@@ -2514,6 +2514,53 @@ public final class AssetDtos {
     ) {
     }
 
+    public record StorageObjectificationAutopilotCommandRequest(
+        Boolean confirmed
+    ) {
+    }
+
+    public record StorageObjectificationAutopilotStatusResponse(
+        String autopilotStatus,
+        Boolean enabled,
+        Boolean objectStoreReady,
+        String objectStoreStatus,
+        Long eligibleCandidateCount,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long failurePoolFiles,
+        Long governanceItemCount,
+        BigDecimal objectificationCoverageRate,
+        StorageObjectificationAutopilotProject currentProject,
+        StorageObjectificationAutopilotProject nextProject,
+        Long activeJobId,
+        Instant lastScanCompletedAt,
+        Instant lastTickAt,
+        String lastOutcomeCode,
+        String lastOutcomeMessage,
+        List<String> warnings,
+        List<StorageObjectificationAutopilotProject> projects
+    ) {
+    }
+
+    public record StorageObjectificationAutopilotProject(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        Long totalFiles,
+        Long objectStoredFiles,
+        Long nasOnlyFiles,
+        Long eligibleCandidateFiles,
+        Long failurePoolFiles,
+        Long sourceUnavailableFiles,
+        Long ambiguousGovernanceFiles,
+        Long governanceItemCount,
+        BigDecimal objectificationCoverageRate,
+        String status,
+        Long activeJobId
+    ) {
+    }
+
     public record NasLedgerHealthResponse(
         String status,
         Long enabledMappingCount,

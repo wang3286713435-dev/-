@@ -77,7 +77,8 @@ public class AssetNasScanPatrolWorker {
             int hardLimit = Math.max(1, Math.min(maxMappingsPerRun, 50));
             int candidateLimit = Math.min(200, Math.max(hardLimit * 4, hardLimit));
             Instant cutoff = Instant.now().minusMillis(Math.max(intervalMs, 60_000L));
-            List<PathMappingResponse> candidates = pathMappingRepository.listEnabledPatrolMappings(candidateLimit);
+            List<PathMappingResponse> candidates = pathMappingRepository.listEnabledPatrolMappings(
+                candidateLimit, cutoff);
 
             int started = 0;
             int unreachable = 0;
@@ -88,6 +89,7 @@ public class AssetNasScanPatrolWorker {
                 if (mapping.projectId() == null || mapping.nasPath() == null || mapping.nasPath().isBlank()) {
                     continue;
                 }
+                pathMappingRepository.markPatrolAttempted(mapping.id());
                 if (!isReachableDirectory(mapping.nasPath())) {
                     unreachable++;
                     log.warn("NAS scan patrol skipped unreachable mapping for projectId={} mappingId={}",
@@ -99,6 +101,7 @@ public class AssetNasScanPatrolWorker {
                 }
                 try {
                     assetApplicationService.createAndRunPatrolScan(systemUserId.get(), mapping);
+                    pathMappingRepository.markPatrolCompleted(mapping.id());
                     started++;
                 } catch (Exception exception) {
                     log.warn("NAS scan patrol failed for projectId={} mappingId={}: {}",

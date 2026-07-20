@@ -69,11 +69,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
@@ -134,6 +136,7 @@ public class AssetApplicationService {
     private final EventApplicationService eventApplicationService;
     private final StorageService storageService;
     private final Environment environment;
+    private final ApplicationEventPublisher applicationEventPublisher;
 
     @Value("${delivery.remote-download.enabled:false}")
     private boolean remoteDownloadEnabled;
@@ -172,7 +175,8 @@ public class AssetApplicationService {
         ProjectContextApplicationService projectContextApplicationService,
         EventApplicationService eventApplicationService,
         StorageService storageService,
-        Environment environment
+        Environment environment,
+        ApplicationEventPublisher applicationEventPublisher
     ) {
         this.bimAssetRepository = bimAssetRepository;
         this.pathMappingRepository = pathMappingRepository;
@@ -193,6 +197,7 @@ public class AssetApplicationService {
         this.eventApplicationService = eventApplicationService;
         this.storageService = storageService;
         this.environment = environment;
+        this.applicationEventPublisher = applicationEventPublisher;
     }
 
     // ===== disciplines =====
@@ -742,7 +747,8 @@ public class AssetApplicationService {
                 "scan.cancel", userId, "SYSTEM", "扫描取消: " + task.rootCode(), null);
             return scanTaskRepository.requireById(task.id());
         }
-        if (isCompleteMappingScan(task, mappings, counters)) {
+        boolean completeMappingScan = isCompleteMappingScan(task, mappings, counters);
+        if (completeMappingScan) {
             counters.missingStateUpdates = nasSourceStateRepository.recordSuccessfulMappingScan(
                 mappings.getFirst(), seenCutoff, userId);
             counters.sourceStateGateApplied = true;
@@ -752,6 +758,9 @@ public class AssetApplicationService {
             counters.pendingReview, counters.failedCount, counters.skippedLowValue,
             counters.skippedDirectories, counters.lastScannedPath,
             failureMsgs.length() > 0 ? truncate(failureMsgs.toString(), 1000) : null, reportJson);
+        if (completeMappingScan && counters.sourceStateGateApplied && counters.failedCount == 0) {
+            nasSourceStateRepository.confirmObjectificationScanEvidence(task.id());
+        }
         if (counters.failedCount > 0 || counters.skippedLowValue > 0 || counters.skippedDirectories > 0) {
             auditLogApplicationService.record(task.projectId(), MODULE_CODE, "asset.scan.failed",
                 "SCAN_TASK", String.valueOf(task.id()), userId,
@@ -764,6 +773,13 @@ public class AssetApplicationService {
             counters.totalScanned, counters.autoIngested, counters.pendingReview, counters.failedCount);
         eventApplicationService.record("SCAN", task.projectId(), "SCAN_TASK", String.valueOf(task.id()),
             counters.failedCount > 0 ? "scan.fail" : "scan.success", userId, "SYSTEM", scanResultSummary, null);
+        List<Long> scanProjectIds = mappings.stream()
+            .map(PathMappingResponse::projectId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+        applicationEventPublisher.publishEvent(new NasScanCompletedEvent(
+            task.id(), scanProjectIds, userId, Instant.now(), completeMappingScan, counters.failedCount == 0));
         return scanTaskRepository.requireById(task.id());
     }
 
@@ -2247,6 +2263,7 @@ public class AssetApplicationService {
         String name = file.getName();
         String filePath = file.getAbsolutePath();
         long fileSize = file.length();
+        long fileMtime = file.lastModified();
 
         PathMappingResponse directMapping = mappings.stream()
             .filter(mapping -> mapping.projectId() != null
@@ -2255,100 +2272,111 @@ public class AssetApplicationService {
             .max(Comparator.comparingInt(mapping -> mapping.nasPath().length()))
             .orElse(null);
         boolean readable = Files.isReadable(file.toPath());
-        if (directMapping != null) {
-            nasSourceStateRepository.recordSeen(
-                directMapping.projectId(), filePath, readable, userId);
-            if (!readable) {
-                maybeUpdateScanProgress(task.id(), counters, "文件当前不可读: " + name);
-                return;
-            }
-        }
-
-        if (isLowValueFile(name, fileSize)) {
-            counters.skippedLowValue++;
-            maybeUpdateScanProgress(task.id(), counters, "跳过低价值文件: " + name);
-            return;
-        }
-
-        String ext = extensionOf(name);
-        if (!isAllowedExtension(ext, task.extensions())) {
-            maybeUpdateScanProgress(task.id(), counters, "扫描中: " + name);
-            return;
-        }
-
-        if (scanCandidateRepository.existsByScanTaskAndRawPath(task.id(), filePath)) {
-            counters.skippedExisting++;
-            maybeUpdateScanProgress(task.id(), counters, "续扫跳过已处理文件: " + name);
-            return;
-        }
-
         try {
-            String detectedKind = classifyFileKind(ext);
-            String detectedVersion = detectVersionFromName(name);
-            String detectedDiscipline = null;
-            Long matchedProjectId = null;
-            String matchedProjectCode = null;
-            String confidence = "LOW";
-            for (PathMappingResponse m : mappings) {
-                if (filePath.startsWith(m.nasPath())) {
-                    matchedProjectId = m.projectId();
-                    matchedProjectCode = m.projectCode();
-                    confidence = "HIGH";
-                    break;
+            if (directMapping != null) {
+                nasSourceStateRepository.recordSeen(
+                    directMapping.projectId(), filePath, readable, userId);
+                if (!readable) {
+                    maybeUpdateScanProgress(task.id(), counters, "文件当前不可读: " + name);
+                    return;
                 }
             }
-            if (confidence.equals("LOW")) {
+
+            if (isLowValueFile(name, fileSize)) {
+                counters.skippedLowValue++;
+                maybeUpdateScanProgress(task.id(), counters, "跳过低价值文件: " + name);
+                return;
+            }
+
+            String ext = extensionOf(name);
+            if (!isAllowedExtension(ext, task.extensions())) {
+                maybeUpdateScanProgress(task.id(), counters, "扫描中: " + name);
+                return;
+            }
+
+            if (scanCandidateRepository.existsByScanTaskAndRawPath(task.id(), filePath)) {
+                counters.skippedExisting++;
+                maybeUpdateScanProgress(task.id(), counters, "续扫跳过已处理文件: " + name);
+                return;
+            }
+
+            try {
+                String detectedKind = classifyFileKind(ext);
+                String detectedVersion = detectVersionFromName(name);
+                String detectedDiscipline = null;
+                Long matchedProjectId = null;
+                String matchedProjectCode = null;
+                String confidence = "LOW";
                 for (PathMappingResponse m : mappings) {
-                    if (m.projectCode() != null && matchesProjectCodeInPath(filePath, m.projectCode())) {
+                    if (filePath.startsWith(m.nasPath())) {
                         matchedProjectId = m.projectId();
                         matchedProjectCode = m.projectCode();
                         confidence = "HIGH";
                         break;
                     }
                 }
+                if (confidence.equals("LOW")) {
+                    for (PathMappingResponse m : mappings) {
+                        if (m.projectCode() != null && matchesProjectCodeInPath(filePath, m.projectCode())) {
+                            matchedProjectId = m.projectId();
+                            matchedProjectCode = m.projectCode();
+                            confidence = "HIGH";
+                            break;
+                        }
+                    }
+                }
+                if ("HIGH".equals(confidence) && matchedProjectId != null && !allowedIds.contains(matchedProjectId)) {
+                    confidence = "LOW";
+                }
+                if ("HIGH".equals(confidence) && isTempDirectory(filePath)) {
+                    confidence = "LOW";
+                }
+                if ("LOW".equals(confidence) && matchedProjectId != null && isHighConfidenceDirectory(filePath)) {
+                    confidence = "HIGH";
+                }
+                String reviewStatus = "HIGH".equals(confidence) ? "AUTO_INGESTED" : "PENDING";
+                Long candidateId = scanCandidateRepository.insert(
+                    task.id(), matchedProjectId, matchedProjectCode,
+                    filePath, name, ext, fileSize,
+                    fileMtime, detectedKind, detectedDiscipline,
+                    detectedVersion, confidence, reviewStatus, userId);
+                if ("HIGH".equals(confidence)) {
+                    Long fileId = bimAssetRepository.insertFileAsset(
+                        matchedProjectId, name, detectedKind, fileSize,
+                        "nas://" + filePath, "NAS",
+                        filePath,
+                        null, detectedDiscipline, detectedVersion,
+                        "NAS_SCAN", "HIGH", userId);
+                    scanCandidateRepository.updateReview(
+                        candidateId, matchedProjectId, matchedProjectCode,
+                        detectedKind, detectedDiscipline, detectedVersion,
+                        "自动入库", "AUTO_INGESTED", userId, fileId);
+                    counters.autoIngested++;
+                    auditLogApplicationService.record(matchedProjectId, MODULE_CODE,
+                        "asset.scan.autoIngest", "FILE_RESOURCE",
+                        String.valueOf(fileId), userId,
+                        Map.of("candidateId", candidateId, "rawPath", filePath));
+                    eventApplicationService.record("FILE", matchedProjectId, "FILE_RESOURCE",
+                        String.valueOf(fileId), "file.create", userId, "SCAN",
+                        "自动入库: " + name, null);
+                } else {
+                    counters.pendingReview++;
+                }
+            } catch (Exception e) {
+                counters.failedCount++;
+                failureMsgs.append(file.getName()).append(": ").append(e.getMessage()).append("; ");
             }
-            if ("HIGH".equals(confidence) && matchedProjectId != null && !allowedIds.contains(matchedProjectId)) {
-                confidence = "LOW";
+            maybeUpdateScanProgress(task.id(), counters, "扫描中: " + name);
+        } finally {
+            if (directMapping != null) {
+                boolean stable = readable
+                    && fileSize == file.length()
+                    && fileMtime == file.lastModified();
+                nasSourceStateRepository.recordObjectificationScanObservation(
+                    task.id(), directMapping.projectId(), filePath,
+                    fileSize, fileMtime, readable, stable);
             }
-            if ("HIGH".equals(confidence) && isTempDirectory(filePath)) {
-                confidence = "LOW";
-            }
-            if ("LOW".equals(confidence) && matchedProjectId != null && isHighConfidenceDirectory(filePath)) {
-                confidence = "HIGH";
-            }
-            String reviewStatus = "HIGH".equals(confidence) ? "AUTO_INGESTED" : "PENDING";
-            Long candidateId = scanCandidateRepository.insert(
-                task.id(), matchedProjectId, matchedProjectCode,
-                filePath, name, ext, fileSize,
-                file.lastModified(), detectedKind, detectedDiscipline,
-                detectedVersion, confidence, reviewStatus, userId);
-            if ("HIGH".equals(confidence)) {
-                Long fileId = bimAssetRepository.insertFileAsset(
-                    matchedProjectId, name, detectedKind, fileSize,
-                    "nas://" + filePath, "NAS",
-                    filePath,
-                    null, detectedDiscipline, detectedVersion,
-                    "NAS_SCAN", "HIGH", userId);
-                scanCandidateRepository.updateReview(
-                    candidateId, matchedProjectId, matchedProjectCode,
-                    detectedKind, detectedDiscipline, detectedVersion,
-                    "自动入库", "AUTO_INGESTED", userId, fileId);
-                counters.autoIngested++;
-                auditLogApplicationService.record(matchedProjectId, MODULE_CODE,
-                    "asset.scan.autoIngest", "FILE_RESOURCE",
-                    String.valueOf(fileId), userId,
-                    Map.of("candidateId", candidateId, "rawPath", filePath));
-                eventApplicationService.record("FILE", matchedProjectId, "FILE_RESOURCE",
-                    String.valueOf(fileId), "file.create", userId, "SCAN",
-                    "自动入库: " + name, null);
-            } else {
-                counters.pendingReview++;
-            }
-        } catch (Exception e) {
-            counters.failedCount++;
-            failureMsgs.append(file.getName()).append(": ").append(e.getMessage()).append("; ");
         }
-        maybeUpdateScanProgress(task.id(), counters, "扫描中: " + name);
     }
 
     private void maybeUpdateScanProgress(Long taskId, ScanCounters counters, String message) {
