@@ -4,8 +4,10 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportRowPreview;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfilePublicResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileUpdateRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileView;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectMembersSummaryResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
@@ -21,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -46,13 +49,20 @@ public class ProjectBusinessProfileApplicationService {
         this.auditLogApplicationService = auditLogApplicationService;
     }
 
-    public ProjectBusinessProfileResponse getBusinessProfile(Long userId, Long projectId) {
+    public ProjectBusinessProfileView getBusinessProfile(Long userId, Long projectId) {
         ProjectCore project = requireActiveProject(projectId);
         requireProjectReadable(userId, projectId);
-        ProfileRow profile = findProfile(projectId);
         ProjectMembersSummaryResponse membersSummary = membersSummary(userId, projectId);
         boolean editable = canEditProject(userId, projectId);
-        return response(project, profile, membersSummary, editable, canViewFinancialProfile(userId, projectId));
+        if (!editable) {
+            return new ProjectBusinessProfilePublicResponse(
+                project.projectId(),
+                project.projectCode(),
+                project.projectName(),
+                membersSummary
+            );
+        }
+        return response(project, findProfile(projectId), membersSummary, true, true);
     }
 
     public ProjectMembersSummaryResponse membersSummary(Long userId, Long projectId) {
@@ -110,43 +120,84 @@ public class ProjectBusinessProfileApplicationService {
         ProjectCore project = requireActiveProject(projectId);
         requireProjectEditable(userId, projectId);
         NormalizedProfile normalized = normalize(request);
-        jdbcTemplate.update("""
+        long expectedVersion = requireExpectedVersion(request);
+        ProfileRow before = findProfile(projectId);
+        MapSqlParameterSource params = writeParams(projectId, userId, expectedVersion, normalized);
+        int affected = expectedVersion == 0L && before == null
+            ? createProfile(params)
+            : updateProfile(params);
+        if (affected != 1) {
+            ProfileRow latest = findCurrentProfile(projectId);
+            throw new ProjectBusinessProfileVersionConflictException(
+                response(project, latest, membersSummary(userId, projectId), true, true)
+            );
+        }
+        ProfileRow after = findCurrentProfile(projectId);
+        auditLogApplicationService.record(projectId, MODULE_CODE, "project.business-profile.update",
+            "PROJECT_BUSINESS_PROFILE", String.valueOf(projectId), userId, auditDetails(before, after));
+        return response(project, after, membersSummary(userId, projectId), true, true);
+    }
+
+    private int updateProfile(MapSqlParameterSource params) {
+        return jdbcTemplate.update("""
+            UPDATE core_project_business_profiles
+            SET contract_client_name = :contractClientName,
+                budget_amount = :budgetAmount,
+                contract_amount = :contractAmount,
+                received_amount = :receivedAmount,
+                project_progress_percent = :projectProgressPercent,
+                source_payment_progress_percent = :sourcePaymentProgressPercent,
+                payment_status = :paymentStatus,
+                expected_payment_date = :expectedPaymentDate,
+                planned_start_date = :plannedStartDate,
+                planned_delivery_date = :plannedDeliveryDate,
+                actual_delivery_date = :actualDeliveryDate,
+                currency_code = :currencyCode,
+                business_remark = :businessRemark,
+                stage_payment_summary_json = :stagePaymentSummaryJson,
+                feishu_record_id = :feishuRecordId,
+                profile_source = :profileSource,
+                last_sync_direction = :lastSyncDirection,
+                last_synced_at = CURRENT_TIMESTAMP,
+                updated_by = :operatorId,
+                row_version = row_version + 1
+            WHERE project_id = :projectId
+              AND row_version = :expectedVersion
+              AND deleted = 0
+            """, params);
+    }
+
+    private int createProfile(MapSqlParameterSource params) {
+        try {
+            return jdbcTemplate.update("""
             INSERT INTO core_project_business_profiles (
                 project_id, contract_client_name, budget_amount, contract_amount, received_amount,
                 project_progress_percent, source_payment_progress_percent, payment_status,
                 expected_payment_date, planned_start_date, planned_delivery_date, actual_delivery_date,
-                currency_code, business_remark, stage_payment_summary_json, feishu_record_id,
+                currency_code, business_remark, row_version, stage_payment_summary_json, feishu_record_id,
                 profile_source, last_sync_direction, last_synced_at, created_by, updated_by, deleted
             ) VALUES (
                 :projectId, :contractClientName, :budgetAmount, :contractAmount, :receivedAmount,
                 :projectProgressPercent, :sourcePaymentProgressPercent, :paymentStatus,
                 :expectedPaymentDate, :plannedStartDate, :plannedDeliveryDate, :actualDeliveryDate,
-                :currencyCode, :businessRemark, :stagePaymentSummaryJson, :feishuRecordId,
+                :currencyCode, :businessRemark, 1, :stagePaymentSummaryJson, :feishuRecordId,
                 :profileSource, :lastSyncDirection, CURRENT_TIMESTAMP, :operatorId, :operatorId, 0
             )
-            ON DUPLICATE KEY UPDATE
-                contract_client_name = VALUES(contract_client_name),
-                budget_amount = VALUES(budget_amount),
-                contract_amount = VALUES(contract_amount),
-                received_amount = VALUES(received_amount),
-                project_progress_percent = VALUES(project_progress_percent),
-                source_payment_progress_percent = VALUES(source_payment_progress_percent),
-                payment_status = VALUES(payment_status),
-                expected_payment_date = VALUES(expected_payment_date),
-                planned_start_date = VALUES(planned_start_date),
-                planned_delivery_date = VALUES(planned_delivery_date),
-                actual_delivery_date = VALUES(actual_delivery_date),
-                currency_code = VALUES(currency_code),
-                business_remark = VALUES(business_remark),
-                stage_payment_summary_json = VALUES(stage_payment_summary_json),
-                feishu_record_id = VALUES(feishu_record_id),
-                profile_source = VALUES(profile_source),
-                last_sync_direction = VALUES(last_sync_direction),
-                last_synced_at = VALUES(last_synced_at),
-                updated_by = VALUES(updated_by),
-                deleted = 0
-            """, new MapSqlParameterSource()
+            """, params);
+        } catch (DuplicateKeyException ignored) {
+            return 0;
+        }
+    }
+
+    private MapSqlParameterSource writeParams(
+        Long projectId,
+        Long userId,
+        long expectedVersion,
+        NormalizedProfile normalized
+    ) {
+        return new MapSqlParameterSource()
             .addValue("projectId", projectId)
+            .addValue("expectedVersion", expectedVersion)
             .addValue("contractClientName", normalized.contractClientName())
             .addValue("budgetAmount", normalized.budgetAmount())
             .addValue("contractAmount", normalized.contractAmount())
@@ -164,10 +215,7 @@ public class ProjectBusinessProfileApplicationService {
             .addValue("feishuRecordId", normalized.feishuRecordId())
             .addValue("profileSource", normalized.feishuRecordId() == null ? "PLATFORM" : "FEISHU")
             .addValue("lastSyncDirection", normalized.feishuRecordId() == null ? "MANUAL" : "FEISHU_TO_PLATFORM")
-            .addValue("operatorId", userId));
-        auditLogApplicationService.record(projectId, MODULE_CODE, "project.business-profile.update",
-            "PROJECT_BUSINESS_PROFILE", String.valueOf(projectId), userId, auditDetails(normalized));
-        return response(project, findProfile(projectId), membersSummary(userId, projectId), true, true);
+            .addValue("operatorId", userId);
     }
 
     private ProjectBusinessProfileImportResponse buildBusinessProfileImport(
@@ -334,7 +382,11 @@ public class ProjectBusinessProfileApplicationService {
         String paymentStatus = inferPaymentStatus(contractAmount, receivedAmount, expectedPaymentDate);
         String stagePaymentJson = stagePaymentSummaryJson(headers, row);
         String businessRemark = businessRemark(sourceName, clientName, projectProgress, paymentProgress);
+        ProfileRow current = matchedProject != null && !"INVALID".equals(matchStatus)
+            ? findProfile(matchedProject.projectId())
+            : null;
         ProjectBusinessProfileUpdateRequest updateRequest = new ProjectBusinessProfileUpdateRequest(
+            current == null ? 0L : current.rowVersion(),
             budgetAmount,
             contractAmount,
             receivedAmount,
@@ -355,7 +407,6 @@ public class ProjectBusinessProfileApplicationService {
         List<String> changes = new ArrayList<>();
         String action = "SKIP";
         if (matchedProject != null && !"INVALID".equals(matchStatus)) {
-            ProfileRow current = findProfile(matchedProject.projectId());
             changes = changes(current, updateRequest);
             action = changes.isEmpty() ? "UNCHANGED" : (current == null ? "CREATE" : "UPDATE");
         }
@@ -389,7 +440,7 @@ public class ProjectBusinessProfileApplicationService {
 
     private ImportCandidate invalidCandidate(int rowNo, String projectCode, String projectName, String errorCode, String errorMessage) {
         ProjectBusinessProfileUpdateRequest emptyRequest = new ProjectBusinessProfileUpdateRequest(
-            null, null, null, null, null, null, "UNSET", null, null, null, null, "CNY", null, null, null);
+            0L, null, null, null, null, null, null, "UNSET", null, null, null, null, "CNY", null, null, null);
         return new ImportCandidate(emptyRequest, new ProjectBusinessProfileImportRowPreview(
             rowNo, blankToNull(projectCode), blankToNull(projectName), null, null, null,
             "INVALID", "SKIP", errorCode, errorMessage, null, null, null, null,
@@ -810,7 +861,8 @@ public class ProjectBusinessProfileApplicationService {
             profile == null ? null : profile.lastSyncedAt(),
             membersSummary,
             editable,
-            financialVisible
+            financialVisible,
+            profile == null ? 0L : profile.rowVersion()
         );
     }
 
@@ -837,17 +889,27 @@ public class ProjectBusinessProfileApplicationService {
     }
 
     private ProfileRow findProfile(Long projectId) {
-        return jdbcTemplate.query("""
+        return findProfile(projectId, false);
+    }
+
+    private ProfileRow findCurrentProfile(Long projectId) {
+        return findProfile(projectId, true);
+    }
+
+    private ProfileRow findProfile(Long projectId, boolean currentRead) {
+        String sql = """
             SELECT contract_client_name, budget_amount, contract_amount, received_amount,
                    project_progress_percent, source_payment_progress_percent, payment_status,
                    expected_payment_date, planned_start_date, planned_delivery_date, actual_delivery_date,
                    currency_code, business_remark, stage_payment_summary_json, feishu_record_id,
-                   feishu_last_modified_at, profile_source, last_sync_direction, last_synced_at
+                   feishu_last_modified_at, profile_source, last_sync_direction, last_synced_at,
+                   row_version
             FROM core_project_business_profiles
             WHERE project_id = :projectId
               AND deleted = 0
             LIMIT 1
-            """, new MapSqlParameterSource("projectId", projectId), (rs, rowNum) ->
+            """ + (currentRead ? " FOR UPDATE" : "");
+        return jdbcTemplate.query(sql, new MapSqlParameterSource("projectId", projectId), (rs, rowNum) ->
             new ProfileRow(
                 rs.getString("contract_client_name"),
                 rs.getBigDecimal("budget_amount"),
@@ -867,7 +929,8 @@ public class ProjectBusinessProfileApplicationService {
                 localDateTime(rs.getTimestamp("feishu_last_modified_at")),
                 rs.getString("profile_source"),
                 rs.getString("last_sync_direction"),
-                localDateTime(rs.getTimestamp("last_synced_at"))
+                localDateTime(rs.getTimestamp("last_synced_at")),
+                rs.getLong("row_version")
             )
         ).stream().findFirst().orElse(null);
     }
@@ -889,10 +952,6 @@ public class ProjectBusinessProfileApplicationService {
 
     private boolean canEditProject(Long userId, Long projectId) {
         return isSuperAdmin(userId) || hasProjectRole(userId, projectId, "PROJECT_ADMIN");
-    }
-
-    private boolean canViewFinancialProfile(Long userId, Long projectId) {
-        return canEditProject(userId, projectId);
     }
 
     private boolean hasProjectRole(Long userId, Long projectId, String roleCode) {
@@ -968,6 +1027,24 @@ public class ProjectBusinessProfileApplicationService {
             stagePaymentSummaryJson,
             feishuRecordId
         );
+    }
+
+    private long requireExpectedVersion(ProjectBusinessProfileUpdateRequest request) {
+        if (request.expectedVersion() == null) {
+            throw new BusinessException(
+                "PROJECT_BUSINESS_PROFILE_EXPECTED_VERSION_REQUIRED",
+                "更新经营数据必须提供 expectedVersion",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        if (request.expectedVersion() < 0L) {
+            throw new BusinessException(
+                "PROJECT_BUSINESS_PROFILE_EXPECTED_VERSION_INVALID",
+                "expectedVersion 不能为负数",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return request.expectedVersion();
     }
 
     private BigDecimal normalizeAmount(BigDecimal value, String message) {
@@ -1051,19 +1128,36 @@ public class ProjectBusinessProfileApplicationService {
         return timestamp == null ? null : timestamp.toLocalDateTime();
     }
 
-    private Map<String, Object> auditDetails(NormalizedProfile profile) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("contractClientName", profile.contractClientName());
-        details.put("budgetAmount", profile.budgetAmount());
-        details.put("contractAmount", profile.contractAmount());
-        details.put("receivedAmount", profile.receivedAmount());
-        details.put("projectProgressPercent", profile.projectProgressPercent());
-        details.put("sourcePaymentProgressPercent", profile.sourcePaymentProgressPercent());
-        details.put("paymentStatus", profile.paymentStatus());
-        details.put("plannedDeliveryDate", profile.plannedDeliveryDate());
-        details.put("currencyCode", profile.currencyCode());
-        details.put("profileSource", profile.feishuRecordId() == null ? "PLATFORM" : "FEISHU");
+    private Map<String, Object> auditDetails(ProfileRow before, ProfileRow after) {
+        Map<String, Object> details = new LinkedHashMap<>(auditSnapshot(after));
+        details.put("before", auditSnapshot(before));
+        details.put("after", auditSnapshot(after));
+        details.put("previousRowVersion", before == null ? null : before.rowVersion());
+        details.put("rowVersion", after == null ? null : after.rowVersion());
         return details;
+    }
+
+    private Map<String, Object> auditSnapshot(ProfileRow profile) {
+        if (profile == null) {
+            return Map.of();
+        }
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("contractClientName", profile.contractClientName());
+        snapshot.put("budgetAmount", profile.budgetAmount());
+        snapshot.put("contractAmount", profile.contractAmount());
+        snapshot.put("receivedAmount", profile.receivedAmount());
+        snapshot.put("projectProgressPercent", profile.projectProgressPercent());
+        snapshot.put("sourcePaymentProgressPercent", profile.sourcePaymentProgressPercent());
+        snapshot.put("paymentStatus", profile.paymentStatus());
+        snapshot.put("expectedPaymentDate", profile.expectedPaymentDate());
+        snapshot.put("plannedStartDate", profile.plannedStartDate());
+        snapshot.put("plannedDeliveryDate", profile.plannedDeliveryDate());
+        snapshot.put("actualDeliveryDate", profile.actualDeliveryDate());
+        snapshot.put("currencyCode", profile.currencyCode());
+        snapshot.put("businessRemark", profile.businessRemark());
+        snapshot.put("profileSource", profile.profileSource());
+        snapshot.put("rowVersion", profile.rowVersion());
+        return snapshot;
     }
 
     private record ProjectCore(Long projectId, String projectCode, String projectName) {
@@ -1091,7 +1185,8 @@ public class ProjectBusinessProfileApplicationService {
         LocalDateTime feishuLastModifiedAt,
         String profileSource,
         String lastSyncDirection,
-        LocalDateTime lastSyncedAt
+        LocalDateTime lastSyncedAt,
+        long rowVersion
     ) {
     }
 

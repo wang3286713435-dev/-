@@ -178,6 +178,18 @@ public final class AssetDtos {
     ) {
     }
 
+    public sealed interface ProjectBusinessProfileView
+        permits ProjectBusinessProfileResponse, ProjectBusinessProfilePublicResponse {
+    }
+
+    public record ProjectBusinessProfilePublicResponse(
+        Long projectId,
+        String projectCode,
+        String projectName,
+        ProjectMembersSummaryResponse membersSummary
+    ) implements ProjectBusinessProfileView {
+    }
+
     public record ProjectBusinessProfileResponse(
         Long projectId,
         String projectCode,
@@ -204,11 +216,13 @@ public final class AssetDtos {
         LocalDateTime lastSyncedAt,
         ProjectMembersSummaryResponse membersSummary,
         Boolean editable,
-        Boolean financialVisible
-    ) {
+        Boolean financialVisible,
+        Long rowVersion
+    ) implements ProjectBusinessProfileView {
     }
 
     public record ProjectBusinessProfileUpdateRequest(
+        Long expectedVersion,
         BigDecimal budgetAmount,
         BigDecimal contractAmount,
         BigDecimal receivedAmount,
