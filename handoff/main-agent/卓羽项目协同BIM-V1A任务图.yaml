@@ -14,8 +14,8 @@ source:
   userConfirmedSpecCommit: "618c8cbcd158d52bbae16383464fcb9039ce682d"
   specStatusUpdate: "随本计划提交；不把旧提交误写成当前文件指纹"
   plan: "docs/superpowers/plans/2026-07-20-collaboration-bim-v1a-model-revision-implementation-plan.md"
-  observedMainSha: "33e1293bf4e3f19d1823582dd4826f6aa1a4dbde"
-  requiredImplementationBaseline: "LATEST_MAIN_AFTER_M3Y4"
+  integrationGateBaseSha: "65482a1fd008fb0dcb66e918ce50768ba47eba1d"
+  requiredImplementationBaseline: "NEW_MAIN_AFTER_MULTI_BRANCH_GATE"
 
 decision: >-
   书面规格与任务图已由用户确认，授权从 Loop A 开始开发。
@@ -145,14 +145,18 @@ environments:
 
 databaseDecision:
   migrationRequired: true
-  flywayVersion: "UNALLOCATED_BY_MAIN"
+  flywayVersion:
+    expand: "V56"
+    backfill: "V57"
+    constraints: "V58"
   V51ReservedBy: "M3Y-4"
-  candidateVersionsTemporarilyOccupied:
-    - "V52 miniapp-v1"
+  integratedVersions:
+    - "V52 miniapp-v1 mobile foundation"
     - "V53 miniapp upload hardening"
     - "V54 miniapp BIM source object version"
+  V55ReservedBy: "M3Y-5A object primary logical directory"
   collaborationDeliverable: "迁移申请、无编号 SQL 候选、预检 SQL、兼容与清理说明"
-  mainDeliverable: "M3Y-4 合入后分配正式 Vxx，并在 fresh 与 snapshot 候选库验证"
+  mainDeliverable: "由 MAIN_SHARED_INTEGRATOR 生成 V56-V58，并在 fresh 与 snapshot 候选库验证"
   strategy: "expand -> 保守回填或治理清单 -> constraints；候选阶段不对正式库执行 down"
 
 activeConflicts:
@@ -162,8 +166,7 @@ activeConflicts:
     occupied: ["V51", "AssetDtos.java", "StorageMigrationApplicationService.java", "frontend/**"]
   miniapp:
     branch: "codex/miniapp-v1"
-    candidatePort: 18184
-    candidateMysqlPort: 13326
+    integrationDecision: "PRODUCT_HELD_SCHEMA_V52_V54_RESERVED"
     occupied:
       - "V52-V54"
       - "StorageService.java"
@@ -171,15 +174,14 @@ activeConflicts:
       - "VisualizationAdapterApplicationService.java"
       - "GlandarModelOutputAccessService.java"
       - "LightweightJobRepository.java"
-    rule: "不得停止候选、覆盖文件或假定迁移号可用；等待 main 统一裁决"
+    rule: "新 main 仅保留 V52-V54 schema；小程序产品代码须修复历史 READY Viewer 回归后重新过门禁，协同旧分支不得摘取小程序宽提交"
 
 mainActionRequired:
-  title: "完成 MAIN-M3Y4-GATE 后再交权"
+  title: "多分支集成门禁已分配编号，等待正式迁移实现"
   request:
-    - "复核并提交已通过独立 QA 的 M3Y-4/F1 暂存范围，公布冻结 SHA"
-    - "裁决 miniapp-v1 的 V52-V54、18184 与协同/Viewer 热点文件是合入、重编号还是释放"
-    - "为 COLLAB-BIM-V1A 分配 M3Y-4 与 miniapp 之后的正式 Flyway 号"
-    - "给出协同分支允许同步的共享提交清单，不要求协同 agent 手工改共享文件"
+    - "以新的 main 集成 SHA 作为后续开发基线"
+    - "M3Y-5A 只使用 V55；COLLAB-BIM-V1A 只使用 V56-V58"
+    - "协同分支只同步 main 明确列入白名单的共享提交，不手工修改共享热点文件"
   forbidden:
     - "不得因为完成门禁就发布 V51、启动正式全项目对象化或切换 8080"
 
@@ -220,6 +222,9 @@ centralHotspots:
       - "StorageMigrationApplicationService.java"
       - "VisualizationAdapterApplicationService.java"
       - "SecurityConfig.java"
+      - "backend/delivery-app/src/main/resources/db/migration/**"
+      - "packages/platform-contracts/**"
+    rule: "M3Y-5A 与协同 agent 均不得并行修改；通过 main 的窄提交统一下发"
 
 estimates:
   method: "Codex 长循环加最多三个互不重叠子 agent；按墙钟关键路径，不把并行工时相加"

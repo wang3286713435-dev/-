@@ -8,11 +8,18 @@
 
 本批申请为模型业务版本、物理副本绑定、协同上传/访问会话、经营并发和按版本 Viewer 增加共享数据底座。
 
-当前编号占用：
+main 集成门禁已完成编号裁决：
 
-- V51：main 的 M3Y-4/F1，已通过独立 QA，但规划时仍在暂存区、尚未提交。
-- V52–V54：`codex/miniapp-v1` 候选在途使用，尚待 main 裁决是否合入、重编号或释放。
-- COLLAB-BIM-V1A：**不预设 V55，也不写任何正式 Vxx**；main 必须在前两批收口后统一分配。
+- V51：M3Y-4/F1。
+- V52：小程序移动端基础。
+- V53：小程序上传安全加固。
+- V54：小程序 BIM 源对象版本。
+- V55：M3Y-5A 对象主存与逻辑目录。
+- V56：COLLAB-BIM-V1A `EXPAND`，只新增兼容结构。
+- V57：COLLAB-BIM-V1A `BACKFILL`，只做证据完整数据回填与角色 reconcile。
+- V58：COLLAB-BIM-V1A `CONSTRAINTS`，仅在 V56/V57 隔离验收通过后增加约束。
+
+本文件仍只是 SQL 候选。V56-V58 的正式 Flyway 文件由 main 的 `MAIN_SHARED_INTEGRATOR` 生成和验证，协同分支不得自行创建或改号。
 
 建议拆成三个递增迁移：
 
@@ -20,7 +27,7 @@
 2. `MIGRATION-B-BACKFILL`：只对证据完整的数据登记 V1，并对既有系统角色做 reconcile。
 3. `MIGRATION-C-CONSTRAINTS`：在预检和回填通过后增加组合外键、唯一约束和生成列门禁。
 
-main 需要先把 miniapp V52–V54 的实际 DDL 与本候选逐列对比，尤其是 `collab_viewer_sessions`、`visualization_lightweight_jobs`、`StorageService` 相关状态；禁止重复增加同名列或用协同候选覆盖小程序能力。
+main 生成 V56 前必须把已合入的 miniapp V52–V54 DDL 与本候选逐列对比，尤其是 `collab_viewer_sessions`、`visualization_lightweight_jobs`、`StorageService` 相关状态；禁止重复增加同名列或用协同候选覆盖小程序能力。
 
 ## 2. 失败关闭原则
 
@@ -774,10 +781,11 @@ ALTER TABLE collab_workspace_sessions
 
 ## 7. main 验收要求
 
-main 分配正式编号前必须提供：
+main 生成正式迁移文件前必须提供：
 
-- M3Y-4/F1 冻结提交 SHA。
-- miniapp V52–V54 的合入/重编号裁决和 `18184` 释放或移交说明。
+- 当前统一 main 冻结提交 SHA。
+- miniapp V52–V54 已合入且编号保持不变的验证证据。
+- M3Y-5A 使用 V55、COLLAB-BIM-V1A 使用 V56-V58 的编号门禁。
 - 本批共享文件 owner 清单。
 - 本候选与最终主线 `information_schema` 的差异报告。
 
