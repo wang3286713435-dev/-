@@ -136,9 +136,10 @@ assert_zero "file current pointer only targets a READY revision of the same file
 assert_zero "legacy backfill does not infer model business revisions" "
   SELECT COUNT(*)
   FROM data_file_revisions r
-  JOIN data_model_integrations m
-    ON m.project_id=r.project_id AND m.model_file_id=r.file_id AND m.deleted=0
-  WHERE r.source_upload_session_id LIKE 'LEGACY:PROVEN-V1:%';
+  JOIN data_file_resources f
+    ON f.project_id=r.project_id AND f.id=r.file_id
+  WHERE r.source_upload_session_id LIKE 'LEGACY:PROVEN-V1:%'
+    AND f.file_kind='MODEL';
 "
 
 assert_zero "PARTICIPANT has no missing required project permissions" "

@@ -44,6 +44,7 @@ class CollaborationBimV1AMigrationContractTest {
         String sql = read("V57__collaboration_bim_v1a_backfill.sql");
 
         assertThat(sql)
+            .contains("f.file_kind <> 'MODEL'")
             .contains("NOT EXISTS (\n      SELECT 1\n      FROM data_model_integrations m")
             .contains("LEGACY:PROVEN-V1:")
             .contains("r.code = 'PARTICIPANT'")

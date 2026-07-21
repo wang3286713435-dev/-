@@ -41,6 +41,7 @@ JOIN data_file_object_versions ov
  AND ov.active = 1
  AND ov.deleted = 0
 WHERE f.deleted = 0
+  AND f.file_kind <> 'MODEL'
   AND COALESCE(ov.checksum, f.checksum) IS NOT NULL
   AND NOT EXISTS (
       SELECT 1
