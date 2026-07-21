@@ -1,14 +1,14 @@
 # 卓羽项目协同模型版本底座与经营权限设计规格
 
-更新时间：2026-07-20
+更新时间：2026-07-21
 
 文档状态：书面规格与实施任务图均已由用户确认，`COLLAB-BIM-V1A` Loop A 已获开发授权
 
-实施进度：Loop A 不冲突预门禁候选已通过单元/前端构建与安全复审；统一门禁尚未接入生产 Controller，正式 DDL、Java DTO、共享底座和 18184 合包仍等待 main 门禁，因此不代表可上线。
+实施进度：main@65be324 多分支集成门禁已通过，Loop A 不冲突候选已进入干净协同分支。生产 Controller 接线、V56-V58、Java DTO、共享底座和最终 18184 合包仍未完成，因此不代表可上线。
 
 规格审计基线：统一主线 Git 对象 `cb4c6e4378a8c88047837e9c77d24a4ce0795c2a`
 
-实施基线：规划时观测到本地 `main` 为 `33e1293bf4e3f19d1823582dd4826f6aa1a4dbde`，且 M3Y-4 正在修改共享存储、Viewer 和 V51 迁移；实际开发必须等待 M3Y-4 文件冻结或合入后，由 main agent 重新确认 SHA、共享文件责任区和 Flyway 版本号。
+实施基线：`main@65be324ce2a6de49459cec1d1bd85d55c53df2b3`。V52-V54 已分配给小程序结构，V55 已分配给 M3Y-5A，V56-V58 已保留给本批但仍只能由 main agent 生成正式迁移窄提交。
 
 适用范围：项目管理平台共享资产底座、`delivery-collaboration`、`collaboration-frontend` 及隔离验证环境
 

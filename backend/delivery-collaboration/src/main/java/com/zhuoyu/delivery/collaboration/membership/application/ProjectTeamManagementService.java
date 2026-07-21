@@ -30,6 +30,13 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProjectTeamManagementService {
 
     private static final String USER_TEAM_MANAGEMENT = "USER_TEAM_MANAGEMENT";
+    private static final Set<String> PROJECT_OWNER_PROTECTED_PERMISSIONS = Set.of(
+        "BUSINESS:VIEW",
+        "BUSINESS:EDIT",
+        "BIM:MOVE_NODE",
+        "BIM:ARCHIVE",
+        "BIM:RESTORE"
+    );
 
     private final ProjectTeamWriteGuard writeGuard;
     private final ProjectMembershipRepository membershipRepository;
@@ -133,6 +140,7 @@ public class ProjectTeamManagementService {
             : requestedCustomRoleIds.size() == requestedRoles.size()
                 ? requestedPermissions
                 : roleRepository.findPermissionsForRoles(projectId, requestedCustomRoleIds);
+        rejectProjectOwnerProtectedPermissions(requestedCustomPermissions);
         if (target.memberType() == ProjectMembership.MemberType.EXTERNAL
             && requestedPermissions.stream().anyMatch(permission ->
                 "TEAM".equals(permission.moduleCode()) && !"VIEW".equals(permission.actionCode())
@@ -211,6 +219,7 @@ public class ProjectTeamManagementService {
         ProjectMembership actor = writeGuard.requireManager(actorUserId, projectId);
         List<ProjectPermission> requestedPermissions = normalizePermissions(permissions);
         rejectTeamManagementPermission(requestedPermissions);
+        rejectProjectOwnerProtectedPermissions(requestedPermissions);
         requireWithinAuthorizationCeiling(
             roleRepository.findEffectivePermissions(projectId, actor.id()),
             requestedPermissions
@@ -256,6 +265,7 @@ public class ProjectTeamManagementService {
         String reason = requireChangeReason(changeReason);
         List<ProjectPermission> requestedPermissions = normalizePermissions(permissions);
         rejectTeamManagementPermission(requestedPermissions);
+        rejectProjectOwnerProtectedPermissions(requestedPermissions);
         requireWithinAuthorizationCeiling(
             roleRepository.findEffectivePermissions(projectId, actor.id()),
             requestedPermissions
@@ -577,6 +587,20 @@ public class ProjectTeamManagementService {
             throw new BusinessException(
                 "COLLAB_PERMISSION_ESCALATION_FORBIDDEN",
                 "自定义角色不能包含项目团队管理权限",
+                HttpStatus.FORBIDDEN
+            );
+        }
+    }
+
+    private static void rejectProjectOwnerProtectedPermissions(List<ProjectPermission> permissions) {
+        if (permissions.stream().anyMatch(permission ->
+            PROJECT_OWNER_PROTECTED_PERMISSIONS.contains(
+                permission.moduleCode() + ":" + permission.actionCode()
+            )
+        )) {
+            throw new BusinessException(
+                "COLLAB_PROTECTED_PERMISSION_FORBIDDEN",
+                "自定义角色不能包含项目负责人专属权限",
                 HttpStatus.FORBIDDEN
             );
         }

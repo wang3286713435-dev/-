@@ -12,7 +12,7 @@ import {
   toCustomRoleSelection
 } from './team-catalog';
 
-test('custom role catalog uses Chinese labels and never exposes protected team management', () => {
+test('custom role catalog uses Chinese labels and never exposes project-owner permissions', () => {
   assert.ok(CUSTOM_ROLE_PERMISSION_CATALOG.length > 0);
   assert.ok(CUSTOM_ROLE_PERMISSION_CATALOG.every((group) => group.label.length > 0));
   assert.ok(CUSTOM_ROLE_PERMISSION_CATALOG.every((group) =>
@@ -22,6 +22,10 @@ test('custom role catalog uses Chinese labels and never exposes protected team m
     CUSTOM_ROLE_PERMISSION_CATALOG.some((group) =>
       group.module === 'TEAM' && group.actions.some((action) => action.action === 'MANAGE')
     ),
+    false
+  );
+  assert.equal(
+    CUSTOM_ROLE_PERMISSION_CATALOG.some((group) => group.module === 'BUSINESS'),
     false
   );
 });
@@ -98,6 +102,7 @@ test('custom role permission conversion rejects hidden tuples and discipline sco
   assert.deepEqual(
     toCustomRolePermissions({
       'BIM:VIEW': 'PROJECT',
+      'BUSINESS:VIEW': 'PROJECT',
       'TEAM:MANAGE': 'PROJECT',
       'DESIGN:EDIT': 'DISCIPLINE',
       'UNKNOWN:VIEW': 'SELF'
@@ -110,6 +115,7 @@ test('existing role permissions become an editable selection without protected v
   assert.deepEqual(
     toCustomRoleSelection([
       { module: 'BIM', action: 'VIEW', dataScope: 'SHARED' },
+      { module: 'BUSINESS', action: 'VIEW', dataScope: 'PROJECT' },
       { module: 'TEAM', action: 'MANAGE', dataScope: 'PROJECT' },
       { module: 'DESIGN', action: 'EDIT', dataScope: 'DISCIPLINE' }
     ]),
@@ -144,7 +150,6 @@ test('custom role catalog covers the collaboration business modules without serv
       'FILE',
       'DELIVERY',
       'REPORT',
-      'BUSINESS',
       'TEAM'
     ]
   );
@@ -161,7 +166,6 @@ test('custom role catalog covers the collaboration business modules without serv
       '项目文件',
       '交付管理',
       '统计报表',
-      '经营摘要',
       '项目团队'
     ]
   );

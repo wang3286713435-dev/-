@@ -25,11 +25,16 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Optional;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 
 @ExtendWith(MockitoExtension.class)
 class ProjectTeamManagementServiceTest {
@@ -515,6 +520,114 @@ class ProjectTeamManagementServiceTest {
         );
     }
 
+    @ParameterizedTest(name = "{0}:{1}")
+    @MethodSource("projectOwnerProtectedPermissions")
+    void customRoleCannotBeCreatedWithProjectOwnerProtectedPermission(
+        String moduleCode,
+        String actionCode
+    ) {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        var protectedPermission = List.of(
+            new ProjectPermission(moduleCode, actionCode, DataScope.PROJECT)
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+
+        assertThatThrownBy(() -> service().createCustomRole(
+            7L,
+            503L,
+            "负责人专属权限角色",
+            null,
+            protectedPermission
+        )).isInstanceOfSatisfying(BusinessException.class, exception -> {
+            assertThat(exception.getCode()).isEqualTo("COLLAB_PROTECTED_PERMISSION_FORBIDDEN");
+            assertThat(exception.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+        });
+        verify(roles, never()).createCustomRole(
+            eq(503L),
+            anyString(),
+            eq("负责人专属权限角色"),
+            eq(null),
+            eq(protectedPermission),
+            eq(7L)
+        );
+    }
+
+    @Test
+    void customRoleCannotBeUpdatedWithProjectOwnerProtectedPermission() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectRole current = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_ABC123",
+            "BIM 协作人",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var protectedPermission = List.of(
+            new ProjectPermission("BIM", "ARCHIVE", DataScope.PROJECT)
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(current));
+
+        assertThatThrownBy(() -> service().updateCustomRole(
+            7L,
+            503L,
+            99L,
+            "BIM 归档人",
+            null,
+            protectedPermission,
+            "调整 BIM 权限"
+        )).isInstanceOfSatisfying(BusinessException.class, exception -> {
+            assertThat(exception.getCode()).isEqualTo("COLLAB_PROTECTED_PERMISSION_FORBIDDEN");
+            assertThat(exception.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+        });
+        verify(roles, never()).updateCustomRole(
+            eq(503L),
+            eq(99L),
+            anyString(),
+            eq(null),
+            eq(protectedPermission),
+            eq(7L)
+        );
+    }
+
+    @Test
+    void memberCannotBeAssignedCustomRoleWithProjectOwnerProtectedPermission() {
+        ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
+        ProjectMembership target = ProjectMembership.activeInternal(62L, 503L, 8L, 7L);
+        ProjectRole customRole = new ProjectRole(
+            99L,
+            503L,
+            "CUSTOM_BUSINESS_VIEW",
+            "经营信息查看",
+            null,
+            ProjectRole.Type.CUSTOM,
+            ProjectRole.Status.ACTIVE
+        );
+        var protectedPermission = List.of(
+            new ProjectPermission("BUSINESS", "VIEW", DataScope.PROJECT)
+        );
+        when(writeGuard.requireManager(7L, 503L)).thenReturn(manager);
+        when(memberships.findByProjectAndIdForUpdate(503L, 62L)).thenReturn(Optional.of(target));
+        when(roles.findActiveForMemberForUpdate(503L, 62L)).thenReturn(List.of());
+        when(roles.findByProjectAndIdForUpdate(503L, 99L)).thenReturn(Optional.of(customRole));
+        when(roles.findPermissionsForRoles(503L, List.of(99L))).thenReturn(protectedPermission);
+
+        assertThatThrownBy(() -> service().replaceMemberRoles(
+            7L,
+            503L,
+            62L,
+            List.of(99L),
+            "调整项目分工"
+        )).isInstanceOfSatisfying(BusinessException.class, exception -> {
+            assertThat(exception.getCode()).isEqualTo("COLLAB_PROTECTED_PERMISSION_FORBIDDEN");
+            assertThat(exception.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+        });
+        verify(roles, never()).replaceAssignments(503L, 62L, List.of(99L), 7L);
+        verify(sessionInvalidation, never()).invalidateMember(503L, 62L);
+    }
+
     @Test
     void systemRoleCannotBeEdited() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
@@ -874,6 +987,16 @@ class ProjectTeamManagementServiceTest {
             coreMemberships,
             sessionInvalidation,
             audit
+        );
+    }
+
+    private static Stream<Arguments> projectOwnerProtectedPermissions() {
+        return Stream.of(
+            Arguments.of("BUSINESS", "VIEW"),
+            Arguments.of("BUSINESS", "EDIT"),
+            Arguments.of("BIM", "MOVE_NODE"),
+            Arguments.of("BIM", "ARCHIVE"),
+            Arguments.of("BIM", "RESTORE")
         );
     }
 }

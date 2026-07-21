@@ -53,7 +53,7 @@ function actions(...values: ReadonlyArray<string>): ReadonlyArray<RolePermission
   return values.map((action) => ({ action, label: ACTION_LABELS[action] ?? action }));
 }
 
-export const CUSTOM_ROLE_PERMISSION_CATALOG: ReadonlyArray<RolePermissionModuleOption> = [
+const ROLE_PERMISSION_DISPLAY_CATALOG: ReadonlyArray<RolePermissionModuleOption> = [
   {
     module: 'HOME',
     label: '项目首页',
@@ -71,6 +71,9 @@ export const CUSTOM_ROLE_PERMISSION_CATALOG: ReadonlyArray<RolePermissionModuleO
   { module: 'BUSINESS', label: '经营摘要', actions: actions('VIEW') },
   { module: 'TEAM', label: '项目团队', actions: actions('VIEW') }
 ];
+
+export const CUSTOM_ROLE_PERMISSION_CATALOG: ReadonlyArray<RolePermissionModuleOption> =
+  ROLE_PERMISSION_DISPLAY_CATALOG.filter((group) => group.module !== 'BUSINESS');
 
 const CUSTOM_ROLE_SCOPES = new Set<string>(
   CUSTOM_ROLE_SCOPE_OPTIONS.map((scope) => scope.value)
@@ -118,7 +121,7 @@ const SCOPE_LABELS: Readonly<Record<CollaborationDataScope, string>> = {
 };
 
 export function rolePermissionLabel(permission: CollaborationRolePermission): string {
-  const group = CUSTOM_ROLE_PERMISSION_CATALOG.find((candidate) =>
+  const group = ROLE_PERMISSION_DISPLAY_CATALOG.find((candidate) =>
     candidate.module === permission.module
   );
   const action = group?.actions.find((candidate) => candidate.action === permission.action);

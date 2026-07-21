@@ -1,6 +1,6 @@
 # 卓羽项目协同 BIM-V1A 模型版本与经营边界实施计划
 
-更新时间：2026-07-20
+更新时间：2026-07-21
 
 文档状态：`APPROVED`；用户已确认任务图并授权启动 Loop A，合包与正式发布仍按独立门禁执行
 
@@ -10,7 +10,7 @@
 
 规划时观测主线：`33e1293bf4e3f19d1823582dd4826f6aa1a4dbde`
 
-实施基线：`LATEST_MAIN_AFTER_M3Y4`，由 main agent 在开工门禁重新冻结
+实施基线：`main@65be324ce2a6de49459cec1d1bd85d55c53df2b3`，已由 2026-07-21 多分支集成门禁冻结
 
 正式发布状态：`NOT_STARTED`；本计划固定“先报告，不直接发布”
 
@@ -92,18 +92,18 @@ flowchart TD
 
 候选失败时只清理 `18081/18184`、临时库、受限账号、状态文件、日志和本批隔离对象前缀；不对正式库做破坏性回滚。
 
-### 4.3 与当前 M3Y-4 的关系
+### 4.3 与 M3Y-5A 和小程序候选的关系
 
-规划时 main 正在修改 V51、存储和 Viewer 共享文件。为了不和项目管理平台开发抢同一文件：
+规划时 main 正在修改 V51、存储和 Viewer 共享文件。2026-07-21 多分支集成门禁已将基线冻结为 `65be324`，后续固定规则为：
 
-1. 协同端的新页面骨架、工作区公共逻辑、应用端口和测试可以先准备。
-2. 共享版本底座不得占用 V51，不得在 M3Y-4 文件未冻结时改同一文件。
-3. main agent 完成 M3Y-4 合入后，在 `BASE-0` 重新给出主线 SHA、共享文件 owner 和可用 Flyway 号。
-4. `M3Y-4` 的等待时间单独记录，不伪装成协同开发工时。
+1. 协同端从新 main 建立干净分支，不再续写旧协同工作区。
+2. M3Y-5A 只使用 V55，并继续独占 `StorageService.java`、对象主存和逻辑目录热点。
+3. 本批只使用 V56-V58，协同 agent 只提交 SQL 候选，正式 Flyway 由 main 生成。
+4. 新的共享 API、Viewer、Storage 和 Core 改动由 main 形成窄提交后加入协同白名单。
 
-Loop A 启动审计又发现 `codex/miniapp-v1` 候选正在使用 V52–V54、`18184`、`CollaborationApplicationService.java` 和部分 Viewer/存储文件。当前执行因此追加以下保护：V52–V54 视为在途占用但不认定已进入 main；不停止或覆盖该 `18184` 候选；`WorkspaceAccessService` 先以独立新文件和测试落地，旧入口接线等 miniapp/main 给出冻结提交后再做。
+`codex/miniapp-v1` 产品代码因历史 READY 模型回归问题暂缓合入；main 只保留了 V52-V54 结构。因此协同分支仍不应修改小程序候选占用过的 `CollaborationApplicationService.java`、`delivery-collaboration/pom.xml`、Viewer 和存储文件；新门面优先直接复用 `WorkspaceAccessService`。
 
-截至 2026-07-20，Loop A 的不冲突预门禁候选已完成：后端协同模块 273 项测试通过（2 项既有环境跳过），其中统一门禁 11 项、角色目录 4 项；前端 178 项测试、类型检查和生产构建通过；SQL 与安全复审为 P0=0、P1=0。这里的“候选已完成”不等于业务接口已接线：main 尚未冻结共享基线、正式迁移号和 Java DTO，`COLLAB-ACCESS`、`COLLAB-PERM`、`FE-CONTRACT` 仍按任务图保持 `BLOCKED`。
+截至 2026-07-21，Loop A 的不冲突候选已完成：后端协同模块 273 项测试通过（2 项既有环境跳过），其中统一门禁 11 项、角色目录 4 项；前端 178 项测试、类型检查和生产构建通过；SQL 与安全复审为 P0=0、P1=0。main@65be324 已冻结分支、owner 和迁移号，但准确 Java DTO、BigDecimal 金额序列化、V56-V58 与共享底座仍未完成；`COLLAB-ACCESS`、`COLLAB-PERM`、`FE-CONTRACT` 仍只是候选状态。
 
 ## 5. 开工前必须冻结的契约
 
@@ -400,6 +400,8 @@ flowchart TD
 
 当前预门禁已完成系统角色目录和测试，并在无编号 SQL 中把历史 `PARTICIPANT` 的 FILE/BIM 旧权限精确收敛为七项项目级白名单；正式回填仍需 main 分配 Flyway、在隔离快照验证，因此本任务仍未 DONE。
 
+截至 2026-07-21，协同专属候选又补了两层负责人保护：自定义角色在创建、更新或分配时都不能获得 `BUSINESS:VIEW/EDIT` 和 `BIM:MOVE_NODE/ARCHIVE/RESTORE`；`ProjectOwnerActionGuard` 要求协同 `PROJECT_OWNER` 与 Core `PROJECT_ADMIN` 同时仍有效。历史脏角色清理仍属于 V57，所以 `COLLAB-PERM` 仍是候选而非 DONE。
+
 ### Task COLLAB-FACADE：工程树、文件和经营协同门面
 
 责任方：协同后端 agent
@@ -412,6 +414,8 @@ flowchart TD
 - 以上文件位于 `backend/delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/**`
 
 实现：协同前端只调用协同网关；网关验证 workspace 后通过 application gateway 调共享服务。经营接口非负责人统一不可见，不能把共享经营完整 DTO 先取回再在前端隐藏。若 adapter 需要直接调用 `delivery-data-steward` 或 `delivery-master-data`，由本任务的单一集成人修改 `backend/delivery-collaboration/pom.xml` 增加显式依赖，禁止依赖偶然的传递依赖，也禁止共享模块反向依赖协同模块。
+
+当前已完成工程树的协同端 port/service/controller 候选：固定 `GET /api/collaboration/projects/{projectId}/engineering-tree`，先执行 `WorkspaceAccessService` 的 `BIM:VIEW:PROJECT`，再对 gateway 返回的每个节点执行项目归属校验，最后只输出 ACTIVE、未删除、非 ROOT 的嵌套树。共享 MasterData adapter 尚未冻结，因此没有 Gateway Bean 时该候选条件关闭，不会导致现有应用启动失败，也不宣称真实工程树已接通。
 
 ### Task SHARED-UPLOAD：暂存、finalize 和孤儿清理
 
@@ -513,7 +517,7 @@ flowchart TD
 
 目标测试：路由 projectId 变化、session stale、project mismatch、raw PUT 上传头、409 最新数据均只有一套行为。
 
-当前预门禁已完成公共 composable、raw PUT、DELETE、409 `data` 保留和 files/models/business API 候选，前端 178 项测试、类型检查和生产构建通过。公共工作区同时处理服务端过期码、组件卸载后的旧请求以及同项目 token 被新会话替换的竞态；旧页面不能清掉新页面的标签页凭证，旧 token 的成功响应也不会覆盖新会话。为避免与现有页面和 miniapp 热点并发冲突，本小步没有接业务 View，也没有改路由或 `WorkspaceShell`；文件/模型精确 DTO、校验值格式、部分请求字段和 BigDecimal 金额序列化仍标记为 `CONTRACT-0` 待定。
+当前候选已完成公共 composable、raw PUT、DELETE、409 `data` 保留和 files/models/business API，并新增工程树 workspace API 契约；前端 180 项测试、类型检查和生产构建通过。公共工作区同时处理服务端过期码、组件卸载后的旧请求以及同项目 token 被新会话替换的竞态；旧页面不能清掉新页面的标签页凭证，旧 token 的成功响应也不会覆盖新会话。为避免与现有页面和 miniapp 热点并发冲突，本小步没有接业务 View，也没有改路由或 `WorkspaceShell`；文件/模型精确 DTO、校验值格式、部分请求字段和 BigDecimal 金额序列化仍标记为 `CONTRACT-0` 待定。
 
 ### Task FE-ROUTES / FE-FILES / FE-MODELS / FE-BUSINESS
 
