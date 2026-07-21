@@ -26,6 +26,11 @@
         </dependency>
         <dependency>
             <groupId>com.zhuoyu.delivery</groupId>
+            <artifactId>delivery-data-steward</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.zhuoyu.delivery</groupId>
             <artifactId>delivery-visualization-adapter</artifactId>
             <version>${project.version}</version>
         </dependency>

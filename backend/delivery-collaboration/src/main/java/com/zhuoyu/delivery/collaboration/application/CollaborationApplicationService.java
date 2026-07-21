@@ -35,6 +35,7 @@ import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -55,6 +56,7 @@ public class CollaborationApplicationService {
     private final ProjectAccessApplicationService projectAccess;
     private final UserAccountRepository userAccounts;
     private final LightweightJobRepository jobs;
+    private final RevisionPreviewSourceService revisionSources;
     private final JdbcLaunchTicketRepository launchTickets;
     private final JdbcWorkspaceSessionRepository workspaceSessions;
     private final JdbcViewerSessionRepository viewerSessions;
@@ -74,6 +76,7 @@ public class CollaborationApplicationService {
         ProjectAccessApplicationService projectAccess,
         UserAccountRepository userAccounts,
         LightweightJobRepository jobs,
+        RevisionPreviewSourceService revisionSources,
         JdbcLaunchTicketRepository launchTickets,
         JdbcWorkspaceSessionRepository workspaceSessions,
         JdbcViewerSessionRepository viewerSessions,
@@ -92,6 +95,7 @@ public class CollaborationApplicationService {
         this.projectAccess = projectAccess;
         this.userAccounts = userAccounts;
         this.jobs = jobs;
+        this.revisionSources = revisionSources;
         this.launchTickets = launchTickets;
         this.workspaceSessions = workspaceSessions;
         this.viewerSessions = viewerSessions;
@@ -247,6 +251,7 @@ public class CollaborationApplicationService {
             throw new BusinessException("COLLABORATION_JOB_REQUIRED", "jobId 不能为空", HttpStatus.BAD_REQUEST);
         }
         LightweightJobRecord job = requireReadyJob(projectId, request.jobId());
+        ViewerRevisionBinding revisionBinding = requireViewerRevisionBinding(job);
         Instant now = clock.instant();
         Instant expiresAt = earlier(now.plus(VIEWER_TTL), context.session().expiresAt());
         String handle = tokenCodec.randomToken();
@@ -260,6 +265,8 @@ public class CollaborationApplicationService {
             context.member().id(),
             context.member().authVersion(),
             job.id(),
+            revisionBinding.revisionId(),
+            revisionBinding.checksum(),
             job.lightweightName(),
             expiresAt
         ));
@@ -305,7 +312,7 @@ public class CollaborationApplicationService {
             if (!Objects.equals(sourceWorkspace.userId(), viewer.userId())
                 || !Objects.equals(sourceWorkspace.projectId(), viewer.projectId())
                 || !Objects.equals(sourceWorkspace.memberId(), viewer.memberId())
-                || sourceWorkspace.memberAuthVersion() != viewer.memberAuthVersion()) {
+                || !Objects.equals(sourceWorkspace.memberAuthVersion(), viewer.memberAuthVersion())) {
                 throw invalidViewerSession();
             }
             UserAccount account = requireActiveUser(viewer.userId());
@@ -320,8 +327,21 @@ public class CollaborationApplicationService {
                 || member.authVersion() != viewer.memberAuthVersion()) {
                 throw invalidViewerSession();
             }
+            if (!hasActionPermission(
+                projectRoles.findEffectivePermissions(viewer.projectId(), viewer.memberId()),
+                "BIM",
+                "VIEW",
+                DataScope.PROJECT
+            )) {
+                throw invalidViewerSession();
+            }
             LightweightJobRecord job = requireReadyJob(viewer.projectId(), viewer.jobId());
             if (!viewer.lightweightName().equals(job.lightweightName())) {
+                throw invalidViewerSession();
+            }
+            ViewerRevisionBinding revisionBinding = requireViewerRevisionBinding(job);
+            if (!Objects.equals(viewer.revisionId(), revisionBinding.revisionId())
+                || !Objects.equals(viewer.revisionChecksum(), revisionBinding.checksum())) {
                 throw invalidViewerSession();
             }
         } catch (BusinessException exception) {
@@ -368,6 +388,26 @@ public class CollaborationApplicationService {
                 HttpStatus.CONFLICT);
         }
         return job;
+    }
+
+    private ViewerRevisionBinding requireViewerRevisionBinding(LightweightJobRecord job) {
+        if (job.sourceRevisionId() == null) {
+            return new ViewerRevisionBinding(null, null);
+        }
+        if (job.sourceObjectVersionId() == null) {
+            throw new BusinessException(
+                "COLLABORATION_MODEL_NOT_READY",
+                "模型版本尚未准备好可用的 Viewer 源文件",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
+        var source = revisionSources.requireFixed(
+            job.projectId(),
+            job.fileId(),
+            job.sourceRevisionId(),
+            job.sourceObjectVersionId()
+        );
+        return new ViewerRevisionBinding(source.revisionId(), source.checksum());
     }
 
     private UserAccount requireActiveUser(Long userId) {
@@ -612,6 +652,9 @@ public class CollaborationApplicationService {
         ProjectMembership member,
         ProjectRole role
     ) {
+    }
+
+    private record ViewerRevisionBinding(Long revisionId, String checksum) {
     }
 
     public record AuthorizedViewerAsset(

@@ -264,6 +264,45 @@ class WorkspaceAccessServiceTest {
     }
 
     @Test
+    void capabilityBoundWorkspaceIdRevalidatesTheSamePrincipalAndPermission() {
+        WorkspaceSession session = activeSession();
+        when(workspaceSessions.findActiveById(101L, NOW)).thenReturn(Optional.of(session));
+        when(membershipGuard.requireActive(PROJECT_ID, 7L)).thenReturn(activeMember(4L));
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, 81L)).thenReturn(List.of(BIM_VIEW));
+
+        WorkspaceAccessContext context = service.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_VIEW
+        );
+
+        assertThat(context).isEqualTo(new WorkspaceAccessContext(
+            101L,
+            7L,
+            PROJECT_ID,
+            81L,
+            ProjectMembership.MemberType.INTERNAL,
+            4L,
+            NOW.plusSeconds(1800)
+        ));
+        verify(workspaceSessions, never()).revokeById(101L, NOW);
+    }
+
+    @Test
+    void capabilityPrincipalMismatchRevokesWorkspaceBeforeAnyLiveIdentityLookup() {
+        when(workspaceSessions.findActiveById(101L, NOW)).thenReturn(Optional.of(activeSession()));
+
+        assertThatThrownBy(() -> service.requireSessionAccess(
+            101L, 8L, PROJECT_ID, 81L, 4L, BIM_VIEW
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_SESSION_STALE");
+
+        verify(workspaceSessions).revokeById(101L, NOW);
+        verifyNoInteractions(userAccounts, projectAccess, projectSpaces, teamReconciliation);
+        verifyNoInteractions(membershipGuard, projectRoles);
+    }
+
+    @Test
     void crossProjectResourceIsHiddenAsNotFound() {
         WorkspaceAccessContext context = new WorkspaceAccessContext(
             101L,

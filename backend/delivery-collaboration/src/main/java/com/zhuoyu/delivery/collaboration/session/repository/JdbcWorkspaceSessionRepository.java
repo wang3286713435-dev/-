@@ -83,6 +83,18 @@ public class JdbcWorkspaceSessionRepository {
         return updated == 1;
     }
 
+    public boolean revokeById(Long sessionId, Instant now) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_workspace_sessions
+            SET status = 'REVOKED', revoked_at = :now
+            WHERE id = :sessionId
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource()
+            .addValue("sessionId", sessionId)
+            .addValue("now", Timestamp.from(now)));
+        return updated == 1;
+    }
+
     public int revokeActiveForMember(Long projectId, Long memberId, Instant now) {
         return jdbcTemplate.update("""
             UPDATE collab_workspace_sessions

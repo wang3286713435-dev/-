@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos;
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
+import com.zhuoyu.delivery.collaboration.assetaccess.repository.JdbcAssetAccessSessionRepository;
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.repository.JdbcProjectMembershipRepository;
@@ -32,6 +33,7 @@ import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -376,9 +378,20 @@ class ProjectTeamCommittedReconciliationTransactionTest {
         ProjectSessionInvalidationService sessionInvalidation(
             JdbcWorkspaceSessionRepository workspaceSessions,
             JdbcViewerSessionRepository viewerSessions,
+            JdbcAssetAccessSessionRepository assetSessions,
             Clock clock
         ) {
-            return new ProjectSessionInvalidationService(workspaceSessions, viewerSessions, clock);
+            return new ProjectSessionInvalidationService(
+                workspaceSessions,
+                viewerSessions,
+                assetSessions,
+                clock
+            );
+        }
+
+        @Bean
+        JdbcAssetAccessSessionRepository assetSessions() {
+            return mock(JdbcAssetAccessSessionRepository.class);
         }
 
         @Bean
@@ -446,6 +459,11 @@ class ProjectTeamCommittedReconciliationTransactionTest {
         }
 
         @Bean
+        RevisionPreviewSourceService revisionSources() {
+            return mock(RevisionPreviewSourceService.class);
+        }
+
+        @Bean
         ProjectSpaceInitializationService projectSpaceInitialization() {
             return mock(ProjectSpaceInitializationService.class);
         }
@@ -461,6 +479,7 @@ class ProjectTeamCommittedReconciliationTransactionTest {
             ProjectAccessApplicationService projectAccess,
             UserAccountRepository userAccounts,
             LightweightJobRepository jobs,
+            RevisionPreviewSourceService revisionSources,
             JdbcLaunchTicketRepository launchTickets,
             JdbcWorkspaceSessionRepository workspaceSessions,
             JdbcViewerSessionRepository viewerSessions,
@@ -479,6 +498,7 @@ class ProjectTeamCommittedReconciliationTransactionTest {
                 projectAccess,
                 userAccounts,
                 jobs,
+                revisionSources,
                 launchTickets,
                 workspaceSessions,
                 viewerSessions,

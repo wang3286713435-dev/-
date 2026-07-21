@@ -31,11 +31,11 @@ public class JdbcViewerSessionRepository {
             INSERT INTO collab_viewer_sessions (
                 handle_hash, cookie_hash, workspace_session_id, user_id,
                 project_id, member_id, member_auth_version, job_id,
-                lightweight_name, status, expires_at
+                revision_id, revision_checksum, lightweight_name, status, expires_at
             ) VALUES (
                 :handleHash, :cookieHash, :workspaceSessionId, :userId,
                 :projectId, :memberId, :memberAuthVersion, :jobId,
-                :lightweightName, 'ACTIVE', :expiresAt
+                :revisionId, :revisionChecksum, :lightweightName, 'ACTIVE', :expiresAt
             )
             """, new MapSqlParameterSource()
             .addValue("handleHash", session.handleDigest().value())
@@ -46,6 +46,8 @@ public class JdbcViewerSessionRepository {
             .addValue("memberId", session.memberId())
             .addValue("memberAuthVersion", session.memberAuthVersion())
             .addValue("jobId", session.jobId())
+            .addValue("revisionId", session.revisionId())
+            .addValue("revisionChecksum", session.revisionChecksum())
             .addValue("lightweightName", session.lightweightName())
             .addValue("expiresAt", Timestamp.from(session.expiresAt())), keyHolder, new String[] {"id"});
         return Objects.requireNonNull(keyHolder.getKey(), "viewer session id").longValue();
@@ -54,7 +56,8 @@ public class JdbcViewerSessionRepository {
     public Optional<ViewerSession> findActive(TokenDigest handleDigest, Instant now) {
         List<ViewerSession> rows = jdbcTemplate.query("""
             SELECT id, workspace_session_id, user_id, project_id, member_id,
-                   member_auth_version, job_id, lightweight_name, cookie_hash,
+                   member_auth_version, job_id, revision_id, revision_checksum,
+                   lightweight_name, cookie_hash,
                    expires_at
             FROM collab_viewer_sessions
             WHERE handle_hash = :handleHash
@@ -88,6 +91,8 @@ public class JdbcViewerSessionRepository {
             resultSet.getLong("member_id"),
             resultSet.getLong("member_auth_version"),
             resultSet.getLong("job_id"),
+            resultSet.getObject("revision_id", Long.class),
+            resultSet.getString("revision_checksum"),
             resultSet.getString("lightweight_name"),
             new TokenDigest(resultSet.getString("cookie_hash")),
             resultSet.getTimestamp("expires_at").toInstant()

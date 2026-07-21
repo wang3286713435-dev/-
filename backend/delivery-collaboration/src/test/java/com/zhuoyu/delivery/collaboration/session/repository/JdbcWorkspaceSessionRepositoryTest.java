@@ -125,6 +125,22 @@ class JdbcWorkspaceSessionRepositoryTest {
     }
 
     @Test
+    void revokeByIdDoesNotAffectAnotherWorkspace() {
+        Instant now = Instant.parse("2026-07-13T12:00:00Z");
+        String anotherDigest = TOKEN_DIGEST.substring(0, 42) + "8";
+        Long firstId = repository.insert(new WorkspaceSession.New(
+            new TokenDigest(TOKEN_DIGEST), 7L, 503L, 81L, 4L, now.plusSeconds(600)
+        ));
+        repository.insert(new WorkspaceSession.New(
+            new TokenDigest(anotherDigest), 8L, 504L, 82L, 2L, now.plusSeconds(600)
+        ));
+
+        assertThat(repository.revokeById(firstId, now)).isTrue();
+        assertThat(repository.findActive(new TokenDigest(TOKEN_DIGEST), now)).isEmpty();
+        assertThat(repository.findActive(new TokenDigest(anotherDigest), now)).isPresent();
+    }
+
+    @Test
     void logoutRevokesAllWorkspaceSessionsForOnlyTheAuthenticatedUser() {
         Instant now = Instant.parse("2026-07-13T12:00:00Z");
         String sameUserDigest = TOKEN_DIGEST.substring(0, 42) + "5";

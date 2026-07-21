@@ -1,0 +1,194 @@
+package com.zhuoyu.delivery.collaboration.assetaccess.application;
+
+import com.zhuoyu.delivery.collaboration.assetaccess.domain.AssetAccessSession;
+import com.zhuoyu.delivery.datasteward.dto.DataStewardDtos.FileResourceResponse;
+import com.zhuoyu.delivery.datasteward.file.FileResourceApplicationService;
+import com.zhuoyu.delivery.datasteward.revision.FileRevisionApplicationService;
+import com.zhuoyu.delivery.datasteward.revision.FileRevisionRepository;
+import com.zhuoyu.delivery.datasteward.revision.RevisionContentAccessService;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import java.util.Objects;
+import java.io.IOException;
+import org.springframework.core.io.Resource;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
+
+@Component
+public class AuthoritativeAssetContentGateway implements AssetContentGateway {
+
+    private final FileResourceApplicationService files;
+    private final FileRevisionApplicationService revisions;
+    private final RevisionPreviewSourceService currentRevisions;
+    private final RevisionContentAccessService content;
+    private final ObjectProvider<LegacyAssetSnapshotGateway> legacySnapshots;
+
+    public AuthoritativeAssetContentGateway(
+        FileResourceApplicationService files,
+        FileRevisionApplicationService revisions,
+        RevisionPreviewSourceService currentRevisions,
+        RevisionContentAccessService content,
+        ObjectProvider<LegacyAssetSnapshotGateway> legacySnapshots
+    ) {
+        this.files = files;
+        this.revisions = revisions;
+        this.currentRevisions = currentRevisions;
+        this.content = content;
+        this.legacySnapshots = legacySnapshots;
+    }
+
+    @Override
+    public AssetAccessSession.Target resolveCurrent(Long projectId, Long fileId) {
+        FileResourceResponse file = requireFile(projectId, fileId);
+        return currentRevisions.resolveCurrent(projectId, fileId)
+            .<AssetAccessSession.Target>map(source -> {
+                if (!Objects.equals(source.projectId(), projectId)
+                    || !Objects.equals(source.fileId(), fileId)
+                    || source.revisionId() == null) {
+                    throw resourceNotFound();
+                }
+                return new AssetAccessSession.RevisionTarget(
+                    projectId, fileId, source.revisionId(), source.checksum()
+                );
+            })
+            .orElseGet(() -> requireLegacySnapshot(file));
+    }
+
+    @Override
+    public AssetAccessSession.Target resolveRevision(Long projectId, Long fileId, Long revisionId) {
+        requireFile(projectId, fileId);
+        FileRevisionRepository.RevisionRecord revision = revisions.requireRevision(
+            projectId, fileId, revisionId
+        );
+        if (!Objects.equals(revision.projectId(), projectId)
+            || !Objects.equals(revision.fileId(), fileId)
+            || !Objects.equals(revision.id(), revisionId)) {
+            throw resourceNotFound();
+        }
+        return new AssetAccessSession.RevisionTarget(
+            projectId, fileId, revision.id(), revision.checksum()
+        );
+    }
+
+    @Override
+    public OpenedContent open(AssetAccessSession.Target target) {
+        FileResourceResponse file = requireFile(target.projectId(), target.fileId());
+        if (target instanceof AssetAccessSession.RevisionTarget revisionTarget) {
+            FileRevisionRepository.RevisionRecord revision = revisions.requireRevision(
+                target.projectId(), target.fileId(), revisionTarget.revisionId()
+            );
+            AssetAccessSession.RevisionTarget authoritativeTarget;
+            try {
+                authoritativeTarget = new AssetAccessSession.RevisionTarget(
+                    revision.projectId(), revision.fileId(), revision.id(), revision.checksum()
+                );
+            } catch (RuntimeException exception) {
+                throw resourceNotFound();
+            }
+            if (!authoritativeTarget.equals(revisionTarget)) {
+                throw resourceNotFound();
+            }
+            RevisionContentAccessService.FixedContent opened = content.openRevision(
+                target.projectId(),
+                target.fileId(),
+                revisionTarget.revisionId(),
+                revisionTarget.checksum()
+            );
+            verifyOpened(target, opened, revisionTarget.revisionId(), null);
+            return openedContent(opened, revision.originalName());
+        }
+        AssetAccessSession.LegacyTarget legacyTarget = (AssetAccessSession.LegacyTarget) target;
+        RevisionContentAccessService.FixedContent opened = content.openLegacy(
+            target.projectId(),
+            target.fileId(),
+            legacyTarget.objectVersionId(),
+            legacyTarget.checksum()
+        );
+        verifyOpened(target, opened, null, legacyTarget.objectVersionId());
+        return openedContent(opened, file.originalName());
+    }
+
+    private FileResourceResponse requireFile(Long projectId, Long fileId) {
+        FileResourceResponse file = files.requireFile(projectId, fileId);
+        if (file == null
+            || !Objects.equals(file.projectId(), projectId)
+            || !Objects.equals(file.id(), fileId)) {
+            throw resourceNotFound();
+        }
+        return file;
+    }
+
+    private AssetAccessSession.LegacyTarget requireLegacySnapshot(FileResourceResponse file) {
+        LegacyAssetSnapshotGateway gateway = legacySnapshots.getIfAvailable();
+        if (gateway == null) {
+            throw new BusinessException(
+                "COLLAB_LEGACY_ASSET_SNAPSHOT_UNAVAILABLE",
+                "存量文件固定对象版本能力尚未接入",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+        AssetAccessSession.LegacyTarget target = gateway.resolveCurrent(file.projectId(), file.id());
+        if (target == null
+            || !Objects.equals(target.projectId(), file.projectId())
+            || !Objects.equals(target.fileId(), file.id())) {
+            throw resourceNotFound();
+        }
+        return target;
+    }
+
+    private static void verifyOpened(
+        AssetAccessSession.Target target,
+        RevisionContentAccessService.FixedContent opened,
+        Long expectedRevisionId,
+        Long expectedObjectVersionId
+    ) {
+        if (opened == null
+            || !Objects.equals(opened.projectId(), target.projectId())
+            || !Objects.equals(opened.fileId(), target.fileId())
+            || !Objects.equals(opened.revisionId(), expectedRevisionId)
+            || (expectedObjectVersionId != null
+                && !Objects.equals(opened.objectVersionId(), expectedObjectVersionId))
+            || !Objects.equals(opened.checksum(), target.checksum())
+            || opened.resource() == null) {
+            closeQuietly(opened == null || opened.resource() == null
+                ? null
+                : opened.resource().resource());
+            throw resourceNotFound();
+        }
+    }
+
+    private static void closeQuietly(Resource resource) {
+        if (resource == null) {
+            return;
+        }
+        try {
+            resource.getInputStream().close();
+        } catch (IOException ignored) {
+            // The fixed-target mismatch remains the useful client-facing result.
+        }
+    }
+
+    private static OpenedContent openedContent(
+        RevisionContentAccessService.FixedContent opened,
+        String fileName
+    ) {
+        var resource = opened.resource();
+        return new OpenedContent(
+            opened.projectId(),
+            opened.fileId(),
+            fileName,
+            resource.contentType(),
+            resource.contentLength(),
+            resource.resource()
+        );
+    }
+
+    private static BusinessException resourceNotFound() {
+        return new BusinessException(
+            "COLLAB_RESOURCE_NOT_FOUND",
+            "目标资源不存在或已无权访问",
+            HttpStatus.NOT_FOUND
+        );
+    }
+}

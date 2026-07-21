@@ -192,6 +192,8 @@ public class ProjectAuditService {
         PROJECT_UNIT_UPDATE("collaboration.team.project-unit.update"),
         PROJECT_UNIT_DISABLE("collaboration.team.project-unit.disable"),
         MEMBER_DISABLE("collaboration.team.member.disable"),
+        ASSET_ACCESS_SESSION_CREATE("collaboration.asset-access.session.create"),
+        ASSET_ACCESS_OPEN("collaboration.asset-access.open"),
         VIEWER_SESSION_CREATE("collaboration.viewer.session.create");
 
         private final String code;
@@ -206,6 +208,7 @@ public class ProjectAuditService {
         PROJECT_MEMBER,
         PROJECT_ROLE,
         PROJECT_UNIT,
+        FILE_RESOURCE,
         MODEL_JOB
     }
 }

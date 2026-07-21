@@ -77,6 +77,43 @@ public class WorkspaceAccessService {
                 HttpStatus.FORBIDDEN
             );
         }
+        return validateSession(
+            session,
+            requiredPermission,
+            () -> workspaceSessions.revoke(tokenDigest, now)
+        );
+    }
+
+    public WorkspaceAccessContext requireSessionAccess(
+        Long workspaceSessionId,
+        Long expectedUserId,
+        Long expectedProjectId,
+        Long expectedMemberId,
+        Long expectedMemberAuthVersion,
+        ProjectPermission requiredPermission
+    ) {
+        Instant now = clock.instant();
+        WorkspaceSession session = workspaceSessions.findActiveById(workspaceSessionId, now)
+            .orElseThrow(WorkspaceAccessService::sessionExpired);
+        if (!Objects.equals(session.userId(), expectedUserId)
+            || !Objects.equals(session.projectId(), expectedProjectId)
+            || !Objects.equals(session.memberId(), expectedMemberId)
+            || !Objects.equals(session.memberAuthVersion(), expectedMemberAuthVersion)) {
+            workspaceSessions.revokeById(session.id(), now);
+            throw sessionStale();
+        }
+        return validateSession(
+            session,
+            requiredPermission,
+            () -> workspaceSessions.revokeById(session.id(), now)
+        );
+    }
+
+    private WorkspaceAccessContext validateSession(
+        WorkspaceSession session,
+        ProjectPermission requiredPermission,
+        Runnable staleSessionRevocation
+    ) {
         ProjectMembership member;
         try {
             UserAccount account = requireActiveUser(session.userId());
@@ -86,7 +123,7 @@ public class WorkspaceAccessService {
             member = membershipGuard.requireActive(session.projectId(), session.userId());
             requireExpectedMemberType(account, member);
         } catch (BusinessException exception) {
-            workspaceSessions.revoke(tokenDigest, now);
+            staleSessionRevocation.run();
             throw sessionStale();
         }
         if (member == null
@@ -94,7 +131,7 @@ public class WorkspaceAccessService {
             || !Objects.equals(session.userId(), member.userId())
             || !Objects.equals(session.memberId(), member.id())
             || !Objects.equals(session.memberAuthVersion(), member.authVersion())) {
-            workspaceSessions.revoke(tokenDigest, now);
+            staleSessionRevocation.run();
             throw sessionStale();
         }
         var effectivePermissions = projectRoles.findEffectivePermissions(session.projectId(), member.id());

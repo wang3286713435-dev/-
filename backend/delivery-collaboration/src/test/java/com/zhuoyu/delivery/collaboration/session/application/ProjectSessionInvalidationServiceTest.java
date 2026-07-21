@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import com.zhuoyu.delivery.collaboration.assetaccess.repository.JdbcAssetAccessSessionRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcViewerSessionRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcWorkspaceSessionRepository;
 import java.time.Clock;
@@ -21,9 +22,11 @@ class ProjectSessionInvalidationServiceTest {
     void revokesWorkspaceAndViewerSessionsAtTheSameClockInstant() {
         var workspaceSessions = mock(JdbcWorkspaceSessionRepository.class);
         var viewerSessions = mock(JdbcViewerSessionRepository.class);
+        var assetSessions = mock(JdbcAssetAccessSessionRepository.class);
         var service = new ProjectSessionInvalidationService(
             workspaceSessions,
             viewerSessions,
+            assetSessions,
             Clock.fixed(NOW, ZoneOffset.UTC)
         );
 
@@ -31,6 +34,7 @@ class ProjectSessionInvalidationServiceTest {
 
         verify(workspaceSessions).revokeActiveForMember(503L, 81L, NOW);
         verify(viewerSessions).revokeActiveForMember(503L, 81L, NOW);
+        verify(assetSessions).revokeActiveForMember(503L, 81L, NOW);
     }
 
     @Test

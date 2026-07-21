@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-07-21T19:58:57Z",
+  "title": "Design System: 卓羽项目协同",
+  "extensions": {
+    "colorMeta": {
+      "project-navy": { "role": "primary", "displayName": "项目深蓝", "canonical": "#0f1f35", "tonalRamp": ["#07101c", "#0f1f35", "#26364c", "#4d5c70", "#778394", "#a5adb9", "#d2d7de", "#f2f4f7"] },
+      "action-blue": { "role": "primary", "displayName": "作业蓝", "canonical": "#2563eb", "tonalRamp": ["#0b2358", "#123b91", "#1d4ed8", "#2563eb", "#5b86ee", "#91aaf3", "#c7d4f9", "#eef3fe"] },
+      "canvas": { "role": "neutral", "displayName": "蓝灰画布", "canonical": "#f6f9fc", "tonalRamp": ["#20272f", "#3e4954", "#626f7b", "#8995a0", "#b1bbc4", "#d5dce3", "#e9eef3", "#f6f9fc"] },
+      "surface": { "role": "neutral", "displayName": "微冷表面", "canonical": "#fbfdff", "tonalRamp": ["#222a31", "#45505a", "#6c7781", "#949ea7", "#bdc5cc", "#dde2e7", "#eef2f6", "#fbfdff"] }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "页面唯一主标题。" },
+      "title": { "displayName": "Title", "purpose": "业务分组标题。" },
+      "body": { "displayName": "Body", "purpose": "表单值、说明与结果。" },
+      "label": { "displayName": "Label", "purpose": "字段、按钮与状态。" }
+    },
+    "shadows": [
+      { "name": "surface-low", "value": "0 8px 22px rgba(15, 31, 53, 0.06)", "purpose": "独立表单面板。" },
+      { "name": "interactive-layer", "value": "0 8px 22px rgba(15, 31, 53, 0.16)", "purpose": "小型互动浮层。" }
+    ],
+    "motion": [
+      { "name": "state-change", "value": "180ms cubic-bezier(0.25, 1, 0.5, 1)", "purpose": "只用于状态反馈。" }
+    ],
+    "breakpoints": [
+      { "name": "workspace-compact", "value": "980px" },
+      { "name": "mobile", "value": "760px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "每个任务区的唯一主操作。",
+      "html": "<button class=\"ds-btn-primary\">保存修改</button>",
+      "css": ".ds-btn-primary{min-height:44px;padding:8px 16px;border:1px solid var(--zy-blue);border-radius:8px;background:var(--zy-blue);color:var(--zy-surface);font:650 14px Inter,system-ui,sans-serif}.ds-btn-primary:hover{background:var(--zy-blue-dark);border-color:var(--zy-blue-dark)}.ds-btn-primary:focus-visible{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "取消、重试等次要操作。",
+      "html": "<button class=\"ds-btn-secondary\">取消</button>",
+      "css": ".ds-btn-secondary{min-height:44px;padding:8px 16px;border:1px solid var(--zy-line-strong);border-radius:8px;background:var(--zy-surface);color:var(--zy-ink);font:650 14px Inter,system-ui,sans-serif}.ds-btn-secondary:hover{background:#f1f5fa}.ds-btn-secondary:focus-visible{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "桌面与手机共用的单行字段。",
+      "html": "<label class=\"ds-field\"><span>合同甲方</span><input value=\"示例单位\"></label>",
+      "css": ".ds-field{display:grid;gap:7px;color:var(--zy-ink);font:650 13px Inter,system-ui,sans-serif}.ds-field input{min-height:44px;padding:10px 12px;border:1px solid var(--zy-line-strong);border-radius:8px;background:var(--zy-surface);color:var(--zy-ink);font-weight:400}.ds-field input:focus-visible{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}"
+    },
+    {
+      "name": "Role Chip",
+      "kind": "chip",
+      "description": "角色和非紧急状态标签。",
+      "html": "<span class=\"ds-chip\">项目负责人</span>",
+      "css": ".ds-chip{display:inline-flex;padding:5px 8px;border-radius:6px;background:#eef3f9;color:#415169;font:600 12px/1.35 Inter,system-ui,sans-serif}"
+    },
+    {
+      "name": "Workspace Navigation Item",
+      "kind": "nav",
+      "description": "当前项目侧栏的激活项。",
+      "html": "<a class=\"ds-nav-item\" href=\"#\"><span>经</span>项目经营</a>",
+      "css": ".ds-nav-item{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 10px;border-radius:8px;background:var(--zy-blue-soft);color:var(--zy-blue-dark);font:600 14px Inter,system-ui,sans-serif;text-decoration:none}.ds-nav-item span{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border:1px solid var(--zy-line-strong);border-radius:6px;font-size:11px}.ds-nav-item:focus-visible{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "清晰的项目作业台",
+    "overview": "界面服务于项目现场和办公室中的高频任务，优先显示项目、状态、数据和操作。",
+    "keyCharacteristics": ["锁定当前项目", "紧凑但不拥挤", "桌面与手机共享权限", "状态不只靠颜色"],
+    "rules": [
+      { "name": "One Action Color", "body": "作业蓝在单屏中保持稀缺。", "section": "colors" },
+      { "name": "One Heading", "body": "每页只有一个 h1。", "section": "typography" },
+      { "name": "Flat by Default", "body": "普通数据分组使用边线而不是阴影。", "section": "elevation" }
+    ],
+    "dos": ["让项目名称、页面任务和主操作在一屏内可识别。", "验证 1440px、1024px 和 390px 布局。"],
+    "donts": ["不做管理层多项目大屏。", "不做明道云式的大表格和零代码设计器。", "不用大段架构解释抢占业务主视觉。"]
+  }
+}

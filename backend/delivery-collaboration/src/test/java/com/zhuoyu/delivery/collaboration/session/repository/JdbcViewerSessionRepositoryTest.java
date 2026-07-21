@@ -39,6 +39,8 @@ class JdbcViewerSessionRepositoryTest {
                 member_id BIGINT NOT NULL,
                 member_auth_version BIGINT NOT NULL,
                 job_id BIGINT NOT NULL,
+                revision_id BIGINT NULL,
+                revision_checksum VARCHAR(128) NULL,
                 lightweight_name VARCHAR(255) NOT NULL,
                 status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
                 expires_at TIMESTAMP NOT NULL,
@@ -74,6 +76,8 @@ class JdbcViewerSessionRepositoryTest {
                 assertThat(session.memberId()).isEqualTo(81L);
                 assertThat(session.memberAuthVersion()).isEqualTo(4L);
                 assertThat(session.jobId()).isEqualTo(32L);
+                assertThat(session.revisionId()).isNull();
+                assertThat(session.revisionChecksum()).isNull();
                 assertThat(session.lightweightName()).isEqualTo("station/model-ready");
                 assertThat(session.cookieDigest()).isEqualTo(new TokenDigest(COOKIE_DIGEST));
                 assertThat(session.expiresAt()).isEqualTo(expiresAt);
@@ -89,6 +93,22 @@ class JdbcViewerSessionRepositoryTest {
         ));
 
         assertThat(repository.findActive(new TokenDigest(HANDLE_DIGEST), expiresAt)).isEmpty();
+    }
+
+    @Test
+    void roundTripsFrozenRevisionAndChecksumForVersionedViewer() {
+        Instant now = Instant.parse("2026-07-13T12:00:00Z");
+        repository.insert(new ViewerSession.New(
+            new TokenDigest(HANDLE_DIGEST), new TokenDigest(COOKIE_DIGEST),
+            91L, 7L, 503L, 81L, 4L, 32L,
+            12L, "abc", "station/model-v2", now.plusSeconds(600)
+        ));
+
+        assertThat(repository.findActive(new TokenDigest(HANDLE_DIGEST), now))
+            .hasValueSatisfying(session -> {
+                assertThat(session.revisionId()).isEqualTo(12L);
+                assertThat(session.revisionChecksum()).isEqualTo("abc");
+            });
     }
 
     @Test

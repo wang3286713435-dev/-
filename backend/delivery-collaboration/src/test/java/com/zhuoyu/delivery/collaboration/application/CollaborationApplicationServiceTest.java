@@ -28,6 +28,7 @@ import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -49,6 +50,7 @@ class CollaborationApplicationServiceTest {
     private ProjectAccessApplicationService projectAccess;
     private UserAccountRepository userAccounts;
     private LightweightJobRepository jobs;
+    private RevisionPreviewSourceService revisionSources;
     private JdbcLaunchTicketRepository launchTickets;
     private JdbcWorkspaceSessionRepository workspaceSessions;
     private JdbcViewerSessionRepository viewerSessions;
@@ -68,6 +70,7 @@ class CollaborationApplicationServiceTest {
         projectAccess = mock(ProjectAccessApplicationService.class);
         userAccounts = mock(UserAccountRepository.class);
         jobs = mock(LightweightJobRepository.class);
+        revisionSources = mock(RevisionPreviewSourceService.class);
         var dataSource = new DriverManagerDataSource(
             "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
             "sa",
@@ -101,7 +104,7 @@ class CollaborationApplicationServiceTest {
         codec = new CollaborationTokenCodec();
         CollaborationProperties properties = new CollaborationProperties();
         service = new CollaborationApplicationService(
-            principalAccessor, projectAccess, userAccounts, jobs,
+            principalAccessor, projectAccess, userAccounts, jobs, revisionSources,
             launchTickets, workspaceSessions, viewerSessions,
             projectSpaces, projectSpaceInitialization, teamReconciliation, teamWriteGuard, membershipGuard, projectRoles,
             codec, properties,
@@ -147,6 +150,7 @@ class CollaborationApplicationServiceTest {
             projectAccess,
             userAccounts,
             jobs,
+            revisionSources,
             launchTickets,
             workspaceSessions,
             viewerSessions,
@@ -246,6 +250,7 @@ class CollaborationApplicationServiceTest {
             projectAccess,
             userAccounts,
             jobs,
+            revisionSources,
             launchTickets,
             workspaceSessions,
             viewerSessions,
@@ -768,6 +773,92 @@ class CollaborationApplicationServiceTest {
     }
 
     @Test
+    void versionedViewerSessionFreezesRevisionAndRejectsChecksumDriftOnEveryAssetRequest() {
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        LightweightJobRecord job = readyRevisionJob(503L, 12L, 12L, 22L);
+        when(jobs.findById(503L, 12L)).thenReturn(Optional.of(job));
+        when(revisionSources.requireFixed(503L, 88L, 12L, 22L)).thenReturn(
+            revisionSource("abc"),
+            revisionSource("def")
+        );
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+
+        var grant = service.createViewerSession(
+            503L, workspace.sessionToken(), new CollaborationDtos.ViewerSessionRequest(12L)
+        );
+
+        assertThat(viewerSessions.findActive(
+            new com.zhuoyu.delivery.collaboration.session.domain.TokenDigest(
+                codec.sha256(grant.bootstrap().handle())
+            ),
+            NOW
+        )).hasValueSatisfying(viewer -> {
+            assertThat(viewer.revisionId()).isEqualTo(12L);
+            assertThat(viewer.revisionChecksum()).isEqualTo("abc");
+        });
+        assertThatThrownBy(() -> service.authorizeViewerAsset(
+            grant.bootstrap().handle(), grant.cookieValue()
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLABORATION_VIEWER_SESSION_INVALID");
+    }
+
+    @Test
+    void viewerAssetRechecksBimViewPermissionOnEveryRequest() {
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(jobs.findById(503L, 12L)).thenReturn(Optional.of(readyJob(503L, 12L)));
+        when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(
+            List.of(new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "BIM", "VIEW", com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            )),
+            List.of()
+        );
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+        var grant = service.createViewerSession(
+            503L, workspace.sessionToken(), new CollaborationDtos.ViewerSessionRequest(12L)
+        );
+
+        assertThatThrownBy(() -> service.authorizeViewerAsset(
+            grant.bootstrap().handle(), grant.cookieValue()
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLABORATION_VIEWER_SESSION_INVALID");
+    }
+
+    @Test
+    void viewerAuthorizationComparesLargeAuthVersionsByValue() {
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(membershipGuard.requireActive(503L, 7L)).thenReturn(activeMember(200L));
+        when(jobs.findById(503L, 12L)).thenReturn(Optional.of(readyJob(503L, 12L)));
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+        var grant = service.createViewerSession(
+            503L, workspace.sessionToken(), new CollaborationDtos.ViewerSessionRequest(12L)
+        );
+
+        assertThat(service.authorizeViewerAsset(grant.bootstrap().handle(), grant.cookieValue()))
+            .isEqualTo(new CollaborationApplicationService.AuthorizedViewerAsset(
+                503L, 12L, "ctower-ready"
+            ));
+    }
+
+    @Test
     void viewerAssetFailsImmediatelyAfterItsSourceWorkspaceIsRevoked() {
         when(principalAccessor.requireCurrentPrincipal())
             .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L));
@@ -854,6 +945,7 @@ class CollaborationApplicationServiceTest {
             projectAccess,
             userAccounts,
             jobs,
+            revisionSources,
             launchTickets,
             workspaceSessions,
             viewerSessions,
@@ -1061,6 +1153,52 @@ class CollaborationApplicationServiceTest {
         );
     }
 
+    private LightweightJobRecord readyRevisionJob(
+        Long projectId,
+        Long jobId,
+        Long revisionId,
+        Long objectVersionId
+    ) {
+        return new LightweightJobRecord(
+            jobId,
+            projectId,
+            3L,
+            88L,
+            objectVersionId,
+            revisionId,
+            "asset",
+            "GLANDAR",
+            2,
+            "ctower-ready-v2",
+            "unique-v2",
+            "READY",
+            100,
+            "http://127.0.0.1:18087/Tools/output/model/ctower-ready-v2/root.glt",
+            true,
+            null,
+            null,
+            null,
+            7L,
+            NOW.minusSeconds(30),
+            NOW.minusSeconds(10)
+        );
+    }
+
+    private com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource
+    revisionSource(String checksum) {
+        return new com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource(
+            503L,
+            88L,
+            12L,
+            22L,
+            32L,
+            checksum,
+            "application/octet-stream",
+            2048L,
+            NOW.minusSeconds(10)
+        );
+    }
+
     private UserAccount activeUser() {
         return new UserAccount(7L, "manager", "hash", "张经理", "ACTIVE", "13800000000", "项目部", NOW);
     }
@@ -1202,6 +1340,8 @@ class CollaborationApplicationServiceTest {
                 member_id BIGINT NOT NULL,
                 member_auth_version BIGINT NOT NULL,
                 job_id BIGINT NOT NULL,
+                revision_id BIGINT NULL,
+                revision_checksum VARCHAR(128) NULL,
                 lightweight_name VARCHAR(255) NOT NULL,
                 status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
                 expires_at TIMESTAMP NOT NULL,
