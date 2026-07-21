@@ -341,7 +341,7 @@ public class StorageService {
                     "对象存储写入校验失败：文件大小不一致", HttpStatus.PRECONDITION_FAILED);
             }
             String verifiedChecksum = sha256Object(provider.client(), bucket, objectKey);
-            if (!hasText(checksum) || !checksum.equalsIgnoreCase(verifiedChecksum)) {
+            if (hasText(checksum) && !checksum.equalsIgnoreCase(verifiedChecksum)) {
                 throw new BusinessException("OBJECT_UPLOAD_CHECKSUM_FAILED",
                     "对象存储写入校验失败：SHA-256 不一致", HttpStatus.PRECONDITION_FAILED);
             }
@@ -432,16 +432,24 @@ public class StorageService {
     }
 
     public void removeUncommittedUploadObject(ObjectWriteResult result) {
+        tryRemoveUncommittedUploadObject(result);
+    }
+
+    public boolean tryRemoveUncommittedUploadObject(ObjectWriteResult result) {
         if (result == null || !isObjectProvider(result.provider())
             || !hasText(result.bucket()) || !hasText(result.objectKey())
             || !result.objectKey().matches("objects/[0-9a-f]{2}/[0-9a-f]{32}")) {
-            return;
+            return false;
         }
         try {
             ObjectStorageProvider provider = providerFor(result.provider());
-            removeObjectQuietly(provider.client(), result.bucket(), result.objectKey());
-        } catch (RuntimeException ignored) {
-            // Rollback compensation is best effort and never targets a committed object version.
+            provider.client().removeObject(RemoveObjectArgs.builder()
+                .bucket(result.bucket())
+                .object(result.objectKey())
+                .build());
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
