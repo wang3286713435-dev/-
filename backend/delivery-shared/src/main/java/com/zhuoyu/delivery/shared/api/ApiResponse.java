@@ -22,4 +22,8 @@ public record ApiResponse<T>(
     public static ApiResponse<Void> error(String code, String message) {
         return new ApiResponse<>(code, message, null, TraceIdHolder.getTraceId(), Instant.now());
     }
+
+    public static <T> ApiResponse<T> error(String code, String message, T data) {
+        return new ApiResponse<>(code, message, data, TraceIdHolder.getTraceId(), Instant.now());
+    }
 }

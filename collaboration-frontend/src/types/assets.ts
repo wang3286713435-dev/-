@@ -1,8 +1,3 @@
-/**
- * Minimum file-list candidate for FE-CONTRACT.
- * CONTRACT-0 pending: the collaboration facade still needs to freeze the exact
- * list DTO field names; no storage URI or object-store credential may be added.
- */
 export type CollaborationFileSummary = {
   fileId: number;
   originalName: string;
@@ -17,23 +12,15 @@ export type CollaborationAssetAccessTicket = {
   expiresAt: string;
 };
 
-/**
- * Minimum model-list candidate for FE-CONTRACT.
- * CONTRACT-0 pending: the collaboration model facade still needs to freeze
- * display-only fields such as node path and uploader name.
- */
 export type CollaborationModelSummary = {
   modelId: number;
   modelName: string;
   sectionNodeId: number | null;
-  currentRevisionId: number | null;
+  currentReadyRevisionId: number | null;
+  latestUploadedRevisionId: number | null;
   archived: boolean;
 };
 
-/**
- * Prepare payload names are the FE-CONTRACT minimum candidate.
- * CONTRACT-0 pending: Java DTO validation and checksum syntax are not frozen.
- */
 export type PrepareNewModelUploadRequest = {
   idempotencyKey: string;
   modelName: string;
@@ -91,12 +78,11 @@ export type CollaborationModelRevision = {
   status: ModelRevisionStatus;
   failureCode: string | null;
   failureMessage: string | null;
-  uploadedBy: number;
+  uploadedBy: number | null;
   uploadedAt: string;
   processedAt: string | null;
 };
 
-/** CONTRACT-0 pending: Java note DTO field naming is not frozen. */
 export type AddModelRevisionNoteRequest = {
   content: string;
 };
@@ -108,7 +94,6 @@ export type CollaborationViewerAccessTicket = {
   expiresAt: string;
 };
 
-/** CONTRACT-0 pending: Java move-node request field naming is not frozen. */
 export type UpdateModelEngineeringNodeRequest = {
   sectionNodeId: number | null;
   reason: string;

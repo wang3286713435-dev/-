@@ -4,6 +4,10 @@ import {
   type ApiResponse,
   unwrapApiResponse
 } from '@/lib/api';
+import {
+  COLLABORATION_SESSION_HEADER,
+  COLLABORATION_UPLOAD_TICKET_HEADER
+} from '@/types/protocol';
 
 export type CollaborationRequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -43,8 +47,8 @@ export async function collaborationRawPut<T>(
     'Content-Type': options.contentType
       || (body instanceof Blob ? body.type : '')
       || 'application/octet-stream',
-    'X-Collaboration-Session': options.workspaceToken,
-    'X-Collaboration-Upload-Ticket': options.uploadTicket
+    [COLLABORATION_SESSION_HEADER]: options.workspaceToken,
+    [COLLABORATION_UPLOAD_TICKET_HEADER]: options.uploadTicket
   });
   const response = await fetcher(path, {
     method: 'PUT',

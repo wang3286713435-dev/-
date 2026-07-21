@@ -42,7 +42,8 @@ test('model list is explicitly scoped by the workspace project and session', asy
       modelId: 301,
       modelName: 'B2 结构模型',
       sectionNodeId: null,
-      currentRevisionId: 1001,
+      currentReadyRevisionId: 1001,
+      latestUploadedRevisionId: 1001,
       archived: false
     }]);
   };
@@ -66,7 +67,8 @@ test('model detail keeps modelId below the explicit workspace project', async ()
       modelId: 301,
       modelName: 'B2 结构模型',
       sectionNodeId: null,
-      currentRevisionId: 1001,
+      currentReadyRevisionId: 1001,
+      latestUploadedRevisionId: 1001,
       archived: false
     });
   };
@@ -102,7 +104,7 @@ test('new model prepare posts declared upload evidence without repeating project
     originalName: 'B2-structure.rvt',
     contentType: 'application/octet-stream',
     sizeBytes: 1024,
-    checksum: 'sha256:abc'
+    checksum: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
   };
 
   const prepared = await prepareNewModelUpload(workspace, request, fetcher);

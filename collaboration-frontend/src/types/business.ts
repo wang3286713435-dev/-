@@ -1,14 +1,11 @@
-/**
- * Minimum owner-only business DTO for FE-CONTRACT.
- * CONTRACT-0 pending: the collaboration facade must freeze the exact Java DTO
- * field names and decimal serialization before a form is connected.
- */
+import type { DecimalText } from './protocol';
+
 export type CollaborationProjectBusinessProfile = {
   projectId: number;
-  budgetAmount: number | null;
-  contractAmount: number | null;
-  receivedAmount: number | null;
-  outstandingAmount: number;
+  budgetAmount: DecimalText | null;
+  contractAmount: DecimalText | null;
+  receivedAmount: DecimalText | null;
+  outstandingAmount: DecimalText;
   paymentProgressPercent: number;
   paymentStatus: string | null;
   expectedPaymentDate: string | null;
@@ -21,9 +18,9 @@ export type CollaborationProjectBusinessProfile = {
 
 export type UpdateProjectBusinessProfileRequest = {
   expectedVersion: number;
-  budgetAmount: number | null;
-  contractAmount: number | null;
-  receivedAmount: number | null;
+  budgetAmount: DecimalText | null;
+  contractAmount: DecimalText | null;
+  receivedAmount: DecimalText | null;
   paymentStatus: string | null;
   expectedPaymentDate: string | null;
   contractClientName: string | null;

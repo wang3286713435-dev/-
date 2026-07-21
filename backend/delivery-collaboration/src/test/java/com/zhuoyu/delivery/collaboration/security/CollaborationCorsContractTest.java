@@ -64,6 +64,7 @@ class CollaborationCorsContractTest {
             .contains("\"/api/collaboration/auth/wecom/callback\"")
             .contains("\"/api/collaboration/me/projects\"")
             .contains("\"/api/collaboration/projects/*:enter\"")
+            .contains("\"/api/collaboration/projects/*/engineering-tree\"")
             .contains("\"/api/collaboration/projects/*/members/**\"")
             .contains("\"/api/collaboration/projects/*/roles/**\"")
             .contains("\"/api/collaboration/projects/*/units/**\"")

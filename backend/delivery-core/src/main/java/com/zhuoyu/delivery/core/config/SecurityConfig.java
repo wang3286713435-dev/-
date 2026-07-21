@@ -74,6 +74,7 @@ public class SecurityConfig {
                     "/api/collaboration/me/projects",
                     "/api/collaboration/projects/*:enter",
                     "/api/collaboration/projects/*/context",
+                    "/api/collaboration/projects/*/engineering-tree",
                     "/api/collaboration/projects/*/invitations",
                     "/api/collaboration/projects/*/members",
                     "/api/collaboration/projects/*/members/**",

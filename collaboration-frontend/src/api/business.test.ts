@@ -26,10 +26,10 @@ test('business profile GET is scoped only by the explicit owner workspace', asyn
     capturedInit = init;
     return apiResponse({
       projectId: 503,
-      budgetAmount: 1200000,
-      contractAmount: 1000000,
-      receivedAmount: 400000,
-      outstandingAmount: 600000,
+      budgetAmount: '1200000.00',
+      contractAmount: '1000000.00',
+      receivedAmount: '400000.00',
+      outstandingAmount: '600000.00',
       paymentProgressPercent: 40,
       paymentStatus: 'IN_PROGRESS',
       expectedPaymentDate: '2026-08-31',
@@ -63,10 +63,10 @@ test('business profile PUT sends expectedVersion without repeating projectId or 
     capturedInit = init;
     return apiResponse({
       projectId: 503,
-      budgetAmount: 1200000,
-      contractAmount: 1000000,
-      receivedAmount: 500000,
-      outstandingAmount: 500000,
+      budgetAmount: '1200000.00',
+      contractAmount: '1000000.00',
+      receivedAmount: '500000.00',
+      outstandingAmount: '500000.00',
       paymentProgressPercent: 50,
       paymentStatus: 'IN_PROGRESS',
       expectedPaymentDate: '2026-08-31',
@@ -79,9 +79,9 @@ test('business profile PUT sends expectedVersion without repeating projectId or 
   };
   const request = {
     expectedVersion: 8,
-    budgetAmount: 1200000,
-    contractAmount: 1000000,
-    receivedAmount: 500000,
+    budgetAmount: '1200000.00',
+    contractAmount: '1000000.00',
+    receivedAmount: '500000.00',
     paymentStatus: 'IN_PROGRESS',
     expectedPaymentDate: '2026-08-31',
     contractClientName: '建设单位',
