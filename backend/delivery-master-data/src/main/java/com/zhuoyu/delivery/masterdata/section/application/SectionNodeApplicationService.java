@@ -8,9 +8,11 @@ import com.zhuoyu.delivery.masterdata.section.dto.UpdateSectionNodeRequest;
 import com.zhuoyu.delivery.masterdata.section.repository.SectionNodeRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class SectionNodeApplicationService {
 
     private static final String MODULE_CODE = "master-data";
+    private static final String ROOT_CODE = "ROOT";
     private static final String STATUS_ACTIVE = "ACTIVE";
     private static final String STATUS_DISABLED = "DISABLED";
 
@@ -76,6 +79,36 @@ public class SectionNodeApplicationService {
     public List<SectionNodeResponse> tree(Long projectId) {
         List<SectionNode> nodes = sectionNodeRepository.findByProject(projectId);
         return buildChildren(nodes, null);
+    }
+
+    public List<SectionNodeResponse> selectableTree(Long projectId) {
+        List<SectionNode> nodes = sectionNodeRepository.findByProject(projectId).stream()
+            .filter(node -> Objects.equals(projectId, node.projectId()))
+            .filter(node -> STATUS_ACTIVE.equals(node.status()))
+            .filter(node -> !ROOT_CODE.equalsIgnoreCase(node.code()))
+            .toList();
+        Set<Long> selectableNodeIds = new HashSet<>(nodes.stream().map(SectionNode::id).toList());
+        return buildSelectableChildren(nodes, selectableNodeIds, null);
+    }
+
+    @Transactional
+    public SectionNode requireSelectableForBinding(Long projectId, Long nodeId) {
+        SectionNode node = requireNodeForUpdate(projectId, nodeId);
+        if (!Objects.equals(projectId, node.projectId())) {
+            throw new BusinessException(
+                "MASTERDATA_SECTION_NODE_NOT_FOUND",
+                "工程管理部位不存在",
+                HttpStatus.NOT_FOUND
+            );
+        }
+        if (!STATUS_ACTIVE.equals(node.status()) || ROOT_CODE.equalsIgnoreCase(node.code())) {
+            throw new BusinessException(
+                "MASTERDATA_SECTION_NODE_NOT_BINDABLE",
+                "工程管理部位不可用于新模型绑定",
+                HttpStatus.CONFLICT
+            );
+        }
+        return node;
     }
 
     @Transactional
@@ -136,7 +169,15 @@ public class SectionNodeApplicationService {
 
     @Transactional
     public void delete(Long userId, Long projectId, Long nodeId) {
-        SectionNode node = requireNode(projectId, nodeId);
+        SectionNode node = requireNodeForUpdate(projectId, nodeId);
+        sectionNodeRepository.lockSubtreeForUpdate(projectId, node.path());
+        if (sectionNodeRepository.hasModelBindingInSubtree(projectId, node.path())) {
+            throw new BusinessException(
+                "MASTERDATA_SECTION_SUBTREE_MODEL_BOUND",
+                "部位或其子级已绑定模型，不能删除",
+                HttpStatus.CONFLICT
+            );
+        }
         sectionNodeRepository.markDeletedByPath(projectId, node.path(), userId);
         auditLogApplicationService.record(
             projectId,
@@ -162,6 +203,11 @@ public class SectionNodeApplicationService {
             .orElseThrow(() -> new BusinessException("MASTERDATA_SECTION_NODE_NOT_FOUND", "工程管理部位不存在", HttpStatus.NOT_FOUND));
     }
 
+    private SectionNode requireNodeForUpdate(Long projectId, Long nodeId) {
+        return sectionNodeRepository.findByProjectAndIdForUpdate(projectId, nodeId)
+            .orElseThrow(() -> new BusinessException("MASTERDATA_SECTION_NODE_NOT_FOUND", "工程管理部位不存在", HttpStatus.NOT_FOUND));
+    }
+
     private List<SectionNodeResponse> buildChildren(List<SectionNode> nodes, Long parentId) {
         return nodes.stream()
             .filter(node -> Objects.equals(node.parentId(), parentId))
@@ -170,11 +216,35 @@ public class SectionNodeApplicationService {
             .toList();
     }
 
+    private List<SectionNodeResponse> buildSelectableChildren(
+        List<SectionNode> nodes,
+        Set<Long> selectableNodeIds,
+        Long parentId
+    ) {
+        return nodes.stream()
+            .filter(node -> Objects.equals(selectableParentId(node, selectableNodeIds), parentId))
+            .sorted(Comparator.comparing(SectionNode::sortOrder).thenComparing(SectionNode::id))
+            .map(node -> toResponse(
+                node,
+                selectableParentId(node, selectableNodeIds),
+                buildSelectableChildren(nodes, selectableNodeIds, node.id())
+            ))
+            .toList();
+    }
+
+    private Long selectableParentId(SectionNode node, Set<Long> selectableNodeIds) {
+        return selectableNodeIds.contains(node.parentId()) ? node.parentId() : null;
+    }
+
     private SectionNodeResponse toResponse(SectionNode node, List<SectionNodeResponse> children) {
+        return toResponse(node, node.parentId(), children);
+    }
+
+    private SectionNodeResponse toResponse(SectionNode node, Long parentId, List<SectionNodeResponse> children) {
         return new SectionNodeResponse(
             node.id(),
             node.projectId(),
-            node.parentId(),
+            parentId,
             node.code(),
             node.name(),
             node.level(),

@@ -158,6 +158,47 @@ public class SectionNodeRepository {
         );
     }
 
+    public boolean hasModelBindingInSubtree(Long projectId, String path) {
+        String sql = """
+            SELECT COUNT(1)
+            FROM data_model_integrations model
+            INNER JOIN masterdata_section_nodes node
+                ON node.project_id = model.project_id
+               AND node.id = model.section_node_id
+            WHERE model.project_id = :projectId
+              AND (node.path = :path OR node.path LIKE :childPathPattern)
+            """;
+        Integer count = jdbcTemplate.queryForObject(
+            sql,
+            new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("path", path)
+                .addValue("childPathPattern", path + "/%"),
+            Integer.class
+        );
+        return count != null && count > 0;
+    }
+
+    public void lockSubtreeForUpdate(Long projectId, String path) {
+        String sql = """
+            SELECT id
+            FROM masterdata_section_nodes
+            WHERE project_id = :projectId
+              AND deleted = 0
+              AND (path = :path OR path LIKE :childPathPattern)
+            ORDER BY id
+            FOR UPDATE
+            """;
+        jdbcTemplate.queryForList(
+            sql,
+            new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("path", path)
+                .addValue("childPathPattern", path + "/%"),
+            Long.class
+        );
+    }
+
     public List<SectionNode> findByProject(Long projectId) {
         String sql = """
             SELECT id, project_id, parent_id, code, name, level, path, sort_order, status
@@ -173,6 +214,23 @@ public class SectionNodeRepository {
             SELECT id, project_id, parent_id, code, name, level, path, sort_order, status
             FROM masterdata_section_nodes
             WHERE project_id = :projectId AND id = :nodeId AND deleted = 0
+            """;
+        List<SectionNode> nodes = jdbcTemplate.query(
+            sql,
+            new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("nodeId", nodeId),
+            ROW_MAPPER
+        );
+        return nodes.stream().findFirst();
+    }
+
+    public Optional<SectionNode> findByProjectAndIdForUpdate(Long projectId, Long nodeId) {
+        String sql = """
+            SELECT id, project_id, parent_id, code, name, level, path, sort_order, status
+            FROM masterdata_section_nodes
+            WHERE project_id = :projectId AND id = :nodeId AND deleted = 0
+            FOR UPDATE
             """;
         List<SectionNode> nodes = jdbcTemplate.query(
             sql,
