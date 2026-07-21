@@ -393,7 +393,7 @@ tasks:
       - "冻结四身份、A/B 项目和真实可转换模型"
       - "记录 8080、正式库、部署目录和 Nginx 未变化基线"
     completedEvidence:
-      - "M3Y-5A/V55 以 c3f90ef4 完成隔离验收并提交"
+      - "M3Y-5A/V55 代码候选以 c3f90ef4 提交且核心专项 29/0；独立正式验收因脚本 P0/P1 重新打开，不作为 M3Y-5A 收口证据"
       - "协同候选 1f4053e 基于 65be324，经评审后摘取为 5be2c6bf"
       - "V52-V54 归小程序结构、V55 归 M3Y-5A、V56-V58 归 COLLAB-BIM-V1A"
       - "四类角色冻结为 PROJECT_OWNER、PARTICIPANT、EXTERNAL_PARTICIPANT、OBSERVER"
