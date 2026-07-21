@@ -16,6 +16,8 @@ import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -24,6 +26,31 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
 class GlandarModelOutputAccessServiceTest {
+
+    @Test
+    void revisionAwareTicketRemainsBoundToItsExactRevisionAndObjectVersion() {
+        ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        LightweightJobRepository jobs = mock(LightweightJobRepository.class);
+        RevisionPreviewSourceService revisionSources = mock(RevisionPreviewSourceService.class);
+        GlandarViewerSessionService sessions = new GlandarViewerSessionService(
+            Clock.fixed(Instant.parse("2026-07-13T12:00:00Z"), ZoneOffset.UTC));
+        LightweightJobRecord job = readyRevisionJob(31L, 21L, "ready-model", 701L, 41L);
+        RevisionPreviewSource source = new RevisionPreviewSource(
+            21L, 8L, 41L, 701L, 801L, "a".repeat(64), "application/octet-stream",
+            1024L, Instant.parse("2026-07-13T11:00:00Z"));
+        when(projectAccess.requireAccessibleProject(7L, 21L)).thenReturn(project(21L));
+        when(revisionSources.requireFixed(21L, 8L, 41L, 701L)).thenReturn(source);
+        when(jobs.findById(21L, 31L)).thenReturn(Optional.of(job));
+        GlandarModelOutputAccessService service = new GlandarModelOutputAccessService(
+            sessions, jobs, projectAccess, activeUsers(), revisionSources);
+
+        var issued = service.issue(7L, job);
+        var authorized = service.authorizeTicket(issued.ticket());
+
+        assertThat(authorized.jobId()).isEqualTo(31L);
+        verify(revisionSources, org.mockito.Mockito.times(2))
+            .requireFixed(21L, 8L, 41L, 701L);
+    }
 
     @Test
     void ticketRequestRevalidatesProjectAccessAndReadyJobBinding() {
@@ -36,7 +63,8 @@ class GlandarModelOutputAccessServiceTest {
         when(projectAccess.requireAccessibleProject(7L, 21L)).thenReturn(project(21L));
         when(jobs.findById(21L, 31L)).thenReturn(Optional.of(readyJob(31L, 21L, "ready-model")));
 
-        var access = new GlandarModelOutputAccessService(sessions, jobs, projectAccess, activeUsers())
+        var access = new GlandarModelOutputAccessService(
+            sessions, jobs, projectAccess, activeUsers(), revisionSources())
             .authorizeTicket(issued.ticket());
 
         assertThat(access)
@@ -63,7 +91,8 @@ class GlandarModelOutputAccessServiceTest {
         ));
 
         BusinessException exception = catchThrowableOfType(
-            () -> new GlandarModelOutputAccessService(sessions, jobs, projectAccess, activeUsers())
+            () -> new GlandarModelOutputAccessService(
+                sessions, jobs, projectAccess, activeUsers(), revisionSources())
                 .authorizeTicket(issued.ticket()),
             BusinessException.class
         );
@@ -81,7 +110,7 @@ class GlandarModelOutputAccessServiceTest {
             .thenReturn(Optional.of(readyJob(31L, 21L, "ready-model")));
 
         var access = new GlandarModelOutputAccessService(
-            new GlandarViewerSessionService(), jobs, projectAccess, activeUsers()
+            new GlandarViewerSessionService(), jobs, projectAccess, activeUsers(), revisionSources()
         ).authorizeLegacy(new AuthenticatedPrincipal(7L, "member", 21L), "ready-model");
 
         assertThat(access.projectId()).isEqualTo(21L);
@@ -100,7 +129,8 @@ class GlandarModelOutputAccessServiceTest {
             ),
             jobs,
             projectAccess,
-            activeUsers()
+            activeUsers(),
+            revisionSources()
         );
 
         var issued = service.issue(7L, readyJob(31L, 21L, "ready-model"));
@@ -122,7 +152,8 @@ class GlandarModelOutputAccessServiceTest {
         var issued = sessions.issue(7L, 21L, 31L, "ready-model");
 
         BusinessException exception = catchThrowableOfType(
-            () -> new GlandarModelOutputAccessService(sessions, jobs, projectAccess, users)
+            () -> new GlandarModelOutputAccessService(
+                sessions, jobs, projectAccess, users, revisionSources())
                 .authorizeTicket(issued.ticket()),
             BusinessException.class
         );
@@ -143,7 +174,8 @@ class GlandarModelOutputAccessServiceTest {
         var issued = sessions.issue(7L, 21L, 31L, "ready-model");
 
         BusinessException exception = catchThrowableOfType(
-            () -> new GlandarModelOutputAccessService(sessions, jobs, projectAccess, users)
+            () -> new GlandarModelOutputAccessService(
+                sessions, jobs, projectAccess, users, revisionSources())
                 .authorizeTicket(issued.ticket()),
             BusinessException.class
         );
@@ -158,6 +190,10 @@ class GlandarModelOutputAccessServiceTest {
         UserAccountRepository users = mock(UserAccountRepository.class);
         when(users.findById(7L)).thenReturn(Optional.of(user("ACTIVE", UserAccountType.COMPANY)));
         return users;
+    }
+
+    private RevisionPreviewSourceService revisionSources() {
+        return mock(RevisionPreviewSourceService.class);
     }
 
     private UserAccount user(String status, UserAccountType accountType) {
@@ -178,5 +214,20 @@ class GlandarModelOutputAccessServiceTest {
             true, null, null, null, 7L, Instant.parse("2026-07-13T10:00:00Z"),
             Instant.parse("2026-07-13T11:00:00Z")
         );
+    }
+
+    private LightweightJobRecord readyRevisionJob(
+        Long id,
+        Long projectId,
+        String lightweightName,
+        Long objectVersionId,
+        Long revisionId
+    ) {
+        return new LightweightJobRecord(
+            id, projectId, 5L, 8L, objectVersionId, revisionId, "asset", "GLANDAR", 1,
+            lightweightName, "unique", "READY", 100,
+            "http://station/Tools/output/model/" + lightweightName + "/root.glt",
+            true, null, null, null, 7L, Instant.parse("2026-07-13T10:00:00Z"),
+            Instant.parse("2026-07-13T11:00:00Z"));
     }
 }

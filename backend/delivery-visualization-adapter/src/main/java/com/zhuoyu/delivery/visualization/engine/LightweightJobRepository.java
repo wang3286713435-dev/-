@@ -24,21 +24,39 @@ public class LightweightJobRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public Optional<LightweightJobRecord> findReusable(Long projectId, Long fileId) {
+    public Optional<LightweightJobRecord> findReusable(
+        Long projectId,
+        Long fileId,
+        Long sourceRevisionId,
+        Long sourceObjectVersionId
+    ) {
+        String sourcePredicate = sourceRevisionId == null
+            ? "source_revision_id IS NULL"
+            : "source_revision_id = :sourceRevisionId AND source_object_version_id = :sourceObjectVersionId";
         String sql = """
             SELECT *
             FROM visualization_lightweight_jobs
             WHERE project_id = :projectId
               AND file_id = :fileId
+              AND """ + sourcePredicate + """
               AND deleted = 0
               AND status IN ('SUBMITTED', 'UPLOADED', 'RUNNING', 'READY')
             ORDER BY id DESC
             LIMIT 1
             """;
-        List<LightweightJobRecord> rows = jdbcTemplate.query(sql, new MapSqlParameterSource()
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
             .addValue("projectId", projectId)
-            .addValue("fileId", fileId), ROW_MAPPER);
+            .addValue("fileId", fileId);
+        if (sourceRevisionId != null) {
+            parameters.addValue("sourceRevisionId", sourceRevisionId)
+                .addValue("sourceObjectVersionId", sourceObjectVersionId);
+        }
+        List<LightweightJobRecord> rows = jdbcTemplate.query(sql, parameters, ROW_MAPPER);
         return rows.stream().findFirst();
+    }
+
+    public Optional<LightweightJobRecord> findReusable(Long projectId, Long fileId) {
+        return findReusable(projectId, fileId, null, null);
     }
 
     public Optional<LightweightJobRecord> findLatest(Long projectId, Long fileId) {
@@ -76,16 +94,20 @@ public class LightweightJobRepository {
         String lightweightName
     ) {
         String sql = """
-            SELECT *
-            FROM visualization_lightweight_jobs
-            WHERE project_id = :projectId
-              AND lightweight_name = :lightweightName
-              AND deleted = 0
-              AND status = 'READY'
-              AND viewer_available = 1
-              AND model_access_address IS NOT NULL
-              AND model_access_address <> ''
-            ORDER BY id DESC
+            SELECT j.*
+            FROM visualization_lightweight_jobs j
+            JOIN data_file_resources f
+              ON f.project_id = j.project_id AND f.id = j.file_id AND f.deleted = 0
+            WHERE j.project_id = :projectId
+              AND j.lightweight_name = :lightweightName
+              AND j.deleted = 0
+              AND j.status = 'READY'
+              AND j.viewer_available = 1
+              AND j.model_access_address IS NOT NULL
+              AND j.model_access_address <> ''
+              AND ((j.source_revision_id = f.current_revision_id)
+                   OR (j.source_revision_id IS NULL AND f.current_revision_id IS NULL))
+            ORDER BY j.id DESC
             LIMIT 1
             """;
         List<LightweightJobRecord> rows = jdbcTemplate.query(sql, new MapSqlParameterSource()
@@ -97,13 +119,17 @@ public class LightweightJobRepository {
     public long countViewerReady(Long projectId) {
         String sql = """
             SELECT COUNT(1)
-            FROM visualization_lightweight_jobs
-            WHERE project_id = :projectId
-              AND deleted = 0
-              AND status = 'READY'
-              AND viewer_available = 1
-              AND model_access_address IS NOT NULL
-              AND model_access_address <> ''
+            FROM visualization_lightweight_jobs j
+            JOIN data_file_resources f
+              ON f.project_id = j.project_id AND f.id = j.file_id AND f.deleted = 0
+            WHERE j.project_id = :projectId
+              AND j.deleted = 0
+              AND j.status = 'READY'
+              AND j.viewer_available = 1
+              AND j.model_access_address IS NOT NULL
+              AND j.model_access_address <> ''
+              AND ((j.source_revision_id = f.current_revision_id)
+                   OR (j.source_revision_id IS NULL AND f.current_revision_id IS NULL))
             """;
         Long count = jdbcTemplate.queryForObject(sql, new MapSqlParameterSource()
             .addValue("projectId", projectId), Long.class);
@@ -116,11 +142,15 @@ public class LightweightJobRepository {
         }
         String sql = """
             WITH latest_jobs AS (
-                SELECT MAX(id) AS id
-                FROM visualization_lightweight_jobs
-                WHERE deleted = 0
-                  AND project_id IN (:projectIds)
-                GROUP BY project_id, file_id
+                SELECT MAX(j0.id) AS id
+                FROM visualization_lightweight_jobs j0
+                JOIN data_file_resources f0
+                  ON f0.project_id = j0.project_id AND f0.id = j0.file_id AND f0.deleted = 0
+                WHERE j0.deleted = 0
+                  AND j0.project_id IN (:projectIds)
+                  AND ((j0.source_revision_id = f0.current_revision_id)
+                       OR (j0.source_revision_id IS NULL AND f0.current_revision_id IS NULL))
+                GROUP BY j0.project_id, j0.file_id
             )
             SELECT j.id AS job_id,
                    j.project_id,
@@ -172,6 +202,8 @@ public class LightweightJobRepository {
         Long projectId,
         Long integrationId,
         Long fileId,
+        Long sourceObjectVersionId,
+        Long sourceRevisionId,
         String assetUuid,
         Integer engineType,
         String lightweightName,
@@ -180,11 +212,13 @@ public class LightweightJobRepository {
     ) {
         String sql = """
             INSERT INTO visualization_lightweight_jobs (
-                project_id, integration_id, file_id, asset_uuid, engine_provider, engine_type,
+                project_id, integration_id, file_id, source_object_version_id, source_revision_id,
+                asset_uuid, engine_provider, engine_type,
                 lightweight_name, unique_code, status, progress_percent, viewer_available,
                 created_by, updated_by
             ) VALUES (
-                :projectId, :integrationId, :fileId, :assetUuid, 'GLANDAR', :engineType,
+                :projectId, :integrationId, :fileId, :sourceObjectVersionId, :sourceRevisionId,
+                :assetUuid, 'GLANDAR', :engineType,
                 :lightweightName, :uniqueCode, 'SUBMITTED', 0, 0,
                 :operatorId, :operatorId
             )
@@ -194,6 +228,8 @@ public class LightweightJobRepository {
             .addValue("projectId", projectId)
             .addValue("integrationId", integrationId)
             .addValue("fileId", fileId)
+            .addValue("sourceObjectVersionId", sourceObjectVersionId)
+            .addValue("sourceRevisionId", sourceRevisionId)
             .addValue("assetUuid", assetUuid)
             .addValue("engineType", engineType)
             .addValue("lightweightName", lightweightName)
@@ -240,7 +276,10 @@ public class LightweightJobRepository {
             .addValue("operatorId", operatorId));
     }
 
-    public void markSuperseded(Long projectId, Long fileId, Long operatorId) {
+    public void markSuperseded(Long projectId, Long fileId, Long sourceRevisionId, Long operatorId) {
+        String sourcePredicate = sourceRevisionId == null
+            ? "source_revision_id IS NULL"
+            : "source_revision_id = :sourceRevisionId";
         String sql = """
             UPDATE visualization_lightweight_jobs
             SET status = 'SUPERSEDED',
@@ -250,13 +289,22 @@ public class LightweightJobRepository {
                 updated_by = :operatorId
             WHERE project_id = :projectId
               AND file_id = :fileId
+              AND """ + sourcePredicate + """
               AND deleted = 0
               AND status IN ('SUBMITTED', 'UPLOADED', 'RUNNING')
             """;
-        jdbcTemplate.update(sql, new MapSqlParameterSource()
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("fileId", fileId)
-            .addValue("operatorId", operatorId));
+            .addValue("operatorId", operatorId);
+        if (sourceRevisionId != null) {
+            parameters.addValue("sourceRevisionId", sourceRevisionId);
+        }
+        jdbcTemplate.update(sql, parameters);
+    }
+
+    public void markSuperseded(Long projectId, Long fileId, Long operatorId) {
+        markSuperseded(projectId, fileId, null, operatorId);
     }
 
     public void updateStationStatus(
@@ -299,6 +347,8 @@ public class LightweightJobRepository {
             rs.getLong("project_id"),
             getNullableLong(rs, "integration_id"),
             rs.getLong("file_id"),
+            getNullableLong(rs, "source_object_version_id"),
+            getNullableLong(rs, "source_revision_id"),
             rs.getString("asset_uuid"),
             rs.getString("engine_provider"),
             rs.getInt("engine_type"),
@@ -334,6 +384,8 @@ public class LightweightJobRepository {
         Long projectId,
         Long integrationId,
         Long fileId,
+        Long sourceObjectVersionId,
+        Long sourceRevisionId,
         String assetUuid,
         String engineProvider,
         Integer engineType,
@@ -350,6 +402,32 @@ public class LightweightJobRepository {
         Instant createdAt,
         Instant updatedAt
     ) {
+        public LightweightJobRecord(
+            Long id,
+            Long projectId,
+            Long integrationId,
+            Long fileId,
+            String assetUuid,
+            String engineProvider,
+            Integer engineType,
+            String lightweightName,
+            String uniqueCode,
+            String status,
+            Integer progressPercent,
+            String modelAccessAddress,
+            Boolean viewerAvailable,
+            String lastErrorCode,
+            String lastErrorMessage,
+            String stationRecordJson,
+            Long createdBy,
+            Instant createdAt,
+            Instant updatedAt
+        ) {
+            this(id, projectId, integrationId, fileId, null, null, assetUuid, engineProvider,
+                engineType, lightweightName, uniqueCode, status, progressPercent,
+                modelAccessAddress, viewerAvailable, lastErrorCode, lastErrorMessage,
+                stationRecordJson, createdBy, createdAt, updatedAt);
+        }
     }
 
     public record ReadyModelRecord(

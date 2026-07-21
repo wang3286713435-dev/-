@@ -7,6 +7,8 @@ import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource;
 import java.time.Instant;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
@@ -19,17 +21,20 @@ public class GlandarModelOutputAccessService {
     private final LightweightJobRepository jobs;
     private final ProjectAccessApplicationService projectAccess;
     private final UserAccountRepository userAccounts;
+    private final RevisionPreviewSourceService revisionSources;
 
     public GlandarModelOutputAccessService(
         GlandarViewerSessionService sessions,
         LightweightJobRepository jobs,
         ProjectAccessApplicationService projectAccess,
-        UserAccountRepository userAccounts
+        UserAccountRepository userAccounts,
+        RevisionPreviewSourceService revisionSources
     ) {
         this.sessions = sessions;
         this.jobs = jobs;
         this.projectAccess = projectAccess;
         this.userAccounts = userAccounts;
+        this.revisionSources = revisionSources;
     }
 
     public IssuedModelOutput issue(Long userId, LightweightJobRecord job) {
@@ -49,7 +54,9 @@ public class GlandarModelOutputAccessService {
             || job.modelAccessAddress().isBlank()) {
             throw forbidden();
         }
-        var issued = sessions.issue(userId, job.projectId(), job.id(), job.lightweightName());
+        RevisionPreviewSource source = requireRevisionSource(job);
+        var issued = sessions.issue(userId, job.projectId(), job.id(), job.lightweightName(),
+            job.sourceRevisionId(), job.sourceObjectVersionId(), source == null ? null : source.checksum());
         String accessAddress = "/api/visualization-adapter/viewer-assets/"
             + issued.ticket() + "/root.glt";
         return new IssuedModelOutput(
@@ -68,6 +75,14 @@ public class GlandarModelOutputAccessService {
         LightweightJobRecord job = requireReadyJob(
             session.projectId(), session.jobId(), session.lightweightName()
         );
+        if (!Objects.equals(session.revisionId(), job.sourceRevisionId())
+            || !Objects.equals(session.objectVersionId(), job.sourceObjectVersionId())) {
+            throw forbidden();
+        }
+        RevisionPreviewSource source = requireRevisionSource(job);
+        if (source != null && !Objects.equals(session.revisionChecksum(), source.checksum())) {
+            throw forbidden();
+        }
         return new AuthorizedModelOutput(
             session.userId(), job.projectId(), job.id(), job.lightweightName()
         );
@@ -102,7 +117,23 @@ public class GlandarModelOutputAccessService {
             || !Boolean.TRUE.equals(job.viewerAvailable())) {
             throw forbidden();
         }
+        requireRevisionSource(job);
         return new AuthorizedModelOutput(principal.userId(), projectId, job.id(), job.lightweightName());
+    }
+
+    private RevisionPreviewSource requireRevisionSource(LightweightJobRecord job) {
+        if (job.sourceRevisionId() == null) {
+            return null;
+        }
+        if (job.sourceObjectVersionId() == null) {
+            throw forbidden();
+        }
+        try {
+            return revisionSources.requireFixed(job.projectId(), job.fileId(),
+                job.sourceRevisionId(), job.sourceObjectVersionId());
+        } catch (BusinessException exception) {
+            throw forbidden();
+        }
     }
 
     private LightweightJobRecord requireReadyJob(Long projectId, Long jobId, String lightweightName) {

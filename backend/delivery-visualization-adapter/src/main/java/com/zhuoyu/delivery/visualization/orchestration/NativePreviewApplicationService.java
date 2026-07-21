@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.file.FileResourceApplicationService;
+import com.zhuoyu.delivery.datasteward.revision.RevisionContentAccessService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
@@ -22,6 +23,8 @@ import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.A
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ArtifactRecord;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ArtifactTicketRecord;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ConversionJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
@@ -62,6 +65,8 @@ public class NativePreviewApplicationService {
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
     private final BlenderProviderService blenderProviderService;
+    private final RevisionPreviewSourceService revisionSources;
+    private final RevisionContentAccessService revisionContentAccessService;
 
     public NativePreviewApplicationService(
         NativePreviewRepository repository,
@@ -72,7 +77,9 @@ public class NativePreviewApplicationService {
         ProjectAccessApplicationService projectAccessApplicationService,
         AuditLogApplicationService auditLogApplicationService,
         ObjectMapper objectMapper,
-        BlenderProviderService blenderProviderService
+        BlenderProviderService blenderProviderService,
+        RevisionPreviewSourceService revisionSources,
+        RevisionContentAccessService revisionContentAccessService
     ) {
         this.repository = repository;
         this.fileResourceApplicationService = fileResourceApplicationService;
@@ -83,6 +90,8 @@ public class NativePreviewApplicationService {
         this.auditLogApplicationService = auditLogApplicationService;
         this.objectMapper = objectMapper;
         this.blenderProviderService = blenderProviderService;
+        this.revisionSources = revisionSources;
+        this.revisionContentAccessService = revisionContentAccessService;
     }
 
     @Transactional(noRollbackFor = BusinessException.class)
@@ -104,13 +113,9 @@ public class NativePreviewApplicationService {
         }
         requireRequestedProvider(request, PreviewProviderId.NATIVE_GLTF);
         requireNativeFormat(extension);
-        ActiveObjectVersion sourceVersion = repository.findActiveObjectVersion(fileId)
-            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
-                "原生三维预览要求文件已有可用对象副本；当前文件仍是 NAS_ONLY 或尚未完成对象化。",
-                HttpStatus.PRECONDITION_FAILED));
-        ensureObjectReadable(file);
+        PreviewSource source = resolveSource(projectId, fileId, file);
 
-        String idempotencyKey = sha256(projectId + ":" + fileId + ":" + sourceVersion.id()
+        String idempotencyKey = sha256(projectId + ":" + fileId + ":" + source.identity()
             + ":" + PROFILE + ":" + NATIVE_PROVIDER);
         ConversionJobRecord existing = repository.findJobByIdempotencyKey(idempotencyKey).orElse(null);
         if (existing != null && List.of("RUNNING", "READY").contains(existing.status())) {
@@ -120,7 +125,8 @@ public class NativePreviewApplicationService {
         Long jobId;
         if (existing == null) {
             try {
-                jobId = repository.insertJob(projectId, fileId, fileResource.assetUuid(), sourceVersion.id(),
+                jobId = repository.insertJob(projectId, fileId, fileResource.assetUuid(), source.objectVersionId(),
+                    source.revisionId(),
                     PROFILE, NATIVE_PROVIDER, idempotencyKey, userId);
             } catch (DuplicateKeyException exception) {
                 ConversionJobRecord concurrentWinner = repository.findCommittedJobAfterConflict(idempotencyKey)
@@ -140,19 +146,20 @@ public class NativePreviewApplicationService {
         Long attemptId = repository.insertAttempt(jobId, NATIVE_PROVIDER, repository.nextAttemptNo(jobId), userId);
 
         try {
+            StorageService.StoredResource stored = openSource(file, source);
             if ("GLB".equals(extension)) {
-                validateGlbHeader(file);
+                validateGlbHeader(stored);
             } else if ("GLTF".equals(extension)) {
-                validateSelfContainedGltf(file);
+                validateSelfContainedGltf(stored);
             }
             Long derivativeId = repository.upsertNativeDerivative(
-                jobId, sourceVersion.id(), fileId, sourceVersion.storageObjectId(),
-                nativeContentType(extension, sourceVersion.contentType()), sourceVersion.checksum(),
-                sourceVersion.sizeBytes(), verifiedAt(sourceVersion), userId);
+                jobId, source.objectVersionId(), fileId, source.storageObjectId(),
+                nativeContentType(extension, source.contentType()), source.checksum(),
+                source.sizeBytes(), source.verifiedAt(), userId);
             Long artifactId = repository.upsertNativeArtifact(
-                jobId, sourceVersion.id(), fileId, derivativeId, sourceVersion.storageObjectId(),
-                nativeContentType(extension, sourceVersion.contentType()), sourceVersion.checksum(),
-                sourceVersion.sizeBytes(), verifiedAt(sourceVersion), userId);
+                jobId, source.objectVersionId(), fileId, derivativeId, source.storageObjectId(),
+                nativeContentType(extension, source.contentType()), source.checksum(),
+                source.sizeBytes(), source.verifiedAt(), userId);
             repository.completeAttempt(attemptId, userId);
             repository.completeJob(jobId, userId);
             auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.native_preview.ready",
@@ -189,19 +196,16 @@ public class NativePreviewApplicationService {
                 "Blender 快速预览服务尚未配置，平台不会创建假预览任务。",
                 HttpStatus.PRECONDITION_FAILED);
         }
-        ActiveObjectVersion sourceVersion = repository.findActiveObjectVersion(fileId)
-            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
-                "Blender 快速预览要求文件已有可用对象副本；NAS_ONLY 文件需先完成对象化。",
-                HttpStatus.PRECONDITION_FAILED));
-        ensureObjectReadable(file);
-        String idempotencyKey = sha256(projectId + ":" + fileId + ":" + sourceVersion.id()
+        PreviewSource source = resolveSource(projectId, fileId, file);
+        String idempotencyKey = sha256(projectId + ":" + fileId + ":" + source.identity()
             + ":" + PROFILE + ":" + BLENDER_PROVIDER);
         ConversionJobRecord existing = repository.findJobByIdempotencyKey(idempotencyKey).orElse(null);
         if (existing != null) {
             return response(existing, fileName, extension, true);
         }
         try {
-            Long jobId = repository.insertQueuedJob(projectId, fileId, assetUuid, sourceVersion.id(),
+            Long jobId = repository.insertQueuedJob(projectId, fileId, assetUuid, source.objectVersionId(),
+                source.revisionId(),
                 extension, PROFILE, BLENDER_PROVIDER, idempotencyKey,
                 blenderProviderService.properties().getMaxAttempts(), userId);
             auditLogApplicationService.record(projectId, MODULE_CODE,
@@ -237,13 +241,7 @@ public class NativePreviewApplicationService {
             throw new BusinessException("BLENDER_NOT_CONFIGURED",
                 "Blender 快速预览服务尚未配置，暂时不能重试。", HttpStatus.PRECONDITION_FAILED);
         }
-        ActiveObjectVersion current = repository.findActiveObjectVersion(job.fileId())
-            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
-                "当前文件没有可用对象副本。", HttpStatus.PRECONDITION_FAILED));
-        if (!current.id().equals(job.sourceObjectVersionId())) {
-            throw new BusinessException("BLENDER_SOURCE_VERSION_STALE",
-                "文件对象版本已更新，请为当前版本重新创建预览任务。", HttpStatus.PRECONDITION_FAILED);
-        }
+        requireJobSource(job);
         if (!repository.retryFailedJob(projectId, jobId, userId)) {
             throw new BusinessException("BLENDER_RETRY_NOT_AVAILABLE",
                 "任务不是可重试状态，或已达到最大尝试次数。", HttpStatus.CONFLICT);
@@ -274,9 +272,11 @@ public class NativePreviewApplicationService {
             .orElseThrow(() -> new BusinessException("NATIVE_PREVIEW_ARTIFACT_NOT_FOUND",
                 "预览产物不存在或不属于当前项目", HttpStatus.NOT_FOUND));
         validateReadyArtifact(artifact);
-        ActiveObjectVersion currentVersion = requireCurrentArtifactVersion(artifact);
+        ConversionJobRecord job = repository.findJob(projectId, artifact.conversionJobId())
+            .orElseThrow(() -> new BusinessException("NATIVE_PREVIEW_JOB_NOT_FOUND",
+                "预览任务不存在或不属于当前项目", HttpStatus.NOT_FOUND));
+        PreviewSource source = requireArtifactSource(job, artifact);
         FileAssetResponse file = assetApplicationService.getFileByIdForDisplay(userId, artifact.fileId());
-        ensureObjectReadable(file);
 
         String ticket = UUID.randomUUID().toString().replace("-", "");
         String traceId = currentTraceId();
@@ -295,7 +295,8 @@ public class NativePreviewApplicationService {
         auditLogApplicationService.record(projectId, MODULE_CODE, "visualization.artifact.ticket.create",
             "PREVIEW_ARTIFACT", String.valueOf(artifact.id()), userId,
             Map.of("fileId", artifact.fileId(), "jobId", artifact.conversionJobId(),
-                "ticketId", ticketId, "action", "VIEW", "sourceObjectVersionId", currentVersion.id()));
+                "ticketId", ticketId, "action", "VIEW",
+                "sourceObjectVersionId", source.objectVersionId()));
         return new ArtifactViewerTicketResponse(
             ticketId, projectId, artifact.fileId(), artifact.id(), artifact.conversionJobId(),
             "VIEW", ticket, traceId, expiresAt, accessUrl, launchUrl, artifact.artifactType(),
@@ -334,8 +335,7 @@ public class NativePreviewApplicationService {
             ticketRecord.traceId());
     }
 
-    private void validateGlbHeader(FileAssetResponse file) {
-        StorageService.StoredResource stored = storageService.openReadable(file);
+    private void validateGlbHeader(StorageService.StoredResource stored) {
         if (!"OBJECT_STORAGE".equals(stored.readSource()) || !Boolean.TRUE.equals(stored.objectReadable())) {
             throw new BusinessException("OBJECT_STORAGE_REQUIRED",
                 "GLB 校验只能读取当前对象副本。", HttpStatus.PRECONDITION_FAILED);
@@ -374,18 +374,22 @@ public class NativePreviewApplicationService {
             .orElseThrow(this::invalidTicket);
         ConversionJobRecord job = repository.findJob(ticket.projectId(), ticket.conversionJobId())
             .orElseThrow(this::invalidTicket);
-        ActiveObjectVersion current = repository.findActiveObjectVersion(ticket.fileId())
-            .orElseThrow(this::invalidTicket);
+        PreviewSource source;
+        try {
+            source = requireJobSource(job);
+        } catch (BusinessException exception) {
+            throw invalidTicket();
+        }
         boolean bindingMatches = Objects.equals(ticket.fileId(), artifact.fileId())
             && Objects.equals(ticket.conversionJobId(), artifact.conversionJobId())
             && Objects.equals(job.projectId(), ticket.projectId())
             && Objects.equals(job.fileId(), ticket.fileId())
             && Objects.equals(job.sourceObjectVersionId(), artifact.sourceObjectVersionId())
-            && Objects.equals(job.sourceObjectVersionId(), current.id())
+            && Objects.equals(job.sourceObjectVersionId(), source.objectVersionId())
             && Objects.equals(job.selectedProvider(), artifact.provider());
         if (NATIVE_PROVIDER.equals(job.selectedProvider())) {
             bindingMatches = bindingMatches
-                && Objects.equals(artifact.storageObjectId(), current.storageObjectId());
+                && Objects.equals(artifact.storageObjectId(), source.storageObjectId());
         }
         boolean ready = "READY".equals(job.status())
             && PROFILE.equals(job.previewProfile())
@@ -404,8 +408,7 @@ public class NativePreviewApplicationService {
             "预览票据与当前模型版本不一致，请重新打开预览。", HttpStatus.FORBIDDEN);
     }
 
-    private void validateSelfContainedGltf(FileAssetResponse file) {
-        StorageService.StoredResource stored = storageService.openReadable(file);
+    private void validateSelfContainedGltf(StorageService.StoredResource stored) {
         if (!"OBJECT_STORAGE".equals(stored.readSource())) {
             throw new BusinessException("OBJECT_STORAGE_REQUIRED",
                 "自包含 GLTF 校验只能读取对象副本。", HttpStatus.PRECONDITION_FAILED);
@@ -508,16 +511,75 @@ public class NativePreviewApplicationService {
         }
     }
 
-    private ActiveObjectVersion requireCurrentArtifactVersion(ArtifactRecord artifact) {
-        ActiveObjectVersion current = repository.findActiveObjectVersion(artifact.fileId())
+    private PreviewSource resolveSource(Long projectId, Long fileId, FileAssetResponse file) {
+        RevisionPreviewSource revision = revisionSources.resolveCurrent(projectId, fileId).orElse(null);
+        if (revision != null) {
+            return revisionSource(revision);
+        }
+        ActiveObjectVersion object = repository.findActiveObjectVersion(fileId)
+            .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
+                "模型预览要求文件已有可用对象副本；当前文件仍是 NAS_ONLY 或尚未完成对象化。",
+                HttpStatus.PRECONDITION_FAILED));
+        ensureObjectReadable(file);
+        return legacySource(object);
+    }
+
+    private PreviewSource requireJobSource(ConversionJobRecord job) {
+        if (job.sourceObjectVersionId() == null) {
+            throw new BusinessException("NATIVE_PREVIEW_SOURCE_MISSING",
+                "预览任务未绑定源对象版本", HttpStatus.CONFLICT);
+        }
+        if (job.sourceRevisionId() != null) {
+            return revisionSource(revisionSources.requireFixed(job.projectId(), job.fileId(),
+                job.sourceRevisionId(), job.sourceObjectVersionId()));
+        }
+        ActiveObjectVersion current = repository.findActiveObjectVersion(job.fileId())
             .orElseThrow(() -> new BusinessException("OBJECT_STORAGE_REQUIRED",
                 "当前文件没有可用对象副本", HttpStatus.PRECONDITION_FAILED));
-        if (!current.id().equals(artifact.sourceObjectVersionId())) {
+        if (!Objects.equals(current.id(), job.sourceObjectVersionId())) {
             throw new BusinessException("NATIVE_PREVIEW_ARTIFACT_STALE",
-                "文件对象版本已更新，请重新准备预览；旧产物不会冒充当前版本。",
+                "文件对象版本已更新，旧产物不会冒充当前版本。",
                 HttpStatus.PRECONDITION_FAILED);
         }
-        return current;
+        return legacySource(current);
+    }
+
+    private PreviewSource requireArtifactSource(ConversionJobRecord job, ArtifactRecord artifact) {
+        PreviewSource source = requireJobSource(job);
+        boolean matches = Objects.equals(job.fileId(), artifact.fileId())
+            && Objects.equals(job.sourceObjectVersionId(), artifact.sourceObjectVersionId())
+            && Objects.equals(job.sourceObjectVersionId(), source.objectVersionId());
+        if (NATIVE_PROVIDER.equals(job.selectedProvider())) {
+            matches = matches && Objects.equals(artifact.storageObjectId(), source.storageObjectId());
+        }
+        if (!matches) {
+            throw new BusinessException("NATIVE_PREVIEW_ARTIFACT_STALE",
+                "预览产物与任务固定的文件版本不一致。", HttpStatus.CONFLICT);
+        }
+        return source;
+    }
+
+    private StorageService.StoredResource openSource(FileAssetResponse file, PreviewSource source) {
+        StorageService.StoredResource stored = source.revisionId() == null
+            ? storageService.openReadable(file)
+            : revisionContentAccessService.openRevision(source.projectId(), source.fileId(),
+                source.revisionId(), source.checksum()).resource();
+        if (!"OBJECT_STORAGE".equals(stored.readSource()) || !Boolean.TRUE.equals(stored.objectReadable())) {
+            throw new BusinessException("OBJECT_STORAGE_REQUIRED",
+                "模型预览只能读取任务固定的对象副本。", HttpStatus.PRECONDITION_FAILED);
+        }
+        return stored;
+    }
+
+    private PreviewSource revisionSource(RevisionPreviewSource source) {
+        return new PreviewSource(source.projectId(), source.fileId(), source.objectVersionId(),
+            source.revisionId(), source.storageObjectId(), source.contentType(), source.checksum(),
+            source.sizeBytes(), source.lastVerifiedAt() == null ? Instant.now() : source.lastVerifiedAt());
+    }
+
+    private PreviewSource legacySource(ActiveObjectVersion source) {
+        return new PreviewSource(null, source.fileId(), source.id(), null, source.storageObjectId(),
+            source.contentType(), source.checksum(), source.sizeBytes(), verifiedAt(source));
     }
 
     private void ensureObjectReadable(FileAssetResponse file) {
@@ -654,5 +716,23 @@ public class NativePreviewApplicationService {
     private String safeMessage(String message) {
         if (message == null || message.isBlank()) return "预览准备失败";
         return message.length() <= 500 ? message : message.substring(0, 500);
+    }
+
+    private record PreviewSource(
+        Long projectId,
+        Long fileId,
+        Long objectVersionId,
+        Long revisionId,
+        Long storageObjectId,
+        String contentType,
+        String checksum,
+        Long sizeBytes,
+        Instant verifiedAt
+    ) {
+        private String identity() {
+            return revisionId == null
+                ? "legacy-object:" + objectVersionId
+                : "revision:" + revisionId + ":object:" + objectVersionId;
+        }
     }
 }

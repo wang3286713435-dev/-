@@ -23,6 +23,7 @@ import com.zhuoyu.delivery.datasteward.model.ModelIntegrationApplicationService;
 import com.zhuoyu.delivery.datasteward.object.ManagedObjectApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService.StoredResource;
+import com.zhuoyu.delivery.datasteward.revision.RevisionContentAccessService;
 import com.zhuoyu.delivery.masterdata.section.application.SectionNodeApplicationService;
 import com.zhuoyu.delivery.masterdata.section.dto.SectionNodeResponse;
 import com.zhuoyu.delivery.visualization.dto.VisualizationDtos.ActivityItem;
@@ -74,6 +75,8 @@ import com.zhuoyu.delivery.visualization.engine.GlandarStationClient.UploadComma
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient.UploadResult;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource;
 import com.zhuoyu.delivery.workcenter.delivery.DeliveryApplicationService;
 import com.zhuoyu.delivery.workcenter.dto.WorkCenterDtos.DeliveryCompletenessResponse;
 import com.zhuoyu.delivery.workcenter.dto.WorkCenterDtos.RectificationResponse;
@@ -154,6 +157,8 @@ public class VisualizationAdapterApplicationService {
     private final LightweightJobRepository lightweightJobRepository;
     private final StorageService storageService;
     private final GlandarModelOutputAccessService glandarModelOutputAccessService;
+    private final RevisionPreviewSourceService revisionSources;
+    private final RevisionContentAccessService revisionContentAccessService;
 
     public VisualizationAdapterApplicationService(
         ModelIntegrationApplicationService modelIntegrationApplicationService,
@@ -171,7 +176,9 @@ public class VisualizationAdapterApplicationService {
         GlandarStationClient glandarStationClient,
         LightweightJobRepository lightweightJobRepository,
         StorageService storageService,
-        GlandarModelOutputAccessService glandarModelOutputAccessService
+        GlandarModelOutputAccessService glandarModelOutputAccessService,
+        RevisionPreviewSourceService revisionSources,
+        RevisionContentAccessService revisionContentAccessService
     ) {
         this.modelIntegrationApplicationService = modelIntegrationApplicationService;
         this.managedObjectApplicationService = managedObjectApplicationService;
@@ -189,6 +196,8 @@ public class VisualizationAdapterApplicationService {
         this.lightweightJobRepository = lightweightJobRepository;
         this.storageService = storageService;
         this.glandarModelOutputAccessService = glandarModelOutputAccessService;
+        this.revisionSources = revisionSources;
+        this.revisionContentAccessService = revisionContentAccessService;
     }
 
     public VisualizationContextResponse context(Long projectId) {
@@ -816,21 +825,29 @@ public class VisualizationAdapterApplicationService {
     ) {
         String format = modelFormat(modelFile.originalName());
         requireSupportedGlandarModel(modelFile);
+        RevisionPreviewSource source = revisionSources.resolveCurrent(projectId, modelFile.id()).orElse(null);
         if (force) {
-            lightweightJobRepository.markSuperseded(projectId, modelFile.id(), userId);
+            lightweightJobRepository.markSuperseded(projectId, modelFile.id(),
+                source == null ? null : source.revisionId(), userId);
         }
-        LightweightJobRecord existing = force ? null : lightweightJobRepository.findReusable(projectId, modelFile.id()).orElse(null);
+        LightweightJobRecord existing = force ? null : lightweightJobRepository.findReusable(
+            projectId, modelFile.id(), source == null ? null : source.revisionId(),
+            source == null ? null : source.objectVersionId()).orElse(null);
         if (existing != null) {
             LightweightJobRecord refreshed = refreshGlandarJob(existing);
             return toLightweightJobCreateResponse(refreshed, modelFile, "复用已有葛兰岱尔轻量化任务");
         }
 
-        String lightweightName = lightweightName(modelFile);
-        String uniqueCode = "delivery-file-" + modelFile.id();
+        String lightweightName = revisionScopedLightweightName(modelFile, source);
+        String uniqueCode = source == null
+            ? "delivery-file-" + modelFile.id()
+            : "delivery-file-" + modelFile.id() + "-revision-" + source.revisionId();
         Long jobId = lightweightJobRepository.insertSubmitting(
             projectId,
             integrationId,
             modelFile.id(),
+            source == null ? null : source.objectVersionId(),
+            source == null ? null : source.revisionId(),
             modelFile.assetUuid(),
             2,
             lightweightName,
@@ -838,7 +855,10 @@ public class VisualizationAdapterApplicationService {
             userId
         );
         try {
-            StoredResource resource = storageService.openReadable(toFileAsset(projectId, modelFile, format));
+            StoredResource resource = source == null
+                ? storageService.openReadable(toFileAsset(projectId, modelFile, format))
+                : revisionContentAccessService.openRevision(projectId, modelFile.id(),
+                    source.revisionId(), source.checksum()).resource();
             UploadResult upload = glandarStationClient.upload(new UploadCommand(
                 stableStationFileName(lightweightName, format),
                 lightweightName,
@@ -1082,6 +1102,11 @@ public class VisualizationAdapterApplicationService {
             compactUuid = compactUuid.substring(0, 16);
         }
         return "gd_file_%s_%s".formatted(file.id(), compactUuid);
+    }
+
+    private String revisionScopedLightweightName(FileResourceResponse file, RevisionPreviewSource source) {
+        String base = lightweightName(file);
+        return source == null ? base : base + "_r" + source.revisionId();
     }
 
     private String stableStationFileName(String lightweightName, String format) {

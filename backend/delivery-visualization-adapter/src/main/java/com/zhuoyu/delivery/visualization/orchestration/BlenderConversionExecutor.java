@@ -2,10 +2,13 @@ package com.zhuoyu.delivery.visualization.orchestration;
 
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
+import com.zhuoyu.delivery.datasteward.revision.RevisionContentAccessService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService.ObjectWriteResult;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ActiveObjectVersion;
 import com.zhuoyu.delivery.visualization.orchestration.NativePreviewRepository.ConversionJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService.RevisionPreviewSource;
 import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -23,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.springframework.core.io.ClassPathResource;
@@ -35,32 +39,34 @@ public class BlenderConversionExecutor {
     private final NativePreviewRepository repository;
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
+    private final RevisionPreviewSourceService revisionSources;
+    private final RevisionContentAccessService revisionContentAccessService;
 
     public BlenderConversionExecutor(
         BlenderProviderService providerService,
         NativePreviewRepository repository,
         AssetApplicationService assetApplicationService,
-        StorageService storageService
+        StorageService storageService,
+        RevisionPreviewSourceService revisionSources,
+        RevisionContentAccessService revisionContentAccessService
     ) {
         this.providerService = providerService;
         this.repository = repository;
         this.assetApplicationService = assetApplicationService;
         this.storageService = storageService;
+        this.revisionSources = revisionSources;
+        this.revisionContentAccessService = revisionContentAccessService;
     }
 
     public ConversionOutputs execute(ConversionJobRecord job, Long attemptId, String workerId) {
         BlenderProperties properties = providerService.properties();
         Path executable = providerService.requireExecutable();
-        ActiveObjectVersion sourceVersion = repository.findActiveObjectVersion(job.fileId())
-            .filter(version -> version.id().equals(job.sourceObjectVersionId()))
-            .orElseThrow(() -> failure("BLENDER_SOURCE_VERSION_STALE",
-                "源文件对象版本已变化，本次转换已停止。"));
+        SourceInput sourceVersion = resolveSource(job);
         if (sourceVersion.sizeBytes() == null || sourceVersion.sizeBytes() < 1
             || sourceVersion.sizeBytes() > Math.max(properties.getMaxInputBytes(), 1)) {
             throw failure("BLENDER_INPUT_TOO_LARGE", "模型超过 Blender 快速预览允许的单文件大小。" );
         }
-        FileAssetResponse file = assetApplicationService.getFileByIdForDisplay(job.requestedBy(), job.fileId());
-        StorageService.StoredResource source = storageService.openReadable(file);
+        StorageService.StoredResource source = sourceVersion.resource();
         if (!"OBJECT_STORAGE".equals(source.readSource()) || !Boolean.TRUE.equals(source.objectReadable())) {
             throw failure("OBJECT_STORAGE_REQUIRED", "Blender worker 只能读取当前授权对象副本。" );
         }
@@ -88,12 +94,7 @@ public class BlenderConversionExecutor {
             runBlender(executable, script, input, extension, glb, thumbnail, properties);
             validateGlb(glb);
             validatePng(thumbnail);
-            ActiveObjectVersion current = repository.findActiveObjectVersion(job.fileId())
-                .orElseThrow(() -> failure("BLENDER_SOURCE_VERSION_STALE",
-                    "源文件对象版本已变化，本次转换已停止。"));
-            if (!current.id().equals(sourceVersion.id())) {
-                throw failure("BLENDER_SOURCE_VERSION_STALE", "源文件对象版本已变化，本次转换已停止。" );
-            }
+            verifySourceBinding(job, sourceVersion);
 
             String glbChecksum = sha256(glb);
             String thumbnailChecksum = sha256(thumbnail);
@@ -128,6 +129,64 @@ public class BlenderConversionExecutor {
                 "Blender 快速预览转换失败，平台未修改源对象。" );
         } finally {
             deleteDirectory(workDirectory);
+        }
+    }
+
+    private SourceInput resolveSource(ConversionJobRecord job) {
+        try {
+            if (job.sourceRevisionId() != null) {
+                if (job.sourceObjectVersionId() == null) {
+                    throw failure("BLENDER_SOURCE_REVISION_STALE",
+                        "转换任务未固定文件对象版本。");
+                }
+                RevisionPreviewSource revision = revisionSources.requireFixed(job.projectId(), job.fileId(),
+                    job.sourceRevisionId(), job.sourceObjectVersionId());
+                StorageService.StoredResource resource = revisionContentAccessService.openRevision(
+                    job.projectId(), job.fileId(), job.sourceRevisionId(), revision.checksum()).resource();
+                return new SourceInput(revision.objectVersionId(), revision.revisionId(), revision.checksum(),
+                    revision.sizeBytes(), resource);
+            }
+            ActiveObjectVersion object = repository.findActiveObjectVersion(job.fileId())
+                .filter(version -> Objects.equals(version.id(), job.sourceObjectVersionId()))
+                .orElseThrow(() -> failure("BLENDER_SOURCE_VERSION_STALE",
+                    "源文件对象版本已变化，本次转换已停止。"));
+            FileAssetResponse file = assetApplicationService.getFileByIdForDisplay(
+                job.requestedBy(), job.fileId());
+            return new SourceInput(object.id(), null, object.checksum(), object.sizeBytes(),
+                storageService.openReadable(file));
+        } catch (BlenderWorkerException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            throw failure(job.sourceRevisionId() == null
+                ? "BLENDER_SOURCE_VERSION_STALE" : "BLENDER_SOURCE_REVISION_STALE",
+                "任务固定的文件版本或对象副本已不可用。");
+        }
+    }
+
+    private void verifySourceBinding(ConversionJobRecord job, SourceInput source) {
+        try {
+            if (job.sourceRevisionId() != null) {
+                RevisionPreviewSource fixed = revisionSources.requireFixed(job.projectId(), job.fileId(),
+                    job.sourceRevisionId(), job.sourceObjectVersionId());
+                if (!Objects.equals(fixed.checksum(), source.checksum())) {
+                    throw failure("BLENDER_SOURCE_REVISION_STALE",
+                        "文件业务版本校验值已变化，本次转换已停止。");
+                }
+                return;
+            }
+            ActiveObjectVersion current = repository.findActiveObjectVersion(job.fileId())
+                .orElseThrow(() -> failure("BLENDER_SOURCE_VERSION_STALE",
+                    "源文件对象版本已变化，本次转换已停止。"));
+            if (!Objects.equals(current.id(), source.id())) {
+                throw failure("BLENDER_SOURCE_VERSION_STALE",
+                    "源文件对象版本已变化，本次转换已停止。");
+            }
+        } catch (BlenderWorkerException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            throw failure(job.sourceRevisionId() == null
+                ? "BLENDER_SOURCE_VERSION_STALE" : "BLENDER_SOURCE_REVISION_STALE",
+                "任务固定的文件版本或对象副本已不可用。");
         }
     }
 
@@ -378,6 +437,15 @@ public class BlenderConversionExecutor {
         Long glbSizeBytes,
         Long thumbnailSizeBytes,
         Long durationMs
+    ) {
+    }
+
+    private record SourceInput(
+        Long id,
+        Long revisionId,
+        String checksum,
+        Long sizeBytes,
+        StorageService.StoredResource resource
     ) {
     }
 }

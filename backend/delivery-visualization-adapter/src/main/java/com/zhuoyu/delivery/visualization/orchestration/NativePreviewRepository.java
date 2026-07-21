@@ -89,6 +89,7 @@ public class NativePreviewRepository {
         Long fileId,
         String assetUuid,
         Long sourceObjectVersionId,
+        Long sourceRevisionId,
         String previewProfile,
         String provider,
         String idempotencyKey,
@@ -97,11 +98,11 @@ public class NativePreviewRepository {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO visualization_conversion_jobs (
-                project_id, file_id, asset_uuid, source_object_version_id,
+                project_id, file_id, asset_uuid, source_object_version_id, source_revision_id,
                 preview_profile, selected_provider, status, progress_percent,
                 idempotency_key, requested_by, started_at, created_by, updated_by
             ) VALUES (
-                :projectId, :fileId, :assetUuid, :sourceObjectVersionId,
+                :projectId, :fileId, :assetUuid, :sourceObjectVersionId, :sourceRevisionId,
                 :previewProfile, :provider, 'RUNNING', 10,
                 :idempotencyKey, :userId, CURRENT_TIMESTAMP, :userId, :userId
             )
@@ -110,6 +111,7 @@ public class NativePreviewRepository {
             .addValue("fileId", fileId)
             .addValue("assetUuid", assetUuid)
             .addValue("sourceObjectVersionId", sourceObjectVersionId)
+            .addValue("sourceRevisionId", sourceRevisionId)
             .addValue("previewProfile", previewProfile)
             .addValue("provider", provider)
             .addValue("idempotencyKey", idempotencyKey)
@@ -122,6 +124,7 @@ public class NativePreviewRepository {
         Long fileId,
         String assetUuid,
         Long sourceObjectVersionId,
+        Long sourceRevisionId,
         String sourceExtension,
         String previewProfile,
         String provider,
@@ -132,12 +135,12 @@ public class NativePreviewRepository {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO visualization_conversion_jobs (
-                project_id, file_id, asset_uuid, source_object_version_id, source_extension,
+                project_id, file_id, asset_uuid, source_object_version_id, source_revision_id, source_extension,
                 preview_profile, selected_provider, status, progress_percent,
                 attempt_count, max_attempts, available_at, idempotency_key,
                 requested_by, created_by, updated_by
             ) VALUES (
-                :projectId, :fileId, :assetUuid, :sourceObjectVersionId, :sourceExtension,
+                :projectId, :fileId, :assetUuid, :sourceObjectVersionId, :sourceRevisionId, :sourceExtension,
                 :previewProfile, :provider, 'QUEUED', 0,
                 0, :maxAttempts, CURRENT_TIMESTAMP, :idempotencyKey,
                 :userId, :userId, :userId
@@ -147,6 +150,7 @@ public class NativePreviewRepository {
             .addValue("fileId", fileId)
             .addValue("assetUuid", assetUuid)
             .addValue("sourceObjectVersionId", sourceObjectVersionId)
+            .addValue("sourceRevisionId", sourceRevisionId)
             .addValue("sourceExtension", sourceExtension)
             .addValue("previewProfile", previewProfile)
             .addValue("provider", provider)
@@ -471,10 +475,10 @@ public class NativePreviewRepository {
     ) {
         Optional<Long> existing = jdbcTemplate.query("""
             SELECT id FROM data_preview_artifacts
-            WHERE file_id = :fileId AND artifact_type = :artifactType AND deleted = 0
+            WHERE conversion_job_id = :jobId AND artifact_type = :artifactType AND deleted = 0
             ORDER BY id DESC LIMIT 1
             """, new MapSqlParameterSource()
-            .addValue("fileId", fileId)
+            .addValue("jobId", jobId)
             .addValue("artifactType", artifactType), (rs, rowNum) -> rs.getLong("id"))
             .stream().findFirst();
         MapSqlParameterSource parameters = generatedArtifactParameters(jobId, attemptId,
@@ -603,9 +607,9 @@ public class NativePreviewRepository {
     ) {
         Optional<Long> existing = jdbcTemplate.query("""
             SELECT id FROM data_preview_artifacts
-            WHERE file_id = :fileId AND artifact_type = 'QUICK_3D' AND deleted = 0
+            WHERE conversion_job_id = :jobId AND artifact_type = 'QUICK_3D' AND deleted = 0
             ORDER BY id DESC LIMIT 1
-            """, new MapSqlParameterSource("fileId", fileId), (rs, rowNum) -> rs.getLong("id"))
+            """, new MapSqlParameterSource("jobId", jobId), (rs, rowNum) -> rs.getLong("id"))
             .stream().findFirst();
         MapSqlParameterSource parameters = new MapSqlParameterSource()
             .addValue("fileId", fileId)
@@ -780,7 +784,8 @@ public class NativePreviewRepository {
     private static ConversionJobRecord mapJob(ResultSet rs, int rowNum) throws SQLException {
         return new ConversionJobRecord(
             rs.getLong("id"), rs.getLong("project_id"), rs.getLong("file_id"), rs.getString("asset_uuid"),
-            rs.getLong("source_object_version_id"), rs.getString("source_extension"), rs.getString("preview_profile"),
+            nullableLong(rs, "source_object_version_id"), nullableLong(rs, "source_revision_id"),
+            rs.getString("source_extension"), rs.getString("preview_profile"),
             rs.getString("selected_provider"), rs.getString("status"), rs.getInt("progress_percent"),
             rs.getInt("attempt_count"), rs.getInt("max_attempts"), rs.getString("idempotency_key"),
             rs.getString("last_error_code"), rs.getString("last_error_message"),
@@ -852,6 +857,7 @@ public class NativePreviewRepository {
         Long fileId,
         String assetUuid,
         Long sourceObjectVersionId,
+        Long sourceRevisionId,
         String sourceExtension,
         String previewProfile,
         String selectedProvider,

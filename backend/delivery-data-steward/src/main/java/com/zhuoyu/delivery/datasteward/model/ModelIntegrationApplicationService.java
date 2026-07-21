@@ -6,6 +6,7 @@ import com.zhuoyu.delivery.datasteward.dto.DataStewardDtos.ModelIntegrationRespo
 import com.zhuoyu.delivery.datasteward.file.FileResourceApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -60,9 +61,15 @@ public class ModelIntegrationApplicationService {
     @Transactional
     public ModelIntegrationResponse publish(Long userId, Long projectId, Long integrationId) {
         requireIntegration(projectId, integrationId);
-        modelIntegrationRepository.publish(projectId, integrationId, userId);
+        ModelIntegrationRepository.PublicationResult publication =
+            modelIntegrationRepository.publishCurrentReadyRevision(projectId, integrationId, userId);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("publicationMode", publication.legacy() ? "LEGACY" : "REVISION");
+        if (publication.revisionId() != null) {
+            details.put("publishedRevisionId", publication.revisionId());
+        }
         auditLogApplicationService.record(projectId, MODULE_CODE, "data.model.publish", "MODEL_INTEGRATION",
-            String.valueOf(integrationId), userId, Map.of());
+            String.valueOf(integrationId), userId, details);
         return requireIntegration(projectId, integrationId);
     }
 

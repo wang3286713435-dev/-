@@ -13,6 +13,7 @@ import com.zhuoyu.delivery.datasteward.file.FileResourceApplicationService;
 import com.zhuoyu.delivery.datasteward.model.ModelIntegrationApplicationService;
 import com.zhuoyu.delivery.datasteward.object.ManagedObjectApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
+import com.zhuoyu.delivery.datasteward.revision.RevisionContentAccessService;
 import com.zhuoyu.delivery.masterdata.section.application.SectionNodeApplicationService;
 import com.zhuoyu.delivery.visualization.application.GlandarModelOutputAccessService.IssuedModelOutput;
 import com.zhuoyu.delivery.visualization.engine.GlandarEngineSettings;
@@ -20,6 +21,7 @@ import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient.ModelOutputProbe;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository;
 import com.zhuoyu.delivery.visualization.engine.LightweightJobRepository.LightweightJobRecord;
+import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
 import com.zhuoyu.delivery.workcenter.delivery.DeliveryApplicationService;
 import com.zhuoyu.delivery.workcenter.rectification.RectificationApplicationService;
 import java.time.Instant;
@@ -80,7 +82,9 @@ class VisualizationAdapterApplicationServiceViewerTicketTest {
             station,
             jobs,
             mock(StorageService.class),
-            modelOutputAccess
+            modelOutputAccess,
+            mock(RevisionPreviewSourceService.class),
+            mock(RevisionContentAccessService.class)
         );
     }
 

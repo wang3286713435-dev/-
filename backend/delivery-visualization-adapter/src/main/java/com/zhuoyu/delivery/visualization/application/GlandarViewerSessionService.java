@@ -39,13 +39,26 @@ public class GlandarViewerSessionService {
     }
 
     public IssuedViewerSession issue(Long userId, Long projectId, Long jobId, String lightweightName) {
+        return issue(userId, projectId, jobId, lightweightName, null, null, null);
+    }
+
+    public IssuedViewerSession issue(
+        Long userId,
+        Long projectId,
+        Long jobId,
+        String lightweightName,
+        Long revisionId,
+        Long objectVersionId,
+        String revisionChecksum
+    ) {
         Instant now = clock.instant();
         purgeExpired(now);
         byte[] random = new byte[TOKEN_BYTES];
         secureRandom.nextBytes(random);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         Instant expiresAt = now.plusSeconds(TICKET_TTL_SECONDS);
-        ViewerSession session = new ViewerSession(userId, projectId, jobId, lightweightName, expiresAt);
+        ViewerSession session = new ViewerSession(userId, projectId, jobId, lightweightName,
+            revisionId, objectVersionId, revisionChecksum, expiresAt);
         String key = hash(ticket);
         sessions.put(key, session);
         ViewerSessionBinding binding = binding(session);
@@ -80,7 +93,8 @@ public class GlandarViewerSessionService {
 
     private ViewerSessionBinding binding(ViewerSession session) {
         return new ViewerSessionBinding(
-            session.userId(), session.projectId(), session.jobId(), session.lightweightName()
+            session.userId(), session.projectId(), session.jobId(), session.lightweightName(),
+            session.revisionId(), session.objectVersionId()
         );
     }
 
@@ -106,6 +120,9 @@ public class GlandarViewerSessionService {
         Long projectId,
         Long jobId,
         String lightweightName,
+        Long revisionId,
+        Long objectVersionId,
+        String revisionChecksum,
         Instant expiresAt
     ) {
     }
@@ -114,7 +131,9 @@ public class GlandarViewerSessionService {
         Long userId,
         Long projectId,
         Long jobId,
-        String lightweightName
+        String lightweightName,
+        Long revisionId,
+        Long objectVersionId
     ) {
     }
 }

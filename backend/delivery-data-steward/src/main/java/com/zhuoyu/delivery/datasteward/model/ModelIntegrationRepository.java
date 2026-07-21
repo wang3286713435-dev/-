@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.model;
 
 import com.zhuoyu.delivery.datasteward.dto.DataStewardDtos.ModelIntegrationResponse;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -13,6 +14,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.http.HttpStatus;
 
 @Repository
 public class ModelIntegrationRepository {
@@ -55,19 +57,92 @@ public class ModelIntegrationRepository {
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
 
-    public void publish(Long projectId, Long integrationId, Long operatorId) {
-        String sql = """
+    public PublicationResult publishCurrentReadyRevision(Long projectId, Long integrationId, Long operatorId) {
+        PublicationState state = jdbcTemplate.query("""
+            SELECT mi.published_revision_id, f.current_revision_id, r.status AS revision_status
+            FROM data_model_integrations mi
+            JOIN data_file_resources f
+              ON f.project_id = mi.project_id
+             AND f.id = mi.model_file_id
+             AND f.deleted = 0
+            LEFT JOIN data_file_revisions r
+              ON r.project_id = f.project_id
+             AND r.file_id = f.id
+             AND r.id = f.current_revision_id
+            WHERE mi.project_id = :projectId
+              AND mi.id = :integrationId
+              AND mi.deleted = 0
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("integrationId", integrationId), (rs, rowNum) -> new PublicationState(
+                rs.getObject("published_revision_id", Long.class),
+                rs.getObject("current_revision_id", Long.class),
+                rs.getString("revision_status")
+            )).stream().findFirst().orElseThrow(() -> new BusinessException(
+                "DATA_MODEL_NOT_FOUND", "模型集成不存在", HttpStatus.NOT_FOUND));
+
+        if (state.currentRevisionId() == null) {
+            if (state.publishedRevisionId() != null) {
+                throw new BusinessException("MODEL_REVISION_ROUTE_CONFLICT",
+                    "模型已进入业务版本发布路线，不能改用旧版发布方式", HttpStatus.CONFLICT);
+            }
+            int updated = jdbcTemplate.update("""
+                UPDATE data_model_integrations mi
+                JOIN data_file_resources f
+                  ON f.project_id = mi.project_id AND f.id = mi.model_file_id
+                SET mi.status = 'PUBLISHED',
+                    mi.published_revision_id = NULL,
+                    mi.published_at = CURRENT_TIMESTAMP,
+                    mi.published_by = :operatorId,
+                    mi.updated_by = :operatorId
+                WHERE mi.project_id = :projectId
+                  AND mi.id = :integrationId
+                  AND mi.deleted = 0
+                  AND mi.published_revision_id IS NULL
+                  AND f.current_revision_id IS NULL
+                """, new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("integrationId", integrationId)
+                .addValue("operatorId", operatorId));
+            requirePublished(updated);
+            return new PublicationResult(null, true);
+        }
+        if (!"READY".equalsIgnoreCase(state.revisionStatus())) {
+            throw new BusinessException("MODEL_REVISION_NOT_READY",
+                "当前模型业务版本尚未准备完成，不能发布", HttpStatus.PRECONDITION_FAILED);
+        }
+        int updated = jdbcTemplate.update("""
             UPDATE data_model_integrations
             SET status = 'PUBLISHED',
+                published_revision_id = :revisionId,
                 published_at = CURRENT_TIMESTAMP,
                 published_by = :operatorId,
                 updated_by = :operatorId
-            WHERE project_id = :projectId AND id = :integrationId AND deleted = 0
-            """;
-        jdbcTemplate.update(sql, new MapSqlParameterSource()
+            WHERE project_id = :projectId
+              AND id = :integrationId
+              AND model_file_id = (
+                  SELECT id FROM data_file_resources
+                  WHERE project_id = :projectId
+                    AND current_revision_id = :revisionId
+                    AND deleted = 0
+                  LIMIT 1
+              )
+              AND deleted = 0
+            """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("integrationId", integrationId)
+            .addValue("revisionId", state.currentRevisionId())
             .addValue("operatorId", operatorId));
+        requirePublished(updated);
+        return new PublicationResult(state.currentRevisionId(), false);
+    }
+
+    private void requirePublished(int updated) {
+        if (updated != 1) {
+            throw new BusinessException("MODEL_REVISION_CHANGED",
+                "模型业务版本已变化，请刷新后重新发布", HttpStatus.CONFLICT);
+        }
     }
 
     public List<ModelIntegrationResponse> findByProject(Long projectId) {
@@ -127,5 +202,15 @@ public class ModelIntegrationRepository {
             publishedBy,
             rs.getString("adapter_payload_json")
         );
+    }
+
+    private record PublicationState(
+        Long publishedRevisionId,
+        Long currentRevisionId,
+        String revisionStatus
+    ) {
+    }
+
+    public record PublicationResult(Long revisionId, boolean legacy) {
     }
 }
