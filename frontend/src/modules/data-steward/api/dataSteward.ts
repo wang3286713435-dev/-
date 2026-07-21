@@ -3496,6 +3496,11 @@ export interface NasWriteTrialStatus {
   disabledReason: string;
   traceId: string;
   updatedAt: string | null;
+  writeMode: 'OBJECT_PRIMARY_LOGICAL' | 'LEGACY_NAS';
+  logicalDirectoryId: number | null;
+  objectPrimaryReady: boolean;
+  canUploadObject: boolean;
+  canManageObjectFiles: boolean;
 }
 
 export interface NasWriteTrialConfigPayload {
@@ -3679,7 +3684,7 @@ export async function updateNasWriteTrialConfig(projectId: number, payload: NasW
   return data.data;
 }
 
-export async function createNasDirectory(projectId: number, payload: { parentPath?: string; name: string }) {
+export async function createNasDirectory(projectId: number, payload: { parentPath?: string; name: string; confirmed: true }) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/directories`,
     payload
@@ -3708,7 +3713,7 @@ export async function uploadNasFile(
 export async function renameNasFile(projectId: number, fileId: number, newName: string) {
   const { data } = await http.patch<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/files/${fileId}:rename`,
-    { newName }
+    { newName, confirmed: true }
   );
   return data.data;
 }
@@ -3716,7 +3721,7 @@ export async function renameNasFile(projectId: number, fileId: number, newName: 
 export async function moveNasFile(projectId: number, fileId: number, targetDirectory?: string) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/files/${fileId}:move`,
-    { targetDirectory: targetDirectory || '' }
+    { targetDirectory: targetDirectory || '', confirmed: true }
   );
   return data.data;
 }
@@ -3724,7 +3729,7 @@ export async function moveNasFile(projectId: number, fileId: number, targetDirec
 export async function quarantineNasFile(projectId: number, fileId: number, reason?: string) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/files/${fileId}:quarantine`,
-    { reason: reason || '' }
+    { reason: reason || '', confirmed: true }
   );
   return data.data;
 }
@@ -3732,7 +3737,7 @@ export async function quarantineNasFile(projectId: number, fileId: number, reaso
 export async function renameNasDirectory(projectId: number, payload: { sourcePath: string; newName: string }) {
   const { data } = await http.patch<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/directories:rename`,
-    payload
+    { ...payload, confirmed: true }
   );
   return data.data;
 }
@@ -3740,7 +3745,7 @@ export async function renameNasDirectory(projectId: number, payload: { sourcePat
 export async function moveNasDirectory(projectId: number, payload: { sourcePath: string; targetDirectory?: string }) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/directories:move`,
-    { sourcePath: payload.sourcePath, targetDirectory: payload.targetDirectory || '' }
+    { sourcePath: payload.sourcePath, targetDirectory: payload.targetDirectory || '', confirmed: true }
   );
   return data.data;
 }
@@ -3748,14 +3753,59 @@ export async function moveNasDirectory(projectId: number, payload: { sourcePath:
 export async function quarantineNasDirectory(projectId: number, payload: { sourcePath: string; reason?: string }) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/directories:quarantine`,
-    { sourcePath: payload.sourcePath, reason: payload.reason || '' }
+    { sourcePath: payload.sourcePath, reason: payload.reason || '', confirmed: true }
   );
   return data.data;
 }
 
 export async function restoreNasQuarantine(projectId: number, recordId: number) {
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
-    `/api/data-steward/projects/${projectId}/nas/quarantine/${recordId}:restore`
+    `/api/data-steward/projects/${projectId}/nas/quarantine/${recordId}:restore`,
+    undefined,
+    { params: { confirmed: true } }
+  );
+  return data.data;
+}
+
+export interface LogicalDirectory {
+  directoryId: number;
+  projectId: number;
+  parentDirectoryId: number | null;
+  name: string;
+  displayPath: string;
+  pathHint: string;
+  sortOrder: number;
+  status: string;
+  directoryMode: 'LOGICAL_OBJECT' | 'LEGACY_NAS';
+  root: boolean;
+}
+
+export async function fetchLogicalDirectories(projectId: number) {
+  const { data } = await http.get<ApiResponse<LogicalDirectory[]>>(
+    `/api/data-steward/projects/${projectId}/logical-directories`
+  );
+  return data.data ?? [];
+}
+
+export async function createLogicalDirectory(
+  projectId: number,
+  payload: { parentDirectoryId?: number; name: string; sortOrder?: number }
+) {
+  const { data } = await http.post<ApiResponse<LogicalDirectory>>(
+    `/api/data-steward/projects/${projectId}/logical-directories`,
+    { ...payload, confirmed: true }
+  );
+  return data.data;
+}
+
+export async function updateLogicalDirectory(
+  projectId: number,
+  directoryId: number,
+  payload: { parentDirectoryId?: number; name?: string; sortOrder?: number }
+) {
+  const { data } = await http.patch<ApiResponse<LogicalDirectory>>(
+    `/api/data-steward/projects/${projectId}/logical-directories/${directoryId}`,
+    { ...payload, confirmed: true }
   );
   return data.data;
 }

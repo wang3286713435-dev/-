@@ -45,6 +45,7 @@ import com.zhuoyu.delivery.datasteward.asset.repository.FileAccessTicketReposito
 import com.zhuoyu.delivery.datasteward.asset.repository.NonstandardDirectoryRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.NasSourceStateRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.StorageRootRepository;
+import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.api.PageResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -82,6 +83,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class AssetApplicationService {
@@ -135,6 +138,7 @@ public class AssetApplicationService {
     private final ProjectContextApplicationService projectContextApplicationService;
     private final EventApplicationService eventApplicationService;
     private final StorageService storageService;
+    private final LogicalDirectoryRepository logicalDirectoryRepository;
     private final Environment environment;
     private final ApplicationEventPublisher applicationEventPublisher;
 
@@ -175,6 +179,7 @@ public class AssetApplicationService {
         ProjectContextApplicationService projectContextApplicationService,
         EventApplicationService eventApplicationService,
         StorageService storageService,
+        LogicalDirectoryRepository logicalDirectoryRepository,
         Environment environment,
         ApplicationEventPublisher applicationEventPublisher
     ) {
@@ -196,6 +201,7 @@ public class AssetApplicationService {
         this.projectContextApplicationService = projectContextApplicationService;
         this.eventApplicationService = eventApplicationService;
         this.storageService = storageService;
+        this.logicalDirectoryRepository = logicalDirectoryRepository;
         this.environment = environment;
         this.applicationEventPublisher = applicationEventPublisher;
     }
@@ -229,8 +235,8 @@ public class AssetApplicationService {
             blankToNull(request.projectManagerName()), blankToNull(request.ownerOrgName()),
             defaultString(request.assetSource(), "MANUAL"), userId);
         bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
-        initializeProjectStorageWorkspace(projectId, userId);
         SectionRootInitializationResult sectionRoot = ensureSectionRoot(projectId, name, userId);
+        initializeProjectStorageWorkspace(projectId, name, userId);
         auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.create",
             "PROJECT", String.valueOf(projectId), userId,
             Map.of(
@@ -401,7 +407,7 @@ public class AssetApplicationService {
         }
     }
 
-    private void initializeProjectStorageWorkspace(Long projectId, Long userId) {
+    private void initializeProjectStorageWorkspace(Long projectId, String projectName, Long userId) {
         byte[] payload = ("delivery-project-workspace:" + projectId).getBytes(StandardCharsets.UTF_8);
         String assetUuid = UUID.nameUUIDFromBytes(("project-workspace:" + projectId).getBytes(StandardCharsets.UTF_8)).toString();
         StorageService.ObjectWriteResult writeResult = storageService.writeUploadToObject(
@@ -414,7 +420,37 @@ public class AssetApplicationService {
             new ByteArrayInputStream(payload),
             "MINIO"
         );
-        upsertUploadStorageObject(writeResult, userId);
+        registerRollbackCompensation(writeResult);
+        Long markerObjectId = upsertUploadStorageObject(writeResult, userId);
+        Long rootDirectoryId = logicalDirectoryRepository.insertDirectory(
+            projectId,
+            null,
+            "",
+            projectName,
+            null,
+            0,
+            "LOGICAL_OBJECT",
+            true,
+            userId
+        );
+        logicalDirectoryRepository.insertObjectPrimaryWorkspace(
+            projectId, rootDirectoryId, markerObjectId, userId);
+    }
+
+    private void registerRollbackCompensation(StorageService.ObjectWriteResult writeResult) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            storageService.removeUncommittedUploadObject(writeResult);
+            throw new BusinessException("ASSET_PROJECT_TRANSACTION_REQUIRED",
+                "项目对象存储工作区必须在受控事务中创建", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                    storageService.removeUncommittedUploadObject(writeResult);
+                }
+            }
+        });
     }
 
     private Long upsertUploadStorageObject(StorageService.ObjectWriteResult writeResult, Long userId) {

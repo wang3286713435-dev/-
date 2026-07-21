@@ -146,10 +146,12 @@ public class ControlledNasController {
     @PostMapping("/quarantine/{recordId}:restore")
     public ApiResponse<NasOperationResponse> restoreQuarantine(
         @PathVariable Long projectId,
-        @PathVariable Long recordId
+        @PathVariable Long recordId,
+        @RequestParam(defaultValue = "false") Boolean confirmed
     ) {
         var principal = requirePrincipal();
-        return ApiResponse.success(controlledNasApplicationService.restoreQuarantine(principal.userId(), projectId, recordId));
+        return ApiResponse.success(controlledNasApplicationService.restoreQuarantine(
+            principal.userId(), projectId, recordId, confirmed));
     }
 
     @GetMapping("/quarantine")

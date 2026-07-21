@@ -43,9 +43,9 @@
           <el-button class="file-browser__mobile-dir-button" :icon="Folder" @click="mobileDirectoryDrawerVisible = true">
             目录
           </el-button>
-          <el-tooltip :content="nasWriteActionTip" placement="top">
+          <el-tooltip :content="uploadActionTip" placement="top">
             <span>
-              <el-button type="primary" :disabled="!canWriteNas || nasBusy" :loading="uploadingNasFile" :icon="Upload" @click="openUploadPicker">
+              <el-button type="primary" :disabled="!canUploadObject || nasBusy" :loading="uploadingNasFile" :icon="Upload" @click="openUploadPicker">
                 上传文件
               </el-button>
             </span>
@@ -920,6 +920,7 @@ const currentProjectMismatch = computed(() => {
 });
 const hasNasWriteRole = computed(() => ['DELIVERY_ENGINEER', 'PROJECT_ADMIN'].includes(currentProjectRole.value));
 const canWriteNas = computed(() => hasNasWriteRole.value && Boolean(nasTrialStatus.value?.canWrite));
+const canUploadObject = computed(() => hasNasWriteRole.value && Boolean(nasTrialStatus.value?.canUploadObject));
 const canAdminNasProjectTrial = computed(() => currentProjectRole.value === 'PROJECT_ADMIN'
   && Boolean(nasTrialStatus.value?.enabled)
   && Boolean(nasTrialStatus.value?.roleAllowed)
@@ -942,6 +943,14 @@ const nasWriteActionTip = computed(() => {
   }
   if (!hasNasWriteRole.value) return '当前项目角色只能查看，不能操作公司 NAS 文件。';
   return nasTrialStatus.value?.disabledReason || '当前目录暂不可执行真实 NAS 写操作。';
+});
+
+const uploadActionTip = computed(() => {
+  if (nasTrialLoading.value) return '正在读取项目对象存储工作区状态。';
+  if (!hasRouteProjectAccess.value) return '当前账号没有本项目权限。';
+  if (canUploadObject.value) return '新文件将写入 MinIO 对象主存，不在真实 NAS 目录生成文件本体。';
+  if (!hasNasWriteRole.value) return '当前项目角色只能查看，不能上传文件。';
+  return nasTrialStatus.value?.disabledReason || '当前项目对象存储工作区尚未就绪。';
 });
 
 const activeDirectoryActionTip = computed(() => {
@@ -1827,12 +1836,18 @@ async function runNasOperation(action: () => Promise<{ operationId: number; mess
   }
 }
 
-function writeDisabledReason(requireAdmin: boolean) {
+function writeDisabledReason(requireAdmin: boolean, objectFile = false) {
   if (nasBusy.value) return '操作正在执行中';
   if (nasTrialLoading.value) return '正在读取灰度状态';
   if (!hasRouteProjectAccess.value) return '无写权限：当前账号没有本项目权限';
   if (requireAdmin && currentProjectRole.value !== 'PROJECT_ADMIN') return '无写权限：需要项目管理员';
   if (!requireAdmin && !hasNasWriteRole.value) return '无写权限：当前项目角色只能查看';
+  if (objectFile) {
+    return nasTrialStatus.value?.canManageObjectFiles ? '' : '对象主存文件当前不可修改';
+  }
+  if (nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL') {
+    return nasTrialStatus.value.canWrite ? '' : (nasTrialStatus.value.disabledReason || '当前逻辑目录不可写');
+  }
   if (!nasTrialStatus.value?.enabled) return '灰度未开启';
   if (!nasTrialStatus.value.roleAllowed || !nasTrialStatus.value.accountAllowed) {
     return nasTrialStatus.value.disabledReason || '当前账号不在灰度范围内';
@@ -1845,8 +1860,9 @@ function writeDisabledReason(requireAdmin: boolean) {
 
 function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   if (!entries.length) return [];
-  const writeReason = writeDisabledReason(false);
-  const adminReason = writeDisabledReason(true);
+  const objectFilesOnly = entries.every((entry) => entry.kind === 'FILE' && normalizeStorageState(entry.file) === 'OBJECT_STORED');
+  const writeReason = writeDisabledReason(false, objectFilesOnly);
+  const adminReason = writeDisabledReason(true, objectFilesOnly);
   const fileCount = entries.filter((entry) => entry.kind === 'FILE').length;
   const directoryCount = entries.length - fileCount;
 
@@ -2786,10 +2802,17 @@ async function quarantineDirectoryEntry(entry: DirectoryBrowserEntry) {
   if (ok && activeDir.value === entry.path) selectDir(parentPath(entry.path));
 }
 
-async function confirmNasOperation(actionLabel: string, targetLabel: string) {
+async function confirmNasOperation(
+  actionLabel: string,
+  targetLabel: string,
+  objectLogical = nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL'
+) {
+  const detail = objectLogical
+    ? `将执行对象主存逻辑操作：${actionLabel}。平台只修改 MySQL 中的文件名或目录关系，不复制、改名或删除 MinIO 原始对象，也不触碰 NAS。`
+    : `将直接操作公司 NAS 文件：${actionLabel}。平台会校验项目权限、路径范围和写入灰度。`;
   await ElMessageBox.confirm(
-    `将直接操作公司 NAS 文件：${actionLabel}。项目：${props.rootLabel}。目标：${targetLabel || '项目根目录'}。平台不会读取文件正文，不会永久删除，也不会展示真实 NAS 绝对路径。`,
-    '确认真实 NAS 操作',
+    `${detail}项目：${props.rootLabel}。目标：${targetLabel || '项目根目录'}。平台不会读取文件正文，不会永久删除，也不会展示底层存储定位。`,
+    objectLogical ? '确认逻辑文件操作' : '确认真实 NAS 操作',
     {
       type: 'warning',
       confirmButtonText: '确认执行',
@@ -2808,12 +2831,16 @@ async function createDirectoryAction() {
   });
   await confirmNasOperation('新建文件夹', activeDir.value || '项目根目录');
   const newDirectoryPath = joinDirectoryPath(activeDir.value, value);
-  const ok = await runNasOperation(() => createNasDirectory(props.projectId, { parentPath: activeDir.value, name: value }));
+  const ok = await runNasOperation(() => createNasDirectory(props.projectId, {
+    parentPath: activeDir.value,
+    name: value,
+    confirmed: true,
+  }));
   if (ok) selectDir(newDirectoryPath);
 }
 
 function openUploadPicker() {
-  if (!canWriteNas.value || nasBusy.value) return;
+  if (!canUploadObject.value || nasBusy.value) return;
   uploadInputRef.value?.click();
 }
 
@@ -2824,7 +2851,7 @@ async function handleUploadFilePicked(event: Event) {
   if (!file) return;
   uploadingNasFile.value = true;
   try {
-    await confirmNasOperation('上传文件', activeDir.value || '项目根目录');
+    await confirmNasOperation('上传文件', activeDir.value || '项目根目录', true);
     await runNasOperation(() => uploadNasFile(props.projectId, { parentPath: activeDir.value, file }));
   } catch {
     uploadingNasFile.value = false;
@@ -2880,7 +2907,7 @@ async function renameFileAction(row: CatalogFile) {
     inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
-  await confirmNasOperation('重命名文件', row.fileName);
+  await confirmNasOperation('重命名文件', row.fileName, normalizeStorageState(row) === 'OBJECT_STORED');
   await runNasOperation(() => renameNasFile(props.projectId, row.fileId, value));
 }
 
@@ -2890,7 +2917,7 @@ async function moveFileAction(row: CatalogFile) {
     return;
   }
   const targetDirectory = await promptTargetDirectory('移动文件');
-  await confirmNasOperation('移动文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}`);
+  await confirmNasOperation('移动文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}`, normalizeStorageState(row) === 'OBJECT_STORED');
   await runNasOperation(() => moveNasFile(props.projectId, row.fileId, targetDirectory));
 }
 
@@ -2904,7 +2931,7 @@ async function quarantineFileAction(row: CatalogFile) {
     cancelButtonText: '取消',
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
-  await confirmNasOperation('删除文件到回收站', row.fileName);
+  await confirmNasOperation('删除文件到回收站', row.fileName, normalizeStorageState(row) === 'OBJECT_STORED');
   await runNasOperation(() => quarantineNasFile(props.projectId, row.fileId, value));
 }
 

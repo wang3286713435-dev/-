@@ -218,7 +218,7 @@ ON DUPLICATE KEY UPDATE deleted=0, role_id=VALUES(role_id);"
 pass "已准备隔离测试项目和安全临时 NAS 根目录"
 
 ADMIN_TOKEN="$(login "${ADMIN_USER}" "${ADMIN_PASSWORD}")"
-pre_switch_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"pre-switch"}')"
+pre_switch_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"pre-switch","confirmed":true}')"
 assert_ok "${pre_switch_response}"
 assert_no_forbidden "pre-switch mkdir response" "${pre_switch_response}"
 [[ -d "${NAS_ROOT}/pre-switch" ]]
@@ -231,7 +231,7 @@ pass "管理员、查看者、无项目员工登录准备完成"
 
 echo ""
 echo "--- 2. Directory create and file upload ---"
-mkdir_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"inbox"}')"
+mkdir_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"inbox","confirmed":true}')"
 assert_ok "${mkdir_response}"
 assert_no_forbidden "mkdir response" "${mkdir_response}"
 [[ -d "${NAS_ROOT}/inbox" ]]
@@ -258,21 +258,21 @@ pass "新建空目录可进入目录树"
 
 echo ""
 echo "--- 3. Rename, move, quarantine and restore file ---"
-rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:rename" '{"newName":"renamed.txt"}')"
+rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:rename" '{"newName":"renamed.txt","confirmed":true}')"
 assert_ok "${rename_response}"
 assert_no_forbidden "rename response" "${rename_response}"
 [[ -f "${NAS_ROOT}/inbox/renamed.txt" ]]
 pass "文件重命名成功"
 
-move_dir_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"moved"}')"
+move_dir_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"moved","confirmed":true}')"
 assert_ok "${move_dir_response}"
-move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"moved"}')"
+move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"moved","confirmed":true}')"
 assert_ok "${move_response}"
 assert_no_forbidden "move response" "${move_response}"
 [[ -f "${NAS_ROOT}/moved/renamed.txt" ]]
 pass "文件移动成功"
 
-quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:quarantine" '{"reason":"M2A smoke quarantine"}')"
+quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:quarantine" '{"reason":"M2A smoke quarantine","confirmed":true}')"
 assert_ok "${quarantine_response}"
 assert_no_forbidden "file quarantine response" "${quarantine_response}"
 QUARANTINE_ID="$(json_expr "${quarantine_response}" "data['data']['quarantineRecordId']")"
@@ -280,7 +280,7 @@ QUARANTINE_ID="$(json_expr "${quarantine_response}" "data['data']['quarantineRec
 [[ -d "${NAS_ROOT}/.delivery-quarantine" ]]
 pass "文件删除仅进入回收站，不做永久删除"
 
-restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${QUARANTINE_ID}:restore" "{}")"
+restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${QUARANTINE_ID}:restore?confirmed=true" "{}")"
 assert_ok "${restore_response}"
 assert_no_forbidden "file restore response" "${restore_response}"
 [[ -f "${NAS_ROOT}/moved/renamed.txt" ]]
@@ -288,30 +288,30 @@ pass "回收站文件可恢复到原位置"
 
 echo ""
 echo "--- 4. Directory rename, move, quarantine and restore ---"
-folder_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"folder-a"}')"
+folder_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"folder-a","confirmed":true}')"
 assert_ok "${folder_response}"
-dir_rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:rename" '{"sourcePath":"folder-a","newName":"folder-b"}')"
+dir_rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:rename" '{"sourcePath":"folder-a","newName":"folder-b","confirmed":true}')"
 assert_ok "${dir_rename_response}"
 assert_no_forbidden "directory rename response" "${dir_rename_response}"
 [[ -d "${NAS_ROOT}/folder-b" ]]
 pass "文件夹重命名成功"
 
-target_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"target"}')"
+target_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"target","confirmed":true}')"
 assert_ok "${target_response}"
-dir_move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"folder-b","targetDirectory":"target"}')"
+dir_move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"folder-b","targetDirectory":"target","confirmed":true}')"
 assert_ok "${dir_move_response}"
 assert_no_forbidden "directory move response" "${dir_move_response}"
 [[ -d "${NAS_ROOT}/target/folder-b" ]]
 pass "文件夹移动成功"
 
-dir_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:quarantine" '{"sourcePath":"target/folder-b","reason":"M2A smoke directory quarantine"}')"
+dir_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:quarantine" '{"sourcePath":"target/folder-b","reason":"M2A smoke directory quarantine","confirmed":true}')"
 assert_ok "${dir_quarantine_response}"
 assert_no_forbidden "directory quarantine response" "${dir_quarantine_response}"
 DIR_QUARANTINE_ID="$(json_expr "${dir_quarantine_response}" "data['data']['quarantineRecordId']")"
 [[ ! -d "${NAS_ROOT}/target/folder-b" ]]
 pass "文件夹删除仅进入回收站"
 
-dir_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${DIR_QUARANTINE_ID}:restore" "{}")"
+dir_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${DIR_QUARANTINE_ID}:restore?confirmed=true" "{}")"
 assert_ok "${dir_restore_response}"
 assert_no_forbidden "directory restore response" "${dir_restore_response}"
 [[ -d "${NAS_ROOT}/target/folder-b" ]]
@@ -319,19 +319,19 @@ pass "回收站文件夹可恢复"
 
 echo ""
 echo "--- 5. Permission and path safety ---"
-viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"viewer-denied"}')"
+viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"viewer-denied","confirmed":true}')"
 assert_not_ok "${viewer_denied}"
 assert_no_forbidden "viewer denied response" "${viewer_denied}"
 [[ ! -e "${NAS_ROOT}/viewer-denied" ]]
 pass "PROJECT_VIEWER 写操作被拒绝"
 
-no_access_denied="$(post_json "${NO_ACCESS_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"no-access-denied"}')"
+no_access_denied="$(post_json "${NO_ACCESS_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"no-access-denied","confirmed":true}')"
 assert_not_ok "${no_access_denied}"
 assert_no_forbidden "no access denied response" "${no_access_denied}"
 [[ ! -e "${NAS_ROOT}/no-access-denied" ]]
 pass "未授权员工写操作被拒绝"
 
-traversal_denied="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"../escape","name":"bad"}')"
+traversal_denied="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"../escape","name":"bad","confirmed":true}')"
 assert_not_ok "${traversal_denied}"
 assert_no_forbidden "path traversal denied response" "${traversal_denied}"
 [[ ! -e "${NAS_ROOT}/../escape/bad" ]]

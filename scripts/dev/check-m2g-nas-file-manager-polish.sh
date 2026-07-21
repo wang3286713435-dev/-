@@ -235,7 +235,7 @@ assert_no_forbidden "default trial status" "${status_default}"
 [[ "$(json_expr "${status_default}" "data['data']['canWrite']")" == "false" ]]
 pass "无灰度配置时默认关闭且不可写"
 
-disabled_write="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"blocked-before-trial"}')"
+disabled_write="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"blocked-before-trial","confirmed":true}')"
 assert_not_ok "${disabled_write}"
 assert_no_forbidden "disabled write response" "${disabled_write}"
 [[ ! -e "${NAS_ROOT}/trial-zone/blocked-before-trial" ]]
@@ -256,14 +256,14 @@ assert_no_forbidden "root trial status" "${root_status}"
 [[ "$(json_expr "${root_status}" "data['data']['directoryAllowed']")" == "false" ]]
 pass "项目根目录不在白名单内时显示不可写"
 
-trial_root_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"trial-zone"}')"
+trial_root_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"trial-zone","confirmed":true}')"
 assert_ok "${trial_root_response}"
 assert_no_forbidden "trial root create response" "${trial_root_response}"
 [[ -d "${NAS_ROOT}/trial-zone" ]]
 pass "允许范围根目录可由受控接口创建"
 
-inbox_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"inbox"}')"
-archive_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"archive"}')"
+inbox_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"inbox","confirmed":true}')"
+archive_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"archive","confirmed":true}')"
 assert_ok "${inbox_response}"
 assert_ok "${archive_response}"
 assert_no_forbidden "allowed directory responses" "${inbox_response}${archive_response}"
@@ -306,26 +306,26 @@ for item in items:
 PY
 pass "文件列表刷新后可见上传文件且不泄露真实路径"
 
-rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:rename" '{"newName":"renamed-m2g.txt"}')"
+rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:rename" '{"newName":"renamed-m2g.txt","confirmed":true}')"
 assert_ok "${rename_response}"
 assert_no_forbidden "rename response" "${rename_response}"
 [[ -f "${NAS_ROOT}/trial-zone/inbox/renamed-m2g.txt" ]]
 pass "文件重命名成功"
 
-move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"trial-zone/archive"}')"
+move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"trial-zone/archive","confirmed":true}')"
 assert_ok "${move_response}"
 assert_no_forbidden "move response" "${move_response}"
 [[ -f "${NAS_ROOT}/trial-zone/archive/renamed-m2g.txt" ]]
 pass "文件移动成功"
 
-file_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:quarantine" '{"reason":"M2G smoke recycle file"}')"
+file_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:quarantine" '{"reason":"M2G smoke recycle file","confirmed":true}')"
 assert_ok "${file_quarantine_response}"
 assert_no_forbidden "file quarantine response" "${file_quarantine_response}"
 FILE_QUARANTINE_ID="$(json_expr "${file_quarantine_response}" "data['data']['quarantineRecordId']")"
 [[ ! -f "${NAS_ROOT}/trial-zone/archive/renamed-m2g.txt" ]]
 pass "文件删除仅移入回收站"
 
-file_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${FILE_QUARANTINE_ID}:restore" "{}")"
+file_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${FILE_QUARANTINE_ID}:restore?confirmed=true" "{}")"
 assert_ok "${file_restore_response}"
 assert_no_forbidden "file restore response" "${file_restore_response}"
 [[ -f "${NAS_ROOT}/trial-zone/archive/renamed-m2g.txt" ]]
@@ -333,28 +333,28 @@ pass "回收站文件可恢复"
 
 echo ""
 echo "--- 5. Directory rename, move, recycle and restore ---"
-folder_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"folder-a"}')"
+folder_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"folder-a","confirmed":true}')"
 assert_ok "${folder_response}"
-dir_rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:rename" '{"sourcePath":"trial-zone/folder-a","newName":"folder-b"}')"
+dir_rename_response="$(patch_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:rename" '{"sourcePath":"trial-zone/folder-a","newName":"folder-b","confirmed":true}')"
 assert_ok "${dir_rename_response}"
 assert_no_forbidden "directory rename response" "${dir_rename_response}"
 [[ -d "${NAS_ROOT}/trial-zone/folder-b" ]]
 pass "文件夹重命名成功"
 
-dir_move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"trial-zone/folder-b","targetDirectory":"trial-zone/archive"}')"
+dir_move_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"trial-zone/folder-b","targetDirectory":"trial-zone/archive","confirmed":true}')"
 assert_ok "${dir_move_response}"
 assert_no_forbidden "directory move response" "${dir_move_response}"
 [[ -d "${NAS_ROOT}/trial-zone/archive/folder-b" ]]
 pass "文件夹移动成功"
 
-dir_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:quarantine" '{"sourcePath":"trial-zone/archive/folder-b","reason":"M2G smoke recycle directory"}')"
+dir_quarantine_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:quarantine" '{"sourcePath":"trial-zone/archive/folder-b","reason":"M2G smoke recycle directory","confirmed":true}')"
 assert_ok "${dir_quarantine_response}"
 assert_no_forbidden "directory quarantine response" "${dir_quarantine_response}"
 DIR_QUARANTINE_ID="$(json_expr "${dir_quarantine_response}" "data['data']['quarantineRecordId']")"
 [[ ! -d "${NAS_ROOT}/trial-zone/archive/folder-b" ]]
 pass "文件夹删除仅移入回收站"
 
-dir_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${DIR_QUARANTINE_ID}:restore" "{}")"
+dir_restore_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/quarantine/${DIR_QUARANTINE_ID}:restore?confirmed=true" "{}")"
 assert_ok "${dir_restore_response}"
 assert_no_forbidden "directory restore response" "${dir_restore_response}"
 [[ -d "${NAS_ROOT}/trial-zone/archive/folder-b" ]]
@@ -362,25 +362,25 @@ pass "回收站文件夹可恢复"
 
 echo ""
 echo "--- 6. Permission and scope boundaries ---"
-viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"viewer-denied"}')"
+viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"viewer-denied","confirmed":true}')"
 assert_not_ok "${viewer_denied}"
 assert_no_forbidden "viewer denied response" "${viewer_denied}"
 [[ ! -e "${NAS_ROOT}/trial-zone/viewer-denied" ]]
 pass "查看者不能执行写操作"
 
-outside_create="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"outside-denied"}')"
+outside_create="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"outside-denied","confirmed":true}')"
 assert_not_ok "${outside_create}"
 assert_no_forbidden "outside create denied response" "${outside_create}"
 [[ ! -e "${NAS_ROOT}/outside-denied" ]]
 pass "允许范围外新建目录被拒绝"
 
-move_outside="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":""}')"
+move_outside="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"","confirmed":true}')"
 assert_not_ok "${move_outside}"
 assert_no_forbidden "move outside denied response" "${move_outside}"
 [[ -f "${NAS_ROOT}/trial-zone/archive/renamed-m2g.txt" ]]
 pass "允许范围内文件移出白名单被拒绝"
 
-self_move="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"trial-zone/archive","targetDirectory":"trial-zone/archive/folder-b"}')"
+self_move="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories:move" '{"sourcePath":"trial-zone/archive","targetDirectory":"trial-zone/archive/folder-b","confirmed":true}')"
 assert_not_ok "${self_move}"
 assert_no_forbidden "directory self move denied response" "${self_move}"
 [[ -d "${NAS_ROOT}/trial-zone/archive/folder-b" ]]

@@ -15,6 +15,9 @@ import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryRename
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileMoveRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileQuarantineRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileRenameRequest;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.LogicalDirectoryCreateRequest;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.LogicalDirectoryResponse;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.LogicalDirectoryUpdateRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasWriteTrialConfigRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasWriteTrialStatusResponse;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasOperationRecordResponse;
@@ -25,6 +28,9 @@ import com.zhuoyu.delivery.datasteward.nas.repository.ControlledNasRepository.Di
 import com.zhuoyu.delivery.datasteward.nas.repository.ControlledNasRepository.FileRecord;
 import com.zhuoyu.delivery.datasteward.nas.repository.ControlledNasRepository.QuarantineRecord;
 import com.zhuoyu.delivery.datasteward.nas.repository.ControlledNasRepository.TrialConfigRecord;
+import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
+import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository.LogicalDirectoryRecord;
+import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository.WorkspaceRecord;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
@@ -42,11 +48,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -71,6 +81,7 @@ public class ControlledNasApplicationService {
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
     private final StorageService storageService;
+    private final LogicalDirectoryRepository logicalDirectoryRepository;
 
     public ControlledNasApplicationService(
         ProjectAccessApplicationService projectAccessApplicationService,
@@ -78,7 +89,8 @@ public class ControlledNasApplicationService {
         ControlledNasRepository repository,
         AuditLogApplicationService auditLogApplicationService,
         ObjectMapper objectMapper,
-        StorageService storageService
+        StorageService storageService,
+        LogicalDirectoryRepository logicalDirectoryRepository
     ) {
         this.projectAccessApplicationService = projectAccessApplicationService;
         this.pathMappingRepository = pathMappingRepository;
@@ -86,6 +98,7 @@ public class ControlledNasApplicationService {
         this.auditLogApplicationService = auditLogApplicationService;
         this.objectMapper = objectMapper;
         this.storageService = storageService;
+        this.logicalDirectoryRepository = logicalDirectoryRepository;
     }
 
     public NasWriteTrialStatusResponse getWriteTrialStatus(Long userId, Long projectId, String directoryPath) {
@@ -93,6 +106,85 @@ public class ControlledNasApplicationService {
         String checkedDirectory = normalizeRelativePath(directoryPath, true);
         TrialConfig config = loadTrialConfig(projectId);
         return toTrialStatus(userId, project, config, checkedDirectory);
+    }
+
+    public List<LogicalDirectoryResponse> listLogicalDirectories(Long userId, Long projectId) {
+        projectAccessApplicationService.requireAccessibleProject(userId, projectId);
+        return logicalDirectoryRepository.list(projectId).stream()
+            .map(this::toLogicalDirectoryResponse)
+            .toList();
+    }
+
+    @Transactional
+    public LogicalDirectoryResponse createLogicalDirectory(
+        Long userId,
+        Long projectId,
+        LogicalDirectoryCreateRequest request
+    ) {
+        requireConfirmed(request == null ? null : request.confirmed(), "LOGICAL_DIRECTORY_CONFIRM_REQUIRED");
+        requireWriteRoleWithoutTrial(userId, projectId);
+        WorkspaceRecord workspace = requireWorkspace(projectId);
+        Long parentId = request.parentDirectoryId() == null
+            ? workspace.rootDirectoryId() : request.parentDirectoryId();
+        LogicalDirectoryRecord parent = requireActiveDirectory(projectId, parentId);
+        if (!parent.logicalObjectDirectory()) {
+            throw new BusinessException("LOGICAL_DIRECTORY_PARENT_LEGACY",
+                "历史 NAS 目录仍按兼容链路管理，本批不将其强制切换为逻辑目录", HttpStatus.PRECONDITION_FAILED);
+        }
+        String name = normalizeName(request.name(), "LOGICAL_DIRECTORY_NAME_REQUIRED", "文件夹名称不能为空");
+        assertDirectoryNameAvailable(projectId, parent.id(), name, null);
+        String relativePath = joinRelative(parent.relativePath(), name);
+        Long directoryId = logicalDirectoryRepository.insertDirectory(
+            projectId, parent.id(), relativePath, name, parent.relativePath(),
+            request.sortOrder() == null ? 0 : request.sortOrder(),
+            "LOGICAL_OBJECT", false, userId);
+        auditLogApplicationService.record(projectId, MODULE_CODE, "logical.directory.create",
+            "LOGICAL_DIRECTORY", String.valueOf(directoryId), userId,
+            Map.of("parentDirectoryId", parent.id(), "displayPath", relativePath));
+        return toLogicalDirectoryResponse(requireDirectory(projectId, directoryId));
+    }
+
+    @Transactional
+    public LogicalDirectoryResponse updateLogicalDirectory(
+        Long userId,
+        Long projectId,
+        Long directoryId,
+        LogicalDirectoryUpdateRequest request
+    ) {
+        requireConfirmed(request == null ? null : request.confirmed(), "LOGICAL_DIRECTORY_CONFIRM_REQUIRED");
+        requireWriteRoleWithoutTrial(userId, projectId);
+        LogicalDirectoryRecord directory = requireActiveDirectory(projectId, directoryId);
+        if (directory.root()) {
+            throw new BusinessException("LOGICAL_DIRECTORY_ROOT_IMMUTABLE",
+                "项目逻辑根目录不能移动或重命名", HttpStatus.BAD_REQUEST);
+        }
+        if (!directory.logicalObjectDirectory()) {
+            throw new BusinessException("LOGICAL_DIRECTORY_LEGACY_UNSUPPORTED",
+                "历史 NAS 目录仍按原有兼容链路管理", HttpStatus.PRECONDITION_FAILED);
+        }
+        Long targetParentId = request.parentDirectoryId() == null
+            ? directory.parentId() : request.parentDirectoryId();
+        LogicalDirectoryRecord parent = requireActiveDirectory(projectId, targetParentId);
+        if (!parent.logicalObjectDirectory()) {
+            throw new BusinessException("LOGICAL_DIRECTORY_TARGET_LEGACY",
+                "对象主存目录不能移入历史 NAS 目录", HttpStatus.PRECONDITION_FAILED);
+        }
+        if (sameOrChild(parent.relativePath(), directory.relativePath())) {
+            throw new BusinessException("LOGICAL_DIRECTORY_MOVE_INTO_SELF",
+                "不能把文件夹移动到自身或子文件夹内", HttpStatus.BAD_REQUEST);
+        }
+        String name = request.name() == null || request.name().isBlank()
+            ? directory.displayName()
+            : normalizeName(request.name(), "LOGICAL_DIRECTORY_NAME_REQUIRED", "文件夹名称不能为空");
+        assertDirectoryNameAvailable(projectId, parent.id(), name, directory.id());
+        String targetPath = joinRelative(parent.relativePath(), name);
+        logicalDirectoryRepository.updateDirectoryTree(
+            projectId, directory.id(), parent.id(), directory.relativePath(), targetPath,
+            name, parent.relativePath(), request.sortOrder() == null ? directory.sortOrder() : request.sortOrder(), userId);
+        auditLogApplicationService.record(projectId, MODULE_CODE, "logical.directory.update",
+            "LOGICAL_DIRECTORY", String.valueOf(directory.id()), userId,
+            Map.of("parentDirectoryId", parent.id(), "displayPath", targetPath));
+        return toLogicalDirectoryResponse(requireDirectory(projectId, directory.id()));
     }
 
     @Transactional
@@ -125,9 +217,21 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse createDirectory(Long userId, Long projectId, DirectoryCreateRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "DIRECTORY_CREATE_CONFIRM_REQUIRED");
         String parentPath = normalizeRelativePath(request == null ? null : request.parentPath(), true);
         String name = normalizeName(request == null ? null : request.name(), "NAS_DIRECTORY_NAME_REQUIRED", "文件夹名称不能为空");
         String targetRelativePath = joinRelative(parentPath, name);
+        Optional<LogicalDirectoryRecord> logicalParent = logicalDirectoryRepository.findActiveByPath(projectId, parentPath);
+        if (logicalParent.isPresent() && logicalParent.get().logicalObjectDirectory()) {
+            requireWriteRoleWithoutTrial(userId, projectId);
+            assertDirectoryNameAvailable(projectId, logicalParent.get().id(), name, null);
+            Long directoryId = logicalDirectoryRepository.insertDirectory(
+                projectId, logicalParent.get().id(), targetRelativePath, name, parentPath,
+                0, "LOGICAL_OBJECT", false, userId);
+            return recordSuccess(userId, projectId, "DIRECTORY_CREATE", "DIRECTORY", directoryId, null,
+                directoryId, null, null, null, name, targetRelativePath,
+                "逻辑文件夹已创建，未在 NAS 或 MinIO 生成空目录对象");
+        }
         requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(targetRelativePath));
         ProjectRoot root = resolveProjectRoot(projectId);
         Path parent = resolveExistingDirectory(root, parentPath);
@@ -159,23 +263,37 @@ public class ControlledNasApplicationService {
         String normalizedParentPath = normalizeRelativePath(parentPath, true);
         String fileName = normalizeUploadName(file.getOriginalFilename());
         String targetRelativePath = joinRelative(normalizedParentPath, fileName);
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(targetRelativePath));
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path parent = resolveExistingDirectory(root, normalizedParentPath);
-        Path target = resolveNewChild(root, parent, fileName);
-        ensureTargetAvailable(target, "NAS_UPLOAD_FILE_EXISTS", "同名文件已存在，当前批次不覆盖文件");
-        if (repository.activeLogicalFileExists(projectId, targetRelativePath)) {
-            throw new BusinessException("NAS_UPLOAD_FILE_EXISTS", "同名文件已登记，当前批次不覆盖文件", HttpStatus.CONFLICT);
-        }
-        String assetUuid = UUID.randomUUID().toString();
+        requireWriteRoleWithoutTrial(userId, projectId);
+        LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, normalizedParentPath, userId);
+        logicalDirectoryRepository.lockDirectory(projectId, directory.id());
         String checksum = checksum(file);
         String contentType = uploadContentType(file, fileName);
         String version = defaultVersion(versionNo);
+        Optional<FileRecord> existing = repository.findActiveFileByDirectoryAndName(
+            projectId, directory.id(), fileName);
+        if (existing.isPresent()) {
+            FileRecord current = existing.get();
+            if (current.objectStored()
+                && checksum.equalsIgnoreCase(current.activeObjectChecksum())
+                && Objects.equals(file.getSize(), current.activeObjectSizeBytes())) {
+                return recordSuccess(userId, projectId, "FILE_UPLOAD_IDEMPOTENT", "FILE",
+                    current.id(), current.id(), null, null, null, null,
+                    current.originalName(), current.logicalPath(),
+                    "相同文件已完成对象主存写入，本次返回原文件且未生成重复版本",
+                    new UploadStorageInfo(current.assetUuid(), current.activeObjectChecksum(),
+                        "OBJECT_STORED", current.objectProvider(), current.activeObjectSizeBytes()));
+            }
+            throw new BusinessException("OBJECT_UPLOAD_FILE_EXISTS",
+                "当前逻辑目录已有同名但内容不同的文件，本批不覆盖活跃版本", HttpStatus.CONFLICT);
+        }
+        String assetUuid = UUID.randomUUID().toString();
         StorageService.ObjectWriteResult object = writeUploadObject(projectId, assetUuid, fileName,
             checksum, contentType, file.getSize(), file);
+        registerRollbackCompensation(object);
         Long fileId = repository.insertObjectUploadedFile(
             assetUuid,
             projectId,
+            directory.id(),
             fileName,
             normalizeFileKind(fileKind, fileName),
             contentType,
@@ -191,7 +309,11 @@ public class ControlledNasApplicationService {
         if (objectId == null) {
             throw new BusinessException("OBJECT_UPLOAD_RECORD_FAILED", "对象存储记录写入失败", HttpStatus.INTERNAL_SERVER_ERROR);
         }
-        repository.insertActiveObjectVersion(fileId, objectId, version, object, userId);
+        Long objectVersionId = repository.insertActiveObjectVersion(fileId, objectId, version, object, userId);
+        if (objectVersionId == null) {
+            throw new BusinessException("OBJECT_UPLOAD_VERSION_FAILED",
+                "活跃对象版本写入失败，新文件未对用户可见", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
         return recordSuccess(userId, projectId, "FILE_UPLOAD", "FILE", fileId, fileId,
             null, null, null, null, fileName, targetRelativePath,
             "文件已写入对象存储，未在真实 NAS 目录生成文件本体",
@@ -217,11 +339,25 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse renameFile(Long userId, Long projectId, Long fileId, FileRenameRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "FILE_RENAME_CONFIRM_REQUIRED");
         requireWriteRoleWithoutTrial(userId, projectId);
-        ProjectRoot root = resolveProjectRoot(projectId);
         FileRecord file = requireFile(projectId, fileId);
-        Path source = resolveExistingFileFromRecord(root, file);
         String newName = normalizeName(request == null ? null : request.newName(), "NAS_FILE_NAME_REQUIRED", "文件名称不能为空");
+        if (file.objectStored()) {
+            LogicalDirectoryRecord directory = requireActiveDirectory(projectId, file.logicalDirectoryId());
+            Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(projectId, directory.id(), newName);
+            if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
+                throw new BusinessException("OBJECT_FILE_RENAME_EXISTS", "当前逻辑目录已有同名文件", HttpStatus.CONFLICT);
+            }
+            String targetRelativePath = logicalFilePath(directory.relativePath(), newName);
+            repository.updateObjectFileLogicalPosition(
+                projectId, fileId, directory.id(), newName, targetRelativePath, userId);
+            return recordSuccess(userId, projectId, "FILE_RENAME", "FILE", fileId, fileId,
+                null, null, null, null, newName, targetRelativePath,
+                "文件已逻辑重命名，活跃对象版本和 MinIO 对象保持不变");
+        }
+        ProjectRoot root = resolveProjectRoot(projectId);
+        Path source = resolveExistingFileFromRecord(root, file);
         Path target = resolveNewChild(root, source.getParent(), newName);
         requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(root.relativePath(source), root.relativePath(target)));
         ensureTargetAvailable(target, "NAS_FILE_RENAME_EXISTS", "同名文件已存在，当前批次不覆盖文件");
@@ -238,11 +374,26 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse moveFile(Long userId, Long projectId, Long fileId, FileMoveRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "FILE_MOVE_CONFIRM_REQUIRED");
         requireWriteRoleWithoutTrial(userId, projectId);
-        ProjectRoot root = resolveProjectRoot(projectId);
         FileRecord file = requireFile(projectId, fileId);
-        Path source = resolveExistingFileFromRecord(root, file);
         String targetDirectory = normalizeRelativePath(request == null ? null : request.targetDirectory(), true);
+        if (file.objectStored()) {
+            LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, targetDirectory, userId);
+            Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(
+                projectId, directory.id(), file.originalName());
+            if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
+                throw new BusinessException("OBJECT_FILE_MOVE_EXISTS", "目标逻辑目录已有同名文件", HttpStatus.CONFLICT);
+            }
+            String targetRelativePath = logicalFilePath(directory.relativePath(), file.originalName());
+            repository.updateObjectFileLogicalPosition(
+                projectId, fileId, directory.id(), file.originalName(), targetRelativePath, userId);
+            return recordSuccess(userId, projectId, "FILE_MOVE", "FILE", fileId, fileId,
+                directory.id(), null, null, null, file.originalName(), targetRelativePath,
+                "文件已移动到目标逻辑目录，未复制或改名 MinIO 对象");
+        }
+        ProjectRoot root = resolveProjectRoot(projectId);
+        Path source = resolveExistingFileFromRecord(root, file);
         Path targetParent = resolveExistingDirectory(root, targetDirectory);
         Path target = resolveNewChild(root, targetParent, file.originalName());
         requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(root.relativePath(source), root.relativePath(target)));
@@ -260,12 +411,25 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse quarantineFile(Long userId, Long projectId, Long fileId, FileQuarantineRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "FILE_QUARANTINE_CONFIRM_REQUIRED");
         requireAdminRoleWithoutTrial(userId, projectId);
-        ProjectRoot root = resolveProjectRoot(projectId);
         FileRecord file = requireFile(projectId, fileId);
         if ("QUARANTINED".equalsIgnoreCase(file.processStatus())) {
             throw new BusinessException("NAS_FILE_ALREADY_QUARANTINED", "文件已在回收站", HttpStatus.BAD_REQUEST);
         }
+        if (file.objectStored()) {
+            String originalRelativePath = file.logicalPath();
+            String quarantineReference = "logical-trash/" + UUID.randomUUID().toString().replace("-", "");
+            Long quarantineId = repository.insertQuarantineRecord(projectId, "FILE", fileId,
+                file.logicalDirectoryId(), originalRelativePath, quarantineReference, file.originalName(),
+                request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
+            repository.markObjectFileQuarantined(projectId, fileId, quarantineId, userId);
+            repository.markBindingsFileQuarantined(projectId, fileId, userId);
+            return recordSuccess(userId, projectId, "FILE_QUARANTINE", "FILE", fileId, fileId,
+                file.logicalDirectoryId(), quarantineId, null, null, file.originalName(), originalRelativePath,
+                "文件已逻辑移入回收站，MinIO 原始对象未删除");
+        }
+        ProjectRoot root = resolveProjectRoot(projectId);
         Path source = resolveExistingFileFromRecord(root, file);
         String originalRelativePath = root.relativePath(source);
         requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(originalRelativePath));
@@ -289,11 +453,28 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse renameDirectory(Long userId, Long projectId, DirectoryRenameRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "DIRECTORY_RENAME_CONFIRM_REQUIRED");
         String sourceRelativePath = normalizeRelativePath(request == null ? null : request.sourcePath(), false);
         String newName = normalizeName(request == null ? null : request.newName(), "NAS_DIRECTORY_NAME_REQUIRED", "文件夹名称不能为空");
         String targetRelativePath = parentPath(sourceRelativePath).isBlank()
             ? newName
             : parentPath(sourceRelativePath) + "/" + newName;
+        Optional<LogicalDirectoryRecord> logicalSource = logicalDirectoryRepository.findActiveByPath(projectId, sourceRelativePath);
+        if (logicalSource.isPresent() && logicalSource.get().logicalObjectDirectory()) {
+            requireWriteRoleWithoutTrial(userId, projectId);
+            LogicalDirectoryRecord sourceDirectory = logicalSource.get();
+            if (sourceDirectory.root()) {
+                throw new BusinessException("LOGICAL_DIRECTORY_ROOT_IMMUTABLE", "项目逻辑根目录不能重命名", HttpStatus.BAD_REQUEST);
+            }
+            LogicalDirectoryRecord parent = requireActiveDirectory(projectId, sourceDirectory.parentId());
+            assertDirectoryNameAvailable(projectId, parent.id(), newName, sourceDirectory.id());
+            logicalDirectoryRepository.updateDirectoryTree(
+                projectId, sourceDirectory.id(), parent.id(), sourceRelativePath, targetRelativePath,
+                newName, parent.relativePath(), sourceDirectory.sortOrder(), userId);
+            return recordSuccess(userId, projectId, "DIRECTORY_RENAME", "DIRECTORY",
+                sourceDirectory.id(), null, sourceDirectory.id(), null, null, null,
+                newName, targetRelativePath, "逻辑文件夹已重命名，未改名 NAS 或 MinIO 对象");
+        }
         requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(sourceRelativePath, targetRelativePath));
         ProjectRoot root = resolveProjectRoot(projectId);
         Path source = resolveExistingDirectory(root, sourceRelativePath);
@@ -315,10 +496,34 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse moveDirectory(Long userId, Long projectId, DirectoryMoveRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "DIRECTORY_MOVE_CONFIRM_REQUIRED");
         String sourceRelativePath = normalizeRelativePath(request == null ? null : request.sourcePath(), false);
         String targetParentRelativePath = normalizeRelativePath(request == null ? null : request.targetDirectory(), true);
         String displayName = leafName(sourceRelativePath);
         String targetRelativePath = joinRelative(targetParentRelativePath, displayName);
+        Optional<LogicalDirectoryRecord> logicalSource = logicalDirectoryRepository.findActiveByPath(projectId, sourceRelativePath);
+        if (logicalSource.isPresent() && logicalSource.get().logicalObjectDirectory()) {
+            requireWriteRoleWithoutTrial(userId, projectId);
+            LogicalDirectoryRecord sourceDirectory = logicalSource.get();
+            if (sourceDirectory.root()) {
+                throw new BusinessException("LOGICAL_DIRECTORY_ROOT_IMMUTABLE", "项目逻辑根目录不能移动", HttpStatus.BAD_REQUEST);
+            }
+            LogicalDirectoryRecord targetParent = requireActiveDirectoryByPath(projectId, targetParentRelativePath);
+            if (!targetParent.logicalObjectDirectory()) {
+                throw new BusinessException("LOGICAL_DIRECTORY_TARGET_LEGACY",
+                    "对象主存目录不能移入历史 NAS 目录", HttpStatus.PRECONDITION_FAILED);
+            }
+            if (sameOrChild(targetParent.relativePath(), sourceDirectory.relativePath())) {
+                throw new BusinessException("LOGICAL_DIRECTORY_MOVE_INTO_SELF", "不能把文件夹移动到自身或子文件夹内", HttpStatus.BAD_REQUEST);
+            }
+            assertDirectoryNameAvailable(projectId, targetParent.id(), displayName, sourceDirectory.id());
+            logicalDirectoryRepository.updateDirectoryTree(
+                projectId, sourceDirectory.id(), targetParent.id(), sourceRelativePath, targetRelativePath,
+                displayName, targetParent.relativePath(), sourceDirectory.sortOrder(), userId);
+            return recordSuccess(userId, projectId, "DIRECTORY_MOVE", "DIRECTORY",
+                sourceDirectory.id(), null, sourceDirectory.id(), null, null, null,
+                displayName, targetRelativePath, "逻辑文件夹已移动，未复制或移动 MinIO 对象");
+        }
         requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(sourceRelativePath, targetRelativePath));
         ProjectRoot root = resolveProjectRoot(projectId);
         Path source = resolveExistingDirectory(root, sourceRelativePath);
@@ -343,7 +548,26 @@ public class ControlledNasApplicationService {
 
     @Transactional
     public NasOperationResponse quarantineDirectory(Long userId, Long projectId, DirectoryQuarantineRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "DIRECTORY_QUARANTINE_CONFIRM_REQUIRED");
         String sourceRelativePath = normalizeRelativePath(request == null ? null : request.sourcePath(), false);
+        Optional<LogicalDirectoryRecord> logicalSource = logicalDirectoryRepository.findActiveByPath(projectId, sourceRelativePath);
+        if (logicalSource.isPresent() && logicalSource.get().logicalObjectDirectory()) {
+            requireAdminRoleWithoutTrial(userId, projectId);
+            LogicalDirectoryRecord sourceDirectory = logicalSource.get();
+            if (sourceDirectory.root()) {
+                throw new BusinessException("LOGICAL_DIRECTORY_ROOT_IMMUTABLE", "项目逻辑根目录不能移入回收站", HttpStatus.BAD_REQUEST);
+            }
+            String quarantineReference = "logical-trash/" + UUID.randomUUID().toString().replace("-", "");
+            Long quarantineId = repository.insertQuarantineRecord(projectId, "DIRECTORY", null,
+                sourceDirectory.id(), sourceRelativePath, quarantineReference, sourceDirectory.displayName(),
+                request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
+            logicalDirectoryRepository.markSubtreeTombstone(
+                projectId, sourceDirectory.id(), sourceRelativePath, quarantineId, userId);
+            return recordSuccess(userId, projectId, "DIRECTORY_QUARANTINE", "DIRECTORY",
+                sourceDirectory.id(), null, sourceDirectory.id(), quarantineId, null, null,
+                sourceDirectory.displayName(), sourceRelativePath,
+                "逻辑文件夹已移入回收站，不删除 NAS 文件或 MinIO 对象");
+        }
         requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(sourceRelativePath));
         ProjectRoot root = resolveProjectRoot(projectId);
         String displayName = leafName(sourceRelativePath);
@@ -369,14 +593,44 @@ public class ControlledNasApplicationService {
     }
 
     @Transactional
-    public NasOperationResponse restoreQuarantine(Long userId, Long projectId, Long quarantineRecordId) {
+    public NasOperationResponse restoreQuarantine(
+        Long userId,
+        Long projectId,
+        Long quarantineRecordId,
+        Boolean confirmed
+    ) {
+        requireConfirmed(confirmed, "QUARANTINE_RESTORE_CONFIRM_REQUIRED");
         requireAdminRoleWithoutTrial(userId, projectId);
-        ProjectRoot root = resolveProjectRoot(projectId);
         QuarantineRecord record = repository.findQuarantineRecord(projectId, quarantineRecordId)
             .orElseThrow(() -> new BusinessException("NAS_QUARANTINE_NOT_FOUND", "回收站记录不存在", HttpStatus.NOT_FOUND));
         if (!"QUARANTINED".equalsIgnoreCase(record.status())) {
             throw new BusinessException("NAS_QUARANTINE_STATUS_INVALID", "当前回收站记录不能恢复", HttpStatus.BAD_REQUEST);
         }
+        if ("FILE".equalsIgnoreCase(record.targetType()) && record.fileId() != null) {
+            FileRecord file = requireFile(projectId, record.fileId());
+            if (file.objectStored()) {
+                repository.restoreObjectFile(projectId, record.fileId(), quarantineRecordId, userId);
+                repository.restoreBindingsForFile(projectId, record.fileId(), userId);
+                repository.markQuarantineRestored(projectId, quarantineRecordId, userId, null);
+                return recordSuccess(userId, projectId, "QUARANTINE_RESTORE", "FILE",
+                    record.fileId(), record.fileId(), file.logicalDirectoryId(), quarantineRecordId,
+                    null, null, file.originalName(), record.originalRelativePath(),
+                    "对象主存文件已逻辑恢复，MinIO 对象未重写");
+            }
+        }
+        if ("DIRECTORY".equalsIgnoreCase(record.targetType()) && record.directoryId() != null) {
+            Optional<LogicalDirectoryRecord> directory = logicalDirectoryRepository.findById(
+                projectId, record.directoryId());
+            if (directory.isPresent() && directory.get().logicalObjectDirectory()) {
+                logicalDirectoryRepository.restoreSubtree(projectId, quarantineRecordId, userId);
+                repository.markQuarantineRestored(projectId, quarantineRecordId, userId, null);
+                return recordSuccess(userId, projectId, "QUARANTINE_RESTORE", "DIRECTORY",
+                    record.directoryId(), null, record.directoryId(), quarantineRecordId,
+                    null, null, record.displayName(), record.originalRelativePath(),
+                    "逻辑文件夹已恢复，文件对象未复制或删除");
+            }
+        }
+        ProjectRoot root = resolveProjectRoot(projectId);
         requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(record.originalRelativePath()));
         Path source = resolveExistingPath(root, record.quarantineRelativePath());
         Path target = resolveTargetPath(root, record.originalRelativePath());
@@ -510,11 +764,25 @@ public class ControlledNasApplicationService {
         TrialConfig config,
         String checkedDirectory
     ) {
+        Optional<WorkspaceRecord> workspace = logicalDirectoryRepository.findWorkspace(project.id());
+        Optional<LogicalDirectoryRecord> directory = logicalDirectoryRepository.findActiveByPath(
+            project.id(), checkedDirectory);
+        boolean logicalObjectMode = directory.map(LogicalDirectoryRecord::logicalObjectDirectory).orElse(false);
+        boolean workspaceAvailable = workspace.isPresent();
+        boolean objectPrimaryReady = workspace
+            .map(value -> "OBJECT_PRIMARY".equalsIgnoreCase(value.storageMode())
+                && "READY".equalsIgnoreCase(value.workspaceStatus()))
+            .orElse(false);
         boolean baseRoleAllowed = WRITE_ROLES.contains(project.roleCode());
         boolean roleAllowed = config.allowedRoleCodes().contains(project.roleCode());
         boolean accountAllowed = config.allowedUserIds().isEmpty() || config.allowedUserIds().contains(userId);
         boolean directoryAllowed = isAllowedByTrialRoots(checkedDirectory, config.allowedRelativeRoots());
-        boolean canWrite = config.enabled() && baseRoleAllowed && roleAllowed && accountAllowed && directoryAllowed;
+        boolean canWrite = logicalObjectMode
+            ? baseRoleAllowed
+            : config.enabled() && baseRoleAllowed && roleAllowed && accountAllowed && directoryAllowed;
+        String disabledReason = logicalObjectMode
+            ? (baseRoleAllowed ? "" : "当前项目角色只能查看，不能修改逻辑文件。")
+            : trialDisabledReason(config, baseRoleAllowed, roleAllowed, accountAllowed, directoryAllowed);
         return new NasWriteTrialStatusResponse(
             project.id(),
             config.enabled(),
@@ -528,9 +796,14 @@ public class ControlledNasApplicationService {
             directoryAllowed,
             canWrite,
             checkedDirectory,
-            trialDisabledReason(config, baseRoleAllowed, roleAllowed, accountAllowed, directoryAllowed),
+            disabledReason,
             TraceIdHolder.getTraceId(),
-            config.updatedAt()
+            config.updatedAt(),
+            logicalObjectMode ? "OBJECT_PRIMARY_LOGICAL" : "LEGACY_NAS",
+            directory.map(LogicalDirectoryRecord::id).orElse(null),
+            objectPrimaryReady,
+            baseRoleAllowed && workspaceAvailable,
+            baseRoleAllowed && workspaceAvailable
         );
     }
 
@@ -637,6 +910,117 @@ public class ControlledNasApplicationService {
                 null,
                 null
             ));
+    }
+
+    private WorkspaceRecord requireWorkspace(Long projectId) {
+        return logicalDirectoryRepository.findWorkspace(projectId)
+            .orElseThrow(() -> new BusinessException("OBJECT_PRIMARY_WORKSPACE_MISSING",
+                "当前项目尚未建立受控对象存储工作区", HttpStatus.PRECONDITION_FAILED));
+    }
+
+    private LogicalDirectoryRecord ensureUploadDirectory(Long projectId, String relativePath, Long operatorId) {
+        String normalized = normalizeRelativePath(relativePath, true);
+        Optional<LogicalDirectoryRecord> existing = logicalDirectoryRepository.findActiveByPath(projectId, normalized);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        WorkspaceRecord workspace = requireWorkspace(projectId);
+        if ("OBJECT_PRIMARY".equalsIgnoreCase(workspace.storageMode())) {
+            throw new BusinessException("LOGICAL_DIRECTORY_NOT_FOUND",
+                "目标逻辑文件夹不存在，请先创建文件夹", HttpStatus.NOT_FOUND);
+        }
+        LogicalDirectoryRecord parent = requireActiveDirectory(projectId, workspace.rootDirectoryId());
+        String currentPath = "";
+        for (String segment : normalized.isBlank() ? List.<String>of() : List.of(normalized.split("/"))) {
+            validateSegment(segment);
+            currentPath = joinRelative(currentPath, segment);
+            Optional<LogicalDirectoryRecord> current = logicalDirectoryRepository.findActiveByPath(projectId, currentPath);
+            if (current.isPresent()) {
+                parent = current.get();
+                continue;
+            }
+            try {
+                Long directoryId = logicalDirectoryRepository.insertDirectory(
+                    projectId, parent.id(), currentPath, segment, parent.relativePath(),
+                    0, "LEGACY_NAS", false, operatorId);
+                parent = requireActiveDirectory(projectId, directoryId);
+            } catch (DataIntegrityViolationException exception) {
+                parent = requireActiveDirectoryByPath(projectId, currentPath);
+            }
+        }
+        return parent;
+    }
+
+    private LogicalDirectoryRecord requireDirectory(Long projectId, Long directoryId) {
+        if (directoryId == null) {
+            throw new BusinessException("LOGICAL_DIRECTORY_REQUIRED", "请选择项目逻辑文件夹", HttpStatus.BAD_REQUEST);
+        }
+        return logicalDirectoryRepository.findById(projectId, directoryId)
+            .orElseThrow(() -> new BusinessException("LOGICAL_DIRECTORY_NOT_FOUND",
+                "逻辑文件夹不存在或不属于当前项目", HttpStatus.NOT_FOUND));
+    }
+
+    private LogicalDirectoryRecord requireActiveDirectory(Long projectId, Long directoryId) {
+        LogicalDirectoryRecord directory = requireDirectory(projectId, directoryId);
+        if (!directory.active()) {
+            throw new BusinessException("LOGICAL_DIRECTORY_NOT_ACTIVE",
+                "逻辑文件夹已在回收站或当前不可用", HttpStatus.PRECONDITION_FAILED);
+        }
+        return directory;
+    }
+
+    private LogicalDirectoryRecord requireActiveDirectoryByPath(Long projectId, String relativePath) {
+        return logicalDirectoryRepository.findActiveByPath(projectId, relativePath)
+            .orElseThrow(() -> new BusinessException("LOGICAL_DIRECTORY_NOT_FOUND",
+                "目标逻辑文件夹不存在或不属于当前项目", HttpStatus.NOT_FOUND));
+    }
+
+    private void assertDirectoryNameAvailable(Long projectId, Long parentId, String name, Long excludedId) {
+        if (logicalDirectoryRepository.activeSiblingNameExists(projectId, parentId, name, excludedId)) {
+            throw new BusinessException("LOGICAL_DIRECTORY_NAME_DUPLICATED",
+                "同一上级目录下已有同名文件夹", HttpStatus.CONFLICT);
+        }
+    }
+
+    private LogicalDirectoryResponse toLogicalDirectoryResponse(LogicalDirectoryRecord directory) {
+        return new LogicalDirectoryResponse(
+            directory.id(),
+            directory.projectId(),
+            directory.parentId(),
+            directory.displayName(),
+            directory.relativePath(),
+            directory.root() ? "project_root" : "project_relative_path",
+            directory.sortOrder(),
+            directory.status(),
+            directory.directoryMode(),
+            directory.root()
+        );
+    }
+
+    private String logicalFilePath(String directoryPath, String fileName) {
+        return joinRelative(directoryPath == null ? "" : directoryPath, fileName);
+    }
+
+    private void requireConfirmed(Boolean confirmed, String code) {
+        if (!Boolean.TRUE.equals(confirmed)) {
+            throw new BusinessException(code, "该写操作必须由用户明确确认", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private void registerRollbackCompensation(StorageService.ObjectWriteResult object) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            storageService.removeUncommittedUploadObject(object);
+            throw new BusinessException("OBJECT_UPLOAD_TRANSACTION_REQUIRED",
+                "对象主存写入必须在受控事务中执行", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                    storageService.removeUncommittedUploadObject(object);
+                }
+            }
+        });
     }
 
     private TrialConfig toTrialConfig(TrialConfigRecord record) {

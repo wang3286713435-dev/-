@@ -232,6 +232,7 @@ public class CatalogApplicationService {
         String safeDirectoryPath = normalizeBrowserDirectoryPath(directoryPath);
         Map<String, DirectoryAccumulator> directoriesByPath = new LinkedHashMap<>();
         List<PhysicalFileItem> physicalFiles = new ArrayList<>();
+        mergeLogicalDirectChildren(project, safeDirectoryPath, directoriesByPath);
         mergePhysicalDirectChildren(project, safeDirectoryPath, directoriesByPath, physicalFiles);
 
         List<CatalogFileResponse> registeredFiles = queryDirectCatalogFiles(
@@ -1281,6 +1282,53 @@ public class CatalogApplicationService {
             .sorted(Comparator.comparing(DirectoryAccumulator::directoryPath))
             .map(DirectoryAccumulator::toResponse)
             .toList();
+    }
+
+    private void mergeLogicalDirectChildren(
+        ProjectInfo project,
+        String directoryPath,
+        Map<String, DirectoryAccumulator> directoriesByPath
+    ) {
+        jdbcTemplate.query("""
+            SELECT directory.relative_path,
+                   directory.directory_mode,
+                   COUNT(file.id) AS file_count,
+                   COALESCE(SUM(file.size_bytes), 0) AS total_size_bytes,
+                   EXISTS (
+                       SELECT 1
+                       FROM data_nas_directory_records child
+                       WHERE child.project_id = directory.project_id
+                         AND child.parent_id = directory.id
+                         AND child.status = 'ACTIVE'
+                         AND child.deleted = 0
+                   ) AS has_children
+            FROM data_nas_directory_records directory
+            LEFT JOIN data_file_resources file
+              ON file.logical_directory_id = directory.id
+             AND file.deleted = 0
+             AND file.process_status <> 'QUARANTINED'
+            WHERE directory.project_id = :projectId
+              AND COALESCE(directory.parent_relative_path, '') = :directoryPath
+              AND directory.root_node = 0
+              AND directory.status = 'ACTIVE'
+              AND directory.deleted = 0
+            GROUP BY directory.id, directory.relative_path, directory.directory_mode
+            ORDER BY directory.sort_order, directory.display_name, directory.id
+            """, new MapSqlParameterSource()
+            .addValue("projectId", project.projectId())
+            .addValue("directoryPath", directoryPath), (rs) -> {
+                String path = normalizeCatalogDirectoryPath(rs.getString("relative_path"));
+                putDirectory(
+                    directoriesByPath,
+                    path,
+                    project.projectId(),
+                    project.projectCode(),
+                    rs.getInt("file_count"),
+                    rs.getLong("total_size_bytes"),
+                    rs.getBoolean("has_children"),
+                    "LEGACY_NAS".equalsIgnoreCase(rs.getString("directory_mode"))
+                );
+            });
     }
 
     private void mergePhysicalMappingDirectories(

@@ -272,8 +272,9 @@ public class StorageService {
         String providerCode = normalizeTargetProvider(targetProvider);
         ObjectStorageProvider provider = providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
-        String objectKey = stableUploadObjectKey(projectId, assetUuid, checksum, fileName);
+        String objectKey = ObjectPrimaryObjectKey.create();
         String safeContentType = hasText(contentType) ? contentType : contentTypeFromFileName(fileName);
+        boolean uploaded = false;
         try (InputStream uploadStream = inputStream) {
             ensureBucket(provider.client(), bucket);
             provider.client().putObject(PutObjectArgs.builder()
@@ -282,6 +283,7 @@ public class StorageService {
                 .contentType(safeContentType)
                 .stream(uploadStream, sizeBytes == null ? -1 : sizeBytes, -1)
                 .build());
+            uploaded = true;
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(bucket)
                 .object(objectKey)
@@ -290,21 +292,32 @@ public class StorageService {
                 throw new BusinessException("OBJECT_UPLOAD_VERIFY_FAILED",
                     "对象存储写入校验失败：文件大小不一致", HttpStatus.PRECONDITION_FAILED);
             }
+            String verifiedChecksum = sha256Object(provider.client(), bucket, objectKey);
+            if (!hasText(checksum) || !checksum.equalsIgnoreCase(verifiedChecksum)) {
+                throw new BusinessException("OBJECT_UPLOAD_CHECKSUM_FAILED",
+                    "对象存储写入校验失败：SHA-256 不一致", HttpStatus.PRECONDITION_FAILED);
+            }
             Instant verifiedAt = Instant.now();
             return new ObjectWriteResult(
                 providerCode,
                 bucket,
                 objectKey,
                 stat.etag(),
-                checksum,
+                verifiedChecksum,
                 safeContentType,
                 stat.size(),
                 sha256Text("USER_UPLOAD:" + assetUuid),
                 verifiedAt
             );
         } catch (BusinessException exception) {
+            if (uploaded) {
+                removeObjectQuietly(provider.client(), bucket, objectKey);
+            }
             throw exception;
         } catch (Exception exception) {
+            if (uploaded) {
+                removeObjectQuietly(provider.client(), bucket, objectKey);
+            }
             throw new BusinessException("OBJECT_UPLOAD_FAILED",
                 "对象存储暂不可用，新增文件未写入", HttpStatus.PRECONDITION_FAILED);
         }
@@ -367,6 +380,20 @@ public class StorageService {
                 .build());
         } catch (Exception ignored) {
             // Best effort only for newly generated derivatives; source objects are never removed here.
+        }
+    }
+
+    public void removeUncommittedUploadObject(ObjectWriteResult result) {
+        if (result == null || !isObjectProvider(result.provider())
+            || !hasText(result.bucket()) || !hasText(result.objectKey())
+            || !result.objectKey().matches("objects/[0-9a-f]{2}/[0-9a-f]{32}")) {
+            return;
+        }
+        try {
+            ObjectStorageProvider provider = providerFor(result.provider());
+            removeObjectQuietly(provider.client(), result.bucket(), result.objectKey());
+        } catch (RuntimeException ignored) {
+            // Rollback compensation is best effort and never targets a committed object version.
         }
     }
 
@@ -963,11 +990,15 @@ public class StorageService {
         return "projects/" + file.projectId() + "/files/" + file.fileId() + "/" + checksum + "/" + safeName;
     }
 
-    private String stableUploadObjectKey(Long projectId, String assetUuid, String checksum, String fileName) {
-        String safeName = fileName == null || fileName.isBlank()
-            ? "upload-" + assetUuid
-            : fileName.replaceAll("[\\\\/\\p{Cntrl}]+", "_");
-        return "projects/" + projectId + "/uploads/" + assetUuid + "/" + checksum + "/" + safeName;
+    private void removeObjectQuietly(MinioClient client, String bucket, String objectKey) {
+        try {
+            client.removeObject(RemoveObjectArgs.builder()
+                .bucket(bucket)
+                .object(objectKey)
+                .build());
+        } catch (Exception ignored) {
+            // A failed, uncommitted write is never made visible by database metadata.
+        }
     }
 
     private String sha256File(Path path) {

@@ -223,7 +223,7 @@ assert_no_forbidden "default trial status" "${status_default}"
 [[ "$(json_expr "${status_default}" "data['data']['canWrite']")" == "false" ]]
 pass "无灰度配置时默认关闭且不可写"
 
-disabled_write="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"blocked-before-trial"}')"
+disabled_write="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"blocked-before-trial","confirmed":true}')"
 assert_not_ok "${disabled_write}"
 assert_no_forbidden "disabled write response" "${disabled_write}"
 [[ ! -e "${NAS_ROOT}/blocked-before-trial" ]]
@@ -244,7 +244,7 @@ assert_no_forbidden "root trial status" "${root_status}"
 [[ "$(json_expr "${root_status}" "data['data']['directoryAllowed']")" == "false" ]]
 pass "灰度开启后项目根目录仍因不在白名单内不可写"
 
-trial_root_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"trial-zone"}')"
+trial_root_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"trial-zone","confirmed":true}')"
 assert_ok "${trial_root_response}"
 assert_no_forbidden "trial root create response" "${trial_root_response}"
 [[ -d "${NAS_ROOT}/trial-zone" ]]
@@ -258,7 +258,7 @@ pass "命中允许目录时当前管理员可写"
 
 echo ""
 echo "--- 4. Allow inside range and reject outside range ---"
-inbox_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"inbox"}')"
+inbox_response="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"inbox","confirmed":true}')"
 assert_ok "${inbox_response}"
 assert_no_forbidden "allowed mkdir response" "${inbox_response}"
 [[ -d "${NAS_ROOT}/trial-zone/inbox" ]]
@@ -273,13 +273,13 @@ FILE_ID="$(json_expr "${upload_response}" "data['data']['fileId']")"
 [[ -f "${NAS_ROOT}/trial-zone/inbox/sample-source.txt" ]]
 pass "允许目录内可上传文件"
 
-outside_create="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"outside-denied"}')"
+outside_create="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"","name":"outside-denied","confirmed":true}')"
 assert_not_ok "${outside_create}"
 assert_no_forbidden "outside create denied response" "${outside_create}"
 [[ ! -e "${NAS_ROOT}/outside-denied" ]]
 pass "允许范围外新建目录被拒绝"
 
-move_outside="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":""}')"
+move_outside="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:move" '{"targetDirectory":"","confirmed":true}')"
 assert_not_ok "${move_outside}"
 assert_no_forbidden "move outside denied response" "${move_outside}"
 [[ -f "${NAS_ROOT}/trial-zone/inbox/sample-source.txt" ]]
@@ -287,7 +287,7 @@ pass "把允许目录内文件移出范围被拒绝"
 
 echo ""
 echo "--- 5. Role/account and disabled switch boundaries ---"
-viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"viewer-denied"}')"
+viewer_denied="$(post_json "${VIEWER_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"viewer-denied","confirmed":true}')"
 assert_not_ok "${viewer_denied}"
 assert_no_forbidden "viewer denied response" "${viewer_denied}"
 [[ ! -e "${NAS_ROOT}/trial-zone/viewer-denied" ]]
@@ -300,7 +300,7 @@ assert_no_forbidden "disabled trial status" "${disabled_status}"
 [[ "$(json_expr "${disabled_status}" "data['data']['enabled']")" == "false" ]]
 pass "管理员可关闭项目级 NAS 写入灰度"
 
-disabled_again="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"blocked-after-disable"}')"
+disabled_again="$(post_json "${ADMIN_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/nas/directories" '{"parentPath":"trial-zone","name":"blocked-after-disable","confirmed":true}')"
 assert_not_ok "${disabled_again}"
 assert_no_forbidden "disabled again response" "${disabled_again}"
 [[ ! -e "${NAS_ROOT}/trial-zone/blocked-after-disable" ]]

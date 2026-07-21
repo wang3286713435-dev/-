@@ -2,6 +2,12 @@
 # PLM-1: project lifecycle MVP smoke check.
 set -euo pipefail
 
+INT_BE1_BASE_URL_EXPLICIT="${BASE_URL+x}"
+INT_BE1_DB_CONTAINER_EXPLICIT="${DB_CONTAINER+x}"
+INT_BE1_DB_NAME_EXPLICIT="${DB_NAME+x}"
+INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
+INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
@@ -9,6 +15,11 @@ DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
 DB_NAME="${DB_NAME:-delivery_platform}"
 DB_USER="${DB_USER:-root}"
 DB_PASSWORD="${DB_PASSWORD:-root123}"
+# shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
+source "${ROOT_DIR}/scripts/dev/lib/int-be1-candidate-db.sh"
+
+# Candidate mode must bind the isolated schema before any SQL or fixture side effect.
+int_be1_bind_candidate_db
 
 PASS=0
 FAIL=0
@@ -28,7 +39,8 @@ fail() {
 }
 
 mysql_exec() {
-  docker exec "${DB_CONTAINER}" mysql --default-character-set=utf8mb4 -u"${DB_USER}" -p"${DB_PASSWORD}" "${DB_NAME}" -N -B -e "$1"
+  docker exec -e MYSQL_PWD="${DB_PASSWORD}" "${DB_CONTAINER}" \
+    mysql --default-character-set=utf8mb4 -u"${DB_USER}" "${DB_NAME}" -N -B -e "$1"
 }
 
 post_json() {
@@ -215,15 +227,32 @@ fi
 
 storage_count_before="$(mysql_exec "
 SELECT COUNT(1)
-FROM data_storage_objects
-WHERE deleted = 0
-  AND source_provider = 'PLATFORM'
-  AND object_key LIKE 'projects/${PROJECT_ID}/uploads/%/.workspace-keep';
+FROM data_project_storage_workspaces workspace
+JOIN data_storage_objects object ON object.id = workspace.marker_storage_object_id
+WHERE workspace.project_id = ${PROJECT_ID}
+  AND workspace.storage_mode = 'OBJECT_PRIMARY'
+  AND workspace.workspace_status = 'READY'
+  AND workspace.deleted = 0
+  AND object.storage_state = 'OBJECT_STORED'
+  AND object.deleted = 0;
 ")"
-if [[ "${storage_count_before}" == "1" ]]; then
-  pass "对象存储工作区占位记录存在"
+logical_root_count="$(mysql_exec "
+SELECT COUNT(1)
+FROM data_nas_directory_records directory
+JOIN data_project_storage_workspaces workspace ON workspace.root_directory_id = directory.id
+WHERE workspace.project_id = ${PROJECT_ID}
+  AND directory.project_id = ${PROJECT_ID}
+  AND directory.parent_id IS NULL
+  AND directory.relative_path = ''
+  AND directory.root_node = 1
+  AND directory.directory_mode = 'LOGICAL_OBJECT'
+  AND directory.status = 'ACTIVE'
+  AND directory.deleted = 0;
+")"
+if [[ "${storage_count_before}" == "1" && "${logical_root_count}" == "1" ]]; then
+  pass "对象主存工作区与唯一逻辑根目录已就绪"
 else
-  fail "对象存储工作区占位记录异常: ${storage_count_before}"
+  fail "对象主存工作区或逻辑根目录异常: workspace=${storage_count_before}, root=${logical_root_count}"
 fi
 
 echo "--- 4. Archive guardrails ---"
@@ -273,10 +302,11 @@ fi
 project_archived_count="$(mysql_exec "SELECT COUNT(1) FROM core_projects WHERE id = ${PROJECT_ID} AND deleted = 1 AND asset_status = 'ARCHIVED';")"
 storage_count_after="$(mysql_exec "
 SELECT COUNT(1)
-FROM data_storage_objects
-WHERE deleted = 0
-  AND source_provider = 'PLATFORM'
-  AND object_key LIKE 'projects/${PROJECT_ID}/uploads/%/.workspace-keep';
+FROM data_project_storage_workspaces workspace
+JOIN data_storage_objects object ON object.id = workspace.marker_storage_object_id
+WHERE workspace.project_id = ${PROJECT_ID}
+  AND workspace.deleted = 0
+  AND object.deleted = 0;
 ")"
 audit_count="$(mysql_exec "
 SELECT COUNT(1)

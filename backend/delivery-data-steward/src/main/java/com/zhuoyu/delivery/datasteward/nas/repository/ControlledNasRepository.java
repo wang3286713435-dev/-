@@ -201,18 +201,55 @@ public class ControlledNasRepository {
 
     public Optional<FileRecord> findFile(Long projectId, Long fileId) {
         List<FileRecord> rows = jdbcTemplate.query("""
-            SELECT id, project_id, original_name, file_kind, mime_type, size_bytes,
-                   storage_uri, logical_path, checksum, business_tag, discipline,
-                   version_no, process_status
-            FROM data_file_resources
-            WHERE project_id = :projectId
-              AND id = :fileId
-              AND deleted = 0
+            SELECT file.id, file.asset_uuid, file.project_id, file.original_name, file.file_kind,
+                   file.mime_type, file.size_bytes, file.storage_uri, file.storage_provider,
+                   file.logical_path, file.logical_directory_id, file.checksum,
+                   file.business_tag, file.discipline, file.version_no, file.process_status,
+                   version.id AS active_object_version_id,
+                   version.storage_object_id,
+                   version.checksum AS active_object_checksum,
+                   version.size_bytes AS active_object_size_bytes,
+                   object.provider AS object_provider
+            FROM data_file_resources file
+            LEFT JOIN data_file_object_versions version
+              ON version.file_id = file.id
+             AND version.active = 1
+             AND version.storage_state = 'OBJECT_STORED'
+             AND version.deleted = 0
+            LEFT JOIN data_storage_objects object
+              ON object.id = version.storage_object_id
+             AND object.storage_state = 'OBJECT_STORED'
+             AND object.deleted = 0
+            WHERE file.project_id = :projectId
+              AND file.id = :fileId
+              AND file.deleted = 0
+            ORDER BY version.id DESC
             LIMIT 1
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("fileId", fileId), ControlledNasRepository::mapFile);
         return rows.stream().findFirst();
+    }
+
+    public Optional<FileRecord> findActiveFileByDirectoryAndName(
+        Long projectId,
+        Long logicalDirectoryId,
+        String originalName
+    ) {
+        List<Long> rows = jdbcTemplate.query("""
+            SELECT id
+            FROM data_file_resources
+            WHERE project_id = :projectId
+              AND logical_directory_id = :logicalDirectoryId
+              AND original_name = :originalName
+              AND deleted = 0
+            ORDER BY id DESC
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("logicalDirectoryId", logicalDirectoryId)
+            .addValue("originalName", originalName), (rs, rowNum) -> rs.getLong("id"));
+        return rows.isEmpty() ? Optional.empty() : findFile(projectId, rows.getFirst());
     }
 
     public Long insertUploadedFile(
@@ -260,6 +297,7 @@ public class ControlledNasRepository {
     public Long insertObjectUploadedFile(
         String assetUuid,
         Long projectId,
+        Long logicalDirectoryId,
         String originalName,
         String fileKind,
         String mimeType,
@@ -275,13 +313,13 @@ public class ControlledNasRepository {
         jdbcTemplate.update("""
             INSERT INTO data_file_resources (
                 asset_uuid, project_id, original_name, file_kind, mime_type, size_bytes,
-                storage_uri, storage_provider, storage_key, logical_path, source_path_digest,
+                storage_uri, storage_provider, storage_key, logical_path, logical_directory_id, source_path_digest,
                 checksum, business_tag, discipline, source_type, version_no,
                 process_status, processed_at, review_status, confidence_level,
                 last_verified_at, created_by, updated_by
             ) VALUES (
                 :assetUuid, :projectId, :originalName, :fileKind, :mimeType, :sizeBytes,
-                :storageUri, 'OBJECT_STORAGE', NULL, :logicalPath, SHA2(:storageUri, 256),
+                :storageUri, 'OBJECT_STORAGE', NULL, :logicalPath, :logicalDirectoryId, SHA2(:storageUri, 256),
                 :checksum, :discipline, :discipline, 'USER_UPLOAD', :versionNo,
                 'PROCESSED', CURRENT_TIMESTAMP, 'APPROVED', 'HIGH',
                 CURRENT_TIMESTAMP, :operatorId, :operatorId
@@ -289,6 +327,7 @@ public class ControlledNasRepository {
             """, new MapSqlParameterSource()
             .addValue("assetUuid", assetUuid)
             .addValue("projectId", projectId)
+            .addValue("logicalDirectoryId", logicalDirectoryId)
             .addValue("originalName", originalName)
             .addValue("fileKind", fileKind)
             .addValue("mimeType", blankToNull(mimeType))
@@ -366,7 +405,7 @@ public class ControlledNasRepository {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    public void insertActiveObjectVersion(
+    public Long insertActiveObjectVersion(
         Long fileId,
         Long storageObjectId,
         String versionNo,
@@ -383,6 +422,7 @@ public class ControlledNasRepository {
             """, new MapSqlParameterSource()
             .addValue("fileId", fileId)
             .addValue("operatorId", operatorId));
+        KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO data_file_object_versions (
                 file_id, storage_object_id, version_no, active,
@@ -401,6 +441,110 @@ public class ControlledNasRepository {
             .addValue("contentType", object.contentType())
             .addValue("sizeBytes", object.sizeBytes())
             .addValue("verifiedAt", Timestamp.from(object.verifiedAt()))
+            .addValue("operatorId", operatorId), keyHolder);
+        return keyHolder.getKey().longValue();
+    }
+
+    public void updateObjectFileLogicalPosition(
+        Long projectId,
+        Long fileId,
+        Long logicalDirectoryId,
+        String originalName,
+        String logicalPath,
+        Long operatorId
+    ) {
+        int updated = jdbcTemplate.update("""
+            UPDATE data_file_resources file
+            SET file.original_name = :originalName,
+                file.logical_directory_id = :logicalDirectoryId,
+                file.logical_path = :logicalPath,
+                file.process_status = 'PROCESSED',
+                file.review_status = 'APPROVED',
+                file.confidence_level = 'HIGH',
+                file.updated_by = :operatorId
+            WHERE file.project_id = :projectId
+              AND file.id = :fileId
+              AND file.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions version
+                  JOIN data_storage_objects object ON object.id = version.storage_object_id
+                  WHERE version.file_id = file.id
+                    AND version.active = 1
+                    AND version.storage_state = 'OBJECT_STORED'
+                    AND version.deleted = 0
+                    AND object.storage_state = 'OBJECT_STORED'
+                    AND object.deleted = 0
+              )
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId)
+            .addValue("logicalDirectoryId", logicalDirectoryId)
+            .addValue("originalName", originalName)
+            .addValue("logicalPath", logicalPath)
+            .addValue("operatorId", operatorId));
+        if (updated != 1) {
+            throw new IllegalStateException("Object-primary file update lost its active object version");
+        }
+    }
+
+    public void markObjectFileQuarantined(
+        Long projectId,
+        Long fileId,
+        Long quarantineRecordId,
+        Long operatorId
+    ) {
+        jdbcTemplate.update("""
+            UPDATE data_file_resources file
+            SET file.process_status = 'QUARANTINED',
+                file.logical_quarantine_record_id = :quarantineRecordId,
+                file.updated_by = :operatorId
+            WHERE file.project_id = :projectId
+              AND file.id = :fileId
+              AND file.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions version
+                  WHERE version.file_id = file.id
+                    AND version.active = 1
+                    AND version.storage_state = 'OBJECT_STORED'
+                    AND version.deleted = 0
+              )
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId)
+            .addValue("quarantineRecordId", quarantineRecordId)
+            .addValue("operatorId", operatorId));
+    }
+
+    public void restoreObjectFile(
+        Long projectId,
+        Long fileId,
+        Long quarantineRecordId,
+        Long operatorId
+    ) {
+        jdbcTemplate.update("""
+            UPDATE data_file_resources file
+            SET file.process_status = 'PROCESSED',
+                file.review_status = 'APPROVED',
+                file.logical_quarantine_record_id = NULL,
+                file.updated_by = :operatorId
+            WHERE file.project_id = :projectId
+              AND file.id = :fileId
+              AND file.logical_quarantine_record_id = :quarantineRecordId
+              AND file.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions version
+                  WHERE version.file_id = file.id
+                    AND version.active = 1
+                    AND version.storage_state = 'OBJECT_STORED'
+                    AND version.deleted = 0
+              )
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId)
+            .addValue("quarantineRecordId", quarantineRecordId)
             .addValue("operatorId", operatorId));
     }
 
@@ -744,20 +888,36 @@ public class ControlledNasRepository {
     }
 
     private static FileRecord mapFile(ResultSet rs, int rowNum) throws SQLException {
+        Long logicalDirectoryId = rs.getObject("logical_directory_id") == null
+            ? null : rs.getLong("logical_directory_id");
+        Long activeObjectVersionId = rs.getObject("active_object_version_id") == null
+            ? null : rs.getLong("active_object_version_id");
+        Long storageObjectId = rs.getObject("storage_object_id") == null
+            ? null : rs.getLong("storage_object_id");
+        Long activeObjectSizeBytes = rs.getObject("active_object_size_bytes") == null
+            ? null : rs.getLong("active_object_size_bytes");
         return new FileRecord(
             rs.getLong("id"),
+            rs.getString("asset_uuid"),
             rs.getLong("project_id"),
             rs.getString("original_name"),
             rs.getString("file_kind"),
             rs.getString("mime_type"),
             rs.getLong("size_bytes"),
             rs.getString("storage_uri"),
+            rs.getString("storage_provider"),
             rs.getString("logical_path"),
+            logicalDirectoryId,
             rs.getString("checksum"),
             rs.getString("business_tag"),
             rs.getString("discipline"),
             rs.getString("version_no"),
-            rs.getString("process_status")
+            rs.getString("process_status"),
+            activeObjectVersionId,
+            storageObjectId,
+            rs.getString("active_object_checksum"),
+            activeObjectSizeBytes,
+            rs.getString("object_provider")
         );
     }
 
@@ -865,19 +1025,30 @@ public class ControlledNasRepository {
 
     public record FileRecord(
         Long id,
+        String assetUuid,
         Long projectId,
         String originalName,
         String fileKind,
         String mimeType,
         Long sizeBytes,
         String storageUri,
+        String storageProvider,
         String logicalPath,
+        Long logicalDirectoryId,
         String checksum,
         String businessTag,
         String discipline,
         String versionNo,
-        String processStatus
+        String processStatus,
+        Long activeObjectVersionId,
+        Long storageObjectId,
+        String activeObjectChecksum,
+        Long activeObjectSizeBytes,
+        String objectProvider
     ) {
+        public boolean objectStored() {
+            return activeObjectVersionId != null && storageObjectId != null;
+        }
     }
 
     public record QuarantineRecord(

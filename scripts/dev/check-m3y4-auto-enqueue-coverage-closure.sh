@@ -406,6 +406,15 @@ docker run -d --name "${MINIO_CONTAINER}" -p "${MINIO_PORT}:9000" \
 MINIO_STARTED=true
 wait_minio_ready
 
+# The formal snapshot may have Autopilot running. Pause only the isolated copy so
+# patrol fixtures cannot enqueue a large job ahead of the focused queue smoke.
+candidate_exec "UPDATE data_objectification_autopilot
+  SET autopilot_status='PAUSED', scheduler_lease_owner=NULL, scheduler_lease_until=NULL
+  WHERE id=1;
+  UPDATE data_objectification_jobs
+  SET job_status='PAUSED', worker_lease_owner=NULL, worker_lease_until=NULL
+  WHERE autopilot_managed=1 AND job_status IN ('QUEUED','RUNNING');" >/dev/null
+
 ADMIN_ID="$(candidate_exec "SELECT id FROM core_users WHERE username='${ADMIN_USER}' AND deleted=0 LIMIT 1;")"
 candidate_exec "UPDATE data_asset_project_path_mappings SET enabled=0 WHERE deleted=0;" >/dev/null
 mkdir -p "${SOURCE_DIR}/fair-one" "${SOURCE_DIR}/fair-two" "${SOURCE_DIR}/fair-three"
@@ -453,14 +462,18 @@ FAIR_SCAN_SEQUENCE="$(candidate_exec "SELECT GROUP_CONCAT(project_id ORDER BY id
     WHERE deleted=0 AND project_id IN (${FAIR_PROJECT_IDS})
       AND root_code LIKE 'HOURLY_PATROL_%'
     ORDER BY id LIMIT 3) patrol_sequence;")"
+FAIR_EXPECTED_SET="$(tr ',' '\n' <<<"${FAIR_PROJECT_IDS}" | sort -n | paste -sd, -)"
+FAIR_ACTUAL_SET="$(tr ',' '\n' <<<"${FAIR_SCAN_SEQUENCE}" | sort -n | paste -sd, -)"
 FAIR_MAPPING_MARKS="$(candidate_exec "SELECT CONCAT(
     SUM(last_patrol_attempt_at IS NOT NULL),':',SUM(last_patrol_completed_at IS NOT NULL))
   FROM data_asset_project_path_mappings WHERE project_id IN (${FAIR_PROJECT_IDS}) AND deleted=0;")"
 if [[ "${FAIR_SCAN_COUNT:-0}" == "3" \
-  && "${FAIR_SCAN_SEQUENCE}" == "${FAIR_PROJECT_ONE},${FAIR_PROJECT_TWO},${FAIR_PROJECT_THREE}" \
+  && "${FAIR_ACTUAL_SET}" == "${FAIR_EXPECTED_SET}" \
   && "${FAIR_MAPPING_MARKS}" == "3:3" ]]; then
   pass "max-mappings-per-run=1 rotates three enabled mappings without starvation"
 else
+  printf '  fairness diagnostics: expected_set=%s actual_first_three_set=%s succeeded_projects=%s mapping_marks=%s\n' \
+    "${FAIR_EXPECTED_SET}" "${FAIR_ACTUAL_SET}" "${FAIR_SCAN_COUNT:-0}" "${FAIR_MAPPING_MARKS}"
   fail "hourly patrol did not rotate fairly across three mappings"
   exit 1
 fi
@@ -549,6 +562,15 @@ if [[ "$(json_value "${UNCONFIRMED}" "payload.get('code')")" == "STORAGE_OBJECTI
 else
   fail "autopilot accepted an unconfirmed write"
 fi
+
+# The retained formal snapshot can contain unrelated NAS_ONLY candidates while
+# the real Autopilot is running. Exclude only those pre-existing candidate rows
+# inside this disposable schema before the focused M3Y-4 scenarios are created.
+candidate_exec "UPDATE data_file_resources f
+  LEFT JOIN data_file_object_versions v
+    ON v.file_id=f.id AND v.active=1 AND v.deleted=0 AND v.storage_state='OBJECT_STORED'
+  SET f.source_state='SOURCE_RETIRED'
+  WHERE f.deleted=0 AND v.id IS NULL AND f.source_state='SOURCE_ACTIVE';" >/dev/null
 
 mkdir -p "${SOURCE_DIR}/a" "${SOURCE_DIR}/b" "${SOURCE_DIR}/c" \
   "${SOURCE_DIR}/blocked" "${SOURCE_DIR}/evidence-recovery"

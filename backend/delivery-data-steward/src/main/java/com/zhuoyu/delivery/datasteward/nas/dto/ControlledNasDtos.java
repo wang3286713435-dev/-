@@ -12,7 +12,8 @@ public final class ControlledNasDtos {
     public record DirectoryCreateRequest(
         String parentPath,
         @NotBlank(message = "文件夹名称不能为空")
-        String name
+        String name,
+        Boolean confirmed
     ) {
     }
 
@@ -20,37 +21,74 @@ public final class ControlledNasDtos {
         @NotBlank(message = "请选择文件夹")
         String sourcePath,
         @NotBlank(message = "新名称不能为空")
-        String newName
+        String newName,
+        Boolean confirmed
     ) {
     }
 
     public record DirectoryMoveRequest(
         @NotBlank(message = "请选择文件夹")
         String sourcePath,
-        String targetDirectory
+        String targetDirectory,
+        Boolean confirmed
     ) {
     }
 
     public record DirectoryQuarantineRequest(
         @NotBlank(message = "请选择文件夹")
         String sourcePath,
-        String reason
+        String reason,
+        Boolean confirmed
     ) {
     }
 
     public record FileRenameRequest(
         @NotBlank(message = "新名称不能为空")
-        String newName
+        String newName,
+        Boolean confirmed
     ) {
     }
 
     public record FileMoveRequest(
-        String targetDirectory
+        String targetDirectory,
+        Boolean confirmed
     ) {
     }
 
     public record FileQuarantineRequest(
-        String reason
+        String reason,
+        Boolean confirmed
+    ) {
+    }
+
+    public record LogicalDirectoryCreateRequest(
+        Long parentDirectoryId,
+        @NotBlank(message = "文件夹名称不能为空")
+        String name,
+        Integer sortOrder,
+        Boolean confirmed
+    ) {
+    }
+
+    public record LogicalDirectoryUpdateRequest(
+        String name,
+        Long parentDirectoryId,
+        Integer sortOrder,
+        Boolean confirmed
+    ) {
+    }
+
+    public record LogicalDirectoryResponse(
+        Long directoryId,
+        Long projectId,
+        Long parentDirectoryId,
+        String name,
+        String displayPath,
+        String pathHint,
+        Integer sortOrder,
+        String status,
+        String directoryMode,
+        Boolean root
     ) {
     }
 
@@ -78,7 +116,12 @@ public final class ControlledNasDtos {
         String checkedDirectory,
         String disabledReason,
         String traceId,
-        Instant updatedAt
+        Instant updatedAt,
+        String writeMode,
+        Long logicalDirectoryId,
+        boolean objectPrimaryReady,
+        boolean canUploadObject,
+        boolean canManageObjectFiles
     ) {
     }
 
