@@ -126,6 +126,54 @@ public class StorageService {
         }
     }
 
+    public StoredResource openExactObjectVersion(
+        Long fileId,
+        Long objectVersionId,
+        String expectedChecksum,
+        String fallbackContentType
+    ) {
+        String normalizedExpectedChecksum = normalizedChecksum(expectedChecksum);
+        if (fileId == null || objectVersionId == null || normalizedExpectedChecksum == null) {
+            throw new BusinessException("STORAGE_OBJECT_VERSION_TARGET_REQUIRED",
+                "对象版本读取目标不完整", HttpStatus.BAD_REQUEST);
+        }
+        List<ExactObjectVersion> rows = jdbcTemplate.query("""
+            SELECT ov.id, ov.file_id, ov.storage_object_id,
+                   COALESCE(ov.checksum, so.checksum) AS checksum,
+                   COALESCE(ov.content_type, so.content_type) AS content_type,
+                   COALESCE(ov.size_bytes, so.size_bytes) AS size_bytes,
+                   ov.storage_state, ov.deleted AS version_deleted, so.deleted AS object_deleted
+            FROM data_file_object_versions ov
+            JOIN data_storage_objects so ON so.id = ov.storage_object_id
+            WHERE ov.file_id = :fileId AND ov.id = :objectVersionId
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("fileId", fileId)
+            .addValue("objectVersionId", objectVersionId), (rs, rowNum) -> new ExactObjectVersion(
+            rs.getLong("storage_object_id"),
+            rs.getString("checksum"),
+            rs.getString("content_type"),
+            rs.getObject("size_bytes", Long.class),
+            rs.getString("storage_state"),
+            rs.getBoolean("version_deleted"),
+            rs.getBoolean("object_deleted")
+        ));
+        ExactObjectVersion version = rows.stream().findFirst()
+            .orElseThrow(() -> new BusinessException("STORAGE_OBJECT_VERSION_NOT_FOUND",
+                "固定对象版本不存在", HttpStatus.NOT_FOUND));
+        if (version.versionDeleted() || version.objectDeleted()
+            || !"OBJECT_STORED".equalsIgnoreCase(version.storageState())) {
+            throw new BusinessException("STORAGE_OBJECT_VERSION_NOT_READABLE",
+                "固定对象版本当前不可读取", HttpStatus.CONFLICT);
+        }
+        if (!normalizedExpectedChecksum.equals(normalizedChecksum(version.checksum()))) {
+            throw new BusinessException("STORAGE_OBJECT_VERSION_CHECKSUM_MISMATCH",
+                "固定对象版本校验失败", HttpStatus.CONFLICT);
+        }
+        return openStoredObject(version.storageObjectId(),
+            hasText(version.contentType()) ? version.contentType() : fallbackContentType);
+    }
+
     private StoredResource openObjectReadable(StorageReference reference, FileAssetResponse file) {
         ObjectStorageProvider provider = providerFor(reference.provider());
         try {
@@ -1061,6 +1109,15 @@ public class StorageService {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
+    private String normalizedChecksum(String value) {
+        String normalized = text(value);
+        if (normalized == null) {
+            return null;
+        }
+        normalized = normalized.toLowerCase(Locale.ROOT);
+        return normalized.startsWith("sha256:") ? normalized.substring("sha256:".length()) : normalized;
+    }
+
     private boolean hasText(String value) {
         return value != null && !value.isBlank();
     }
@@ -1155,6 +1212,17 @@ public class StorageService {
         String checksum,
         Long sizeBytes,
         Instant lastVerifiedAt
+    ) {
+    }
+
+    private record ExactObjectVersion(
+        Long storageObjectId,
+        String checksum,
+        String contentType,
+        Long sizeBytes,
+        String storageState,
+        boolean versionDeleted,
+        boolean objectDeleted
     ) {
     }
 
