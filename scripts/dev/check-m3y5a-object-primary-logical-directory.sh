@@ -9,7 +9,7 @@ INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
 INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT_DIR="${ROOT_DIR}/scripts/dev"
-BASE_URL="${BASE_URL:-http://127.0.0.1:18185}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
 STATE_DIR="${INT_BE1_STATE_DIR:-/tmp/delivery-m3y5a-runtime}"
 STATE_FILE="${INT_BE1_STATE_FILE:-${STATE_DIR}/state.env}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
@@ -25,7 +25,7 @@ MINIO_IMAGE="${MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}"
 # shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
 source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
 
-# Fail closed before traps, fixtures or SQL: 18185 must be the retained isolated candidate.
+# Fail closed before traps, fixtures or SQL: the requested candidate must own the isolated schema.
 int_be1_bind_candidate_db
 
 PASS=0
@@ -47,6 +47,7 @@ FORMAL_RUNTIME_BEFORE=""
 FORMAL_FLYWAY_BEFORE=""
 FORMAL_518_BEFORE=""
 FORMAL_AUTOPILOT_BEFORE=""
+FORMAL_AUDIT_BEFORE=""
 STATIC_BEFORE=""
 
 pass() {
@@ -111,6 +112,27 @@ formal_518_snapshot() {
     (SELECT COUNT(1) FROM ${FORMAL_DB}.data_storage_reconciliation_executions WHERE project_id=518),
     (SELECT COUNT(1) FROM ${FORMAL_DB}.core_projects WHERE id=518)
   ),256);"
+}
+
+formal_audit_snapshot() {
+  root_exec "SELECT CONCAT_WS(':',
+    (SELECT COUNT(1) FROM ${FORMAL_DB}.core_audit_logs
+      WHERE action_code='core.auth.login'),
+    (SELECT COALESCE(MAX(id),0) FROM ${FORMAL_DB}.core_audit_logs
+      WHERE action_code='core.auth.login'),
+    (SELECT SHA2(COALESCE(GROUP_CONCAT(CONCAT_WS('|',
+        id,project_id,module_code,action_code,target_type,target_id,
+        operator_id,trace_id,details_hash,created_stamp)
+      ORDER BY id SEPARATOR '||'),''),256)
+      FROM (SELECT id,COALESCE(project_id,'') AS project_id,module_code,action_code,
+          target_type,COALESCE(target_id,'') AS target_id,
+          COALESCE(operator_id,'') AS operator_id,COALESCE(trace_id,'') AS trace_id,
+          SHA2(COALESCE(CAST(details_json AS CHAR),''),256) AS details_hash,
+          DATE_FORMAT(created_at,'%Y-%m-%d %H:%i:%s') AS created_stamp
+        FROM ${FORMAL_DB}.core_audit_logs
+        WHERE action_code='core.auth.login'
+        ORDER BY id DESC LIMIT 20) recent)
+  );"
 }
 
 static_snapshot() {
@@ -296,15 +318,9 @@ login() {
 }
 
 formal_autopilot_status() {
-  local response token
-  response="$(curl -sS --connect-timeout 3 --max-time 30 -X POST \
-    'http://127.0.0.1:8080/api/core/auth/login' -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${ADMIN_USER}\",\"password\":\"${ADMIN_PASSWORD}\"}")"
-  token="$(json_value "${response}" "data['accessToken']")"
-  response="$(curl -sS --connect-timeout 3 --max-time 30 \
-    'http://127.0.0.1:8080/api/data-steward/storage-objectification-autopilot/status' \
-    -H "Authorization: Bearer ${token}")"
-  json_value "${response}" "data['autopilotStatus']"
+  root_exec "SELECT COALESCE(
+    (SELECT autopilot_status FROM ${FORMAL_DB}.data_objectification_autopilot WHERE id=1 LIMIT 1),
+    '__MISSING__');"
 }
 
 create_project() {
@@ -348,11 +364,23 @@ object_invariant() {
 printf 'M3Y-5A isolated object-primary and logical-directory smoke\n'
 cd "${ROOT_DIR}"
 
+FORMAL_LOGIN_PATTERN='127\.0\.0\.1:8080/api/core/auth/'"login"
+if rg -n -- "${FORMAL_LOGIN_PATTERN}" "$0" >/dev/null; then
+  fail "M3Y-5A script contains a formal login request"
+  exit 1
+fi
+
 FORMAL_RUNTIME_BEFORE="$(formal_runtime)"
 FORMAL_FLYWAY_BEFORE="$(formal_flyway)"
 FORMAL_518_BEFORE="$(formal_518_snapshot)"
 FORMAL_AUTOPILOT_BEFORE="$(formal_autopilot_status)"
+FORMAL_AUDIT_BEFORE="$(formal_audit_snapshot)"
 STATIC_BEFORE="$(static_snapshot)"
+if [[ -z "${FORMAL_AUTOPILOT_BEFORE}" || "${FORMAL_AUTOPILOT_BEFORE}" == "__MISSING__" \
+  || -z "${FORMAL_AUDIT_BEFORE}" ]]; then
+  fail "formal read-only snapshot is incomplete"
+  exit 1
+fi
 
 if [[ "$(candidate_exec "SELECT COUNT(1) FROM flyway_schema_history WHERE version='55' AND success=1;")" == "1" ]] \
   && [[ "$(candidate_exec "SELECT COUNT(1) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='data_project_storage_workspaces';")" == "1" ]] \
@@ -394,9 +422,9 @@ chmod 700 "${CANDIDATE_LAUNCHER}"
 screen -S "${ORIGINAL_CANDIDATE_SCREEN}" -X quit >/dev/null 2>&1 || true
 stop_pid "${CANDIDATE_PID}"
 screen -dmS "${ORIGINAL_CANDIDATE_SCREEN}" "${CANDIDATE_LAUNCHER}"
-wait_health || { fail "18185 candidate failed to restart with one-time MinIO"; exit 1; }
+wait_health || { fail "candidate ${CANDIDATE_PORT} failed to restart with one-time MinIO"; exit 1; }
 replace_candidate_pid "$(listener_pid "${CANDIDATE_PORT}")"
-pass "18185 uses the isolated schema, restricted account and one-time MinIO"
+pass "candidate ${CANDIDATE_PORT} uses the isolated schema, restricted account and one-time MinIO"
 
 TOKEN="$(login "${ADMIN_USER}" "${ADMIN_PASSWORD}")"
 PROJECT_CODE="M3Y5A-${RUN_ID//_/-}"
@@ -751,28 +779,34 @@ if [[ "$(formal_runtime)" == "${FORMAL_RUNTIME_BEFORE}" ]] \
   && [[ "$(formal_flyway)" == "${FORMAL_FLYWAY_BEFORE}" ]] \
   && [[ "$(formal_518_snapshot)" == "${FORMAL_518_BEFORE}" ]] \
   && [[ "$(formal_autopilot_status)" == "${FORMAL_AUTOPILOT_BEFORE}" ]] \
+  && [[ "$(formal_audit_snapshot)" == "${FORMAL_AUDIT_BEFORE}" ]] \
   && [[ "$(static_snapshot)" == "${STATIC_BEFORE}" ]]; then
-  pass "formal 8080, Flyway, project 518, Autopilot state and static output are unchanged"
+  pass "formal audit, 8080, Flyway, project 518, Autopilot and static output are unchanged"
 else
   fail "formal runtime or protected formal state changed"
 fi
 
 docker rm -f "${MINIO_CONTAINER}" >/dev/null
 MINIO_STARTED=false
-if CLEANUP_OUTPUT="$(BASE_URL="${BASE_URL}" CANDIDATE_PORT="${CANDIDATE_PORT}" \
+set +e
+CLEANUP_OUTPUT="$(BASE_URL="${BASE_URL}" CANDIDATE_PORT="${CANDIDATE_PORT}" \
   INT_BE1_STATE_DIR="${STATE_DIR}" INT_BE1_STATE_FILE="${STATE_FILE}" \
-  bash "${SCRIPT_DIR}/check-int-be1-unified-backend.sh" cleanup 2>&1)"; then
-  CLEANED=true
-  printf '%s\n' "${CLEANUP_OUTPUT}"
-  if [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] \
-    && [[ "$(root_exec "SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name='${DB_NAME}';")" == "0" ]]; then
-    pass "candidate process, schema, restricted account and one-time MinIO are fully cleaned"
-  else
-    fail "candidate cleanup is incomplete"
-  fi
-else
+  bash "${SCRIPT_DIR}/check-int-be1-unified-backend.sh" cleanup 2>&1)"
+CLEANUP_STATUS=$?
+set -e
+CLEANED=true
+if [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] \
+  && [[ "$(root_exec "SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name='${DB_NAME}';")" == "0" ]] \
+  && [[ ! -e "${STATE_FILE}" ]] \
+  && [[ "$(formal_runtime)" == "${FORMAL_RUNTIME_BEFORE}" ]] \
+  && [[ "$(formal_flyway)" == "${FORMAL_FLYWAY_BEFORE}" ]] \
+  && [[ "$(formal_audit_snapshot)" == "${FORMAL_AUDIT_BEFORE}" ]]; then
+  pass "candidate resources are cleaned and formal login audit remains unchanged"
+elif [[ "${CLEANUP_STATUS}" -ne 0 ]]; then
   printf '%s\n' "${CLEANUP_OUTPUT}" >&2
   fail "isolated candidate cleanup failed"
+else
+  fail "candidate cleanup is incomplete"
 fi
 rm -rf "${TMP_DIR}"
 

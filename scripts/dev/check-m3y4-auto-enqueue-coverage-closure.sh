@@ -8,7 +8,7 @@ INT_BE1_DB_NAME_EXPLICIT="${DB_NAME+x}"
 INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
 INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-BASE_URL="${BASE_URL:-http://127.0.0.1:18185}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
 STATE_DIR="${INT_BE1_STATE_DIR:-/tmp/delivery-m3y4-runtime}"
 STATE_FILE="${INT_BE1_STATE_FILE:-${STATE_DIR}/state.env}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
@@ -127,10 +127,21 @@ restore_candidate() {
 
 cleanup_candidate() {
   [[ "${CANDIDATE_CLEANED}" == "false" && -f "${STATE_FILE}" ]] || return 0
+  set +e
   INT_BE1_STATE_DIR="${STATE_DIR}" INT_BE1_STATE_FILE="${STATE_FILE}" \
     BASE_URL="${BASE_URL}" CANDIDATE_PORT="${CANDIDATE_PORT}" \
     bash "${SCRIPT_DIR}/check-int-be1-unified-backend.sh" cleanup >/dev/null
+  local cleanup_status=$?
+  set -e
+  if [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] \
+    && [[ "$(root_exec "SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name='${CANDIDATE_SCHEMA}';")" == "0" ]] \
+    && [[ "$(root_exec "SELECT COUNT(1) FROM mysql.user WHERE user='${CANDIDATE_USER}';")" == "0" ]] \
+    && [[ ! -e "${STATE_FILE}" ]]; then
+    CANDIDATE_CLEANED=true
+    return 0
+  fi
   CANDIDATE_CLEANED=true
+  return "${cleanup_status}"
 }
 
 cleanup() {
@@ -243,16 +254,11 @@ formal_db_now() {
   root_exec "SELECT SHA2(CONCAT_WS('|',
     (SELECT COUNT(1) FROM ${FORMAL_DB}.core_projects),
     (SELECT COUNT(1) FROM ${FORMAL_DB}.core_users),
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_file_resources),
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_storage_objects),
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_objectification_jobs),
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_objectification_job_items),
     (SELECT COUNT(1) FROM ${FORMAL_DB}.data_file_resources WHERE project_id=518),
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_objectification_job_items WHERE project_id=518),
     (SELECT COUNT(1) FROM ${FORMAL_DB}.data_storage_reconciliation_batches WHERE project_id=518),
-    (SELECT COALESCE(AUTO_INCREMENT,0) FROM information_schema.tables WHERE table_schema='${FORMAL_DB}' AND table_name='data_file_resources'),
-    (SELECT COALESCE(AUTO_INCREMENT,0) FROM information_schema.tables WHERE table_schema='${FORMAL_DB}' AND table_name='data_objectification_jobs'),
-    (SELECT COALESCE(AUTO_INCREMENT,0) FROM information_schema.tables WHERE table_schema='${FORMAL_DB}' AND table_name='data_objectification_job_items')
+    (SELECT COUNT(1) FROM ${FORMAL_DB}.data_storage_reconciliation_executions WHERE project_id=518),
+    (SELECT COUNT(1) FROM ${FORMAL_DB}.core_audit_logs WHERE action_code='core.auth.login'),
+    (SELECT COALESCE(MAX(id),0) FROM ${FORMAL_DB}.core_audit_logs WHERE action_code='core.auth.login')
   ), 256);"
 }
 
@@ -446,27 +452,35 @@ screen -dmS "${WORKER_SCREEN}" "${WORKER_LAUNCHER}"
 CANDIDATE_TEMP_MODE=true
 wait_health || { fail "candidate failed to restart with isolated MinIO"; exit 1; }
 replace_candidate_pid "$(listener_pid "${CANDIDATE_PORT}")"
-pass "18185 candidate uses the isolated schema, restricted account and one-time MinIO"
+pass "candidate ${CANDIDATE_PORT} uses the isolated schema, restricted account and one-time MinIO"
 
 TOKEN="$(login "${ADMIN_USER}" "${ADMIN_PASSWORD}")"
+FAIR_EXPECTED_SET="$(tr ',' '\n' <<<"${FAIR_PROJECT_IDS}" | sort -n | paste -sd, -)"
+FAIR_SCAN_COUNT="0"
+FAIR_SCAN_SEQUENCE=""
+FAIR_ACTUAL_SET=""
+FAIR_MAPPING_MARKS="0:0"
 for _ in {1..60}; do
   FAIR_SCAN_COUNT="$(candidate_exec "SELECT COUNT(DISTINCT project_id)
     FROM data_asset_scan_tasks
     WHERE deleted=0 AND project_id IN (${FAIR_PROJECT_IDS})
       AND root_code LIKE 'HOURLY_PATROL_%' AND status='SUCCEEDED';")"
-  [[ "${FAIR_SCAN_COUNT}" == "3" ]] && break
+  FAIR_SCAN_SEQUENCE="$(candidate_exec "SELECT GROUP_CONCAT(project_id ORDER BY id SEPARATOR ',')
+    FROM (SELECT id,project_id FROM data_asset_scan_tasks
+      WHERE deleted=0 AND project_id IN (${FAIR_PROJECT_IDS})
+        AND root_code LIKE 'HOURLY_PATROL_%'
+      ORDER BY id LIMIT 3) patrol_sequence;")"
+  FAIR_ACTUAL_SET="$(tr ',' '\n' <<<"${FAIR_SCAN_SEQUENCE}" | sed '/^$/d' | sort -n | paste -sd, -)"
+  FAIR_MAPPING_MARKS="$(candidate_exec "SELECT CONCAT(
+      SUM(last_patrol_attempt_at IS NOT NULL),':',SUM(last_patrol_completed_at IS NOT NULL))
+    FROM data_asset_project_path_mappings WHERE project_id IN (${FAIR_PROJECT_IDS}) AND deleted=0;")"
+  if [[ "${FAIR_SCAN_COUNT}" == "3" \
+    && "${FAIR_ACTUAL_SET}" == "${FAIR_EXPECTED_SET}" \
+    && "${FAIR_MAPPING_MARKS}" == "3:3" ]]; then
+    break
+  fi
   sleep 1
 done
-FAIR_SCAN_SEQUENCE="$(candidate_exec "SELECT GROUP_CONCAT(project_id ORDER BY id SEPARATOR ',')
-  FROM (SELECT id,project_id FROM data_asset_scan_tasks
-    WHERE deleted=0 AND project_id IN (${FAIR_PROJECT_IDS})
-      AND root_code LIKE 'HOURLY_PATROL_%'
-    ORDER BY id LIMIT 3) patrol_sequence;")"
-FAIR_EXPECTED_SET="$(tr ',' '\n' <<<"${FAIR_PROJECT_IDS}" | sort -n | paste -sd, -)"
-FAIR_ACTUAL_SET="$(tr ',' '\n' <<<"${FAIR_SCAN_SEQUENCE}" | sort -n | paste -sd, -)"
-FAIR_MAPPING_MARKS="$(candidate_exec "SELECT CONCAT(
-    SUM(last_patrol_attempt_at IS NOT NULL),':',SUM(last_patrol_completed_at IS NOT NULL))
-  FROM data_asset_project_path_mappings WHERE project_id IN (${FAIR_PROJECT_IDS}) AND deleted=0;")"
 if [[ "${FAIR_SCAN_COUNT:-0}" == "3" \
   && "${FAIR_ACTUAL_SET}" == "${FAIR_EXPECTED_SET}" \
   && "${FAIR_MAPPING_MARKS}" == "3:3" ]]; then
@@ -566,6 +580,27 @@ fi
 # The retained formal snapshot can contain unrelated NAS_ONLY candidates while
 # the real Autopilot is running. Exclude only those pre-existing candidate rows
 # inside this disposable schema before the focused M3Y-4 scenarios are created.
+candidate_exec "UPDATE data_objectification_job_items item
+  JOIN data_objectification_jobs job ON job.id=item.job_id
+  SET item.item_status='SKIPPED',
+      item.failure_reason='ISOLATED_FIXTURE_RESET',
+      item.completed_at=COALESCE(item.completed_at,CURRENT_TIMESTAMP),
+      item.updated_at=CURRENT_TIMESTAMP
+  WHERE job.autopilot_managed=1 AND item.item_status IN ('PENDING','RUNNING');
+  UPDATE data_objectification_jobs
+  SET job_status='CANCELED',
+      terminal_reason='ISOLATED_FIXTURE_RESET',
+      worker_lease_owner=NULL,
+      worker_lease_until=NULL,
+      finished_at=COALESCE(finished_at,CURRENT_TIMESTAMP),
+      updated_at=CURRENT_TIMESTAMP
+  WHERE autopilot_managed=1 AND job_status IN ('QUEUED','RUNNING','PAUSED');
+  UPDATE data_objectification_autopilot
+  SET scheduler_lease_owner=NULL,
+      scheduler_lease_until=NULL,
+      last_created_job_id=NULL,
+      last_project_id=NULL
+  WHERE id=1;" >/dev/null
 candidate_exec "UPDATE data_file_resources f
   LEFT JOIN data_file_object_versions v
     ON v.file_id=f.id AND v.active=1 AND v.deleted=0 AND v.storage_state='OBJECT_STORED'
@@ -650,6 +685,8 @@ fi
 
 RECOVERY_RESUME="$(api_post '/api/data-steward/storage-objectification-autopilot:resume' '{"confirmed":true}')"
 assert_ok "${RECOVERY_RESUME}"
+RECOVERY_TICK="$(api_post '/api/data-steward/storage-objectification-autopilot:tick' '{"confirmed":true}')"
+assert_ok "${RECOVERY_TICK}"
 if wait_project_objectified "${PROJECT_E}" 1; then
   pass "restored evidence becomes eligible and is enqueued under normal autopilot controls"
 else
@@ -884,7 +921,7 @@ if cleanup_candidate \
   && [[ ! -e "${STATE_FILE}" ]] \
   && [[ -z "$(docker ps -a --filter "name=^/${MINIO_CONTAINER}$" --format '{{.Names}}')" ]] \
   && [[ ! -e "${SOURCE_DIR}" && ! -e "${TMP_DIR}" ]]; then
-  pass "18185, isolated schema/account, one-time MinIO, state and fixtures are cleaned"
+  pass "candidate ${CANDIDATE_PORT}, isolated schema/account, one-time MinIO, state and fixtures are cleaned"
 else
   fail "isolated candidate resources were not fully cleaned"
 fi
