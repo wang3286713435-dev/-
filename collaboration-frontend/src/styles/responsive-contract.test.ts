@@ -21,3 +21,12 @@ test('WEB-G1 stylesheet keeps controls touchable, focus visible and motion optio
   assert.match(teamSource, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.doesNotMatch(teamSource, /linear-gradient|radial-gradient|backdrop-filter/);
 });
+
+test('BIM V1A mobile navigation remains one scrollable row with safe content clearance', () => {
+  const source = readFileSync(new URL('./main.css', import.meta.url), 'utf8');
+
+  assert.match(source, /\.project-bottom-nav\s*\{[\s\S]*overflow-x:\s*auto/);
+  assert.match(source, /\.project-bottom-nav\s*\{[\s\S]*grid-auto-flow:\s*column/);
+  assert.match(source, /\.project-bottom-nav a\s*\{[\s\S]*min-width:\s*72px/);
+  assert.match(source, /\.project-main\s*\{[\s\S]*calc\(82px \+ env\(safe-area-inset-bottom\)\)/);
+});

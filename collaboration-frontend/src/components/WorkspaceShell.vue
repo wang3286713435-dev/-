@@ -23,6 +23,8 @@
             v-for="item in navigation"
             :key="item.name"
             :to="{ name: item.name, params: { projectId: props.projectId } }"
+            :class="{ 'router-link-active': isNavigationActive(item.name) }"
+            :aria-current="isNavigationActive(item.name) ? 'page' : undefined"
           >
             <span aria-hidden="true">{{ item.marker }}</span>
             {{ item.label }}
@@ -41,6 +43,8 @@
         v-for="item in navigation"
         :key="item.name"
         :to="{ name: item.name, params: { projectId: props.projectId } }"
+        :class="{ 'router-link-active': isNavigationActive(item.name) }"
+        :aria-current="isNavigationActive(item.name) ? 'page' : undefined"
       >
         <span aria-hidden="true">{{ item.marker }}</span>
         {{ item.label }}
@@ -51,6 +55,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useRoute } from 'vue-router';
 
 import ZhuoyuBrandMark from '@/components/ZhuoyuBrandMark.vue';
 import { hasProjectPermission } from '@/lib/project-roles';
@@ -62,22 +67,35 @@ const props = defineProps<{
   permissions?: string[];
   bimReady?: boolean;
 }>();
+const route = useRoute();
 
 const allNavigation = [
   { name: 'project-overview', label: '概览', marker: '概' },
-  { name: 'project-team', label: '团队', marker: '团', permission: ['TEAM', 'VIEW'] },
-  { name: 'project-bim', label: 'BIM', marker: 'BIM', permission: ['BIM', 'VIEW'] }
+  { name: 'project-files', label: '文件', marker: '文' },
+  { name: 'project-models', label: '模型', marker: '模' },
+  { name: 'project-team', label: '团队', marker: '团' },
+  { name: 'project-business', label: '经营', marker: '经' }
 ] as const;
 
-const navigation = computed(() => allNavigation.filter((item) => {
-  if (!('permission' in item)) return true;
-  if (item.name === 'project-bim' && !props.bimReady) return false;
-  if (item.name === 'project-team') {
+const navigation = computed(() => allNavigation.filter((item) => canNavigate(item.name)));
+
+function isNavigationActive(name: typeof allNavigation[number]['name']): boolean {
+  return route.name === name
+    || (name === 'project-models' && route.name === 'project-model-detail');
+}
+
+function canNavigate(name: typeof allNavigation[number]['name']): boolean {
+  if (name === 'project-overview') return true;
+  if (name === 'project-files') {
+    return hasProjectPermission(props.permissions, 'FILE', 'VIEW');
+  }
+  if (name === 'project-models') {
+    return hasProjectPermission(props.permissions, 'BIM', 'VIEW');
+  }
+  if (name === 'project-team') {
     return hasProjectPermission(props.permissions, 'TEAM', 'VIEW');
   }
-  const [moduleCode, actionCode] = item.permission;
-  return props.permissions?.some((permission) =>
-    permission.startsWith(`${moduleCode}:${actionCode}:`)
-  ) ?? false;
-}));
+  return hasProjectPermission(props.permissions, 'BUSINESS', 'VIEW')
+    && hasProjectPermission(props.permissions, 'BUSINESS', 'EDIT');
+}
 </script>

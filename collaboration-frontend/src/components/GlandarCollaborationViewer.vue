@@ -1,11 +1,19 @@
 <template>
-  <section ref="shellRef" class="viewer-shell" :class="`is-${status}`">
+  <section
+    ref="shellRef"
+    class="viewer-shell"
+    :class="`is-${status}`"
+    role="region"
+    tabindex="0"
+    :aria-label="viewerAccessibleName"
+    :aria-busy="status === 'loading'"
+  >
     <div :id="containerId" ref="containerRef" class="viewer-canvas" />
 
     <div v-if="status !== 'ready'" class="viewer-overlay" aria-live="polite">
       <div v-if="status === 'loading'" class="spinner" aria-hidden="true" />
       <strong>{{ status === 'loading' ? '正在加载 BIM 模型' : '模型加载失败' }}</strong>
-      <p>{{ status === 'loading' ? '首次打开需要读取模型分块，请稍候。' : errorMessage }}</p>
+      <p>{{ status === 'loading' ? '模型较大时可能需要稍候。' : errorMessage }}</p>
     </div>
 
     <div class="viewer-tools">
@@ -18,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import type { ViewerSessionBootstrap } from '@/api/collaboration';
 import { validateViewerBootstrapUrls } from '@/lib/viewer-bootstrap';
@@ -40,6 +48,7 @@ declare global {
 
 const props = defineProps<{
   bootstrap: ViewerSessionBootstrap;
+  revisionId?: number;
 }>();
 
 const emit = defineEmits<{
@@ -53,6 +62,11 @@ const status = ref<'loading' | 'ready' | 'error'>('loading');
 const errorMessage = ref('');
 const fullscreen = ref(false);
 let viewerApi: GlendaleApi | null = null;
+let disposed = false;
+const viewerIdentity = props.revisionId ?? props.bootstrap.jobId;
+const viewerAccessibleName = computed(() => props.bootstrap.fileName
+  ? `三维模型查看：${props.bootstrap.fileName}`
+  : '三维模型查看');
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', syncFullscreen);
@@ -60,6 +74,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   document.removeEventListener('fullscreenchange', syncFullscreen);
   viewerApi = null;
   if (containerRef.value) containerRef.value.innerHTML = '';
@@ -71,12 +86,13 @@ async function loadViewer() {
   try {
     const urls = validateViewerBootstrapUrls(props.bootstrap, window.location.href);
     await loadEngineScript(urls.engineStaticBase);
+    if (disposed) return;
     installWorkerBridge(urls.engineStaticBase);
     if (!containerRef.value || !window.GlendaleEngine) {
       throw new Error('三维引擎未正确初始化');
     }
     containerRef.value.innerHTML = '';
-    viewerApi = await window.GlendaleEngine({
+    const createdViewer = await window.GlendaleEngine({
       containerID: containerId,
       environmentType: 'Color',
       environmentTypeName: '',
@@ -96,14 +112,18 @@ async function loadViewer() {
       mappingMode: 3,
       secretKey: props.bootstrap.viewerTicket || ''
     });
+    if (disposed) return;
+    viewerApi = createdViewer;
     await viewerApi.Model?.add?.({
       url: urls.modelAccessAddress,
-      tag: `collab-${props.bootstrap.jobId}`,
+      tag: `collab-revision-${viewerIdentity}`,
       flyTo: true,
       flyto: true
     });
+    if (disposed) return;
     status.value = 'ready';
   } catch (error) {
+    if (disposed) return;
     errorMessage.value = error instanceof Error ? error.message : '无法加载三维模型';
     status.value = 'error';
     emit('failed', errorMessage.value);
@@ -191,3 +211,10 @@ function syncFullscreen() {
   fullscreen.value = document.fullscreenElement === shellRef.value;
 }
 </script>
+
+<style scoped>
+.viewer-shell:focus-visible {
+  outline: 3px solid rgba(11, 91, 211, 0.45);
+  outline-offset: 3px;
+}
+</style>

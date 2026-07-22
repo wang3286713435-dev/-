@@ -79,6 +79,7 @@ export type CollaborationModelRevision = {
   failureCode: string | null;
   failureMessage: string | null;
   uploadedBy: number | null;
+  uploadedByName?: string | null;
   uploadedAt: string;
   processedAt: string | null;
 };

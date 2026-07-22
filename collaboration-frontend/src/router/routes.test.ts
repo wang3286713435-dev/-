@@ -11,6 +11,10 @@ test('WEB-G1 exposes only the real login, activation, lobby, overview, team and 
     projectLobbyView: { name: 'ProjectLobbyView' },
     launchView: { name: 'LaunchView' },
     projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
     projectTeamView: { name: 'ProjectTeamView' },
     projectBimView: { name: 'ProjectBimView' },
     weComEntryView: { name: 'WeComEntryView' },
@@ -65,6 +69,10 @@ test('mobile-launch is an explicit route using the same hash-consuming LaunchVie
     projectLobbyView: { name: 'ProjectLobbyView' },
     launchView,
     projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
     projectTeamView: { name: 'ProjectTeamView' },
     projectBimView,
     weComEntryView,
@@ -87,6 +95,10 @@ test('enterprise WeCom routes are hidden by default', () => {
     projectLobbyView: { name: 'ProjectLobbyView' },
     launchView: { name: 'LaunchView' },
     projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
     projectTeamView: { name: 'ProjectTeamView' },
     projectBimView: { name: 'ProjectBimView' },
     weComEntryView: { name: 'WeComEntryView' },
@@ -115,6 +127,10 @@ test('wecom-entry is an explicit route isolated from launch exchange', () => {
     projectLobbyView: { name: 'ProjectLobbyView' },
     launchView,
     projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
     projectTeamView: { name: 'ProjectTeamView' },
     projectBimView,
     weComEntryView,
@@ -139,6 +155,10 @@ test('wecom-error is a fixed local error page that does not share the entry comp
     projectLobbyView: { name: 'ProjectLobbyView' },
     launchView,
     projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
     projectTeamView: { name: 'ProjectTeamView' },
     projectBimView,
     weComEntryView,
@@ -150,4 +170,29 @@ test('wecom-error is a fixed local error page that does not share the entry comp
   assert.equal(weComError.name, 'wecom-error');
   assert.equal(weComError.component, weComErrorView);
   assert.notEqual(weComError.component, weComEntryView);
+});
+
+test('BIM V1A wires project files, model list, immutable model detail and owner business routes', () => {
+  const routeSource = readFileSync(new URL('./routes.ts', import.meta.url), 'utf8');
+  const productionSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+
+  for (const [path, name] of [
+    ['/p/:projectId/files', 'project-files'],
+    ['/p/:projectId/models', 'project-models'],
+    ['/p/:projectId/models/:modelId', 'project-model-detail'],
+    ['/p/:projectId/business', 'project-business']
+  ]) {
+    assert.match(routeSource, new RegExp(`path:\\s*['"]${path.replaceAll('/', '\\/')}['"]`));
+    assert.match(routeSource, new RegExp(`name:\\s*['"]${name}['"]`));
+  }
+
+  for (const viewName of [
+    'ProjectFilesView',
+    'ProjectModelsView',
+    'ProjectModelDetailView',
+    'ProjectBusinessView'
+  ]) {
+    assert.match(productionSource, new RegExp(`import ${viewName} from ['"]@/views/${viewName}\\.vue['"]`));
+  }
+  assert.match(routeSource, /path:\s*['"]\/p\/:projectId\/bim['"]/);
 });

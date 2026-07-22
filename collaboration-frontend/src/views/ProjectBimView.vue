@@ -24,7 +24,7 @@
         <div v-if="pageState === 'loading'" class="spinner spinner--blue" aria-hidden="true" />
         <div v-else class="state-icon" aria-hidden="true">!</div>
         <h2>{{ pageState === 'loading' ? '正在准备项目模型' : errorTitle }}</h2>
-        <p>{{ pageState === 'loading' ? '正在验证项目权限并建立安全模型会话。' : errorMessage }}</p>
+        <p>{{ pageState === 'loading' ? '正在读取当前项目模型。' : errorMessage }}</p>
         <div v-if="pageState === 'error'" class="state-actions">
           <button type="button" class="primary-button" @click="loadWorkspace">重新加载</button>
           <RouterLink class="secondary-button" :to="{ name: 'project-overview', params: { projectId } }">返回项目概览</RouterLink>

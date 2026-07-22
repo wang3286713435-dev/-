@@ -496,6 +496,17 @@ class ProjectTeamManagementServiceTest {
     }
 
     @Test
+    void generatedResourceSuffixCannotContainPhoneShapedDigitRuns() {
+        String suffix = ProjectTeamManagementService.safeResourceSuffix(
+            java.util.UUID.fromString("13800138-0000-0000-0000-138001380000")
+        );
+
+        assertThat(suffix)
+            .matches("(?:[A-F0-9]{7}[A-F]){4}")
+            .doesNotContain("13800138000");
+    }
+
+    @Test
     void customRoleCannotContainTeamManagementPermission() {
         ProjectMembership manager = ProjectMembership.activeInternal(61L, 503L, 7L, 7L);
         var teamManage = List.of(new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT));

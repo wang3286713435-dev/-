@@ -7,6 +7,10 @@ export function buildCollaborationRoutes(components: {
   projectLobbyView: Component;
   launchView: Component;
   projectOverviewView: Component;
+  projectFilesView: Component;
+  projectModelsView: Component;
+  projectModelDetailView: Component;
+  projectBusinessView: Component;
   projectTeamView: Component;
   projectBimView: Component;
   weComEntryView: Component;
@@ -41,6 +45,26 @@ export function buildCollaborationRoutes(components: {
       path: '/p/:projectId/overview',
       name: 'project-overview',
       component: components.projectOverviewView
+    },
+    {
+      path: '/p/:projectId/files',
+      name: 'project-files',
+      component: components.projectFilesView
+    },
+    {
+      path: '/p/:projectId/models',
+      name: 'project-models',
+      component: components.projectModelsView
+    },
+    {
+      path: '/p/:projectId/models/:modelId',
+      name: 'project-model-detail',
+      component: components.projectModelDetailView
+    },
+    {
+      path: '/p/:projectId/business',
+      name: 'project-business',
+      component: components.projectBusinessView
     },
     {
       path: '/p/:projectId/team',

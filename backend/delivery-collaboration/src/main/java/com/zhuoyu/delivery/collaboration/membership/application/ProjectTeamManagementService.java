@@ -628,7 +628,20 @@ public class ProjectTeamManagementService {
     }
 
     private static String newResourceCode(String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        return prefix + "_" + safeResourceSuffix(UUID.randomUUID());
+    }
+
+    static String safeResourceSuffix(UUID value) {
+        String raw = value.toString().replace("-", "").toUpperCase(Locale.ROOT);
+        StringBuilder safe = new StringBuilder(raw.length());
+        for (int index = 0; index < raw.length(); index += 1) {
+            char character = raw.charAt(index);
+            if ((index + 1) % 8 == 0 && Character.isDigit(character)) {
+                character = (char) ('A' + ((character - '0') % 6));
+            }
+            safe.append(character);
+        }
+        return safe.toString();
     }
 
     private static String normalizeRoleName(String name) {

@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('project files view uses the fixed workspace, exact permissions and controlled access tickets', () => {
+  const source = readFileSync(new URL('../../views/ProjectFilesView.vue', import.meta.url), 'utf8');
+
+  assert.match(source, /useProjectWorkspace\(\)/);
+  assert.match(source, /listProjectFiles\(session\)/);
+  assert.match(source, /createFilePreviewTicket\(session,\s*file\.fileId\)/);
+  assert.match(source, /createFileDownloadTicket\(session,\s*file\.fileId\)/);
+  assert.match(source, /hasProjectPermission\([^)]*['"]FILE['"],\s*['"]VIEW['"]\)/s);
+  assert.match(source, /hasProjectPermission\([^)]*['"]FILE['"],\s*['"]PREVIEW['"]\)/s);
+  assert.match(source, /hasProjectPermission\([^)]*['"]FILE['"],\s*['"]DOWNLOAD['"]\)/s);
+  assert.match(source, /activeProjectSessionWasReplaced/);
+  assert.match(source, /isWorkspaceSessionInvalid/);
+  assert.match(source, /collaborationAssetContentUrl\(ticket\.handle\)/);
+  assert.match(source, /window\.location\.assign\(contentUrl\)/);
+  assert.match(source, /downloadAnchor\.click\(\)/);
+  assert.match(source, /FileFilters/);
+  assert.match(source, /FileList/);
+  assert.match(source, /loading|forbidden|expired|error/);
+  assert.doesNotMatch(source, /\b(?:storageUri|objectKey|bucket|checksum|NAS)\b/i);
+});
