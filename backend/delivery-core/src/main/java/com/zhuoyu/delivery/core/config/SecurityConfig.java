@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
@@ -54,6 +55,20 @@ public class SecurityConfig {
             .cors(Customizer.withDefaults())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers(HttpMethod.GET,
+                    "/api/collaboration/projects/*/files",
+                    "/api/collaboration/projects/*/business-profile",
+                    "/api/collaboration/asset-content/*"
+                ).permitAll()
+                .requestMatchers(HttpMethod.POST,
+                    "/api/collaboration/projects/*/files/*/preview-tickets",
+                    "/api/collaboration/projects/*/files/*/download-tickets",
+                    "/api/collaboration/projects/*/files/*/versions/*/preview-tickets",
+                    "/api/collaboration/projects/*/files/*/versions/*/download-tickets"
+                ).permitAll()
+                .requestMatchers(HttpMethod.PUT,
+                    "/api/collaboration/projects/*/business-profile"
+                ).permitAll()
                 .requestMatchers(
                     "/api/core/auth/login",
                     "/api/core/auth/register",

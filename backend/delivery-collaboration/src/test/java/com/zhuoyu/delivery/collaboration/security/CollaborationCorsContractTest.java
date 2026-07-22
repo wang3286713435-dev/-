@@ -71,4 +71,27 @@ class CollaborationCorsContractTest {
             .contains("\"/api/collaboration/projects/*/web-invitations/**\"");
         assertThat(source).doesNotContain("/api/collaboration/auth/**");
     }
+
+    @Test
+    void assetAndBusinessFacadesUseMethodSpecificExactJwtBypassRoutes() throws Exception {
+        String source = Files.readString(Path.of(
+            "../delivery-core/src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java"
+        ));
+
+        assertThat(source)
+            .contains("HttpMethod.GET")
+            .contains("\"/api/collaboration/projects/*/files\"")
+            .contains("\"/api/collaboration/projects/*/business-profile\"")
+            .contains("\"/api/collaboration/asset-content/*\"")
+            .contains("HttpMethod.POST")
+            .contains("\"/api/collaboration/projects/*/files/*/preview-tickets\"")
+            .contains("\"/api/collaboration/projects/*/files/*/download-tickets\"")
+            .contains("\"/api/collaboration/projects/*/files/*/versions/*/preview-tickets\"")
+            .contains("\"/api/collaboration/projects/*/files/*/versions/*/download-tickets\"")
+            .contains("HttpMethod.PUT");
+        assertThat(source)
+            .doesNotContain("/api/collaboration/**")
+            .doesNotContain("/api/collaboration/projects/*/files/**")
+            .doesNotContain("/api/collaboration/projects/*/business-profile/**");
+    }
 }
