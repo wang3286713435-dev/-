@@ -1,3 +1,65 @@
+# M3Y-4R 正式 24h Worker 与 FM-0 裁决报告
+
+更新时间：2026-07-23（Asia/Shanghai）
+
+## 1. M3Y-4R 结论
+
+正式平台已进入安全、可观察的 24h 自动对象化运行状态，但尚未全量对象化完成。
+
+- 正式产品提交：`848b5247`
+- Flyway：`V58`
+- JAR SHA-256：`8cbdc7c111dff760e7ecc9460215b651e68d8bbd539f769847f2d1b934c2f01b`
+- 运行方式：launchd `com.zhuoyu.datahub.backend`
+- 一小时观察结束 PID：`7320`
+- 受控灰度：新增 `111` 个对象，失败 `0`
+- 一小时观察：新增 `124` 个对象，失败增量 `0`
+- 一小时处理：`9,444,054,732` bytes，约 `2.50 MiB/s`
+- Range、checksum、active object version、幂等和 NAS 原文件不变抽检通过
+- MySQL、NAS 挂载、NAS 侧 MinIO 和容量门禁正常
+
+观察期 Worker 持续续批，lease 和心跳正常，项目熔断保持关闭。Autopilot 保持 `RUNNING`，已建立每天 09:00 的只读夜间复查。
+
+正式运行记录：
+
+- `handoff/main-agent/m3y4r-24h-worker-formal-rollout.md`
+
+## 2. 当前快照
+
+2026-07-23 22:49 左右，Autopilot 权限范围内：
+
+- 有效分母：`78,903`
+- 已对象化：`55,908`
+- NAS_ONLY：`22,995`
+- 覆盖率：`70.86%`
+- 可继续候选：`2,335`
+- 失败池：`89`
+- 源不可用：`3,989`
+
+有效状态可能因历史失败池和治理项显示 `DEGRADED`，但配置状态、当前任务和心跳仍为正常运行。不得把这一状态表述为全平台已经完成。
+
+## 3. FM-0 裁决
+
+- 已以单提交方式纳入确认规格 `093d42e6`，未合并旧协同分支历史。
+- 已纳入 DataHub 安全进入 Collab 的窄提交 `a2cf00f5`。
+- 已纳入 Collab 返回 DataHub 的窄提交 `17311923`。
+- 统一文件管理器共用 DataHub 的目录、文件、revision、回收站和 MinIO 对象，不建立 Collab 第二套台账。
+- FM-1 只读前端允许并行；上传、canonical 目录、逻辑写命令和物理清理继续分别受 M3Y-5B、5C 和 6 阻塞。
+- `NAS_ONLY` 统一为台账可见、用户内容和写操作拒绝；对象缺失进入 `OBJECT_REPAIR_REQUIRED`，不静默回退 NAS。
+- V59 保留给小程序；V60-V63 分配给 M3Y-5A2/5B/5C/6，V64 分配给 FM shared ledger。
+
+详细裁决：
+
+- `handoff/main-agent/fm0-unified-file-manager-adjudication.md`
+
+## 4. 边界
+
+- Worker 未中断，正式 8080 未因 FM 裁决再次切换。
+- 未修改正式数据库迁移、正式 MinIO 对象或 NAS 原文件。
+- 未把小程序产品代码、V59 或旧协同分支宽历史混入本次 FM-0。
+- `handoff/test-agent/current-prompt.md` 和 `handoff/test-agent/latest-report.md` 的并行改动未纳入本批。
+
+---
+
 # COLLAB-BIM-V1A 主线窄合入与统一 JAR 候选报告
 
 更新时间：2026-07-23（Asia/Shanghai）
