@@ -3120,6 +3120,24 @@ public class StorageMigrationApplicationService {
         if (source == null || !"PROJECT_CONTINUOUS".equals(source.scopeType())) {
             return;
         }
+        if (source.autopilotManaged()) {
+            AutopilotStateRow state = autopilotState();
+            if (!"RUNNING".equals(state.autopilotStatus())) {
+                return;
+            }
+            ObjectificationInfrastructureSnapshot infrastructure =
+                objectificationInfrastructureSnapshot(true);
+            if (!infrastructure.allowsProcessing()) {
+                updateAutopilotOutcome(
+                    infrastructure.blockingOutcomeCode(),
+                    infrastructure.message(),
+                    null,
+                    null,
+                    false
+                );
+                return;
+            }
+        }
         List<Long> projectIds = parseStoredProjectIds(source.projectIdsJson());
         if (projectIds.size() != 1
             || hasContinuationChild(jobId)

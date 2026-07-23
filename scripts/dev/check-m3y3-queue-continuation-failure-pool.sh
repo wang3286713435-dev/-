@@ -33,6 +33,7 @@ PASS=0
 FAIL=0
 TOKEN=""
 REGULAR_TOKEN=""
+ADMIN_ID=""
 TMP_DIR="$(mktemp -d /tmp/delivery-m3y3.XXXXXX)"
 SOURCE_DIR="$(mktemp -d /tmp/delivery-m3y3-source.XXXXXX)"
 MINIO_CONTAINER="delivery-m3y3-minio-$$"
@@ -400,6 +401,13 @@ replace_candidate_pid "$(listener_pid)"
 pass "18185 candidate restarted with isolated MinIO and queue worker"
 
 TOKEN="$(login "${ADMIN_USER}" "${ADMIN_PASSWORD}")"
+ADMIN_ID="$(candidate_exec "SELECT id FROM core_users WHERE username='${ADMIN_USER}' AND status='ACTIVE' LIMIT 1;")"
+if [[ "${ADMIN_ID}" =~ ^[1-9][0-9]*$ ]]; then
+  pass "isolated admin identity is available for autopilot state assertions"
+else
+  fail "isolated admin identity is unavailable"
+  exit 1
+fi
 OVERVIEW="$(api_get '/api/data-steward/storage-objectification-queue/overview')"
 assert_ok "${OVERVIEW}"
 assert_safe "queue overview" "${OVERVIEW}"
@@ -598,10 +606,26 @@ else
   fail "circuit incorrectly blocked another project"
 fi
 
+candidate_exec "UPDATE data_objectification_autopilot
+  SET autopilot_status='PAUSED', operator_user_id=${ADMIN_ID}
+  WHERE id=1;" >/dev/null
+candidate_exec "UPDATE data_objectification_jobs
+  SET autopilot_managed=1
+  WHERE id=${CIRCUIT_JOB};" >/dev/null
+RESET_CHILDREN_BEFORE="$(candidate_exec "SELECT COUNT(1)
+  FROM data_objectification_jobs
+  WHERE parent_job_id=${CIRCUIT_JOB} AND deleted=0;")"
 RESET_RESPONSE="$(api_post "/api/data-steward/storage-objectification-queue/jobs/${CIRCUIT_JOB}:reset-circuit" '{"confirmed":true}')"
 assert_ok "${RESET_RESPONSE}"
 assert_safe "circuit reset" "${RESET_RESPONSE}"
-pass "super-admin controlled circuit reset is audited and safe"
+RESET_CHILDREN_AFTER="$(candidate_exec "SELECT COUNT(1)
+  FROM data_objectification_jobs
+  WHERE parent_job_id=${CIRCUIT_JOB} AND deleted=0;")"
+if [[ "${RESET_CHILDREN_BEFORE}" == "${RESET_CHILDREN_AFTER}" ]]; then
+  pass "global pause prevents circuit reset from creating an autopilot continuation"
+else
+  fail "circuit reset bypassed the global autopilot pause"
+fi
 
 if [[ "${RUN_2GIB_STREAM_TEST}" == "true" ]]; then
   LARGE_FILE="${SOURCE_DIR}/large-2gib.bin"
