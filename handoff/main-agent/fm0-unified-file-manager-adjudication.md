@@ -134,7 +134,39 @@ FM-1 只允许分页/目录/搜索交互候选和 `LEGACY_HYBRID` 内部只读�
 
 FM-6 前只允许 `ELIGIBLE / PURGE_BLOCKED`，禁止墓碑、解除引用和删除 MinIO 字节。
 
-## 九、正式发布门禁
+## 九、FM-1 至 FM-6 执行矩阵
+
+所有 FM 分支先同步共享基础契约
+`9b9a96fb6973ea869d72bd779e27c5ae3e8ef5b2`；FM-1 再同步只读查询契约
+`ae7957700736c2e9076975b82dd896dc6681786b`。不得重复定义动作、资源 ID、
+分页 DTO、错误码或 OpenAPI schema。
+
+| 批次 | owner | 准确依赖 | 允许修改 | 明确禁改 | 验收与合并门禁 |
+|---|---|---|---|---|---|
+| FM-1 | Collab frontend owner | `bd73249a` FM-0 边界 + `9b9a96fb` MAIN-CONTRACT + `ae795770` MAIN-QUERY-CONTRACT + M3Y-4R | `collaboration-frontend/src/**`、自有测试和报告 | `backend/**`、Flyway、DataHub `frontend/**`、Storage、上传、revision、Worker | 可在独立干净工作树并行；前端构建和桌面/390px 只读验收通过后可合并；真实数据联调等待 main-owned MAIN-QUERY-1；不得发布或宣称完整文件管理器 |
+| FM-2 | DataHub query owner + Collab adapter owner | M3Y-5A2 + M3Y-5C + MAIN-CONTRACT | `delivery-data-steward` canonical 查询、`delivery-collaboration` 只读适配、两端查询 UI | 自建目录表、NAS 路径身份、第二套文件台账、Worker 热点 | 仅在 `18184 + 隔离 schema + 一次性 MinIO` 验证；V62 由 M3Y-5C owner 领取，FM 不另建迁移 |
+| FM-3 | DataHub upload/revision owner + Collab adapter owner | M3Y-5B + MAIN-CONTRACT | 共享 staged upload、multipart、普通 revision 的窄适配及两端 UI | 第二套 multipart、覆盖不可变 revision、绕过扫描直接可见 | 复用 V61，不得自行追加同义迁移；断点续传、幂等和隔离扫描通过后可合并，仍不可发布 |
+| FM-4 | DataHub file-ledger owner | FM-2 + FM-3 + M3Y-5C | `FileLedgerCommandFacade`、复制/移动/重命名/回收/恢复、票据 epoch 失效、Collab adapter | 跨项目命令、直接改 MinIO 对象 key、提前物理删除 | V64 只有在 V60-V63 已落 main 且 main owner 明确开批后可领取；命令、回滚和跨项目拒绝均在隔离环境验证 |
+| FM-5 | Main integration owner + frontend owners | FM-2 + FM-3 + FM-4 | ZIP task、Outbox、跨端同步、性能分页/虚拟列表、桌面/手机 QA | 第二套 ZIP 存储、无审计分享、绕过权限的临时链接 | 18184 隔离联调和 DataHub/Collab/移动端联合验收通过后可合并；若需迁移须重新向 main 申请，不能占用 V60-V64 |
+| FM-6 | Main lifecycle/release owner | M3Y-6 + FM-5 | 引用注册表、30 天保留、GC、联合恢复、发布与回滚脚本 | 无引用证据删对象、提前墓碑、自动正式发布 | 先在隔离库/MinIO 完成恢复演练和零引用删除证明；只有 FM-6 可申请正式员工发布 |
+
+### 迁移领取条件
+
+- V60-V63 分别由 M3Y-5A2、5B、5C、6 独占；FM 分支只能消费其结果。
+- V64 由 main owner 在 FM-4 开始前分配；在 V60-V63 未合入并验收前不得创建。
+- FM-1 是纯前端批次，不得新增迁移。
+- 任何批次需要 V64 之后的新迁移，都必须回到 main 重新申请，禁止预占。
+
+### 隔离资源
+
+- 共享后端候选统一使用 `18184`，不得占用或切换正式 `8080`。
+- 数据写验收必须使用一次性隔离 schema、受限数据库账号和一次性 MinIO。
+- FM-1 纯前端阶段可连接 18184 的只读候选；没有候选时只能使用契约 mock，
+ 不能以 mock 结果替代真实联调验收。
+- 所有批次合并后仍默认不发布；正式静态站点、正式 JAR 和正式数据库只由
+  FM-6 发布门禁统一裁决。
+
+## 十、正式发布门禁
 
 只有 FM-2 至 FM-6 全部在 `18184 + 隔离 schema + 一次性 MinIO` 通过，并完成统一 JAR、跨项目权限、真实预览、恢复和回滚验收后，才能对员工宣称完整文件管理器上线。
 

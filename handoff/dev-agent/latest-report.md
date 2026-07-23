@@ -1,3 +1,69 @@
+# FM / MINIAPP MAIN-QUERY-CONTRACT 只读查询契约报告
+
+更新时间：2026-07-24（Asia/Shanghai）
+
+## 结论
+
+- 基础契约：`9b9a96fb6973ea869d72bd779e27c5ae3e8ef5b2`
+- 只读查询契约：`ae7957700736c2e9076975b82dd896dc6681786b`
+- 同步顺序固定为：`9b9a96fb -> ae795770`
+- 已冻结目录懒加载、当前目录/子树/全项目搜索、不透明 cursor 分页、
+  `CANONICAL / LEGACY_HYBRID` 身份模式和浏览条目 DTO。
+- FM-1 仍只改 `collaboration-frontend/**`；真实只读 endpoint 及旧台账句柄解析
+  由 main-owned `MAIN-QUERY-1` 独立实现。
+
+验证：
+
+- 后端 9 模块完整 Reactor 测试通过。
+- `delivery-shared` 契约测试：4 项通过。
+- `delivery-app` OpenAPI 契约测试：1 项通过。
+- TypeScript 契约测试：3 项通过。
+- TypeScript typecheck：通过。
+
+边界：
+
+- 未切换正式 `8080`。
+- 未推进正式数据库或 MinIO。
+- 未修改对象化 Worker、Storage、Flyway 或前端产品代码。
+- 契约存在不代表 endpoint 已经实现或可发布。
+
+---
+
+# MINIAPP MAIN-BASE / MAIN-CONTRACT 共享契约冻结报告
+
+更新时间：2026-07-23（Asia/Shanghai）
+
+## 结论
+
+- `MAIN_BASE_SHA`：`bd73249a04d15268a6535058b1dd163b2891ba66`
+- `MAIN_CONTRACT_SHA`：`9b9a96fb6973ea869d72bd779e27c5ae3e8ef5b2`
+- 小程序分支只允许同步 `9b9a96fb`，禁止整体合并历史。
+- 已冻结 8 个不透明稳定资源 ID、13 个文件动作、`FILE:<ACTION>` 权限码和 11 个不泄露资源存在性的错误码。
+- Java 共享 DTO 位于 `delivery-shared`，OpenAPI 位于 `delivery-app`，TypeScript 生成契约位于 `packages/platform-contracts`。
+- 本批不新增迁移；V59 保留给 miniapp DB-0，V60-V64 继续按 M3Y/FM 裁决分配。
+
+验证：
+
+- `delivery-shared` 契约测试：3 项通过。
+- `delivery-app` OpenAPI 契约测试：1 项通过。
+- TypeScript 契约测试：2 项通过。
+- TypeScript typecheck：通过。
+- 正式 `8080` 健康为 `UP`，launchd PID 仍为 `7320`。
+
+详细裁决：
+
+- `handoff/main-agent/miniapp-main-base-contract-adjudication.md`
+
+边界：
+
+- 未切换正式 `8080`。
+- 未推进正式数据库或 MinIO。
+- 未发布公网。
+- 未修改正在运行的 M3Y Worker 文件。
+- 未纳入并行测试报告改动。
+
+---
+
 # M3Y-4R 正式 24h Worker 与 FM-0 裁决报告
 
 更新时间：2026-07-23（Asia/Shanghai）
