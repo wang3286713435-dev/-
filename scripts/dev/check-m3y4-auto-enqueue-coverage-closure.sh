@@ -74,7 +74,7 @@ listener_pid() {
 
 stop_pid() {
   local pid="${1:-}"
-  [[ -n "${pid}" ]] || return 0
+  [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || return 0
   kill "${pid}" >/dev/null 2>&1 || true
   for _ in {1..40}; do
     kill -0 "${pid}" >/dev/null 2>&1 || return 0
@@ -145,7 +145,11 @@ cleanup_candidate() {
 }
 
 cleanup() {
+  local exit_status=$?
   set +e
+  if [[ "${exit_status}" -ne 0 && -f "${STATE_DIR}/candidate.log" ]]; then
+    cp "${STATE_DIR}/candidate.log" /tmp/delivery-m3y4-last-candidate.log
+  fi
   restore_candidate >/dev/null 2>&1 || true
   if [[ "${MINIO_STARTED}" == "true" ]]; then
     docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
@@ -440,7 +444,9 @@ printf '%s\n' \
   'delivery.asset.nas-scan-patrol.enabled=true' \
   'delivery.asset.nas-scan-patrol.initial-delay-ms=1000' \
   'delivery.asset.nas-scan-patrol.interval-ms=1000' \
-  'delivery.asset.nas-scan-patrol.max-mappings-per-run=1' >>"${WORKER_PROPERTIES}"
+  'delivery.asset.nas-scan-patrol.max-mappings-per-run=1' \
+  'delivery.storage.objectification.minimum-free-bytes=1048576' \
+  'delivery.storage.objectification.minimum-free-ratio=0.001' >>"${WORKER_PROPERTIES}"
 awk -v env_file="${MINIO_ENV_FILE}" -v old_properties="${ORIGINAL_PROPERTIES}" -v new_properties="${WORKER_PROPERTIES}" '
   NR == 1 { print; printf "export DELIVERY_LOCAL_MINIO_ENV_FILE=\"%s\"\n", env_file; next }
   { gsub(old_properties, new_properties); print }
@@ -705,15 +711,22 @@ NAS_STAT_BEFORE="$(find "${SOURCE_DIR}" -type f -exec stat -f '%N|%z|%m' {} \; |
 SCAN_A="$(run_scan "${PROJECT_A}" "${PROJECT_CODE_A}" "${SOURCE_DIR}/a" "M3Y4_A_${RUN_ID}")"
 SCAN_B="$(run_scan "${PROJECT_B}" "${PROJECT_CODE_B}" "${SOURCE_DIR}/b" "M3Y4_B_${RUN_ID}")"
 SCAN_C="$(run_scan "${PROJECT_C}" "${PROJECT_CODE_C}" "${SOURCE_DIR}/c" "M3Y4_C_${RUN_ID}")"
+candidate_exec "INSERT INTO data_asset_project_path_mappings
+    (project_id,provider_code,nas_path,match_strategy,enabled,sort_order,remark,created_by,updated_by)
+  VALUES (${PROJECT_A},'NAS','${SOURCE_DIR}/unreachable-sibling','PREFIX',1,99,
+    'M3Y 24h regression stale sibling mapping',${ADMIN_ID},${ADMIN_ID});" >/dev/null
 STATUS_AFTER_SCAN="$(api_get '/api/data-steward/storage-objectification-autopilot/status')"
 assert_ok "${STATUS_AFTER_SCAN}"
 assert_safe "autopilot after scan" "${STATUS_AFTER_SCAN}"
 AFTER_CANDIDATES="$(json_value "${STATUS_AFTER_SCAN}" "int(data['eligibleCandidateCount'])")"
+PROJECT_A_RUNTIME_STATUS="$(json_value "${STATUS_AFTER_SCAN}" \
+  "[p['status'] for p in data['projects'] if p['projectId'] == ${PROJECT_A}][0]")"
 if [[ "${AFTER_CANDIDATES}" -gt "${BEFORE_CANDIDATES}" ]] \
+  && [[ "${PROJECT_A_RUNTIME_STATUS}" == "READY" ]] \
   && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_objectification_scan_observations WHERE project_id IN (${PROJECT_A},${PROJECT_B},${PROJECT_C}) AND readable=1 AND stable=1;")" == "10" ]]; then
-  pass "completed NAS patrol creates stable scan evidence and increases auto candidates"
+  pass "stable readable files stay executable even when a sibling mapping is stale"
 else
-  fail "patrol evidence did not increase auto candidates"
+  fail "a stale sibling mapping incorrectly blocked healthy file-level candidates"
 fi
 
 # A terminal failure-pool file must remain blocked while healthy files continue.

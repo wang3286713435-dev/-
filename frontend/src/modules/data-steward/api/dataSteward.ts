@@ -1591,13 +1591,44 @@ export interface StorageObjectificationAutopilotProject {
   objectificationCoverageRate: number;
   status: string;
   activeJobId: number | null;
+  priorityRank: number | null;
+}
+
+export interface StorageObjectificationAutopilotCurrentTask {
+  jobId: number;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  fileId: number;
+  fileName: string;
+  sizeBytes: number;
+  itemStatus: string;
+  startedAt: string | null;
+}
+
+export interface StorageObjectificationAutopilotRecentMetrics {
+  processedFiles: number;
+  successfulFiles: number;
+  failedFiles: number;
+  processedBytes: number;
+  successRate: number;
+  averageBytesPerSecond: number;
+  estimatedRemainingSeconds: number | null;
+  dynamicEstimate: boolean;
+  windowStartedAt: string;
+  calculatedAt: string;
 }
 
 export interface StorageObjectificationAutopilotStatus {
-  autopilotStatus: 'STOPPED' | 'RUNNING' | 'PAUSED';
+  autopilotStatus: 'STOPPED' | 'RUNNING' | 'PAUSED' | 'BLOCKED' | 'DEGRADED';
+  configuredStatus: 'STOPPED' | 'RUNNING' | 'PAUSED';
   enabled: boolean;
   objectStoreReady: boolean;
   objectStoreStatus: string;
+  databaseReady: boolean;
+  nasMounted: boolean;
+  capacitySafe: boolean;
+  availableCapacityBytes: number | null;
   eligibleCandidateCount: number;
   totalFiles: number;
   objectStoredFiles: number;
@@ -1608,10 +1639,15 @@ export interface StorageObjectificationAutopilotStatus {
   currentProject: StorageObjectificationAutopilotProject | null;
   nextProject: StorageObjectificationAutopilotProject | null;
   activeJobId: number | null;
+  currentTask: StorageObjectificationAutopilotCurrentTask | null;
   lastScanCompletedAt: string | null;
   lastTickAt: string | null;
+  lastHeartbeatAt: string | null;
+  recentHour: StorageObjectificationAutopilotRecentMetrics;
   lastOutcomeCode: string | null;
   lastOutcomeMessage: string | null;
+  lastErrorReason: string | null;
+  recommendedAction: string | null;
   warnings: string[];
   projects: StorageObjectificationAutopilotProject[];
 }

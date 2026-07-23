@@ -2535,9 +2535,14 @@ public final class AssetDtos {
 
     public record StorageObjectificationAutopilotStatusResponse(
         String autopilotStatus,
+        String configuredStatus,
         Boolean enabled,
         Boolean objectStoreReady,
         String objectStoreStatus,
+        Boolean databaseReady,
+        Boolean nasMounted,
+        Boolean capacitySafe,
+        Long availableCapacityBytes,
         Long eligibleCandidateCount,
         Long totalFiles,
         Long objectStoredFiles,
@@ -2548,12 +2553,44 @@ public final class AssetDtos {
         StorageObjectificationAutopilotProject currentProject,
         StorageObjectificationAutopilotProject nextProject,
         Long activeJobId,
+        StorageObjectificationAutopilotCurrentTask currentTask,
         Instant lastScanCompletedAt,
         Instant lastTickAt,
+        Instant lastHeartbeatAt,
+        StorageObjectificationAutopilotRecentMetrics recentHour,
         String lastOutcomeCode,
         String lastOutcomeMessage,
+        String lastErrorReason,
+        String recommendedAction,
         List<String> warnings,
         List<StorageObjectificationAutopilotProject> projects
+    ) {
+    }
+
+    public record StorageObjectificationAutopilotCurrentTask(
+        Long jobId,
+        Long projectId,
+        String projectCode,
+        String projectName,
+        Long fileId,
+        String fileName,
+        Long sizeBytes,
+        String itemStatus,
+        Instant startedAt
+    ) {
+    }
+
+    public record StorageObjectificationAutopilotRecentMetrics(
+        Long processedFiles,
+        Long successfulFiles,
+        Long failedFiles,
+        Long processedBytes,
+        BigDecimal successRate,
+        Long averageBytesPerSecond,
+        Long estimatedRemainingSeconds,
+        Boolean dynamicEstimate,
+        Instant windowStartedAt,
+        Instant calculatedAt
     ) {
     }
 
@@ -2571,7 +2608,8 @@ public final class AssetDtos {
         Long governanceItemCount,
         BigDecimal objectificationCoverageRate,
         String status,
-        Long activeJobId
+        Long activeJobId,
+        Integer priorityRank
     ) {
     }
 

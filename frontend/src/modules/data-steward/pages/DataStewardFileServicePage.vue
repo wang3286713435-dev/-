@@ -70,8 +70,9 @@
             <strong>{{ autopilotHeadline }}</strong>
             <p>{{ autopilotDescription }}</p>
             <div class="queue-console__meta">
-              <span>自动巡检：{{ autopilotStatusLabel(autopilotStatus?.autopilotStatus) }}</span>
+              <span>运行态：{{ autopilotStatusLabel(autopilotStatus?.autopilotStatus) }}</span>
               <span>最近扫描：{{ formatDate(autopilotStatus?.lastScanCompletedAt) }}</span>
+              <span>最近心跳：{{ formatDate(autopilotStatus?.lastHeartbeatAt) }}</span>
               <span>候选文件：{{ formatCount(autopilotStatus?.eligibleCandidateCount) }}</span>
             </div>
           </div>
@@ -94,7 +95,7 @@
           </article>
           <article>
             <span>当前任务</span>
-            <strong>{{ autopilotProjectLabel(autopilotStatus?.currentProject) }}</strong>
+            <strong>{{ autopilotStatus?.currentTask?.fileName || autopilotProjectLabel(autopilotStatus?.currentProject) }}</strong>
             <p>{{ autopilotCurrentHint }}</p>
           </article>
           <article>
@@ -109,15 +110,42 @@
           </article>
         </div>
 
+        <div class="queue-runtime-strip">
+          <span>
+            最近 1 小时
+            <strong>{{ formatCount(autopilotStatus?.recentHour?.successfulFiles) }} 个</strong>
+          </span>
+          <span>
+            已处理
+            <strong>{{ formatBytes(autopilotStatus?.recentHour?.processedBytes) }}</strong>
+          </span>
+          <span>
+            成功率
+            <strong>{{ formatPercent(autopilotStatus?.recentHour?.successRate) }}%</strong>
+          </span>
+          <span>
+            平均速度
+            <strong>{{ formatTransferRate(autopilotStatus?.recentHour?.averageBytesPerSecond) }}</strong>
+          </span>
+          <span>
+            预计剩余
+            <strong>{{ formatDynamicDuration(autopilotStatus?.recentHour?.estimatedRemainingSeconds) }}</strong>
+          </span>
+          <span>
+            可用容量
+            <strong>{{ formatBytes(autopilotStatus?.availableCapacityBytes) }}</strong>
+          </span>
+        </div>
+
         <div v-if="canManageObjectificationQueue" class="queue-action-bar">
           <div class="queue-project-picker">
             <span>巡检入队控制</span>
             <strong>{{ autopilotStatus?.lastOutcomeMessage || '开启后，平台会在 NAS 巡检完成后自动选择一个项目入队。' }}</strong>
-            <small>同一时刻只推进一条项目链；源不可读、对账歧义和超限文件保持阻塞。</small>
+            <small>{{ autopilotStatus?.recommendedAction || '同一时刻只推进一条项目链；异常文件进入失败池。' }}</small>
           </div>
           <div class="queue-action-bar__buttons">
             <el-button
-              v-if="autopilotStatus?.autopilotStatus === 'STOPPED'"
+              v-if="autopilotStatus?.configuredStatus === 'STOPPED'"
               type="primary"
               :loading="autopilotActionLoading"
               :disabled="!readinessReady"
@@ -126,7 +154,7 @@
               开启自动对象化
             </el-button>
             <el-button
-              v-if="autopilotStatus?.autopilotStatus === 'RUNNING'"
+              v-if="autopilotStatus?.configuredStatus === 'RUNNING'"
               plain
               :loading="autopilotActionLoading"
               @click="pauseAutopilot"
@@ -134,7 +162,7 @@
               暂停自动入队
             </el-button>
             <el-button
-              v-if="autopilotStatus?.autopilotStatus === 'PAUSED'"
+              v-if="autopilotStatus?.configuredStatus === 'PAUSED'"
               type="primary"
               plain
               :loading="autopilotActionLoading"
@@ -144,7 +172,7 @@
               继续自动入队
             </el-button>
             <el-button
-              v-if="autopilotStatus?.autopilotStatus === 'RUNNING'"
+              v-if="autopilotStatus?.configuredStatus === 'RUNNING'"
               plain
               :loading="autopilotActionLoading"
               :disabled="!readinessReady"
@@ -2275,6 +2303,9 @@ const readinessReady = computed(() => (
   readiness.value?.endpointType === 'NAS_SIDE_MINIO'
   && readiness.value?.readinessStatus === 'READY'
   && readiness.value?.writable === true
+  && autopilotStatus.value?.databaseReady !== false
+  && autopilotStatus.value?.nasMounted !== false
+  && autopilotStatus.value?.capacitySafe !== false
 ));
 
 const dryRunExecutableItems = computed(() => {
@@ -2663,9 +2694,10 @@ const autopilotProgressPercent = computed(() => {
 const autopilotHeadline = computed(() => {
   if (!canManageObjectificationQueue.value) return '全项目对象化进度可查看';
   if (!autopilotStatus.value) return '正在读取自动巡检入队状态';
-  if (!autopilotStatus.value.objectStoreReady) return '对象存储未就绪，自动入队保持阻塞';
-  if (autopilotStatus.value.autopilotStatus === 'PAUSED') return '自动对象化已暂停';
-  if (autopilotStatus.value.autopilotStatus === 'STOPPED') return '自动对象化尚未开启';
+  if (autopilotStatus.value.autopilotStatus === 'BLOCKED') return '自动对象化已被安全门禁阻止';
+  if (autopilotStatus.value.autopilotStatus === 'DEGRADED') return '自动对象化运行中，部分项目需治理';
+  if (autopilotStatus.value.configuredStatus === 'PAUSED') return '自动对象化已暂停';
+  if (autopilotStatus.value.configuredStatus === 'STOPPED') return '自动对象化尚未开启';
   if (autopilotStatus.value.currentProject) return `正在推进 ${autopilotProjectLabel(autopilotStatus.value.currentProject)}`;
   if (Number(autopilotStatus.value.eligibleCandidateCount ?? 0) > 0) return '已开启，等待下一条项目链入队';
   return '已开启，当前没有符合安全条件的候选文件';
@@ -2678,6 +2710,10 @@ const autopilotDescription = computed(() => {
   return '没有符合条件的文件时不会创建空任务，也不会绕过失败治理。';
 });
 const autopilotCurrentHint = computed(() => {
+  const task = autopilotStatus.value?.currentTask;
+  if (task) {
+    return `${task.projectCode} ${task.projectName} · ${formatBytes(task.sizeBytes)}`;
+  }
   const current = autopilotStatus.value?.currentProject;
   if (!current) return '暂无正在运行的自动项目链。';
   return `${autopilotProjectStatusLabel(current.status)}，可入队 ${formatCount(current.eligibleCandidateFiles)} 个。`;
@@ -2784,7 +2820,7 @@ onMounted(() => {
   queueRefreshTimer = window.setInterval(() => {
     const shouldRefreshQueue = canManageObjectificationQueue.value && (
       ['RUNNING', 'QUEUED', 'PAUSED'].includes(queueBackendState.value)
-      || ['RUNNING', 'PAUSED'].includes(autopilotStatus.value?.autopilotStatus ?? '')
+      || ['RUNNING', 'PAUSED'].includes(autopilotStatus.value?.configuredStatus ?? '')
       || Boolean(queueOverview.value?.runningJobCount)
       || Boolean(queueOverview.value?.queuedJobCount)
       || Boolean(queueOverview.value?.pausedJobCount)
@@ -3856,13 +3892,16 @@ function autopilotStatusLabel(value: string | null | undefined) {
   return ({
     STOPPED: '未开启',
     RUNNING: '自动运行中',
-    PAUSED: '已暂停'
+    PAUSED: '已暂停',
+    BLOCKED: '全局阻断',
+    DEGRADED: '降级运行'
   } as Record<string, string>)[value || ''] ?? '状态待确认';
 }
 
 function autopilotStatusTagType(value: string | null | undefined) {
   if (value === 'RUNNING') return 'success';
-  if (value === 'PAUSED') return 'warning';
+  if (value === 'PAUSED' || value === 'DEGRADED') return 'warning';
+  if (value === 'BLOCKED') return 'danger';
   return 'info';
 }
 
@@ -4036,6 +4075,28 @@ function formatBytes(value: number | null | undefined) {
     index += 1;
   }
   return `${current >= 10 || index === 0 ? current.toFixed(0) : current.toFixed(1)} ${units[index]}`;
+}
+
+function formatTransferRate(value: number | null | undefined) {
+  const rate = Number(value ?? 0);
+  if (!Number.isFinite(rate) || rate <= 0) return '等待吞吐样本';
+  return `${formatBytes(rate)}/s`;
+}
+
+function formatDynamicDuration(value: number | null | undefined) {
+  if (value === null || value === undefined) return '等待吞吐样本';
+  const totalSeconds = Math.max(0, Math.round(Number(value)));
+  if (!Number.isFinite(totalSeconds)) return '等待吞吐样本';
+  if (totalSeconds === 0) return '已无可执行候选';
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
+  const minutes = Math.max(1, Math.floor((totalSeconds % 3_600) / 60));
+  const segments = [
+    days > 0 ? `${days} 天` : '',
+    hours > 0 ? `${hours} 小时` : '',
+    days === 0 && minutes > 0 ? `${minutes} 分钟` : ''
+  ].filter(Boolean);
+  return `${segments.join(' ')}（动态估算）`;
 }
 
 function formatPercent(value: number | null | undefined) {
@@ -4511,6 +4572,33 @@ function formatDate(value: string | null | undefined) {
   white-space: nowrap;
 }
 
+.queue-runtime-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.queue-runtime-strip > span {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--zy-line);
+  border-radius: 8px;
+  background: var(--zy-bg);
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.queue-runtime-strip strong {
+  overflow: hidden;
+  color: var(--zy-ink);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .queue-action-bar {
   display: flex;
   justify-content: space-between;
@@ -4711,6 +4799,7 @@ function formatDate(value: string | null | undefined) {
   .coverage-summary-grid,
   .coverage-diagnostics--compact,
   .queue-progress-grid,
+  .queue-runtime-strip,
   .dry-run-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4735,6 +4824,7 @@ function formatDate(value: string | null | undefined) {
   .multi-plan-form,
   .dry-run-form,
   .queue-progress-grid,
+  .queue-runtime-strip,
   .queue-console__main,
   .dry-run-summary,
   .service-grid,

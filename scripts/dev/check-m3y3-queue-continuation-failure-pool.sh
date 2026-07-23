@@ -382,6 +382,10 @@ if rg -q '^spring.main.lazy-initialization=' "${WORKER_PROPERTIES}"; then
 else
   printf 'spring.main.lazy-initialization=false\n' >>"${WORKER_PROPERTIES}"
 fi
+printf '%s\n' \
+  'delivery.storage.objectification.minimum-free-bytes=1073741824' \
+  'delivery.storage.objectification.minimum-free-ratio=0.01' \
+  >>"${WORKER_PROPERTIES}"
 awk -v env_file="${MINIO_ENV_FILE}" -v old_properties="${ORIGINAL_PROPERTIES}" -v new_properties="${WORKER_PROPERTIES}" '
   NR == 1 { print; printf "export DELIVERY_LOCAL_MINIO_ENV_FILE=\"%s\"\n", env_file; next }
   { gsub(old_properties, new_properties); print }

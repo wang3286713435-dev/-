@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_JAR="${APP_JAR:-${ROOT_DIR}/backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar}"
-BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
 CANDIDATE_PORT="${CANDIDATE_PORT:-18184}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:${CANDIDATE_PORT}}"
 STATE_DIR="${INT_BE1_STATE_DIR:-/tmp/delivery-int-be1-runtime}"
 STATE_FILE="${INT_BE1_STATE_FILE:-${STATE_DIR}/state.env}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
@@ -63,7 +63,7 @@ mysql_exec() {
 
 stop_pid() {
   local pid="${1:-}"
-  if [[ -z "${pid}" ]] || ! kill -0 "${pid}" >/dev/null 2>&1; then
+  if [[ ! "${pid}" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "${pid}" >/dev/null 2>&1; then
     return 0
   fi
   kill "${pid}" >/dev/null 2>&1 || true
