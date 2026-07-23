@@ -9,13 +9,15 @@
 - `MAIN_BASE_SHA`：`bd73249a04d15268a6535058b1dd163b2891ba66`
 - `MAIN_CONTRACT_SHA`：`9b9a96fb6973ea869d72bd779e27c5ae3e8ef5b2`
 - `MAIN_QUERY_CONTRACT_SHA`：`ae7957700736c2e9076975b82dd896dc6681786b`
+- `MAIN_DETAIL_CONTRACT_SHA`：`df19fa5ec755bffb4a22d49e005269b0f86de1c8`
 - 正式 `8080` 产品提交仍为：`848b5247230787c153194d074490465fec9a5792`
 - main 仓库迁移文件：V1-V58
 - 正式数据库：V58
 - 本批未切换正式 `8080`，未推进正式数据库或 MinIO，未发布公网。
 
 小程序基础能力先同步 `9b9a96fb`；进入 APP-DIRECTORY 前再同步
-`ae795770`。顺序固定为 `9b9a96fb -> ae795770`，禁止整体合并小程序历史。
+`ae795770` 和 `df19fa5e`。顺序固定为
+`9b9a96fb -> ae795770 -> df19fa5e`，禁止整体合并小程序历史。
 
 ## 二、稳定资源身份
 
@@ -141,6 +143,7 @@ FM-1 和小程序 APP-DIRECTORY 使用同一只读命名空间：
 - `GET /api/collaboration/projects/{projectId}/files-v2/root`
 - `GET /api/collaboration/projects/{projectId}/files-v2/directories/{directoryId}/entries`
 - `GET /api/collaboration/projects/{projectId}/files-v2/search`
+- `GET /api/collaboration/projects/{projectId}/files-v2/files/{fileId}`
 
 分页只采用不透明游标：
 
@@ -166,7 +169,18 @@ FM-1 和小程序 APP-DIRECTORY 使用同一只读命名空间：
 - 响应必须标记 `identityMode=LEGACY_HYBRID`；M3Y-5C 完成后重新查询获得
   canonical identity。
 
-当前提交只冻结共享 DTO 和 OpenAPI schema。真实 endpoint 与句柄解析仍需 main-owned
+文件详情端点固定返回 `UnifiedFileDetail`，只包含：
+
+- 当前项目锁定的 `UnifiedFileResourceAccess`；
+- 文件名、扩展名、MIME、业务文件类型和大小；
+- 当前 revision 序号、版本标签；
+- 专业、业务分类、创建/更新时间及人员显示名；
+- 脱敏位置标签、预览状态和模型状态。
+
+详情 DTO 不包含 `storageUri`、bucket、object key、NAS 路径、checksum、数据库行、
+token、secret 或 SQL。`locationLabel` 只用于员工识别业务位置，不是可解析的真实路径。
+
+当前提交只冻结共享 DTO、端点路径和 OpenAPI schema。真实 endpoint 与句柄解析仍需 main-owned
 `MAIN-QUERY-1` 独立实现和隔离验收；在其合入前，FM-1/APP-DIRECTORY 可以完成 UI
 与 adapter 接线，但不得把契约 mock 表述为真实目录已经可用。
 
@@ -187,4 +201,11 @@ FM-1 和小程序 APP-DIRECTORY 使用同一只读命名空间：
 - 上述 `UnifiedFileDtos`、OpenAPI configuration、`packages/platform-contracts/**` 的增量
 - 对应 Java/OpenAPI/TypeScript tests
 
-两个提交均不含 Flyway、controller、repository、Worker、正式配置或发布文件。
+详情契约 `df19fa5e`：
+
+- `UnifiedFileDtos.FileDetail`
+- `UnifiedFileDetail` OpenAPI schema
+- `UnifiedFileDetail` TypeScript 生成契约
+- 对应 Java/OpenAPI/TypeScript tests
+
+三个提交均不含 Flyway、controller、repository、Worker、正式配置或发布文件。

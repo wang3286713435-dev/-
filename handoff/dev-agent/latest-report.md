@@ -1,3 +1,45 @@
+# FM-0 / MAIN-DETAIL-CONTRACT 裁决补充报告
+
+更新时间：2026-07-24（Asia/Shanghai）
+
+## 结论
+
+- 新增安全文件详情契约：
+  `df19fa5ec755bffb4a22d49e005269b0f86de1c8`
+- 固定同步顺序：
+  `9b9a96fb -> ae795770 -> df19fa5e`
+- 已冻结只读文件详情端点：
+  `GET /api/collaboration/projects/{projectId}/files-v2/files/{fileId}`
+- `UnifiedFileDetail` 只包含业务可用字段和当前项目资源权限，不包含真实 NAS 路径、
+  bucket、object key、storage URI、checksum、数据库行、token、secret 或 SQL。
+- FM-1 仍只允许修改 `collaboration-frontend/**`。真实 endpoint 和
+  `LEGACY_HYBRID` 句柄解析等待 main-owned `MAIN-QUERY-1`；当前只能做 typed read port
+  与内部 mock，不能表述为真实联调完成。
+
+验证：
+
+- Java 窄契约：`6` 项通过。
+- TypeScript 契约：`4` 项通过。
+- TypeScript typecheck：通过。
+- 后端 9 模块完整 Reactor：通过，零失败。
+- `git diff --check`：通过。
+- 正式 `8080`：`UP`。
+- launchd `com.zhuoyu.datahub.backend` PID：`7320`，未重启。
+
+边界：
+
+- 未切换或重启正式 `8080`。
+- 未推进 Flyway、正式数据库或 MinIO。
+- 未修改对象化 Worker、Storage、前端产品代码或公网。
+- 未纳入并行测试 agent 文件。
+
+详细裁决：
+
+- `handoff/main-agent/fm0-unified-file-manager-adjudication.md`
+- `handoff/main-agent/miniapp-main-base-contract-adjudication.md`
+
+---
+
 # FM / MINIAPP MAIN-QUERY-CONTRACT 只读查询契约报告
 
 更新时间：2026-07-24（Asia/Shanghai）

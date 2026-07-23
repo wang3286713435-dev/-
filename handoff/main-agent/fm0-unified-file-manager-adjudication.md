@@ -138,12 +138,14 @@ FM-6 前只允许 `ELIGIBLE / PURGE_BLOCKED`，禁止墓碑、解除引用和删
 
 所有 FM 分支先同步共享基础契约
 `9b9a96fb6973ea869d72bd779e27c5ae3e8ef5b2`；FM-1 再同步只读查询契约
-`ae7957700736c2e9076975b82dd896dc6681786b`。不得重复定义动作、资源 ID、
-分页 DTO、错误码或 OpenAPI schema。
+`ae7957700736c2e9076975b82dd896dc6681786b` 和安全详情契约
+`df19fa5ec755bffb4a22d49e005269b0f86de1c8`。固定顺序为
+`9b9a96fb -> ae795770 -> df19fa5e`。不得重复定义动作、资源 ID、分页 DTO、
+文件详情、错误码或 OpenAPI schema。
 
 | 批次 | owner | 准确依赖 | 允许修改 | 明确禁改 | 验收与合并门禁 |
 |---|---|---|---|---|---|
-| FM-1 | Collab frontend owner | `bd73249a` FM-0 边界 + `9b9a96fb` MAIN-CONTRACT + `ae795770` MAIN-QUERY-CONTRACT + M3Y-4R | `collaboration-frontend/src/**`、自有测试和报告 | `backend/**`、Flyway、DataHub `frontend/**`、Storage、上传、revision、Worker | 可在独立干净工作树并行；前端构建和桌面/390px 只读验收通过后可合并；真实数据联调等待 main-owned MAIN-QUERY-1；不得发布或宣称完整文件管理器 |
+| FM-1 | Collab frontend owner | `bd73249a` FM-0 边界 + `9b9a96fb` MAIN-CONTRACT + `ae795770` MAIN-QUERY-CONTRACT + `df19fa5e` MAIN-DETAIL-CONTRACT + M3Y-4R | `collaboration-frontend/src/**`、自有测试和报告 | `backend/**`、Flyway、DataHub `frontend/**`、Storage、上传、revision、Worker | 可在独立干净工作树并行；前端构建和桌面/390px 只读验收通过后可合并；真实数据联调等待 main-owned MAIN-QUERY-1；不得发布或宣称完整文件管理器 |
 | FM-2 | DataHub query owner + Collab adapter owner | M3Y-5A2 + M3Y-5C + MAIN-CONTRACT | `delivery-data-steward` canonical 查询、`delivery-collaboration` 只读适配、两端查询 UI | 自建目录表、NAS 路径身份、第二套文件台账、Worker 热点 | 仅在 `18184 + 隔离 schema + 一次性 MinIO` 验证；V62 由 M3Y-5C owner 领取，FM 不另建迁移 |
 | FM-3 | DataHub upload/revision owner + Collab adapter owner | M3Y-5B + MAIN-CONTRACT | 共享 staged upload、multipart、普通 revision 的窄适配及两端 UI | 第二套 multipart、覆盖不可变 revision、绕过扫描直接可见 | 复用 V61，不得自行追加同义迁移；断点续传、幂等和隔离扫描通过后可合并，仍不可发布 |
 | FM-4 | DataHub file-ledger owner | FM-2 + FM-3 + M3Y-5C | `FileLedgerCommandFacade`、复制/移动/重命名/回收/恢复、票据 epoch 失效、Collab adapter | 跨项目命令、直接改 MinIO 对象 key、提前物理删除 | V64 只有在 V60-V63 已落 main 且 main owner 明确开批后可领取；命令、回滚和跨项目拒绝均在隔离环境验证 |
@@ -173,3 +175,21 @@ FM-6 前只允许 `ELIGIBLE / PURGE_BLOCKED`，禁止墓碑、解除引用和删
 当前允许表述：
 
 > 统一文件管理器规格和主线架构已经冻结，FM-1 只读候选可并行开发；完整写入、版本、回收和清理能力仍受 M3Y 依赖门禁约束。
+
+## 十一、FM-1 真实接口裁决
+
+FM-1 的只读 URL 与响应模型已经冻结：
+
+- `GET /api/collaboration/projects/{projectId}/files-v2/root`
+- `GET /api/collaboration/projects/{projectId}/files-v2/directories/{directoryId}/entries`
+- `GET /api/collaboration/projects/{projectId}/files-v2/search`
+- `GET /api/collaboration/projects/{projectId}/files-v2/files/{fileId}`
+
+目录与搜索使用服务端不透明 cursor 分页，默认 `50`、最大 `100`；详情使用
+`UnifiedFileDetail`，不返回底层存储定位或真实路径。
+
+当前裁决：**FM-1 尚不能接真实 API**。原因不是前端缺少 URL，而是 main-owned
+`MAIN-QUERY-1` 还没有实现 Collab controller、项目/工作区实时权限复核、
+`LEGACY_HYBRID` 句柄解析和 DataHub 查询适配。FM-1 可完成真实类型约束下的 read port、
+加载/空态/分页交互和内部 mock；只有 `MAIN-QUERY-1` 在 `18184 + 隔离 schema`
+通过后，才允许把 read port 切到真实接口并做联调验收。
