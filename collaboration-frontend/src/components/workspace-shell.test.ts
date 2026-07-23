@@ -14,6 +14,8 @@ test('WorkspaceShell fixes one project context and exposes the approved BIM V1A 
   assert.match(source, /TEAM['"],\s*['"]VIEW/);
   assert.match(source, /BIM['"],\s*['"]VIEW/);
   assert.match(source, /to=['"]\/projects['"]/);
+  assert.match(source, /href=['"]https:\/\/datahub\.zhuoyusmart\.top\/data-steward\/catalog['"]/);
+  assert.match(source, />返回项目管理平台<\/a>/);
   assert.doesNotMatch(source, /切换项目/);
   assert.doesNotMatch(source, /任务|现场|公文/);
   assert.doesNotMatch(source, /name:\s*['"]project-bim['"]/);

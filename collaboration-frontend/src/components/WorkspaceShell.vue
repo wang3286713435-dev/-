@@ -12,7 +12,7 @@
       </RouterLink>
       <div class="project-header__identity">
         <span v-if="roleName" class="role-badge">{{ roleName }}</span>
-        <RouterLink class="text-link" to="/projects">返回项目大厅</RouterLink>
+        <a class="text-link" href="https://datahub.zhuoyusmart.top/data-steward/catalog">返回项目管理平台</a>
       </div>
     </header>
 
