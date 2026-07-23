@@ -45,6 +45,8 @@ class AssetAccessServiceTest {
         new ProjectPermission("FILE", "PREVIEW", DataScope.PROJECT);
     private static final ProjectPermission FILE_DOWNLOAD =
         new ProjectPermission("FILE", "DOWNLOAD", DataScope.PROJECT);
+    private static final ProjectPermission BIM_DOWNLOAD =
+        new ProjectPermission("BIM", "DOWNLOAD", DataScope.PROJECT);
 
     private WorkspaceAccessService workspaceAccess;
     private JdbcAssetAccessSessionRepository sessions;
@@ -135,6 +137,55 @@ class AssetAccessServiceTest {
     }
 
     @Test
+    void modelDownloadTicketRequiresFileAndBimPermissionBeforePersistence() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_DOWNLOAD))
+            .thenReturn(context);
+        when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        when(contentGateway.isModelAsset(target)).thenReturn(true);
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        )).thenReturn(context);
+        when(sessions.insert(any())).thenReturn(301L);
+
+        service.issueCurrent(PROJECT_ID, 88L, AssetAccessSession.Action.DOWNLOAD, WORKSPACE_TOKEN);
+
+        var order = inOrder(workspaceAccess, contentGateway, sessions);
+        order.verify(workspaceAccess).requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_DOWNLOAD);
+        order.verify(contentGateway).resolveCurrent(PROJECT_ID, 88L);
+        order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
+        order.verify(contentGateway).isModelAsset(target);
+        order.verify(workspaceAccess).requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        );
+        order.verify(sessions).insert(any());
+    }
+
+    @Test
+    void missingBimDownloadPermissionStopsModelTicketBeforePersistence() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_DOWNLOAD))
+            .thenReturn(context);
+        when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        when(contentGateway.isModelAsset(target)).thenReturn(true);
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        )).thenThrow(new BusinessException(
+            "COLLAB_ACTION_FORBIDDEN", "当前项目角色无权执行此操作", HttpStatus.FORBIDDEN
+        ));
+
+        assertThatThrownBy(() -> service.issueCurrent(
+            PROJECT_ID, 88L, AssetAccessSession.Action.DOWNLOAD, WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_ACTION_FORBIDDEN");
+
+        verify(sessions, never()).insert(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
     void everyContentOpenRevalidatesWorkspacePrincipalPermissionAndFixedTarget() {
         String handle = "opaque-handle";
         var target = new AssetAccessSession.LegacyTarget(PROJECT_ID, 88L, 22L, "abc");
@@ -162,6 +213,64 @@ class AssetAccessServiceTest {
         order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
         order.verify(contentGateway).open(target);
         order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
+    }
+
+    @Test
+    void modelDownloadRechecksFileAndBimPermissionBeforeOpeningObjectContent() {
+        String handle = "opaque-model-handle";
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(sessions.findActive(any(TokenDigest.class), org.mockito.ArgumentMatchers.eq(NOW)))
+            .thenReturn(Optional.of(storedSession(AssetAccessSession.Action.DOWNLOAD, target)));
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, FILE_DOWNLOAD
+        )).thenReturn(context);
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        )).thenReturn(context);
+        when(contentGateway.isModelAsset(target)).thenReturn(true);
+        var resource = new ByteArrayResource(new byte[] {1});
+        when(contentGateway.open(target)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "model.ifc", "application/octet-stream", 1L, resource
+        ));
+
+        assertThat(service.open(handle).resource()).isSameAs(resource);
+
+        var order = inOrder(sessions, workspaceAccess, contentGateway);
+        order.verify(sessions).findActive(any(TokenDigest.class), org.mockito.ArgumentMatchers.eq(NOW));
+        order.verify(workspaceAccess).requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, FILE_DOWNLOAD
+        );
+        order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
+        order.verify(contentGateway).isModelAsset(target);
+        order.verify(workspaceAccess).requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        );
+        order.verify(contentGateway).open(target);
+        order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
+    }
+
+    @Test
+    void revokedBimDownloadPermissionStopsModelBeforeObjectContentIsOpened() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(sessions.findActive(any(TokenDigest.class), org.mockito.ArgumentMatchers.eq(NOW)))
+            .thenReturn(Optional.of(storedSession(AssetAccessSession.Action.DOWNLOAD, target)));
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, FILE_DOWNLOAD
+        )).thenReturn(context);
+        when(contentGateway.isModelAsset(target)).thenReturn(true);
+        when(workspaceAccess.requireSessionAccess(
+            101L, 7L, PROJECT_ID, 81L, 4L, BIM_DOWNLOAD
+        )).thenThrow(new BusinessException(
+            "COLLAB_ACTION_FORBIDDEN", "当前项目角色无权执行此操作", HttpStatus.FORBIDDEN
+        ));
+
+        assertThatThrownBy(() -> service.open("opaque-model-handle"))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_ACTION_FORBIDDEN");
+
+        verify(contentGateway, never()).open(target);
+        verifyNoInteractions(audit);
     }
 
     @Test

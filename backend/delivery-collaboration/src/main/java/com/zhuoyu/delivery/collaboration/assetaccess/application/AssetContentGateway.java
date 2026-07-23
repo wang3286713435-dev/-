@@ -11,6 +11,10 @@ public interface AssetContentGateway {
 
     OpenedContent open(AssetAccessSession.Target target);
 
+    default boolean isModelAsset(AssetAccessSession.Target target) {
+        return false;
+    }
+
     record OpenedContent(
         Long resourceProjectId,
         Long fileId,

@@ -395,6 +395,7 @@ public class CollaborationModelService {
             revision.failureCode(),
             revision.failureMessage(),
             revision.uploadedBy(),
+            revision.uploadedByName(),
             revision.uploadedAt(),
             revision.processedAt()
         );

@@ -46,6 +46,15 @@ public class StagedUploadApplicationService {
 
     @Transactional
     public FinalizeResult finalizeUpload(FinalizeCommand command, Instant now) {
+        return finalizeUpload(command, now, "READY");
+    }
+
+    @Transactional
+    public FinalizeResult finalizeUpload(
+        FinalizeCommand command,
+        Instant now,
+        String initialRevisionStatus
+    ) {
         requireFinalizeCommand(command);
         StagedUploadRepository.UploadSession session = repository.lockSession(command.sessionId().trim());
         if (session == null) {
@@ -71,7 +80,8 @@ public class StagedUploadApplicationService {
             new FileRevisionApplicationService.FinalizeRevisionCommand(
                 session.projectId(), command.fileId(), objectVersionId, session.id(),
                 session.declaredName(), session.declaredContentType(), session.declaredSizeBytes(),
-                object.checksum(), command.remark(), "READY", session.userId(), session.uploadedAt());
+                object.checksum(), command.remark(), initialRevisionStatus,
+                session.userId(), session.uploadedAt());
         var revision = revisionService.finalizeRevision(revisionCommand);
         repository.markObjectVersionLabel(objectVersionId, revision.versionLabel(), session.userId());
         repository.markFinalized(session.id(), now);

@@ -81,6 +81,7 @@ public interface CollaborationModelGateway {
         String failureCode,
         String failureMessage,
         Long uploadedBy,
+        String uploadedByName,
         Instant uploadedAt,
         Instant processedAt
     ) {

@@ -577,7 +577,7 @@ ME_RESPONSE="$(curl -fsS --connect-timeout 3 --max-time 30 "${BASE_URL}/api/core
 assert_ok "数据中台当前用户与项目权限可读" "${ME_RESPONSE}"
 assert_safe_payload "数据中台当前用户响应禁出字段扫描" "${ME_RESPONSE}"
 
-PREVIEW_RESPONSE="$(curl -sS --connect-timeout 3 --max-time 120 -X POST \
+PREVIEW_RESPONSE="$(curl -sS --connect-timeout 3 --max-time 300 -X POST \
   "${BASE_URL}/api/data-steward/projects/${REAL_GOVERNANCE_PROJECT_ID}/storage-reconciliation-batches:preview" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" -H 'Content-Type: application/json' -d '{}')"
 PREVIEW_CODE="$(json_value "${PREVIEW_RESPONSE}" "payload['code']")"

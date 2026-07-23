@@ -30,6 +30,8 @@ public class AssetAccessService {
         new ProjectPermission("FILE", "PREVIEW", DataScope.PROJECT);
     private static final ProjectPermission FILE_DOWNLOAD =
         new ProjectPermission("FILE", "DOWNLOAD", DataScope.PROJECT);
+    private static final ProjectPermission BIM_DOWNLOAD =
+        new ProjectPermission("BIM", "DOWNLOAD", DataScope.PROJECT);
     private static final Set<String> SAFE_INLINE_TYPES = Set.of(
         "application/pdf",
         "image/avif",
@@ -108,6 +110,17 @@ public class AssetAccessService {
             requiredPermission
         );
         workspaceAccess.requireResourceProject(context, session.target().projectId());
+        if (session.action() == AssetAccessSession.Action.DOWNLOAD
+            && contentGateway.isModelAsset(session.target())) {
+            workspaceAccess.requireSessionAccess(
+                session.workspaceSessionId(),
+                session.userId(),
+                session.projectId(),
+                session.memberId(),
+                session.memberAuthVersion(),
+                BIM_DOWNLOAD
+            );
+        }
         AssetContentGateway.OpenedContent opened;
         try {
             opened = contentGateway.open(session.target());
@@ -207,6 +220,7 @@ public class AssetAccessService {
             throw resourceNotFound();
         }
         workspaceAccess.requireResourceProject(context, target.projectId());
+        requireModelDownloadPermission(context, action, target);
         Instant now = clock.instant();
         Instant expiresAt = earlier(now.plus(ACCESS_TTL), context.expiresAt());
         if (!expiresAt.isAfter(now)) {
@@ -236,6 +250,24 @@ public class AssetAccessService {
             requestedFileId
         );
         return new IssuedTicket(handle, expiresAt);
+    }
+
+    private void requireModelDownloadPermission(
+        WorkspaceAccessContext context,
+        AssetAccessSession.Action action,
+        AssetAccessSession.Target target
+    ) {
+        if (action != AssetAccessSession.Action.DOWNLOAD || !contentGateway.isModelAsset(target)) {
+            return;
+        }
+        workspaceAccess.requireSessionAccess(
+            context.workspaceSessionId(),
+            context.userId(),
+            context.projectId(),
+            context.memberId(),
+            context.memberAuthVersion(),
+            BIM_DOWNLOAD
+        );
     }
 
     private static ProjectPermission permissionFor(AssetAccessSession.Action action) {

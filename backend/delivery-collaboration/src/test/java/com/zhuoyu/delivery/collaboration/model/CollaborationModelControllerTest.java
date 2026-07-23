@@ -72,7 +72,7 @@ class CollaborationModelControllerTest {
         when(service.listVersions(503L, 41L, "workspace-token")).thenReturn(List.of(
             new CollaborationBimDtos.ModelRevision(
                 101L, 1, "V1", "structure.rvt", 1024L, "初版", "READY",
-                null, null, 7L, Instant.parse("2026-07-22T10:00:00Z"),
+                null, null, 7L, "张三", Instant.parse("2026-07-22T10:00:00Z"),
                 Instant.parse("2026-07-22T10:05:00Z")
             )
         ));
@@ -99,7 +99,7 @@ class CollaborationModelControllerTest {
         when(service.retryProcessing(503L, 41L, 102L, "workspace-token")).thenReturn(
             new CollaborationBimDtos.ModelRevision(
                 102L, 2, "V2", "structure-v2.rvt", 2048L, "第二版", "PROCESSING",
-                null, null, 7L, Instant.parse("2026-07-22T10:00:00Z"), null
+                null, null, 7L, "张三", Instant.parse("2026-07-22T10:00:00Z"), null
             )
         );
 

@@ -27,4 +27,19 @@ class SecurityConfigViewerBoundaryContractTest {
 
         assertThat(source).contains("\"/api/visualization-adapter/viewer-assets/**\"");
     }
+
+    @Test
+    void collaborationModelWorkspaceUsesExactRoutesInsteadOfABroadAnonymousWildcard() throws Exception {
+        String source = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java"
+        ));
+
+        assertThat(source)
+            .contains("\"/api/collaboration/projects/*/models\"")
+            .contains("\"/api/collaboration/projects/*/models:prepare-upload\"")
+            .contains("\"/api/collaboration/projects/*/models/*/versions/*/viewer-tickets\"")
+            .contains("\"/api/collaboration/projects/*/model-uploads/*/content\"")
+            .contains("\"/api/collaboration/projects/*/model-uploads/*:finalize\"")
+            .doesNotContain("\"/api/collaboration/**\"");
+    }
 }

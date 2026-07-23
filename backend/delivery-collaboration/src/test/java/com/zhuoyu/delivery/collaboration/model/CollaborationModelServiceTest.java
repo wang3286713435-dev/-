@@ -374,6 +374,7 @@ class CollaborationModelServiceTest {
             "CONVERSION_FAILED",
             "failed",
             7L,
+            "张三",
             Instant.parse("2026-07-22T10:00:00Z"),
             null
         );
@@ -565,6 +566,7 @@ class CollaborationModelServiceTest {
             null,
             null,
             7L,
+            "张三",
             Instant.parse("2026-07-22T10:00:00Z"),
             "READY".equals(status) ? Instant.parse("2026-07-22T10:05:00Z") : null
         );

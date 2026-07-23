@@ -194,7 +194,14 @@ public class ProjectAuditService {
         MEMBER_DISABLE("collaboration.team.member.disable"),
         ASSET_ACCESS_SESSION_CREATE("collaboration.asset-access.session.create"),
         ASSET_ACCESS_OPEN("collaboration.asset-access.open"),
-        VIEWER_SESSION_CREATE("collaboration.viewer.session.create");
+        VIEWER_SESSION_CREATE("collaboration.viewer.session.create"),
+        MODEL_CREATE("collaboration.model.create"),
+        MODEL_VERSION_FINALIZE("collaboration.model.version.finalize"),
+        MODEL_REVISION_NOTE("collaboration.model.revision.note"),
+        MODEL_REVISION_RETRY("collaboration.model.revision.retry"),
+        MODEL_NODE_MOVE("collaboration.model.node.move"),
+        MODEL_ARCHIVE("collaboration.model.archive"),
+        MODEL_RESTORE("collaboration.model.restore");
 
         private final String code;
 
@@ -209,6 +216,8 @@ public class ProjectAuditService {
         PROJECT_ROLE,
         PROJECT_UNIT,
         FILE_RESOURCE,
-        MODEL_JOB
+        MODEL_JOB,
+        MODEL_INTEGRATION,
+        FILE_REVISION
     }
 }

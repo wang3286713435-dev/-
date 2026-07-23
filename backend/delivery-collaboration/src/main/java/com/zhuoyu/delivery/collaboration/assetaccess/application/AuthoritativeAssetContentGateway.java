@@ -13,6 +13,8 @@ import java.io.IOException;
 import org.springframework.core.io.Resource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -23,19 +25,22 @@ public class AuthoritativeAssetContentGateway implements AssetContentGateway {
     private final RevisionPreviewSourceService currentRevisions;
     private final RevisionContentAccessService content;
     private final ObjectProvider<LegacyAssetSnapshotGateway> legacySnapshots;
+    private final NamedParameterJdbcTemplate jdbcTemplate;
 
     public AuthoritativeAssetContentGateway(
         FileResourceApplicationService files,
         FileRevisionApplicationService revisions,
         RevisionPreviewSourceService currentRevisions,
         RevisionContentAccessService content,
-        ObjectProvider<LegacyAssetSnapshotGateway> legacySnapshots
+        ObjectProvider<LegacyAssetSnapshotGateway> legacySnapshots,
+        NamedParameterJdbcTemplate jdbcTemplate
     ) {
         this.files = files;
         this.revisions = revisions;
         this.currentRevisions = currentRevisions;
         this.content = content;
         this.legacySnapshots = legacySnapshots;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
@@ -107,6 +112,26 @@ public class AuthoritativeAssetContentGateway implements AssetContentGateway {
         );
         verifyOpened(target, opened, null, legacyTarget.objectVersionId());
         return openedContent(opened, file.originalName());
+    }
+
+    @Override
+    public boolean isModelAsset(AssetAccessSession.Target target) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_model_integrations model
+            JOIN data_file_resources file
+              ON file.project_id = model.project_id
+             AND file.id = model.model_file_id
+             AND file.deleted = 0
+             AND file.delete_token = 0
+            WHERE model.project_id = :projectId
+              AND model.model_file_id = :fileId
+              AND model.deleted = 0
+              AND model.delete_token = 0
+            """, new MapSqlParameterSource()
+            .addValue("projectId", target.projectId())
+            .addValue("fileId", target.fileId()), Integer.class);
+        return count != null && count > 0;
     }
 
     private FileResourceResponse requireFile(Long projectId, Long fileId) {

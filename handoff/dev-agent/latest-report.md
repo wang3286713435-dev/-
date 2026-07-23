@@ -1,3 +1,92 @@
+# COLLAB-BIM-V1A 主线窄合入与统一 JAR 候选报告
+
+更新时间：2026-07-23（Asia/Shanghai）
+
+## 1. 结论
+
+已按批准白名单完成协同 BIM-V1A 主线集成，未合并协同旧分支全量历史：
+
+- 已保留主线共享前置：`82fe2732` / `97d300c3` / `c92cab3c`；
+- 第四项对象 key 前置已由主线等价或更新实现覆盖，未重复摘取宽改动；
+- 已摘取协同候选 `4cf494ddb0a0f7883108b87e4a8095a0535f6a7d`，主线落点为 `dc0feda7`；
+- 已补齐模型查询 Gateway、上传目标 Gateway、上传完成 Gateway；
+- 上传完成现在于单个事务中生成逻辑文件、模型、不可变版本、对象版本绑定和审计；
+- 模型下载在签发与真实打开时都重新校验 `FILE:DOWNLOAD + BIM:DOWNLOAD`；
+- 模型版本返回真实上传人显示名，不使用过时前端文案。
+
+本结论仅表示主线候选已通过隔离验证，**不代表已发布**；正式 `8080`、正式数据库与静态站点均未切换。
+
+## 2. 真实集成验证
+
+统一 JAR 只运行于 `18184 + 隔离 schema + 受限数据库账号 + 一次性 MinIO`。
+
+| 验证项 | 结果 |
+| --- | --- |
+| INT-BE-1 统一候选 | `PASS=34 FAIL=0` |
+| V55-V58 共享基础契约 | `PASS=14 FAIL=0` |
+| 协同 BIM 主线真实集成 | `PASS=19 FAIL=0` |
+| 后端完整 Reactor 测试 | 9 模块全部通过；collaboration `412` 项，app `15` 项 |
+| 数据中台前端 | 构建通过，仅既有 chunk warning |
+| 协同前端 | 构建通过 |
+| M3G-8 对象优先读取 | `PASS=7 FAIL=0` |
+| Phase2 file-access | `PASS=18 FAIL=0` |
+| 差异格式检查 | 通过 |
+
+真实上传验证使用极小 IFC 测试文件，已确认：
+
+1. `prepare -> content -> finalize` 真实落库和对象存储；
+2. 重复 finalize 返回同一 `modelId/revisionId`；
+3. 一次上传只生成 `1 file / 1 model / 1 revision / 1 active object version`；
+4. 新版本保持 `PROCESSING`，不会冒充 `READY`；
+5. 隔离库中临时撤掉 `BIM:DOWNLOAD` 后，旧票据与新票据均返回 `403`；
+6. 恢复权限后，固定版本对象受控 `Range` 读取返回 `206`；
+7. API 未返回 NAS 路径、bucket、object key、token 或 secret。
+
+## 3. 额外发现与修复
+
+真实 SQL 验证发现三处文本块拼接缺少空格，会产生 `WHEREproject_id` / `WHEREr...` 非法 SQL。已在以下仓储中修复，并由真实上传链路复验：
+
+- `JdbcModelUploadSessionRepository`
+- `FileRevisionRepository`
+- `RevisionObjectRepository`
+
+INT-BE-1 中 518 治理预览在 NAS 冷响应时可超过 120 秒，候选等待上限调整为 300 秒；依然超时时仍 fail-closed，未放宽业务门禁。
+
+## 4. 正式环境保护与清理
+
+验证前后正式运行指纹保持不变：
+
+```text
+8080 PID: 91558
+JAR: /Users/vc/.zhuoyu-delivery/deployments/delivery-app-unified-m3y4-e753224-530a54a426da.jar
+SHA-256: 530a54a426da3c2adebdbacd71ea157402a5527d709e66670935a4ee93f17dc9
+health: UP
+formal Flyway max: V51
+project 518 reconciliation batch: 0
+```
+
+清理结果：
+
+- `18184` 候选监听：0；
+- `delivery_int_be1_*` schema：0；
+- `intbe1_*` 候选账号：0；
+- 一次性 MinIO 容器：0；
+- 临时上传、session、权限夹具：随隔离环境销毁；
+- 正式数据库、正式 MinIO、NAS、正式静态站点：未修改。
+
+## 5. 提交边界
+
+只应提交本批后端适配、共享 DTO、权限、单元测试、INT 等待修正、新隔离集成脚本和本报告。
+
+不得纳入：
+
+- `handoff/main-agent/m3y-nas-ledger-objectification-closure-plan.md`
+- `handoff/main-agent/m3y5a2-dynamic-nas-source-objectification-plan.md`
+- `handoff/test-agent/current-prompt.md`
+- `handoff/test-agent/latest-report.md`
+
+---
+
 # M3Y-5A-F2 验收门禁收口报告
 
 更新时间：2026-07-22（Asia/Shanghai）

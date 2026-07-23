@@ -157,7 +157,7 @@ public class FileRevisionRepository {
                    r.failure_code, r.failure_message, r.uploaded_by, r.uploaded_at,
                    r.processed_at
             FROM data_file_revisions r
-            WHERE """ + predicate + " LIMIT 1", parameters, (rs, rowNum) -> new RevisionRecord(
+            WHERE """ + " " + predicate + " LIMIT 1", parameters, (rs, rowNum) -> new RevisionRecord(
             rs.getLong("id"),
             rs.getLong("project_id"),
             rs.getLong("file_id"),

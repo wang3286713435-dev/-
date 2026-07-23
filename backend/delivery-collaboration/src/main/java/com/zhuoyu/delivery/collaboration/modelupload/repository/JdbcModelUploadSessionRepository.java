@@ -42,6 +42,15 @@ public class JdbcModelUploadSessionRepository {
             .addValue("sessionId", sessionId)).stream().findFirst();
     }
 
+    public Optional<ModelUploadSession> findByProjectAndIdForUpdate(Long projectId, String sessionId) {
+        return query("""
+            project_id = :projectId
+            AND id = :sessionId
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("sessionId", sessionId), true).stream().findFirst();
+    }
+
     public void insert(ModelUploadSession session) {
         jdbcTemplate.update("""
             INSERT INTO collab_model_upload_sessions (
@@ -179,6 +188,14 @@ public class JdbcModelUploadSessionRepository {
     }
 
     private List<ModelUploadSession> query(String predicate, MapSqlParameterSource parameters) {
+        return query(predicate, parameters, false);
+    }
+
+    private List<ModelUploadSession> query(
+        String predicate,
+        MapSqlParameterSource parameters,
+        boolean forUpdate
+    ) {
         return jdbcTemplate.query("""
             SELECT id, project_id, model_id, member_id, user_id, member_auth_version,
                    workspace_session_id, idempotency_key, request_digest, model_name,
@@ -187,7 +204,8 @@ public class JdbcModelUploadSessionRepository {
                    upload_ticket_expires_at, staging_object_id, status, expires_at,
                    uploaded_at, finalized_at, aborted_at
             FROM collab_model_upload_sessions
-            WHERE """ + predicate + " LIMIT 1", parameters, (rs, rowNum) -> new ModelUploadSession(
+            WHERE """ + " " + predicate + " LIMIT 1" + (forUpdate ? " FOR UPDATE" : ""),
+            parameters, (rs, rowNum) -> new ModelUploadSession(
             rs.getString("id"),
             rs.getLong("project_id"),
             rs.getObject("model_id", Long.class),

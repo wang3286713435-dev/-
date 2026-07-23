@@ -119,7 +119,7 @@ public class RevisionObjectRepository {
             SELECT ro.id, ro.project_id, ro.file_id, ro.revision_id, ro.object_version_id,
                    ro.binding_type, ro.current_read, ro.bound_at, ro.retired_at
             FROM data_file_revision_objects ro
-            WHERE """ + predicate + " LIMIT 1", parameters, (rs, rowNum) -> new BindingRecord(
+            WHERE """ + " " + predicate + " LIMIT 1", parameters, (rs, rowNum) -> new BindingRecord(
             rs.getLong("id"),
             rs.getLong("project_id"),
             rs.getLong("file_id"),

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
 class AuthoritativeAssetContentGatewayTest {
 
@@ -28,6 +29,7 @@ class AuthoritativeAssetContentGatewayTest {
     private RevisionPreviewSourceService currentRevisions;
     private RevisionContentAccessService content;
     private ObjectProvider<LegacyAssetSnapshotGateway> legacyProvider;
+    private NamedParameterJdbcTemplate jdbcTemplate;
     private AuthoritativeAssetContentGateway gateway;
 
     @BeforeEach
@@ -37,8 +39,9 @@ class AuthoritativeAssetContentGatewayTest {
         currentRevisions = mock(RevisionPreviewSourceService.class);
         content = mock(RevisionContentAccessService.class);
         legacyProvider = mock(ObjectProvider.class);
+        jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         gateway = new AuthoritativeAssetContentGateway(
-            files, revisions, currentRevisions, content, legacyProvider
+            files, revisions, currentRevisions, content, legacyProvider, jdbcTemplate
         );
         when(files.requireFile(503L, 88L)).thenReturn(file());
     }

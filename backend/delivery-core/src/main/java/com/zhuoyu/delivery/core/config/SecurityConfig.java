@@ -58,16 +58,36 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET,
                     "/api/collaboration/projects/*/files",
                     "/api/collaboration/projects/*/business-profile",
+                    "/api/collaboration/projects/*/models",
+                    "/api/collaboration/projects/*/models/*",
+                    "/api/collaboration/projects/*/models/*/versions",
+                    "/api/collaboration/projects/*/model-uploads/*",
                     "/api/collaboration/asset-content/*"
                 ).permitAll()
                 .requestMatchers(HttpMethod.POST,
                     "/api/collaboration/projects/*/files/*/preview-tickets",
                     "/api/collaboration/projects/*/files/*/download-tickets",
                     "/api/collaboration/projects/*/files/*/versions/*/preview-tickets",
-                    "/api/collaboration/projects/*/files/*/versions/*/download-tickets"
+                    "/api/collaboration/projects/*/files/*/versions/*/download-tickets",
+                    "/api/collaboration/projects/*/models:prepare-upload",
+                    "/api/collaboration/projects/*/models/*/versions:prepare-upload",
+                    "/api/collaboration/projects/*/models/*/versions/*/notes",
+                    "/api/collaboration/projects/*/models/*/versions/*:retry-processing",
+                    "/api/collaboration/projects/*/models/*/versions/*/viewer-tickets",
+                    "/api/collaboration/projects/*/models/*/versions/*/download-tickets",
+                    "/api/collaboration/projects/*/models/*:archive",
+                    "/api/collaboration/projects/*/models/*:restore",
+                    "/api/collaboration/projects/*/model-uploads/*:finalize"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PUT,
-                    "/api/collaboration/projects/*/business-profile"
+                    "/api/collaboration/projects/*/business-profile",
+                    "/api/collaboration/projects/*/model-uploads/*/content"
+                ).permitAll()
+                .requestMatchers(HttpMethod.PATCH,
+                    "/api/collaboration/projects/*/models/*/engineering-node"
+                ).permitAll()
+                .requestMatchers(HttpMethod.DELETE,
+                    "/api/collaboration/projects/*/model-uploads/*"
                 ).permitAll()
                 .requestMatchers(
                     "/api/core/auth/login",
