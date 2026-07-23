@@ -2,7 +2,7 @@
 
 日期：2026-07-23
 
-状态：`已裁决；允许 FM-1 只读前端并行，写能力继续等待 M3Y 依赖`
+状态：`已裁决；MAIN-QUERY-1 已完成，允许 FM-1 接真实只读接口，写能力继续等待 M3Y 依赖`
 
 确认规格：
 
@@ -188,8 +188,72 @@ FM-1 的只读 URL 与响应模型已经冻结：
 目录与搜索使用服务端不透明 cursor 分页，默认 `50`、最大 `100`；详情使用
 `UnifiedFileDetail`，不返回底层存储定位或真实路径。
 
-当前裁决：**FM-1 尚不能接真实 API**。原因不是前端缺少 URL，而是 main-owned
-`MAIN-QUERY-1` 还没有实现 Collab controller、项目/工作区实时权限复核、
-`LEGACY_HYBRID` 句柄解析和 DataHub 查询适配。FM-1 可完成真实类型约束下的 read port、
-加载/空态/分页交互和内部 mock；只有 `MAIN-QUERY-1` 在 `18184 + 隔离 schema`
-通过后，才允许把 read port 切到真实接口并做联调验收。
+`MAIN-QUERY-1` 已由 main-owned 提交
+`2599843617b157bf7092baa46b3d455fd308eeab` 实现并通过隔离验收：
+
+- 候选端口：`18184`
+- 隔离数据库与受限账号：专项脚本创建并在结束时清理
+- 专项脚本：`scripts/dev/check-main-query1-unified-file-read.sh`
+- 结果：`PASS=23 FAIL=0`
+- 正式 `8080` 的 PID、JAR、SHA-256 和正式 Flyway 前后未变化
+
+实现已包含：
+
+- 工作区锁定和实时项目成员、`FILE:VIEW:PROJECT` 权限复核
+- 每页、每条资源和详情的 projectId 归属复核
+- `LEGACY_HYBRID` 的 `ldh_ / lfh_ / lrh_` 句柄
+- `CANONICAL` 的 `cdh_ / cfh_ / crh_` 句柄
+- 服务端 opaque cursor、按层目录、项目搜索和详情查询
+- DataHub 同一目录、文件、revision、object version、预览和模型台账适配
+
+因此当前裁决更新为：**允许 FM-1 接真实只读 API；尚不允许直接合并或发布候选。**
+
+## 十二、FM-1 候选接线裁决
+
+候选提交：
+
+- UI 候选：`4a20b492e7e598c09d64d7bc4b78d2f93c2db7f4`
+- 交接文档：`b21430036334c5a2f28bf1caa92819248c50ec26`
+- 分支：`codex/fm1-readonly-file-manager`
+
+候选的桌面/移动布局、懒加载目录树、响应校验和只读动作过滤可以保留，但接线时
+必须消除以下契约差异：
+
+1. 主线以 `nextCursor / hasMore / total` 分页。候选当前的任意数字页跳转不能映射成
+   客户端 `slice`；应改成 cursor 历史驱动的上一页/下一页，或由后端以后续契约新增
+   可验证的页码语义。
+2. 候选的 `CURRENT` 必须在 adapter 内显式映射为
+   `CURRENT_DIRECTORY`；`DESCENDANTS / PROJECT` 保持同名。
+3. 项目根目录不是 `null` 身份。首次请求使用 `/root`，响应中的 opaque
+   `directoryId` 是根目录唯一身份；面包屑和后续 entries 均使用该句柄。
+4. 目录树每一层必须持续读取 cursor 直到该层 `hasMore=false`，不能只拿第一页冒充
+   完整层级，也不能一次请求整个项目目录树。
+5. `BrowserEntry` 不提供候选自定义的 `fileCount / totalSizeBytes` 聚合字段。FM-1
+   不得伪造；本批隐藏这些数字，后续如确有价值由共享查询契约单独增加。
+6. 文件详情必须点击后调用 `/files/{fileId}`，不能把列表摘要当作完整详情。
+7. 所有请求携带 `X-Collaboration-Session`；401/403/404 必须清理或关闭当前资源状态，
+   不得使用旧缓存继续显示跨项目内容。
+
+接线允许修改：
+
+- `collaboration-frontend/src/api/**`
+- `collaboration-frontend/src/components/files/**`
+- `collaboration-frontend/src/types/file-manager.ts`
+- 对应只读测试、视图接入和 FM 交接报告
+
+接线仍禁止修改：
+
+- `backend/**`
+- Flyway
+- DataHub `frontend/**`
+- Storage、上传、revision、Worker、Autopilot
+- 正式 `8080`、正式数据库、正式 MinIO 和公网静态站点
+
+合并门禁：
+
+- 从包含 `25998436` 的最新干净 main 重新建立/更新候选，不能整体合并旧协同历史。
+- `collaboration-frontend` 全量测试、typecheck、production build 通过。
+- 在 `18184 + 隔离 schema` 使用真实项目完成根目录、按层目录、cursor、搜索、详情、
+  NAS_ONLY 灰显和 503/504 防串项目验证。
+- 验证通过前，FM-1 保持未勾选、不可发布；通过后可作为只读基础合入 main，但完整
+  文件管理器仍必须等待 FM-2 至 FM-6。
