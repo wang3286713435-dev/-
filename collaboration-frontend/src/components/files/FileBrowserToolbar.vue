@@ -40,7 +40,7 @@
     </button>
 
     <div class="toolbar-filter-row">
-      <label class="toolbar-field">
+      <label v-if="fileKinds.length > 0" class="toolbar-field">
         <span>范围</span>
         <select v-model="scopeModel" aria-label="搜索范围">
           <option value="CURRENT">当前目录</option>

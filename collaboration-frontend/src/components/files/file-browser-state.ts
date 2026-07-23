@@ -31,8 +31,8 @@ export type FileDirectoryNode = {
   parentId: string | null;
   name: string;
   hasChildren: boolean;
-  fileCount: number;
-  totalSizeBytes: number;
+  fileCount: number | null;
+  totalSizeBytes: number | null;
 };
 
 export type FileDirectoryTree = ReadonlyMap<

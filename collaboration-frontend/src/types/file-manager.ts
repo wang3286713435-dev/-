@@ -15,14 +15,21 @@ export type FileBrowserFile = {
   mimeType: string | null;
   sizeBytes: number;
   updatedAt: string | null;
+  versionLabel?: string | null;
+  disciplineCode?: string | null;
+  locationLabel?: string | null;
+  createdByName?: string | null;
+  modifiedByName?: string | null;
+  previewState?: string | null;
+  modelState?: string | null;
 };
 
 export type FileBrowserDirectory = {
   access: UnifiedFileResourceAccess;
   name: string;
   hasChildren: boolean;
-  fileCount: number;
-  totalSizeBytes: number;
+  fileCount: number | null;
+  totalSizeBytes: number | null;
 };
 
 export type FileBrowserPage = {

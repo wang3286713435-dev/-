@@ -67,6 +67,13 @@
       </div>
 
       <template v-else-if="filesState === 'ready'">
+        <UnifiedProjectFilesCandidate
+          v-if="unifiedFileManagerEnabled && workspaceSession"
+          :workspace="workspaceSession"
+          @session-invalid="expireCurrentWorkspace(workspaceSession, $event)"
+        />
+
+        <template v-else>
         <p v-if="actionError" class="file-action-feedback file-action-feedback--error" role="alert">
           {{ actionError }}
         </p>
@@ -107,6 +114,7 @@
           @preview="openPreview"
           @download="startDownload"
         />
+        </template>
       </template>
     </section>
   </WorkspaceShell>
@@ -131,6 +139,7 @@ import {
 } from '@/api/files';
 import FileFilters from '@/components/files/FileFilters.vue';
 import FileList from '@/components/files/FileList.vue';
+import UnifiedProjectFilesCandidate from '@/components/files/UnifiedProjectFilesCandidate.vue';
 import {
   collaborationAssetContentUrl,
   filterProjectFiles
@@ -170,6 +179,8 @@ const keyword = ref('');
 const selectedFileKind = ref('');
 let loadRequestId = 0;
 let actionRequestId = 0;
+const unifiedFileManagerEnabled = import.meta.env
+  .VITE_COLLAB_UNIFIED_FILE_MANAGER === 'true';
 
 const bimReady = computed(() => Boolean(
   context.value?.readyModels?.length || context.value?.defaultViewerJobId
@@ -195,6 +206,11 @@ watch(
   () => [pageState.value, workspaceSession.value?.token, context.value?.projectId] as const,
   () => {
     if (pageState.value === 'ready') {
+      if (unifiedFileManagerEnabled) {
+        files.value = [];
+        filesState.value = canViewFiles.value ? 'ready' : 'forbidden';
+        return;
+      }
       void loadProjectFiles();
       return;
     }

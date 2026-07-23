@@ -22,3 +22,28 @@ test('project files view uses the fixed workspace, exact permissions and control
   assert.match(source, /loading|forbidden|expired|error/);
   assert.doesNotMatch(source, /\b(?:storageUri|objectKey|bucket|checksum|NAS)\b/i);
 });
+
+test('FM-1 real directory browser is isolated behind an explicit candidate flag', () => {
+  const view = readFileSync(
+    new URL('../../views/ProjectFilesView.vue', import.meta.url),
+    'utf8'
+  );
+  const candidate = readFileSync(
+    new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url),
+    'utf8'
+  );
+  const adapter = readFileSync(
+    new URL('../../api/unified-file-browser-read-port.ts', import.meta.url),
+    'utf8'
+  );
+
+  assert.match(view, /VITE_COLLAB_UNIFIED_FILE_MANAGER === 'true'/);
+  assert.match(view, /UnifiedProjectFilesCandidate/);
+  assert.match(candidate, /createUnifiedFileBrowserReadPort\(\)/);
+  assert.match(candidate, /readUnifiedFileDetail/);
+  assert.match(adapter, /files-v2\/root/);
+  assert.match(adapter, /files-v2\/search/);
+  assert.match(adapter, /files-v2\/directories/);
+  assert.match(adapter, /files-v2\/files/);
+  assert.doesNotMatch(adapter, /\.slice\(/);
+});

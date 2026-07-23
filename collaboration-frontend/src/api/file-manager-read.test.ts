@@ -224,3 +224,54 @@ test('current-directory pages reject a file bound to another directory', () => {
     /目标资源不存在或已无权访问/
   );
 });
+
+test('project-wide search may return a root-scoped result from a nested directory', () => {
+  const query = normalizeFileBrowserQuery({
+    projectId: 503,
+    directoryId: 'directory-current',
+    keyword: '总图',
+    searchScope: 'PROJECT',
+    page: 1,
+    pageSize: 50
+  });
+  const projectSearch: FileBrowserPage = {
+    projectId: '503',
+    location: {
+      directoryId: null,
+      breadcrumbs: [{ directoryId: null, name: '项目文件' }]
+    },
+    directories: [],
+    files: [{
+      access: {
+        projectId: '503',
+        resourceType: 'FILE',
+        lifecycleState: 'ACTIVE',
+        storageState: 'OBJECT_STORED',
+        allowedActions: ['VIEW'],
+        identity: {
+          directoryId: null,
+          parentId: null,
+          fileId: 'file-project-result',
+          revisionId: null,
+          trashEntryId: null,
+          copyTaskId: null,
+          zipTaskId: null,
+          uploadSessionId: null
+        }
+      },
+      name: '总图.pdf',
+      fileKind: 'DOCUMENT',
+      mimeType: 'application/pdf',
+      sizeBytes: 1024,
+      updatedAt: null
+    }],
+    page: 1,
+    pageSize: 50,
+    total: 1,
+    fileKinds: []
+  };
+
+  assert.doesNotThrow(() =>
+    validateFileBrowserPage(workspace, query, projectSearch)
+  );
+});

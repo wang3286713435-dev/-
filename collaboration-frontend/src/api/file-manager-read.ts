@@ -13,9 +13,12 @@ export function validateFileBrowserPage(
   page: FileBrowserPage
 ): FileBrowserPage {
   const projectId = String(workspace.projectId);
+  const expectedDirectoryId = query.keyword && query.searchScope === 'PROJECT'
+    ? null
+    : query.directoryId;
   const valid = page.projectId === projectId
     && query.projectId === workspace.projectId
-    && page.location.directoryId === query.directoryId
+    && page.location.directoryId === expectedDirectoryId
     && page.page === query.page
     && page.pageSize === query.pageSize
     && validBreadcrumbs(page)

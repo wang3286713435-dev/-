@@ -31,12 +31,18 @@
           </span>
           <span class="file-browser-name__text">
             <strong>{{ directory.name }}</strong>
-            <small>{{ directory.fileCount }} 个文件</small>
+            <small>
+              {{ directory.fileCount === null
+                ? '按需打开'
+                : `${directory.fileCount} 个文件` }}
+            </small>
           </span>
         </button>
         <span class="file-browser-fact" data-label="类型">文件夹</span>
         <span class="file-browser-fact tabular-nums" data-label="大小">
-          {{ formatFileSize(directory.totalSizeBytes) }}
+          {{ directory.totalSizeBytes === null
+            ? '—'
+            : formatFileSize(directory.totalSizeBytes) }}
         </span>
         <span class="file-browser-fact" data-label="状态">可浏览</span>
         <button

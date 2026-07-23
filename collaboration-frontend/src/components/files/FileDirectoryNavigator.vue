@@ -77,7 +77,9 @@
                   : 'folder'"
               />
               <span class="directory-name">{{ row.name }}</span>
-              <small class="tabular-nums">{{ row.fileCount }}</small>
+              <small v-if="row.fileCount !== null" class="tabular-nums">
+                {{ row.fileCount }}
+              </small>
             </button>
           </div>
         </li>

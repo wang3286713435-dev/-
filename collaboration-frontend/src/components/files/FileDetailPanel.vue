@@ -39,6 +39,22 @@
           <dt>更新时间</dt>
           <dd>{{ formatDate(file.updatedAt) }}</dd>
         </div>
+        <div v-if="file.versionLabel">
+          <dt>当前版本</dt>
+          <dd>{{ file.versionLabel }}</dd>
+        </div>
+        <div v-if="file.disciplineCode">
+          <dt>专业</dt>
+          <dd>{{ file.disciplineCode }}</dd>
+        </div>
+        <div v-if="file.locationLabel">
+          <dt>所在目录</dt>
+          <dd>{{ file.locationLabel }}</dd>
+        </div>
+        <div v-if="file.modifiedByName || file.createdByName">
+          <dt>最近维护</dt>
+          <dd>{{ file.modifiedByName || file.createdByName }}</dd>
+        </div>
       </dl>
 
       <div class="file-detail-actions">
