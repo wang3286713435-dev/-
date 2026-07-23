@@ -130,4 +130,38 @@ class UnifiedFileContractTest {
         assertThat(page.hasMore()).isTrue();
         assertThat(page.total()).isEqualTo(51L);
     }
+
+    @Test
+    void freezes_safe_file_detail_without_storage_or_path_fields() {
+        Set<String> detailFields = Arrays.stream(UnifiedFileDtos.FileDetail.class.getRecordComponents())
+            .map(RecordComponent::getName)
+            .collect(Collectors.toSet());
+
+        assertThat(detailFields).containsExactlyInAnyOrder(
+            "access",
+            "name",
+            "extension",
+            "mimeType",
+            "fileKind",
+            "sizeBytes",
+            "revisionNumber",
+            "versionLabel",
+            "disciplineCode",
+            "businessCategory",
+            "createdAt",
+            "modifiedAt",
+            "createdByName",
+            "modifiedByName",
+            "locationLabel",
+            "previewState",
+            "modelState"
+        );
+        assertThat(detailFields).doesNotContain(
+            "storageUri",
+            "bucket",
+            "objectKey",
+            "nasPath",
+            "checksum"
+        );
+    }
 }

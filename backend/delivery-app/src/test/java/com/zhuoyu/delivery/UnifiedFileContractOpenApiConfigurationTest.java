@@ -93,6 +93,23 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "hasMore",
             "total"
         );
+        Schema<?> fileDetail = components.getSchemas().get("UnifiedFileDetail");
+        assertThat(fileDetail.getRequired()).contains(
+            "access",
+            "name",
+            "sizeBytes",
+            "revisionNumber",
+            "locationLabel",
+            "previewState",
+            "modelState"
+        );
+        assertThat(fileDetail.getProperties().keySet()).doesNotContain(
+            "storageUri",
+            "bucket",
+            "objectKey",
+            "nasPath",
+            "checksum"
+        );
         assertThat(List.of(components.getSchemas().keySet())).isNotEmpty();
     }
 }

@@ -7,6 +7,7 @@ import {
   FILE_SEARCH_SCOPES,
   UNIFIED_FILE_ERROR_CODES,
   type UnifiedFileBrowserPage,
+  type UnifiedFileDetail,
   type UnifiedFileResourceIdentity
 } from '../src/index.js';
 import {
@@ -67,6 +68,47 @@ test('exports the cursor-paged file browser query contract', () => {
     total: 0
   };
   assert.equal(page.identityMode, 'LEGACY_HYBRID');
+});
+
+test('exports the safe file detail contract', () => {
+  const detail = {
+    access: {
+      projectId: '503',
+      identity: {
+        directoryId: 'ldh_directory',
+        parentId: null,
+        fileId: 'lfh_file',
+        revisionId: 'rev_1',
+        trashEntryId: null,
+        copyTaskId: null,
+        zipTaskId: null,
+        uploadSessionId: null
+      },
+      resourceType: 'FILE',
+      lifecycleState: 'ACTIVE',
+      storageState: 'OBJECT_STORED',
+      allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD']
+    },
+    name: '建筑模型.ifc',
+    extension: 'ifc',
+    mimeType: 'application/octet-stream',
+    fileKind: 'MODEL',
+    sizeBytes: 1024,
+    revisionNumber: 2,
+    versionLabel: 'V2',
+    disciplineCode: 'ARCH',
+    businessCategory: 'MODEL',
+    createdAt: '2026-07-23T00:00:00Z',
+    modifiedAt: '2026-07-23T01:00:00Z',
+    createdByName: '员工',
+    modifiedByName: '员工',
+    locationLabel: '模型/建筑',
+    previewState: 'READY',
+    modelState: 'READY'
+  } satisfies UnifiedFileDetail;
+
+  assert.equal(detail.access.identity.fileId, 'lfh_file');
+  assert.equal('objectKey' in detail, false);
 });
 
 test('generates the TypeScript contract from OpenAPI components', () => {
@@ -195,6 +237,47 @@ test('generates the TypeScript contract from OpenAPI components', () => {
             hasMore: { type: 'boolean' },
             total: { type: 'integer' }
           }
+        },
+        UnifiedFileDetail: {
+          type: 'object',
+          required: [
+            'access',
+            'name',
+            'extension',
+            'mimeType',
+            'fileKind',
+            'sizeBytes',
+            'revisionNumber',
+            'versionLabel',
+            'disciplineCode',
+            'businessCategory',
+            'createdAt',
+            'modifiedAt',
+            'createdByName',
+            'modifiedByName',
+            'locationLabel',
+            'previewState',
+            'modelState'
+          ],
+          properties: {
+            access: { $ref: '#/components/schemas/UnifiedFileResourceAccess' },
+            name: { type: 'string' },
+            extension: nullableString,
+            mimeType: nullableString,
+            fileKind: nullableString,
+            sizeBytes: { type: ['integer', 'null'] },
+            revisionNumber: { type: ['integer', 'null'] },
+            versionLabel: nullableString,
+            disciplineCode: nullableString,
+            businessCategory: nullableString,
+            createdAt: nullableString,
+            modifiedAt: nullableString,
+            createdByName: nullableString,
+            modifiedByName: nullableString,
+            locationLabel: nullableString,
+            previewState: { type: 'string' },
+            modelState: nullableString
+          }
         }
       }
     }
@@ -205,5 +288,7 @@ test('generates the TypeScript contract from OpenAPI components', () => {
   assert.match(generated, /allowedActions: FileAction\[\];/);
   assert.match(generated, /identityMode: FileDirectoryIdentityMode;/);
   assert.match(generated, /items: UnifiedFileBrowserEntry\[\];/);
+  assert.match(generated, /export interface UnifiedFileDetail/);
+  assert.doesNotMatch(generated, /objectKey:/);
   assert.match(generated, /export const FILE_ACTIONS =/);
 });

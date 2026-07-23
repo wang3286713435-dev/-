@@ -69,6 +69,7 @@ public class UnifiedFileContractOpenApiConfiguration {
         components.addSchemas("UnifiedFileBreadcrumb", breadcrumbSchema());
         components.addSchemas("UnifiedFileBrowserEntry", browserEntrySchema());
         components.addSchemas("UnifiedFileBrowserPage", browserPageSchema());
+        components.addSchemas("UnifiedFileDetail", fileDetailSchema());
     }
 
     private static ObjectSchema resourceIdentitySchema() {
@@ -168,6 +169,50 @@ public class UnifiedFileContractOpenApiConfiguration {
             "nextCursor",
             "hasMore",
             "total"
+        ));
+        return schema;
+    }
+
+    private static ObjectSchema fileDetailSchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty(
+            "access",
+            new Schema<>().$ref("#/components/schemas/UnifiedFileResourceAccess")
+        );
+        schema.addProperty("name", new StringSchema());
+        schema.addProperty("extension", new StringSchema().nullable(true));
+        schema.addProperty("mimeType", new StringSchema().nullable(true));
+        schema.addProperty("fileKind", new StringSchema().nullable(true));
+        schema.addProperty("sizeBytes", new IntegerSchema().format("int64").nullable(true));
+        schema.addProperty("revisionNumber", new IntegerSchema().format("int32").nullable(true));
+        schema.addProperty("versionLabel", new StringSchema().nullable(true));
+        schema.addProperty("disciplineCode", new StringSchema().nullable(true));
+        schema.addProperty("businessCategory", new StringSchema().nullable(true));
+        schema.addProperty("createdAt", new StringSchema().format("date-time").nullable(true));
+        schema.addProperty("modifiedAt", new StringSchema().format("date-time").nullable(true));
+        schema.addProperty("createdByName", new StringSchema().nullable(true));
+        schema.addProperty("modifiedByName", new StringSchema().nullable(true));
+        schema.addProperty("locationLabel", new StringSchema().nullable(true));
+        schema.addProperty("previewState", new StringSchema());
+        schema.addProperty("modelState", new StringSchema().nullable(true));
+        schema.setRequired(List.of(
+            "access",
+            "name",
+            "extension",
+            "mimeType",
+            "fileKind",
+            "sizeBytes",
+            "revisionNumber",
+            "versionLabel",
+            "disciplineCode",
+            "businessCategory",
+            "createdAt",
+            "modifiedAt",
+            "createdByName",
+            "modifiedByName",
+            "locationLabel",
+            "previewState",
+            "modelState"
         ));
         return schema;
     }

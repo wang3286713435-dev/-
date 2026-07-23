@@ -59,3 +59,23 @@ export interface UnifiedFileBrowserPage {
   hasMore: boolean;
   total: number;
 }
+
+export interface UnifiedFileDetail {
+  access: UnifiedFileResourceAccess;
+  name: string;
+  extension: string | null;
+  mimeType: string | null;
+  fileKind: string | null;
+  sizeBytes: number | null;
+  revisionNumber: number | null;
+  versionLabel: string | null;
+  disciplineCode: string | null;
+  businessCategory: string | null;
+  createdAt: string | null;
+  modifiedAt: string | null;
+  createdByName: string | null;
+  modifiedByName: string | null;
+  locationLabel: string | null;
+  previewState: string;
+  modelState: string | null;
+}

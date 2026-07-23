@@ -60,4 +60,25 @@ public final class UnifiedFileDtos {
         long total
     ) {
     }
+
+    public record FileDetail(
+        ResourceAccess access,
+        String name,
+        String extension,
+        String mimeType,
+        String fileKind,
+        Long sizeBytes,
+        Integer revisionNumber,
+        String versionLabel,
+        String disciplineCode,
+        String businessCategory,
+        String createdAt,
+        String modifiedAt,
+        String createdByName,
+        String modifiedByName,
+        String locationLabel,
+        String previewState,
+        String modelState
+    ) {
+    }
 }
