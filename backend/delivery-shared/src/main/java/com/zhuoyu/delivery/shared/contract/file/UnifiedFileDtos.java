@@ -81,4 +81,15 @@ public final class UnifiedFileDtos {
         String modelState
     ) {
     }
+
+    public record FileAccessTicket(
+        String projectId,
+        String fileId,
+        String revisionId,
+        FileAction action,
+        String contentPath,
+        String expiresAt,
+        boolean rangeSupported
+    ) {
+    }
 }

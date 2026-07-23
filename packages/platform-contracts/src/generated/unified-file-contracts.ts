@@ -3,7 +3,7 @@
 export const FILE_ACTIONS = ['VIEW', 'PREVIEW', 'DOWNLOAD', 'CREATE_DIR', 'UPLOAD', 'UPLOAD_VERSION', 'COPY', 'MOVE', 'RENAME', 'SWITCH_CURRENT', 'TRASH', 'RESTORE', 'ZIP'] as const;
 export type FileAction = (typeof FILE_ACTIONS)[number];
 
-export const UNIFIED_FILE_ERROR_CODES = ['FILE_RESOURCE_NOT_FOUND', 'FILE_ACCESS_CONTEXT_INVALID', 'FILE_ACTION_FORBIDDEN', 'FILE_DIRECTORY_BINDING_MISSING', 'FILE_TARGET_NAME_CONFLICT', 'FILE_DIRECTORY_CYCLE', 'FILE_REVISION_CONFLICT', 'FILE_TASK_QUOTA_EXCEEDED', 'FILE_SCAN_REJECTED', 'FILE_RESOURCE_TRASHED', 'FILE_REVISION_NOT_SWITCHABLE'] as const;
+export const UNIFIED_FILE_ERROR_CODES = ['FILE_RESOURCE_NOT_FOUND', 'FILE_ACCESS_CONTEXT_INVALID', 'FILE_ACTION_FORBIDDEN', 'FILE_DIRECTORY_BINDING_MISSING', 'FILE_TARGET_NAME_CONFLICT', 'FILE_DIRECTORY_CYCLE', 'FILE_REVISION_CONFLICT', 'FILE_TASK_QUOTA_EXCEEDED', 'FILE_SCAN_REJECTED', 'FILE_RESOURCE_TRASHED', 'FILE_REVISION_NOT_SWITCHABLE', 'FILE_NOT_OBJECTIFIED', 'FILE_OBJECT_REPAIR_REQUIRED', 'FILE_ACCESS_TICKET_EXPIRED', 'FILE_ACCESS_TARGET_CHANGED'] as const;
 export type UnifiedFileErrorCode = (typeof UNIFIED_FILE_ERROR_CODES)[number];
 
 export interface UnifiedFileResourceIdentity {
@@ -78,4 +78,14 @@ export interface UnifiedFileDetail {
   locationLabel: string | null;
   previewState: string;
   modelState: string | null;
+}
+
+export interface UnifiedFileAccessTicket {
+  projectId: string;
+  fileId: string;
+  revisionId: string | null;
+  action: FileAction;
+  contentPath: string;
+  expiresAt: string;
+  rangeSupported: boolean;
 }

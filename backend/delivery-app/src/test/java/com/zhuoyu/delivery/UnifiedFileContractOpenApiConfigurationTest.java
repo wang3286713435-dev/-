@@ -44,7 +44,11 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "FILE_TASK_QUOTA_EXCEEDED",
             "FILE_SCAN_REJECTED",
             "FILE_RESOURCE_TRASHED",
-            "FILE_REVISION_NOT_SWITCHABLE"
+            "FILE_REVISION_NOT_SWITCHABLE",
+            "FILE_NOT_OBJECTIFIED",
+            "FILE_OBJECT_REPAIR_REQUIRED",
+            "FILE_ACCESS_TICKET_EXPIRED",
+            "FILE_ACCESS_TARGET_CHANGED"
         );
 
         Map<String, Schema> properties = components.getSchemas()
@@ -109,6 +113,25 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "objectKey",
             "nasPath",
             "checksum"
+        );
+        Schema<?> accessTicket = components.getSchemas().get("UnifiedFileAccessTicket");
+        assertThat(accessTicket).isNotNull();
+        assertThat(accessTicket.getRequired()).containsExactlyInAnyOrder(
+            "projectId",
+            "fileId",
+            "revisionId",
+            "action",
+            "contentPath",
+            "expiresAt",
+            "rangeSupported"
+        );
+        assertThat(accessTicket.getProperties().keySet()).doesNotContain(
+            "storageUri",
+            "bucket",
+            "objectKey",
+            "nasPath",
+            "checksum",
+            "workspaceToken"
         );
         assertThat(List.of(components.getSchemas().keySet())).isNotEmpty();
     }

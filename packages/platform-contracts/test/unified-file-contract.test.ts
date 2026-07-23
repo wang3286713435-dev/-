@@ -6,6 +6,7 @@ import {
   FILE_ACTIONS,
   FILE_SEARCH_SCOPES,
   UNIFIED_FILE_ERROR_CODES,
+  type UnifiedFileAccessTicket,
   type UnifiedFileBrowserPage,
   type UnifiedFileDetail,
   type UnifiedFileResourceIdentity
@@ -109,6 +110,22 @@ test('exports the safe file detail contract', () => {
 
   assert.equal(detail.access.identity.fileId, 'lfh_file');
   assert.equal('objectKey' in detail, false);
+});
+
+test('exports the opaque short-lived file access ticket contract', () => {
+  const ticket = {
+    projectId: '503',
+    fileId: 'lfh_file',
+    revisionId: 'lrh_revision',
+    action: 'PREVIEW',
+    contentPath: '/api/collaboration/asset-content/opaque',
+    expiresAt: '2026-07-24T10:05:00Z',
+    rangeSupported: true
+  } satisfies UnifiedFileAccessTicket;
+
+  assert.equal(ticket.action, 'PREVIEW');
+  assert.equal(ticket.rangeSupported, true);
+  assert.equal('objectKey' in ticket, false);
 });
 
 test('generates the TypeScript contract from OpenAPI components', () => {
@@ -278,6 +295,27 @@ test('generates the TypeScript contract from OpenAPI components', () => {
             previewState: { type: 'string' },
             modelState: nullableString
           }
+        },
+        UnifiedFileAccessTicket: {
+          type: 'object',
+          required: [
+            'projectId',
+            'fileId',
+            'revisionId',
+            'action',
+            'contentPath',
+            'expiresAt',
+            'rangeSupported'
+          ],
+          properties: {
+            projectId: { type: 'string' },
+            fileId: { type: 'string' },
+            revisionId: nullableString,
+            action: { $ref: '#/components/schemas/FileAction' },
+            contentPath: { type: 'string' },
+            expiresAt: { type: 'string' },
+            rangeSupported: { type: 'boolean' }
+          }
         }
       }
     }
@@ -289,6 +327,8 @@ test('generates the TypeScript contract from OpenAPI components', () => {
   assert.match(generated, /identityMode: FileDirectoryIdentityMode;/);
   assert.match(generated, /items: UnifiedFileBrowserEntry\[\];/);
   assert.match(generated, /export interface UnifiedFileDetail/);
+  assert.match(generated, /export interface UnifiedFileAccessTicket/);
+  assert.match(generated, /contentPath: string;/);
   assert.doesNotMatch(generated, /objectKey:/);
   assert.match(generated, /export const FILE_ACTIONS =/);
 });

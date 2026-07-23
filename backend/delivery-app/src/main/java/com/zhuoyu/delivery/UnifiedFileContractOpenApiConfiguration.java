@@ -70,6 +70,7 @@ public class UnifiedFileContractOpenApiConfiguration {
         components.addSchemas("UnifiedFileBrowserEntry", browserEntrySchema());
         components.addSchemas("UnifiedFileBrowserPage", browserPageSchema());
         components.addSchemas("UnifiedFileDetail", fileDetailSchema());
+        components.addSchemas("UnifiedFileAccessTicket", fileAccessTicketSchema());
     }
 
     private static ObjectSchema resourceIdentitySchema() {
@@ -214,6 +215,30 @@ public class UnifiedFileContractOpenApiConfiguration {
             "previewState",
             "modelState"
         ));
+        return schema;
+    }
+
+    private static ObjectSchema fileAccessTicketSchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty("projectId", new StringSchema());
+        schema.addProperty("fileId", new StringSchema());
+        schema.addProperty("revisionId", new StringSchema().nullable(true));
+        schema.addProperty("action", new Schema<>().$ref("#/components/schemas/FileAction"));
+        schema.addProperty("contentPath", new StringSchema());
+        schema.addProperty("expiresAt", new StringSchema().format("date-time"));
+        schema.addProperty("rangeSupported", new BooleanSchema());
+        schema.setRequired(List.of(
+            "projectId",
+            "fileId",
+            "revisionId",
+            "action",
+            "contentPath",
+            "expiresAt",
+            "rangeSupported"
+        ));
+        schema.setDescription(
+            "Short-lived opaque file access ticket. Storage location and credentials are never exposed."
+        );
         return schema;
     }
 

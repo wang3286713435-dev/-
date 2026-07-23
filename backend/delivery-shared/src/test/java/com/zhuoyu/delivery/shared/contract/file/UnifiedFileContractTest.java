@@ -60,7 +60,11 @@ class UnifiedFileContractTest {
             UnifiedFileErrorCode.FILE_TASK_QUOTA_EXCEEDED,
             UnifiedFileErrorCode.FILE_SCAN_REJECTED,
             UnifiedFileErrorCode.FILE_RESOURCE_TRASHED,
-            UnifiedFileErrorCode.FILE_REVISION_NOT_SWITCHABLE
+            UnifiedFileErrorCode.FILE_REVISION_NOT_SWITCHABLE,
+            UnifiedFileErrorCode.FILE_NOT_OBJECTIFIED,
+            UnifiedFileErrorCode.FILE_OBJECT_REPAIR_REQUIRED,
+            UnifiedFileErrorCode.FILE_ACCESS_TICKET_EXPIRED,
+            UnifiedFileErrorCode.FILE_ACCESS_TARGET_CHANGED
         );
     }
 
@@ -163,5 +167,45 @@ class UnifiedFileContractTest {
             "nasPath",
             "checksum"
         );
+    }
+
+    @Test
+    void freezes_short_lived_opaque_file_access_ticket_without_storage_location() {
+        Set<String> ticketFields = Arrays.stream(
+                UnifiedFileDtos.FileAccessTicket.class.getRecordComponents()
+            )
+            .map(RecordComponent::getName)
+            .collect(Collectors.toSet());
+
+        assertThat(ticketFields).containsExactlyInAnyOrder(
+            "projectId",
+            "fileId",
+            "revisionId",
+            "action",
+            "contentPath",
+            "expiresAt",
+            "rangeSupported"
+        );
+        assertThat(ticketFields).doesNotContain(
+            "storageUri",
+            "bucket",
+            "objectKey",
+            "nasPath",
+            "checksum",
+            "workspaceToken"
+        );
+
+        UnifiedFileDtos.FileAccessTicket ticket = new UnifiedFileDtos.FileAccessTicket(
+            "503",
+            "lfh_opaque",
+            "lrh_opaque",
+            FileAction.PREVIEW,
+            "/api/collaboration/asset-content/opaque",
+            "2026-07-24T10:05:00Z",
+            true
+        );
+        assertThat(ticket.action()).isEqualTo(FileAction.PREVIEW);
+        assertThat(ticket.contentPath()).startsWith("/");
+        assertThat(ticket.rangeSupported()).isTrue();
     }
 }

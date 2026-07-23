@@ -24,7 +24,8 @@ const CONTRACT_SCHEMA_NAMES = [
   'UnifiedFileBreadcrumb',
   'UnifiedFileBrowserEntry',
   'UnifiedFileBrowserPage',
-  'UnifiedFileDetail'
+  'UnifiedFileDetail',
+  'UnifiedFileAccessTicket'
 ] as const;
 
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
