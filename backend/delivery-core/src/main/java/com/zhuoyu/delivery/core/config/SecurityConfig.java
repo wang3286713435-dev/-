@@ -57,6 +57,10 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET,
                     "/api/collaboration/projects/*/files",
+                    "/api/collaboration/projects/*/files-v2/root",
+                    "/api/collaboration/projects/*/files-v2/search",
+                    "/api/collaboration/projects/*/files-v2/directories/*/entries",
+                    "/api/collaboration/projects/*/files-v2/files/*",
                     "/api/collaboration/projects/*/business-profile",
                     "/api/collaboration/projects/*/models",
                     "/api/collaboration/projects/*/models/*",

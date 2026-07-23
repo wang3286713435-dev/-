@@ -81,6 +81,10 @@ class CollaborationCorsContractTest {
         assertThat(source)
             .contains("HttpMethod.GET")
             .contains("\"/api/collaboration/projects/*/files\"")
+            .contains("\"/api/collaboration/projects/*/files-v2/root\"")
+            .contains("\"/api/collaboration/projects/*/files-v2/search\"")
+            .contains("\"/api/collaboration/projects/*/files-v2/directories/*/entries\"")
+            .contains("\"/api/collaboration/projects/*/files-v2/files/*\"")
             .contains("\"/api/collaboration/projects/*/business-profile\"")
             .contains("\"/api/collaboration/asset-content/*\"")
             .contains("HttpMethod.POST")
@@ -91,6 +95,7 @@ class CollaborationCorsContractTest {
             .contains("HttpMethod.PUT");
         assertThat(source)
             .doesNotContain("/api/collaboration/**")
+            .doesNotContain("/api/collaboration/projects/*/files-v2/**")
             .doesNotContain("/api/collaboration/projects/*/files/**")
             .doesNotContain("/api/collaboration/projects/*/business-profile/**");
     }
