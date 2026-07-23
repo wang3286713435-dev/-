@@ -1,0 +1,78 @@
+package com.zhuoyu.delivery;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.media.Schema;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class UnifiedFileContractOpenApiConfigurationTest {
+
+    @Test
+    void publishes_shared_file_identity_actions_and_error_codes() {
+        Components components = new Components();
+        OpenAPI openApi = new OpenAPI().components(components);
+
+        UnifiedFileContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(components.getSchemas().get("FileAction").getEnum()).containsExactly(
+            "VIEW",
+            "PREVIEW",
+            "DOWNLOAD",
+            "CREATE_DIR",
+            "UPLOAD",
+            "UPLOAD_VERSION",
+            "COPY",
+            "MOVE",
+            "RENAME",
+            "SWITCH_CURRENT",
+            "TRASH",
+            "RESTORE",
+            "ZIP"
+        );
+        assertThat(components.getSchemas().get("UnifiedFileErrorCode").getEnum()).containsExactly(
+            "FILE_RESOURCE_NOT_FOUND",
+            "FILE_ACCESS_CONTEXT_INVALID",
+            "FILE_ACTION_FORBIDDEN",
+            "FILE_DIRECTORY_BINDING_MISSING",
+            "FILE_TARGET_NAME_CONFLICT",
+            "FILE_DIRECTORY_CYCLE",
+            "FILE_REVISION_CONFLICT",
+            "FILE_TASK_QUOTA_EXCEEDED",
+            "FILE_SCAN_REJECTED",
+            "FILE_RESOURCE_TRASHED",
+            "FILE_REVISION_NOT_SWITCHABLE"
+        );
+
+        Map<String, Schema> properties = components.getSchemas()
+            .get("UnifiedFileResourceIdentity")
+            .getProperties();
+        assertThat(properties.keySet()).containsExactlyInAnyOrder(
+            "directoryId",
+            "parentId",
+            "fileId",
+            "revisionId",
+            "trashEntryId",
+            "copyTaskId",
+            "zipTaskId",
+            "uploadSessionId"
+        );
+        assertThat(properties.values()).allMatch(schema -> "string".equals(schema.getType()));
+        assertThat(properties.get("parentId").getNullable()).isTrue();
+
+        Schema<?> access = components.getSchemas().get("UnifiedFileResourceAccess");
+        assertThat(access.getRequired()).containsExactlyInAnyOrder(
+            "projectId",
+            "identity",
+            "resourceType",
+            "lifecycleState",
+            "storageState",
+            "allowedActions"
+        );
+        assertThat(((Schema<?>) access.getProperties().get("allowedActions")).getType()).isEqualTo("array");
+        assertThat(List.of(components.getSchemas().keySet())).isNotEmpty();
+    }
+}
