@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.mobile.config;
 
+import com.zhuoyu.delivery.core.auth.infrastructure.JwtAuthenticationFilter;
 import jakarta.servlet.Filter;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -46,6 +47,15 @@ public class MobileSecurityConfiguration {
         @Qualifier("mobileAccessTokenFilter") Filter mobileAccessTokenFilter
     ) {
         var registration = new FilterRegistrationBean<>(mobileAccessTokenFilter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<JwtAuthenticationFilter> jwtAuthenticationFilterServletRegistration(
+        JwtAuthenticationFilter jwtAuthenticationFilter
+    ) {
+        var registration = new FilterRegistrationBean<>(jwtAuthenticationFilter);
         registration.setEnabled(false);
         return registration;
     }

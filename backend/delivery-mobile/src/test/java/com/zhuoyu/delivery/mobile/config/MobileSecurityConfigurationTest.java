@@ -1,6 +1,8 @@
 package com.zhuoyu.delivery.mobile.config;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,17 +12,20 @@ import com.zhuoyu.delivery.core.config.SecurityConfig;
 import jakarta.servlet.Filter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @SpringBootTest(classes = MobileSecurityConfigurationTest.TestApplication.class)
@@ -28,16 +33,36 @@ import org.springframework.web.bind.annotation.RestController;
 class MobileSecurityConfigurationTest {
 
     private final MockMvc mockMvc;
+    private final ApplicationContext applicationContext;
 
     @Autowired
-    MobileSecurityConfigurationTest(MockMvc mockMvc) {
+    MobileSecurityConfigurationTest(MockMvc mockMvc, ApplicationContext applicationContext) {
         this.mockMvc = mockMvc;
+        this.applicationContext = applicationContext;
     }
 
     @Test
     void letsUnauthenticatedWechatExchangeReachTheMobileController() throws Exception {
         mockMvc.perform(post("/api/mobile/v1/auth/wechat/exchange"))
             .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void rejectsUnauthenticatedUnifiedFileQueries() throws Exception {
+        mockMvc.perform(get("/api/mobile/v1/projects/503/files-v2/root"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void disablesServletAutoRegistrationForBothAuthenticationFilters() {
+        assertThat(applicationContext.getBean(
+            "mobileAccessTokenFilterServletRegistration",
+            FilterRegistrationBean.class
+        ).isEnabled()).isFalse();
+        assertThat(applicationContext.getBean(
+            "jwtAuthenticationFilterServletRegistration",
+            FilterRegistrationBean.class
+        ).isEnabled()).isFalse();
     }
 
     @SpringBootConfiguration
@@ -74,6 +99,11 @@ class MobileSecurityConfigurationTest {
 
         @PostMapping("/api/mobile/v1/auth/wechat/exchange")
         ResponseEntity<Void> exchange() {
+            return ResponseEntity.noContent().build();
+        }
+
+        @GetMapping("/api/mobile/v1/projects/503/files-v2/root")
+        ResponseEntity<Void> files() {
             return ResponseEntity.noContent().build();
         }
     }
