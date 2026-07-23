@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@zhuoyu/platform-contracts':
+        specifier: file:../packages/platform-contracts
+        version: file:../packages/platform-contracts
       vue:
         specifier: ^3.5.13
         version: 3.5.39(typescript@5.9.3)
@@ -540,6 +543,9 @@ packages:
   '@vue/shared@3.5.39':
     resolution: {integrity: sha512-l1rrBtBfTnmxvtsvdQDXltUUy8S1Y+ZaqdfUzmAnJkTd8Z8rv5v/ytW+TKiqEOWyHPoqtPlNFSs0lhRmYVSHVA==}
 
+  '@zhuoyu/platform-contracts@file:../packages/platform-contracts':
+    resolution: {directory: ../packages/platform-contracts, type: directory}
+
   alien-signals@1.0.13:
     resolution: {integrity: sha512-OGj9yyTnJEttvzhTUWuscOvtqxq5vrhF7vL9oS0xJ2mK0ItPYP1/y+vCFebfxoEyAz0++1AIwJ5CMr+Fk3nDmg==}
 
@@ -1016,6 +1022,8 @@ snapshots:
       vue: 3.5.39(typescript@5.9.3)
 
   '@vue/shared@3.5.39': {}
+
+  '@zhuoyu/platform-contracts@file:../packages/platform-contracts': {}
 
   alien-signals@1.0.13: {}
 
