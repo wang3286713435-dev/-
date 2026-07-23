@@ -26,6 +26,7 @@
         <module>delivery-work-center</module>
         <module>delivery-visualization-adapter</module>
         <module>delivery-collaboration</module>
+        <module>delivery-mobile</module>
     </modules>
 
     <properties>
