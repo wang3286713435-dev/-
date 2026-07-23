@@ -25,3 +25,37 @@ export interface UnifiedFileResourceAccess {
   storageState: string;
   allowedActions: FileAction[];
 }
+
+export const FILE_SEARCH_SCOPES = ['CURRENT_DIRECTORY', 'DESCENDANTS', 'PROJECT'] as const;
+export type FileSearchScope = (typeof FILE_SEARCH_SCOPES)[number];
+
+export const FILE_DIRECTORY_IDENTITY_MODES = ['CANONICAL', 'LEGACY_HYBRID'] as const;
+export type FileDirectoryIdentityMode = (typeof FILE_DIRECTORY_IDENTITY_MODES)[number];
+
+export interface UnifiedFileBreadcrumb {
+  directoryId: string;
+  name: string;
+}
+
+export interface UnifiedFileBrowserEntry {
+  access: UnifiedFileResourceAccess;
+  name: string;
+  extension: string | null;
+  mimeType: string | null;
+  sizeBytes: number | null;
+  revisionNumber: number | null;
+  modifiedAt: string | null;
+  hasChildren: boolean;
+  locationLabel: string | null;
+}
+
+export interface UnifiedFileBrowserPage {
+  projectId: string;
+  directoryId: string;
+  identityMode: FileDirectoryIdentityMode;
+  breadcrumbs: UnifiedFileBreadcrumb[];
+  items: UnifiedFileBrowserEntry[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  total: number;
+}

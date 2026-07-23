@@ -18,12 +18,19 @@ const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
   'UnifiedFileErrorCode',
   'UnifiedFileResourceIdentity',
-  'UnifiedFileResourceAccess'
+  'UnifiedFileResourceAccess',
+  'FileSearchScope',
+  'FileDirectoryIdentityMode',
+  'UnifiedFileBreadcrumb',
+  'UnifiedFileBrowserEntry',
+  'UnifiedFileBrowserPage'
 ] as const;
 
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
   FileAction: 'FILE_ACTIONS',
-  UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES'
+  UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES',
+  FileSearchScope: 'FILE_SEARCH_SCOPES',
+  FileDirectoryIdentityMode: 'FILE_DIRECTORY_IDENTITY_MODES'
 };
 
 export function renderUnifiedFileContracts(document: OpenApiDocument): string {

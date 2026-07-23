@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  FILE_DIRECTORY_IDENTITY_MODES,
   FILE_ACTIONS,
+  FILE_SEARCH_SCOPES,
   UNIFIED_FILE_ERROR_CODES,
+  type UnifiedFileBrowserPage,
   type UnifiedFileResourceIdentity
 } from '../src/index.js';
 import {
@@ -40,6 +43,30 @@ test('exports the canonical file actions and opaque identity shape', () => {
     uploadSessionId: null
   };
   assert.equal(identity.directoryId, 'dir_opaque');
+});
+
+test('exports the cursor-paged file browser query contract', () => {
+  assert.deepEqual(FILE_SEARCH_SCOPES, [
+    'CURRENT_DIRECTORY',
+    'DESCENDANTS',
+    'PROJECT'
+  ]);
+  assert.deepEqual(FILE_DIRECTORY_IDENTITY_MODES, [
+    'CANONICAL',
+    'LEGACY_HYBRID'
+  ]);
+
+  const page: UnifiedFileBrowserPage = {
+    projectId: '503',
+    directoryId: 'ldh_opaque',
+    identityMode: 'LEGACY_HYBRID',
+    breadcrumbs: [{ directoryId: 'ldh_opaque', name: '项目根目录' }],
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+    total: 0
+  };
+  assert.equal(page.identityMode, 'LEGACY_HYBRID');
 });
 
 test('generates the TypeScript contract from OpenAPI components', () => {
@@ -96,6 +123,78 @@ test('generates the TypeScript contract from OpenAPI components', () => {
               items: { $ref: '#/components/schemas/FileAction' }
             }
           }
+        },
+        FileSearchScope: {
+          type: 'string',
+          enum: ['CURRENT_DIRECTORY', 'DESCENDANTS', 'PROJECT']
+        },
+        FileDirectoryIdentityMode: {
+          type: 'string',
+          enum: ['CANONICAL', 'LEGACY_HYBRID']
+        },
+        UnifiedFileBreadcrumb: {
+          type: 'object',
+          required: ['directoryId', 'name'],
+          properties: {
+            directoryId: { type: 'string' },
+            name: { type: 'string' }
+          }
+        },
+        UnifiedFileBrowserEntry: {
+          type: 'object',
+          required: [
+            'access',
+            'name',
+            'extension',
+            'mimeType',
+            'sizeBytes',
+            'revisionNumber',
+            'modifiedAt',
+            'hasChildren',
+            'locationLabel'
+          ],
+          properties: {
+            access: { $ref: '#/components/schemas/UnifiedFileResourceAccess' },
+            name: { type: 'string' },
+            extension: nullableString,
+            mimeType: nullableString,
+            sizeBytes: { type: ['integer', 'null'] },
+            revisionNumber: { type: ['integer', 'null'] },
+            modifiedAt: nullableString,
+            hasChildren: { type: 'boolean' },
+            locationLabel: nullableString
+          }
+        },
+        UnifiedFileBrowserPage: {
+          type: 'object',
+          required: [
+            'projectId',
+            'directoryId',
+            'identityMode',
+            'breadcrumbs',
+            'items',
+            'nextCursor',
+            'hasMore',
+            'total'
+          ],
+          properties: {
+            projectId: { type: 'string' },
+            directoryId: { type: 'string' },
+            identityMode: {
+              $ref: '#/components/schemas/FileDirectoryIdentityMode'
+            },
+            breadcrumbs: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/UnifiedFileBreadcrumb' }
+            },
+            items: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/UnifiedFileBrowserEntry' }
+            },
+            nextCursor: nullableString,
+            hasMore: { type: 'boolean' },
+            total: { type: 'integer' }
+          }
         }
       }
     }
@@ -104,5 +203,7 @@ test('generates the TypeScript contract from OpenAPI components', () => {
   const generated = renderUnifiedFileContracts(document);
   assert.match(generated, /directoryId: string \| null;/);
   assert.match(generated, /allowedActions: FileAction\[\];/);
+  assert.match(generated, /identityMode: FileDirectoryIdentityMode;/);
+  assert.match(generated, /items: UnifiedFileBrowserEntry\[\];/);
   assert.match(generated, /export const FILE_ACTIONS =/);
 });

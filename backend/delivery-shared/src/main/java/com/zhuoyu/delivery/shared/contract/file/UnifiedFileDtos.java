@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.shared.contract.file;
 
+import java.util.List;
 import java.util.Set;
 
 public final class UnifiedFileDtos {
@@ -26,6 +27,37 @@ public final class UnifiedFileDtos {
         String lifecycleState,
         String storageState,
         Set<FileAction> allowedActions
+    ) {
+    }
+
+    public record Breadcrumb(
+        String directoryId,
+        String name
+    ) {
+    }
+
+    public record BrowserEntry(
+        ResourceAccess access,
+        String name,
+        String extension,
+        String mimeType,
+        Long sizeBytes,
+        Integer revisionNumber,
+        String modifiedAt,
+        boolean hasChildren,
+        String locationLabel
+    ) {
+    }
+
+    public record BrowserPage(
+        String projectId,
+        String directoryId,
+        FileDirectoryIdentityMode identityMode,
+        List<Breadcrumb> breadcrumbs,
+        List<BrowserEntry> items,
+        String nextCursor,
+        boolean hasMore,
+        long total
     ) {
     }
 }

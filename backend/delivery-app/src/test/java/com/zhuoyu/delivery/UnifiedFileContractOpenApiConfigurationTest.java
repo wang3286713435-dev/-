@@ -73,6 +73,26 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "allowedActions"
         );
         assertThat(((Schema<?>) access.getProperties().get("allowedActions")).getType()).isEqualTo("array");
+        assertThat(components.getSchemas().get("FileSearchScope").getEnum()).containsExactly(
+            "CURRENT_DIRECTORY",
+            "DESCENDANTS",
+            "PROJECT"
+        );
+        assertThat(components.getSchemas().get("FileDirectoryIdentityMode").getEnum()).containsExactly(
+            "CANONICAL",
+            "LEGACY_HYBRID"
+        );
+        Schema<?> browserPage = components.getSchemas().get("UnifiedFileBrowserPage");
+        assertThat(browserPage.getRequired()).containsExactlyInAnyOrder(
+            "projectId",
+            "directoryId",
+            "identityMode",
+            "breadcrumbs",
+            "items",
+            "nextCursor",
+            "hasMore",
+            "total"
+        );
         assertThat(List.of(components.getSchemas().keySet())).isNotEmpty();
     }
 }

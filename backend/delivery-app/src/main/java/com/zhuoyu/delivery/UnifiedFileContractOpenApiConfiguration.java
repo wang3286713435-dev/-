@@ -1,10 +1,14 @@
 package com.zhuoyu.delivery;
 
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
+import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
+import com.zhuoyu.delivery.shared.contract.file.FileSearchScope;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileErrorCode;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.media.ArraySchema;
+import io.swagger.v3.oas.models.media.BooleanSchema;
+import io.swagger.v3.oas.models.media.IntegerSchema;
 import io.swagger.v3.oas.models.media.ObjectSchema;
 import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.media.StringSchema;
@@ -50,8 +54,21 @@ public class UnifiedFileContractOpenApiConfiguration {
             "UnifiedFileErrorCode",
             Arrays.stream(UnifiedFileErrorCode.values()).map(Enum::name).toList()
         );
+        addEnum(
+            components,
+            "FileSearchScope",
+            Arrays.stream(FileSearchScope.values()).map(Enum::name).toList()
+        );
+        addEnum(
+            components,
+            "FileDirectoryIdentityMode",
+            Arrays.stream(FileDirectoryIdentityMode.values()).map(Enum::name).toList()
+        );
         components.addSchemas("UnifiedFileResourceIdentity", resourceIdentitySchema());
         components.addSchemas("UnifiedFileResourceAccess", resourceAccessSchema());
+        components.addSchemas("UnifiedFileBreadcrumb", breadcrumbSchema());
+        components.addSchemas("UnifiedFileBrowserEntry", browserEntrySchema());
+        components.addSchemas("UnifiedFileBrowserPage", browserPageSchema());
     }
 
     private static ObjectSchema resourceIdentitySchema() {
@@ -83,6 +100,74 @@ public class UnifiedFileContractOpenApiConfiguration {
             "lifecycleState",
             "storageState",
             "allowedActions"
+        ));
+        return schema;
+    }
+
+    private static ObjectSchema breadcrumbSchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty("directoryId", new StringSchema());
+        schema.addProperty("name", new StringSchema());
+        schema.setRequired(List.of("directoryId", "name"));
+        return schema;
+    }
+
+    private static ObjectSchema browserEntrySchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty(
+            "access",
+            new Schema<>().$ref("#/components/schemas/UnifiedFileResourceAccess")
+        );
+        schema.addProperty("name", new StringSchema());
+        schema.addProperty("extension", new StringSchema().nullable(true));
+        schema.addProperty("mimeType", new StringSchema().nullable(true));
+        schema.addProperty("sizeBytes", new IntegerSchema().format("int64").nullable(true));
+        schema.addProperty("revisionNumber", new IntegerSchema().format("int32").nullable(true));
+        schema.addProperty("modifiedAt", new StringSchema().format("date-time").nullable(true));
+        schema.addProperty("hasChildren", new BooleanSchema());
+        schema.addProperty("locationLabel", new StringSchema().nullable(true));
+        schema.setRequired(List.of(
+            "access",
+            "name",
+            "extension",
+            "mimeType",
+            "sizeBytes",
+            "revisionNumber",
+            "modifiedAt",
+            "hasChildren",
+            "locationLabel"
+        ));
+        return schema;
+    }
+
+    private static ObjectSchema browserPageSchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty("projectId", new StringSchema());
+        schema.addProperty("directoryId", new StringSchema());
+        schema.addProperty(
+            "identityMode",
+            new Schema<>().$ref("#/components/schemas/FileDirectoryIdentityMode")
+        );
+        schema.addProperty(
+            "breadcrumbs",
+            new ArraySchema().items(new Schema<>().$ref("#/components/schemas/UnifiedFileBreadcrumb"))
+        );
+        schema.addProperty(
+            "items",
+            new ArraySchema().items(new Schema<>().$ref("#/components/schemas/UnifiedFileBrowserEntry"))
+        );
+        schema.addProperty("nextCursor", new StringSchema().nullable(true));
+        schema.addProperty("hasMore", new BooleanSchema());
+        schema.addProperty("total", new IntegerSchema().format("int64"));
+        schema.setRequired(List.of(
+            "projectId",
+            "directoryId",
+            "identityMode",
+            "breadcrumbs",
+            "items",
+            "nextCursor",
+            "hasMore",
+            "total"
         ));
         return schema;
     }

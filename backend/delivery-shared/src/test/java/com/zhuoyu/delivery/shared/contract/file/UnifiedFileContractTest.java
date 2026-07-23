@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -69,5 +70,64 @@ class UnifiedFileContractTest {
         assertThat(FileAction.CREATE_DIR.permissionCode()).isEqualTo("FILE:CREATE_DIR");
         assertThat(FileAction.SWITCH_CURRENT.permissionCode()).isEqualTo("FILE:SWITCH_CURRENT");
         assertThat(FileAction.ZIP.permissionCode()).isEqualTo("FILE:ZIP");
+    }
+
+    @Test
+    void freezes_cursor_paged_read_contract_for_directory_and_project_search() {
+        assertThat(FileSearchScope.values()).containsExactly(
+            FileSearchScope.CURRENT_DIRECTORY,
+            FileSearchScope.DESCENDANTS,
+            FileSearchScope.PROJECT
+        );
+        assertThat(FileDirectoryIdentityMode.values()).containsExactly(
+            FileDirectoryIdentityMode.CANONICAL,
+            FileDirectoryIdentityMode.LEGACY_HYBRID
+        );
+
+        UnifiedFileDtos.ResourceIdentity identity = new UnifiedFileDtos.ResourceIdentity(
+            "ldh_opaque",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        UnifiedFileDtos.ResourceAccess access = new UnifiedFileDtos.ResourceAccess(
+            "503",
+            identity,
+            "DIRECTORY",
+            "ACTIVE",
+            "OBJECT_STORED",
+            Set.of(FileAction.VIEW)
+        );
+        UnifiedFileDtos.BrowserEntry entry = new UnifiedFileDtos.BrowserEntry(
+            access,
+            "01_图纸",
+            null,
+            null,
+            null,
+            null,
+            null,
+            true,
+            null
+        );
+        UnifiedFileDtos.BrowserPage page = new UnifiedFileDtos.BrowserPage(
+            "503",
+            "ldh_opaque",
+            FileDirectoryIdentityMode.LEGACY_HYBRID,
+            List.of(new UnifiedFileDtos.Breadcrumb("ldh_opaque", "项目根目录")),
+            List.of(entry),
+            "cursor_opaque",
+            true,
+            51L
+        );
+
+        assertThat(page.identityMode()).isEqualTo(FileDirectoryIdentityMode.LEGACY_HYBRID);
+        assertThat(page.items()).containsExactly(entry);
+        assertThat(page.nextCursor()).isEqualTo("cursor_opaque");
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.total()).isEqualTo(51L);
     }
 }
