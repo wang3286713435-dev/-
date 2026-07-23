@@ -6,7 +6,7 @@
     :tree="controller.tree"
     :selected-file="selectedFile"
     :selected-key="selectedKey"
-    :action-key="null"
+    :action-key="actionKey"
     :expanded-directory-ids="controller.expandedDirectoryIds"
     :loading-directory-ids="controller.loadingDirectoryIds"
     :can-back="controller.canBack"
@@ -32,6 +32,8 @@
     @open-page-directory="openPageDirectory"
     @open-root="openRoot"
     @select-file="selectFile"
+    @preview="previewFile"
+    @download="downloadFile"
     @page="run(() => controller.setPage($event))"
   />
 </template>
@@ -48,6 +50,7 @@ import {
 
 import {
   createUnifiedFileBrowserReadPort,
+  issueUnifiedFileAccessTicket,
   readUnifiedFileDetail
 } from '@/api/unified-file-browser-read-port';
 import { friendlyCollaborationError } from '@/api/collaboration';
@@ -82,6 +85,7 @@ const keywordDraft = ref('');
 const searchScope = ref<FileSearchScope>('CURRENT');
 const fileKind = ref('');
 const browserError = ref<string | null>(null);
+const actionKey = ref<string | null>(null);
 const selectedFile = ref<FileBrowserFile | null>(null);
 const directoryDrawerOpen = ref(false);
 const detailDrawerOpen = ref(false);
@@ -171,6 +175,68 @@ function selectFile(file: FileBrowserFile): void {
       }
       browserError.value = message;
     });
+}
+
+function previewFile(file: FileBrowserFile): void {
+  const previewWindow = window.open('about:blank', '_blank');
+  if (previewWindow) {
+    previewWindow.opener = null;
+  }
+  void runFileAction(file, 'PREVIEW')
+    .then((contentPath) => {
+      if (previewWindow && !previewWindow.closed) {
+        previewWindow.location.replace(contentPath);
+        return;
+      }
+      window.open(contentPath, '_blank', 'noopener,noreferrer');
+    })
+    .catch(() => {
+      previewWindow?.close();
+    });
+}
+
+function downloadFile(file: FileBrowserFile): void {
+  void runFileAction(file, 'DOWNLOAD')
+    .then((contentPath) => {
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.href = contentPath;
+      downloadAnchor.rel = 'noopener';
+      downloadAnchor.download = '';
+      downloadAnchor.click();
+    })
+    .catch(() => undefined);
+}
+
+async function runFileAction(
+  file: FileBrowserFile,
+  action: 'PREVIEW' | 'DOWNLOAD'
+): Promise<string> {
+  const fileId = file.access.identity.fileId;
+  if (!fileId || actionKey.value) {
+    throw new Error('file action unavailable');
+  }
+  browserError.value = null;
+  actionKey.value = `${action.toLowerCase()}:${fileId}`;
+  try {
+    const ticket = await issueUnifiedFileAccessTicket(
+      props.workspace,
+      fileId,
+      action
+    );
+    return ticket.contentPath;
+  } catch (error) {
+    if (active) {
+      const message = friendlyCollaborationError(error);
+      if (isWorkspaceSessionInvalid(error)) {
+        emit('sessionInvalid', message);
+      } else {
+        browserError.value = message;
+      }
+    }
+    throw error;
+  } finally {
+    actionKey.value = null;
+  }
 }
 
 function closeDetail(): void {

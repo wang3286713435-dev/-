@@ -48,6 +48,22 @@ class UnifiedFileOpaqueCodecTest {
     }
 
     @Test
+    void revisionHandlesExposeOnlyTypedDigestForServerSideLookup() {
+        String handle = codec.revisionHandle(
+            "0123456789abcdef0123456789abcdef",
+            73L,
+            FileDirectoryIdentityMode.LEGACY_HYBRID
+        );
+
+        assertThat(handle).startsWith("lrh_").hasSize(68);
+        assertThat(codec.revisionDigest(handle, FileDirectoryIdentityMode.LEGACY_HYBRID))
+            .isEqualTo(handle.substring(4));
+        assertThatThrownBy(() ->
+            codec.revisionDigest(handle, FileDirectoryIdentityMode.CANONICAL)
+        ).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void cursorIsBoundToNamespaceAndQueryContextAndRejectsTampering() {
         String cursor = codec.cursor(
             "0123456789abcdef0123456789abcdef",

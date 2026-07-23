@@ -1,5 +1,7 @@
 import type {
+  FileAction,
   FileSearchScope as ContractSearchScope,
+  UnifiedFileAccessTicket,
   UnifiedFileBrowserEntry,
   UnifiedFileBrowserPage,
   UnifiedFileDetail
@@ -21,6 +23,11 @@ import type {
 } from '@/types/file-manager';
 
 const ROOT_PAGE_SIZE = 100;
+const FM1_READ_ACTIONS = new Set<FileAction>([
+  'VIEW',
+  'PREVIEW',
+  'DOWNLOAD'
+]);
 
 export function createUnifiedFileBrowserReadPort(
   fetcher: typeof fetch = globalThis.fetch
@@ -118,9 +125,7 @@ export async function readUnifiedFileDetail(
   return {
     access: {
       ...detail.access,
-      allowedActions: detail.access.allowedActions.filter((action) =>
-        action === 'VIEW'
-      )
+      allowedActions: detail.access.allowedActions.filter(isFm1ReadAction)
     },
     name: detail.name,
     fileKind: detail.fileKind
@@ -136,6 +141,38 @@ export async function readUnifiedFileDetail(
     previewState: detail.previewState,
     modelState: detail.modelState
   };
+}
+
+export async function issueUnifiedFileAccessTicket(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string,
+  action: 'PREVIEW' | 'DOWNLOAD',
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<UnifiedFileAccessTicket> {
+  const normalizedFileId = fileId.trim();
+  if (!normalizedFileId) {
+    throw new ApiError('FILE_ACCESS_CONTEXT_INVALID', '文件身份无效');
+  }
+  const ticket = await collaborationRequest<UnifiedFileAccessTicket>(
+    fileAccessTicketPath(workspace.projectId, normalizedFileId, action),
+    {
+      method: 'POST',
+      workspaceToken: workspace.token
+    },
+    fetcher
+  );
+  if (
+    !ticket
+    || ticket.projectId !== String(workspace.projectId)
+    || ticket.fileId !== normalizedFileId
+    || ticket.action !== action
+    || !ticket.contentPath.startsWith('/api/collaboration/asset-content/')
+    || !ticket.expiresAt
+    || !ticket.rangeSupported
+  ) {
+    throw resourceNotFound();
+  }
+  return ticket;
 }
 
 async function readBrowserPage(
@@ -247,9 +284,7 @@ function mapEntry(
 ): FileBrowserDirectory | FileBrowserFile {
   const access = {
     ...entry.access,
-    allowedActions: entry.access.allowedActions.filter((action) =>
-      action === 'VIEW'
-    ),
+    allowedActions: entry.access.allowedActions.filter(isFm1ReadAction),
     identity: {
       ...entry.access.identity,
       directoryId: normalizeDirectoryId(
@@ -336,6 +371,21 @@ function fileDetailPath(projectId: number, fileId: string): string {
   return `/api/collaboration/projects/${projectId}/files-v2/files/${
     encodeURIComponent(fileId)
   }`;
+}
+
+function fileAccessTicketPath(
+  projectId: number,
+  fileId: string,
+  action: 'PREVIEW' | 'DOWNLOAD'
+): string {
+  const suffix = action === 'PREVIEW' ? 'preview-tickets' : 'download-tickets';
+  return `/api/collaboration/projects/${projectId}/files-v2/files/${
+    encodeURIComponent(fileId)
+  }/${suffix}`;
+}
+
+function isFm1ReadAction(action: FileAction): boolean {
+  return FM1_READ_ACTIONS.has(action);
 }
 
 function isDirectory(

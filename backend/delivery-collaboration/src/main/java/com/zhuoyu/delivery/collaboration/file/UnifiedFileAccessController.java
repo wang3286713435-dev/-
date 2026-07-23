@@ -1,0 +1,97 @@
+package com.zhuoyu.delivery.collaboration.file;
+
+import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.shared.api.ApiResponse;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class UnifiedFileAccessController {
+
+    private final UnifiedFileAccessService service;
+
+    public UnifiedFileAccessController(UnifiedFileAccessService service) {
+        this.service = service;
+    }
+
+    @PostMapping("/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/preview-tickets")
+    public ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> previewCurrent(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
+    ) {
+        return response(service.issueCurrent(
+            projectId,
+            fileId,
+            FileAction.PREVIEW,
+            workspaceToken
+        ));
+    }
+
+    @PostMapping("/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-tickets")
+    public ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> downloadCurrent(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
+    ) {
+        return response(service.issueCurrent(
+            projectId,
+            fileId,
+            FileAction.DOWNLOAD,
+            workspaceToken
+        ));
+    }
+
+    @PostMapping(
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}"
+            + "/revisions/{revisionId}/preview-tickets"
+    )
+    public ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> previewRevision(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @PathVariable String revisionId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
+    ) {
+        return response(service.issueRevision(
+            projectId,
+            fileId,
+            revisionId,
+            FileAction.PREVIEW,
+            workspaceToken
+        ));
+    }
+
+    @PostMapping(
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}"
+            + "/revisions/{revisionId}/download-tickets"
+    )
+    public ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> downloadRevision(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @PathVariable String revisionId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
+    ) {
+        return response(service.issueRevision(
+            projectId,
+            fileId,
+            revisionId,
+            FileAction.DOWNLOAD,
+            workspaceToken
+        ));
+    }
+
+    private static ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> response(
+        UnifiedFileDtos.FileAccessTicket ticket
+    ) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(ApiResponse.success(ticket));
+    }
+}

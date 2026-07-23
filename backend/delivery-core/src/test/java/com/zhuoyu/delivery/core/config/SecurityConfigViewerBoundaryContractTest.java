@@ -56,4 +56,22 @@ class SecurityConfigViewerBoundaryContractTest {
             .contains("\"/api/collaboration/projects/*/files-v2/files/*\"")
             .doesNotContain("\"/api/collaboration/projects/*/files-v2/**\"");
     }
+
+    @Test
+    void unifiedFileTicketsUseOnlyExactWorkspaceAuthorizedRoutes() throws Exception {
+        String source = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java"
+        ));
+
+        assertThat(source)
+            .contains("\"/api/collaboration/projects/*/files-v2/files/*/preview-tickets\"")
+            .contains("\"/api/collaboration/projects/*/files-v2/files/*/download-tickets\"")
+            .contains(
+                "\"/api/collaboration/projects/*/files-v2/files/*/revisions/*/preview-tickets\""
+            )
+            .contains(
+                "\"/api/collaboration/projects/*/files-v2/files/*/revisions/*/download-tickets\""
+            )
+            .doesNotContain("\"/api/collaboration/projects/*/files-v2/**\"");
+    }
 }

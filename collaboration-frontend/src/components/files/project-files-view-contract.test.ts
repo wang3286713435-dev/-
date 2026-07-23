@@ -41,9 +41,14 @@ test('FM-1 real directory browser is isolated behind an explicit candidate flag'
   assert.match(view, /UnifiedProjectFilesCandidate/);
   assert.match(candidate, /createUnifiedFileBrowserReadPort\(\)/);
   assert.match(candidate, /readUnifiedFileDetail/);
+  assert.match(candidate, /issueUnifiedFileAccessTicket/);
+  assert.match(candidate, /@preview="previewFile"/);
+  assert.match(candidate, /@download="downloadFile"/);
   assert.match(adapter, /files-v2\/root/);
   assert.match(adapter, /files-v2\/search/);
   assert.match(adapter, /files-v2\/directories/);
   assert.match(adapter, /files-v2\/files/);
+  assert.match(adapter, /preview-tickets/);
+  assert.match(adapter, /download-tickets/);
   assert.doesNotMatch(adapter, /\.slice\(/);
 });

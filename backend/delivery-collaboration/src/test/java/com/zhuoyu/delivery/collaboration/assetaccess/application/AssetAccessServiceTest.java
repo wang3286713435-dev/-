@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -112,7 +113,31 @@ class AssetAccessServiceTest {
         order.verify(workspaceAccess).requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW);
         order.verify(contentGateway).resolveCurrent(PROJECT_ID, 88L);
         order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
+        order.verify(contentGateway).verifyReadable(target);
         order.verify(sessions).insert(any());
+    }
+
+    @Test
+    void unreadableFixedObjectStopsTicketBeforePersistence() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW))
+            .thenReturn(context);
+        when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        doThrow(new BusinessException(
+            "COLLAB_RESOURCE_NOT_FOUND",
+            "目标资源不存在或已无权访问",
+            HttpStatus.NOT_FOUND
+        )).when(contentGateway).verifyReadable(target);
+
+        assertThatThrownBy(() -> service.issueCurrent(
+            PROJECT_ID, 88L, AssetAccessSession.Action.PREVIEW, WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_RESOURCE_NOT_FOUND");
+
+        verify(sessions, never()).insert(any());
+        verifyNoInteractions(audit);
     }
 
     @Test

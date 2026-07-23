@@ -221,6 +221,7 @@ public class AssetAccessService {
         }
         workspaceAccess.requireResourceProject(context, target.projectId());
         requireModelDownloadPermission(context, action, target);
+        contentGateway.verifyReadable(target);
         Instant now = clock.instant();
         Instant expiresAt = earlier(now.plus(ACCESS_TTL), context.expiresAt());
         if (!expiresAt.isAfter(now)) {

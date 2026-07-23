@@ -62,6 +62,10 @@ public class UnifiedFileOpaqueCodec {
         return revisionPrefix(mode) + sha256(namespace + ":R:" + revisionId);
     }
 
+    public String revisionDigest(String handle, FileDirectoryIdentityMode mode) {
+        return typedDigest(handle, revisionPrefix(mode));
+    }
+
     public String cursor(String namespace, String context, int offset) {
         requireNamespace(namespace);
         String normalizedContext = requireText(context);

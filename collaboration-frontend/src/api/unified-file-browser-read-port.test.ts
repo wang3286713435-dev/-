@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createUnifiedFileBrowserReadPort,
+  issueUnifiedFileAccessTicket,
   readUnifiedFileDetail
 } from './unified-file-browser-read-port';
 import type { FileBrowserQuery } from '@/components/files/file-browser-state';
@@ -241,7 +242,10 @@ test('reads file detail with the same workspace and opaque file identity', async
       traceId: 'trace-detail',
       timestamp: '2026-07-24T00:00:00Z',
       data: {
-        access: fileEntry('lfh_detail', '模型.ifc').access,
+        access: {
+          ...fileEntry('lfh_detail', '模型.ifc').access,
+          allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD']
+        },
         name: '模型.ifc',
         extension: 'ifc',
         mimeType: 'application/octet-stream',
@@ -275,7 +279,82 @@ test('reads file detail with the same workspace and opaque file identity', async
   assert.equal(detail.access.identity.fileId, 'lfh_detail');
   assert.equal(detail.versionLabel, 'V2');
   assert.equal(detail.locationLabel, '模型');
-  assert.deepEqual(detail.access.allowedActions, ['VIEW']);
+  assert.deepEqual(detail.access.allowedActions, ['VIEW', 'PREVIEW', 'DOWNLOAD']);
+});
+
+test('issues an opaque current preview ticket with the workspace session', async () => {
+  let requestedUrl = '';
+  let requestedMethod = '';
+  let requestedSession = '';
+  const fetcher: typeof fetch = async (input, init) => {
+    requestedUrl = String(input);
+    requestedMethod = init?.method ?? '';
+    requestedSession = new Headers(init?.headers)
+      .get('X-Collaboration-Session') ?? '';
+    return Response.json({
+      code: 'OK',
+      message: 'ok',
+      traceId: 'trace-ticket',
+      timestamp: '2026-07-24T00:00:00Z',
+      data: {
+        projectId: '503',
+        fileId: 'lfh_detail',
+        revisionId: 'lrh_revision',
+        action: 'PREVIEW',
+        contentPath: '/api/collaboration/asset-content/opaque-ticket',
+        expiresAt: '2026-07-24T00:05:00Z',
+        rangeSupported: true
+      }
+    });
+  };
+
+  const ticket = await issueUnifiedFileAccessTicket(
+    workspace,
+    'lfh_detail',
+    'PREVIEW',
+    fetcher
+  );
+
+  assert.equal(
+    requestedUrl,
+    '/api/collaboration/projects/503/files-v2/files/lfh_detail/preview-tickets'
+  );
+  assert.equal(requestedMethod, 'POST');
+  assert.equal(requestedSession, 'workspace-token');
+  assert.equal(ticket.contentPath, '/api/collaboration/asset-content/opaque-ticket');
+  assert.equal(ticket.revisionId, 'lrh_revision');
+});
+
+test('rejects a ticket whose opaque target does not match the requested file', async () => {
+  const fetcher: typeof fetch = async () => Response.json({
+    code: 'OK',
+    message: 'ok',
+    traceId: 'trace-ticket-mismatch',
+    timestamp: '2026-07-24T00:00:00Z',
+    data: {
+      projectId: '503',
+      fileId: 'lfh_other',
+      revisionId: 'lrh_revision',
+      action: 'DOWNLOAD',
+      contentPath: '/api/collaboration/asset-content/opaque-ticket',
+      expiresAt: '2026-07-24T00:05:00Z',
+      rangeSupported: true
+    }
+  });
+
+  await assert.rejects(
+    issueUnifiedFileAccessTicket(
+      workspace,
+      'lfh_detail',
+      'DOWNLOAD',
+      fetcher
+    ),
+    (error: unknown) => (
+      error instanceof Error
+      && 'code' in error
+      && error.code === 'COLLAB_RESOURCE_NOT_FOUND'
+    )
+  );
 });
 
 function browserPage(overrides: {

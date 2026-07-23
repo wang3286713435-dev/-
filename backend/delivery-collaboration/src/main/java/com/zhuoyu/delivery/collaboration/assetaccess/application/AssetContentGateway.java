@@ -1,7 +1,10 @@
 package com.zhuoyu.delivery.collaboration.assetaccess.application;
 
 import com.zhuoyu.delivery.collaboration.assetaccess.domain.AssetAccessSession;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.io.IOException;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 
 public interface AssetContentGateway {
 
@@ -10,6 +13,18 @@ public interface AssetContentGateway {
     AssetAccessSession.Target resolveRevision(Long projectId, Long fileId, Long revisionId);
 
     OpenedContent open(AssetAccessSession.Target target);
+
+    default void verifyReadable(AssetAccessSession.Target target) {
+        OpenedContent opened = open(target);
+        if (opened == null || opened.resource() == null) {
+            throw resourceNotFound();
+        }
+        try {
+            opened.resource().getInputStream().close();
+        } catch (IOException exception) {
+            throw resourceNotFound();
+        }
+    }
 
     default boolean isModelAsset(AssetAccessSession.Target target) {
         return false;
@@ -23,5 +38,13 @@ public interface AssetContentGateway {
         Long contentLength,
         Resource resource
     ) {
+    }
+
+    private static BusinessException resourceNotFound() {
+        return new BusinessException(
+            "COLLAB_RESOURCE_NOT_FOUND",
+            "目标资源不存在或已无权访问",
+            HttpStatus.NOT_FOUND
+        );
     }
 }
