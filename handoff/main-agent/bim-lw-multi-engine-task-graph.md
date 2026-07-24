@@ -1,8 +1,8 @@
 # BIM-LW 多引擎轻量化与可回退任务图
 
-更新时间：2026-07-20
+更新时间：2026-07-24
 
-当前状态：`BIM-LW1A / BIM-LW1B / M3Y-1 / M3Y-2A / M3Y-2B / M3Y-3 / M3Y-4 已收口；M3Y-5 与 M3Y-6 完成前 LW2 保持阻塞`
+当前状态：`BIM-LW1A / BIM-LW1B 已收口；M3Y-5A2 正在开发；M3Y-6 完成前 LW2 正式扩散保持阻塞`
 
 当前源码基线：`main`（原生 GLB + Blender QUICK_3D + M3Y-1 对账 + M3Y-2A 治理草案 + M3Y-2B 受控软退役能力）
 
@@ -114,6 +114,20 @@
 硬门禁：上述任务未验收收口前，不得启动 BIM-LW2、正文解析、向量索引或 Hermes 正文问答。
 
 ### BIM-LW2：开源 IFC 构件级预览
+
+Main 前置窄交付已排队，当前不得抢占 M3Y Worker 热点或操作正式环境：
+
+- [ ] `ObjectificationReadPort`：只读返回已固化、已对象化、可 Range 的
+  MinIO 模型源对象版本、SHA-256 和大小；禁止 NAS fallback。
+- [ ] `ObjectificationPriorityPort`：只允许幂等提升既有对象化队列优先级；
+  不复制 Worker、SQL、Repository，不抢占现有 lease。
+- [ ] Core canonical BIM 权限：区分模型查看、图纸查看、轻量化申请、
+  管理/重试，并携带递增 `authVersion / memberAuthVersion`。
+- [ ] Flyway 与 M3Y-6 门禁：迁移号只能由 main owner 在 V60-V64 实际落库
+  状态复核后分配；隔离小批开发可先行，正式扩散仍等待 M3Y-6。
+
+来源候选：`codex/bim-lw-unified-fallback@3afc4ff5`。只允许按主线窄提交和
+owner 边界同步，不整体合并候选历史，不切换正式 8080、正式数据库或 MinIO。
 
 - [ ] 接入 IfcOpenShell 转换 worker。
 - [ ] 接入 web-ifc 或等价的 IFC 属性读取层。

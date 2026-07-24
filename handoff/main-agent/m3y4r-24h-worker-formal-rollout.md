@@ -90,3 +90,47 @@ MinIO 对象本体继续由 NAS 侧 MinIO 管理，不写入 Mac 系统盘作为
 2. 进入 `M3Y-5A2`，完成稳定资产身份、动态 NAS 来源、两次稳定观察和对象修复状态。
 3. 再按顺序完成 `M3Y-5B` multipart、`M3Y-5C` 逻辑目录切换和 `M3Y-6` 联合备份恢复。
 4. 全量完成必须同时满足当前有效分母、对象真实可读性和治理清单收敛；不得只根据 Worker 正在运行宣称完成。
+
+## 2026-07-24 Worker 重启恢复补强
+
+正式环境已在不推进 Flyway 的前提下发布 V58 窄补丁，修复“进程重启后旧
+RUNNING item 与 job lease 相互阻塞”的问题。
+
+- 主线产品提交：`ff6b82a85af466fa26c2121f019d5d6d3926e4cc`
+- 正式候选回放提交：`5eefd3492839626d60b912d93a4ac3e2031009b0`
+- 正式 JAR：
+  `delivery-app-m3y-worker-stale-v58-5eefd349-1d190d3e.jar`
+- JAR SHA-256：
+  `1d190d3ed0110545b82475e229176009404e3bc62f9c6494ce028b862c420cce`
+- Flyway：仍为 `V58`
+- launchd：`com.zhuoyu.datahub.backend`
+- 一小时观察结束进程 PID：`45543`
+- 回滚目录：
+  `/Users/vc/.zhuoyu-delivery/rollbacks/m3y-worker-stale-v58-20260724-192338`
+
+重启续跑实测：
+
+- 在真实 item 处于 `RUNNING` 时重启后端；
+- 新进程等待 360 秒 stale threshold 后自动回收旧 item；
+- 原 item 最终进入 `OBJECT_STORED`，且只有一个 active object version；
+- 受控 Range 读取返回 `206`，来源为 `OBJECT_STORAGE`，未使用 NAS fallback；
+- 后续 Autopilot 自动连续创建并完成多个 200 文件任务，无需人工点击。
+
+第二轮一小时观察：
+
+- 最近一小时处理：`1,462` 个文件；
+- 成功：`1,462`；
+- 失败增量：`0`；
+- 处理字节：`5,089,167,055`；
+- 平均吞吐：约 `1.43 MB/s`；
+- 观察结束快照：`59,865 / 78,942`，对象化率 `75.83%`；
+- 可继续候选：`5,420`；
+- 失败池：`89`；
+- 治理项：`4,080`。
+
+页面有效状态仍可能为 `DEGRADED`，这是因为历史失败池和源缺失治理项尚未
+收敛，不代表 Worker 停止。当前配置状态为 `RUNNING`，MySQL、NAS 挂载、
+NAS 侧 MinIO、容量和 Worker 心跳均通过观察。
+
+本次仅证明正式平台已稳定进入 24h 连续对象化运行，不代表全平台对象化完成。
+源缺失、改名、移动和歧义项继续由 `M3Y-5A2` 处理。
