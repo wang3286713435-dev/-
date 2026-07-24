@@ -169,7 +169,6 @@ cleanup() {
   fi
   exit "${exit_code}"
 }
-trap cleanup EXIT
 
 wait_for_health() {
   for _ in {1..120}; do
@@ -295,12 +294,13 @@ FORMAL_JAR_SHA="$(shasum -a 256 "${FORMAL_JAR}" | awk '{print $1}')"
 FORMAL_FLYWAY="$(formal_flyway)"
 pass "正式 8080 与 Flyway 只读指纹已记录"
 
-mkdir -p "${STATE_DIR}/tmp"
-chmod 700 "${STATE_DIR}"
 if [[ -n "$(listener_pid "${MINIO_PORT}")" ]]; then
   fail "一次性 MinIO 端口 ${MINIO_PORT} 已被占用"
   exit 1
 fi
+trap cleanup EXIT
+mkdir -p "${STATE_DIR}/tmp"
+chmod 700 "${STATE_DIR}"
 FIXTURE_CONTENT_FILE="${STATE_DIR}/mobile-access.pdf"
 printf 'MOBILE-ACCESS isolated object %s\n' "${RUN_ID}" >"${FIXTURE_CONTENT_FILE}"
 FIXTURE_SIZE="$(wc -c <"${FIXTURE_CONTENT_FILE}" | tr -d ' ')"
@@ -572,11 +572,19 @@ delivery.storage.read-policy.object-first-enabled=true
 delivery.storage.read-policy.nas-fallback-enabled=false
 EOF
 chmod 600 "${CONFIG_FILE}"
-java -Djava.io.tmpdir="${STATE_DIR}/tmp" \
-  -Ddelivery.local-minio-env-file="${STATE_DIR}/no-private-minio.env" \
-  -jar "${APP_JAR}" \
-  --spring.config.additional-location="file:${CONFIG_FILE}" \
-  >"${LOG_FILE}" 2>&1 &
+if [[ "${KEEP_CANDIDATE}" == "true" ]]; then
+  nohup java -Djava.io.tmpdir="${STATE_DIR}/tmp" \
+    -Ddelivery.local-minio-env-file="${STATE_DIR}/no-private-minio.env" \
+    -jar "${APP_JAR}" \
+    --spring.config.additional-location="file:${CONFIG_FILE}" \
+    >"${LOG_FILE}" 2>&1 </dev/null &
+else
+  java -Djava.io.tmpdir="${STATE_DIR}/tmp" \
+    -Ddelivery.local-minio-env-file="${STATE_DIR}/no-private-minio.env" \
+    -jar "${APP_JAR}" \
+    --spring.config.additional-location="file:${CONFIG_FILE}" \
+    >"${LOG_FILE}" 2>&1 &
+fi
 CANDIDATE_PID=$!
 
 if wait_for_health; then
@@ -957,6 +965,8 @@ if [[ "${KEEP_CANDIDATE}" == "true" && "${FAIL}" -eq 0 ]]; then
       AND current_project_id=${PROJECT_ID};
   " >/dev/null
   STATE_FILE="${STATE_DIR}/state.env"
+  CLEANUP_FILE="${STATE_DIR}/cleanup.sh"
+  CANDIDATE_JAR_SHA="$(shasum -a 256 "${APP_JAR}" | awk '{print $1}')"
   {
     printf 'BASE_URL=%q\n' "${BASE_URL}"
     printf 'PROJECT_ID=%q\n' "${PROJECT_ID}"
@@ -964,16 +974,106 @@ if [[ "${KEEP_CANDIDATE}" == "true" && "${FAIL}" -eq 0 ]]; then
     printf 'OBJECT_FILE_ID=%q\n' "${OBJECT_FILE_HANDLE}"
     printf 'OBJECT_REVISION_ID=%q\n' "${OBJECT_REVISION_HANDLE}"
     printf 'CANDIDATE_PID=%q\n' "${CANDIDATE_PID}"
+    printf 'CANDIDATE_JAR_SHA=%q\n' "${CANDIDATE_JAR_SHA}"
     printf 'STATE_DIR=%q\n' "${STATE_DIR}"
+    printf 'CLEANUP_FILE=%q\n' "${CLEANUP_FILE}"
   } >"${STATE_FILE}"
   chmod 600 "${STATE_FILE}"
+
+  {
+    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
+    printf 'CANDIDATE_PID=%q\n' "${CANDIDATE_PID}"
+    printf 'CANDIDATE_PORT=%q\n' "${CANDIDATE_PORT}"
+    printf 'APP_JAR=%q\n' "${APP_JAR}"
+    printf 'CONFIG_FILE=%q\n' "${CONFIG_FILE}"
+    printf 'MINIO_CONTAINER=%q\n' "${MINIO_CONTAINER}"
+    printf 'MINIO_PORT=%q\n' "${MINIO_PORT}"
+    printf 'DB_CONTAINER=%q\n' "${DB_CONTAINER}"
+    printf 'DB_ROOT_USER=%q\n' "${DB_ROOT_USER}"
+    printf 'DB_ROOT_PASSWORD=%q\n' "${DB_ROOT_PASSWORD}"
+    printf 'CANDIDATE_SCHEMA=%q\n' "${CANDIDATE_SCHEMA}"
+    printf 'CANDIDATE_USER=%q\n' "${CANDIDATE_USER}"
+    printf 'STATE_DIR=%q\n' "${STATE_DIR}"
+    cat <<'EOF'
+
+listener_pid() {
+  local port="$1"
+  lsof -nP -tiTCP:"${port}" -sTCP:LISTEN 2>/dev/null | head -n 1 || true
+}
+
+if [[ "${STATE_DIR}" != /tmp/delivery-mobile-access-* \
+  && "${STATE_DIR}" != "${HOME}"/.zhuoyu-delivery/mobile-access-* ]]; then
+  printf 'Refusing to clean unexpected state directory: %s\n' "${STATE_DIR}" >&2
+  exit 1
+fi
+
+if [[ "${CANDIDATE_PID}" =~ ^[1-9][0-9]*$ ]] \
+  && kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; then
+  candidate_command="$(ps -p "${CANDIDATE_PID}" -o command= 2>/dev/null || true)"
+  if [[ "${candidate_command}" != *"-jar ${APP_JAR}"* \
+    || "${candidate_command}" != *"--spring.config.additional-location=file:${CONFIG_FILE}"* ]]; then
+    printf 'Refusing to stop PID %s because its command no longer matches this candidate.\n' \
+      "${CANDIDATE_PID}" >&2
+    exit 1
+  fi
+  kill "${CANDIDATE_PID}" >/dev/null 2>&1 || true
+  for _ in {1..40}; do
+    kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1 || break
+    sleep 0.25
+  done
+  if kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; then
+    kill -9 "${CANDIDATE_PID}" >/dev/null 2>&1 || true
+  fi
+fi
+
+docker rm -f "${MINIO_CONTAINER}" >/dev/null 2>&1 || true
+docker exec -e MYSQL_PWD="${DB_ROOT_PASSWORD}" "${DB_CONTAINER}" \
+  mysql --default-character-set=utf8mb4 -u"${DB_ROOT_USER}" -N -B -e "
+    DROP DATABASE IF EXISTS \`${CANDIDATE_SCHEMA}\`;
+    DROP USER IF EXISTS '${CANDIDATE_USER}'@'%';
+  " >/dev/null
+
+if [[ -n "$(listener_pid "${CANDIDATE_PORT}")" ]] \
+  || [[ -n "$(listener_pid "${MINIO_PORT}")" ]] \
+  || docker ps -a --format '{{.Names}}' | grep -qx "${MINIO_CONTAINER}"; then
+  printf 'Candidate cleanup is incomplete; state directory retained at %s\n' "${STATE_DIR}" >&2
+  exit 1
+fi
+
+rm -rf "${STATE_DIR}"
+printf 'MOBILE-ACCESS isolated candidate cleaned.\n'
+EOF
+  } >"${CLEANUP_FILE}"
+  chmod 700 "${CLEANUP_FILE}"
+
+  CURRENT_FORMAL_PID="$(listener_pid 8080)"
+  CURRENT_FORMAL_JAR="$(process_jar "${CURRENT_FORMAL_PID}" 2>/dev/null || true)"
+  CURRENT_FORMAL_SHA=""
+  if [[ -n "${CURRENT_FORMAL_JAR}" && -f "${CURRENT_FORMAL_JAR}" ]]; then
+    CURRENT_FORMAL_SHA="$(shasum -a 256 "${CURRENT_FORMAL_JAR}" | awk '{print $1}')"
+  fi
+  CURRENT_FORMAL_FLYWAY="$(formal_flyway)"
+  if [[ "${CURRENT_FORMAL_PID}" != "${FORMAL_PID}" \
+    || "${CURRENT_FORMAL_JAR}" != "${FORMAL_JAR}" \
+    || "${CURRENT_FORMAL_SHA}" != "${FORMAL_JAR_SHA}" \
+    || "${CURRENT_FORMAL_FLYWAY}" != "${FORMAL_FLYWAY}" ]]; then
+    fail "正式 8080 或 Flyway 指纹在候选保留前发生变化"
+    exit 1
+  fi
+  if [[ "$(listener_pid "${CANDIDATE_PORT}")" != "${CANDIDATE_PID}" ]] \
+    || ! docker ps --format '{{.Names}}' | grep -qx "${MINIO_CONTAINER}" \
+    || [[ "$(mysql_server_exec "SELECT COUNT(1) FROM information_schema.schemata WHERE schema_name='${CANDIDATE_SCHEMA}';")" != "1" ]] \
+    || [[ "$(mysql_server_exec "SELECT COUNT(1) FROM mysql.user WHERE user='${CANDIDATE_USER}';")" != "1" ]]; then
+    fail "隔离候选资源在脱离终端前不完整"
+    exit 1
+  fi
+
   pass "隔离候选已恢复为可联调状态并写入 0600 本地状态文件"
+  pass "候选清理脚本仅绑定本次进程与隔离资源"
   printf '\nMOBILE-ACCESS candidate retained on %s\n' "${BASE_URL}"
   printf 'Secure state file: %s\n' "${STATE_FILE}"
-  printf 'Stop this script to clean all isolated resources.\n'
-  while kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; do
-    sleep 5
-  done
-  fail "保留中的隔离候选进程意外退出"
-  exit 1
+  printf 'Cleanup script: %s\n' "${CLEANUP_FILE}"
+  printf 'MOBILE-ACCESS result: PASS=%s FAIL=%s (candidate retained)\n' "${PASS}" "${FAIL}"
+  trap - EXIT
+  exit 0
 fi
