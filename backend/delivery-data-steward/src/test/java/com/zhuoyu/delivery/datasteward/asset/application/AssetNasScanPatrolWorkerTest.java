@@ -88,6 +88,43 @@ class AssetNasScanPatrolWorkerTest {
         verify(scanTaskRepository, times(3)).recoverStaleActiveScans(any(Instant.class));
     }
 
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void startsReplacementForStalePatrolButSkipsFreshActivePatrol() {
+        AssetPathMappingRepository mappingRepository = mock(AssetPathMappingRepository.class);
+        AssetScanTaskRepository scanTaskRepository = mock(AssetScanTaskRepository.class);
+        AssetApplicationService assetApplicationService = mock(AssetApplicationService.class);
+        NotificationApplicationService notificationService = mock(NotificationApplicationService.class);
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        doReturn(List.of(99L)).when(jdbcTemplate).query(
+            any(String.class), any(MapSqlParameterSource.class), any(RowMapper.class));
+
+        PathMappingResponse mapping = mapping(21L, 503L, tempDir.resolve("stale-fresh"));
+        mappingPath(mapping).toFile().mkdirs();
+        when(mappingRepository.listEnabledPatrolMappings(anyInt(), any(Instant.class)))
+            .thenReturn(List.of(mapping));
+        when(scanTaskRepository.recoverStaleActiveScans(any(Instant.class)))
+            .thenReturn(1, 0);
+        when(scanTaskRepository.hasActiveOrRecentMappingScan(
+            anyLong(), any(String.class), any(Instant.class), any(Instant.class)))
+            .thenReturn(false, true);
+
+        AssetNasScanPatrolWorker worker = new AssetNasScanPatrolWorker(
+            mappingRepository, scanTaskRepository, assetApplicationService, notificationService, jdbcTemplate);
+        ReflectionTestUtils.setField(worker, "enabled", true);
+        ReflectionTestUtils.setField(worker, "intervalMs", 3_600_000L);
+        ReflectionTestUtils.setField(worker, "staleTaskTimeoutMs", 1_800_000L);
+        ReflectionTestUtils.setField(worker, "maxMappingsPerRun", 1);
+
+        worker.patrol();
+        worker.patrol();
+
+        verify(assetApplicationService, times(1)).createAndRunPatrolScan(99L, mapping);
+        verify(scanTaskRepository, times(2)).recoverStaleActiveScans(any(Instant.class));
+        verify(scanTaskRepository, times(2)).hasActiveOrRecentMappingScan(
+            anyLong(), any(String.class), any(Instant.class), any(Instant.class));
+    }
+
     private PathMappingResponse mapping(Long id, Long projectId, Path path) {
         return new PathMappingResponse(
             id, projectId, "P" + projectId, "Project " + projectId,

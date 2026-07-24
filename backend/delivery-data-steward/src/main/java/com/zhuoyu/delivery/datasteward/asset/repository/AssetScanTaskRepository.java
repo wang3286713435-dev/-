@@ -103,7 +103,9 @@ public class AssetScanTaskRepository {
                 skipped_low_value = :skippedLowValue,
                 skipped_directories = :skippedDirectories,
                 last_scanned_path = :lastScannedPath
-            WHERE id = :taskId AND deleted = 0
+            WHERE id = :taskId
+              AND deleted = 0
+              AND status = 'RUNNING'
             """, new MapSqlParameterSource()
             .addValue("taskId", taskId)
             .addValue("progressCurrent", progressCurrent)
@@ -139,7 +141,9 @@ public class AssetScanTaskRepository {
                 failure_reason = :failureReason,
                 scan_report_json = CAST(:scanReportJson AS JSON),
                 completed_at = CURRENT_TIMESTAMP
-            WHERE id = :taskId AND deleted = 0
+            WHERE id = :taskId
+              AND deleted = 0
+              AND status = 'RUNNING'
             """, new MapSqlParameterSource()
             .addValue("taskId", taskId)
             .addValue("status", failedCount > 0 ? "FAILED" : "SUCCEEDED")
@@ -259,6 +263,7 @@ public class AssetScanTaskRepository {
                 completed_at = CURRENT_TIMESTAMP
             WHERE deleted = 0
               AND status IN ('PENDING', 'RUNNING')
+              AND root_code LIKE 'HOURLY_PATROL_%'
               AND COALESCE(updated_at, started_at, created_at) < :staleCutoff
             """, new MapSqlParameterSource("staleCutoff", Timestamp.from(staleCutoff)));
     }

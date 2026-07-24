@@ -10,20 +10,26 @@ INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT_DIR="${ROOT_DIR}/scripts/dev"
 BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
-DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
-DB_NAME="${DB_NAME:-delivery_platform}"
-DB_USER="${DB_USER:-root}"
-DB_PASSWORD="${DB_PASSWORD:-root123}"
-ROOT_DB_USER="${DB_ROOT_USER:-root}"
-ROOT_DB_PASSWORD="${DB_ROOT_PASSWORD:-root123}"
-FORMAL_DB="${FORMAL_DB:-delivery_platform}"
+DB_CONTAINER="${DB_CONTAINER:-}"
+DB_NAME="${DB_NAME:-}"
+DB_USER="${DB_USER:-}"
+DB_PASSWORD="${DB_PASSWORD:-}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
 # shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
 source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
 
-# Refuse all fixture SQL unless 18184/18185 is proven to own the retained isolated schema.
+# Refuse all fixture SQL unless an explicitly isolated retained candidate owns the port and schema.
+if [[ "${M3Y_RELOCATION_ISOLATED_MODE:-0}" != "1" ]]; then
+  int_be1_guard_error "M3Y relocation smoke requires M3Y_RELOCATION_ISOLATED_MODE=1"
+  exit 1
+fi
+INT_BE1_CANDIDATE_MODE=1
 int_be1_bind_candidate_db
+if [[ "${INT_BE1_BOUND_CANDIDATE_DB:-0}" != "1" ]]; then
+  int_be1_guard_error "M3Y relocation smoke was not bound to a retained isolated candidate"
+  exit 1
+fi
 
 PASS=0
 FAIL=0
@@ -56,11 +62,6 @@ fail() {
 candidate_exec() {
   docker exec -e MYSQL_PWD="${DB_PASSWORD}" "${DB_CONTAINER}" \
     mysql --default-character-set=utf8mb4 -u"${DB_USER}" -N -B "${DB_NAME}" -e "$1"
-}
-
-root_exec() {
-  docker exec -e MYSQL_PWD="${ROOT_DB_PASSWORD}" "${DB_CONTAINER}" \
-    mysql --default-character-set=utf8mb4 -u"${ROOT_DB_USER}" -N -B -e "$1"
 }
 
 json_value() {
@@ -151,7 +152,7 @@ cleanup() {
       WHERE notification_code LIKE 'STORAGE_RELOCATION_AMBIGUITY:PROJECT:${PROJECT_ID}:%';
       DELETE FROM core_audit_logs
       WHERE project_id=${PROJECT_ID}
-         OR actor_user_id IN (${PROJECT_ADMIN_ID:-0},${PROJECT_VIEWER_ID:-0});
+         OR operator_id IN (${PROJECT_ADMIN_ID:-0},${PROJECT_VIEWER_ID:-0});
       DELETE FROM data_storage_reconciliation_items WHERE project_id=${PROJECT_ID};
       DELETE FROM data_storage_reconciliation_batches WHERE project_id=${PROJECT_ID};
       DELETE FROM data_file_resources WHERE project_id=${PROJECT_ID};
@@ -164,6 +165,7 @@ cleanup() {
 trap cleanup EXIT
 
 printf 'M3Y relocation recovery and project-admin notification isolated smoke\n'
+pass "专项脚本已绑定 18184/18185 隔离候选和受限数据库账号"
 
 OPENAPI="$(curl -fsS --connect-timeout 3 --max-time 30 "${BASE_URL}/v3/api-docs")"
 if OPENAPI="${OPENAPI}" python3 - <<'PY'
@@ -404,20 +406,6 @@ if [[ "${FILE_SNAPSHOT_BEFORE}" == "${FILE_SNAPSHOT_AFTER}" ]]; then
   pass "确认过程只改治理关系，不移动、删除、改名或覆盖文件台账"
 else
   fail "确认过程意外修改了文件台账"
-fi
-
-FORMAL_FIXTURE_COUNT="$(root_exec "
-  SELECT
-    (SELECT COUNT(1) FROM ${FORMAL_DB}.core_projects WHERE code='${PROJECT_CODE}')
-    + (SELECT COUNT(1) FROM ${FORMAL_DB}.core_users
-        WHERE username IN ('${PROJECT_ADMIN_USER}','${PROJECT_VIEWER_USER}'))
-    + (SELECT COUNT(1) FROM ${FORMAL_DB}.core_notifications
-        WHERE notification_code LIKE 'STORAGE_RELOCATION_AMBIGUITY:PROJECT:${PROJECT_ID}:%');
-")"
-if [[ "${FORMAL_FIXTURE_COUNT}" == "0" ]]; then
-  pass "隔离项目、账号和通知夹具未写入正式数据库"
-else
-  fail "隔离夹具错误写入正式数据库"
 fi
 
 printf '\nM3Y RELOCATION RECOVERY RESULT: PASS=%s FAIL=%s\n' "${PASS}" "${FAIL}"
