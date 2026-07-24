@@ -5824,8 +5824,7 @@ public class StorageMigrationApplicationService {
                 }
             }
             StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
-            Long objectId = upsertStorageObject(mirror, userId);
-            publishMirroredObject(file, objectId, mirror, userId);
+            Long objectId = publishMirroredObject(file, mirror, userId);
             StorageService.ObjectProbeResult repairedProbe = storageService.probeObject(
                 mirror.provider(), mirror.bucket(), mirror.objectKey(), mirror.sizeBytes());
             if (!repairedProbe.verified()) {
@@ -6490,10 +6489,15 @@ public class StorageMigrationApplicationService {
                 return;
             }
             StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
-            Long objectId = upsertStorageObject(mirror, userId);
-            publishMirroredObject(file, objectId, mirror, userId);
-            markRowCompleted(rowId, objectId, mirror, "MIRRORED", "文件已建立对象存储镜像。");
-            auditMigrationFile(projectId, fileId, userId, "storage.migration.file.completed", "MIRRORED");
+            Long objectId = publishMirroredObject(file, mirror, userId);
+            boolean reused = mirror.reusedStorageObjectId() != null;
+            String resultCode = reused ? "REUSED_PROJECT_OBJECT" : "MIRRORED";
+            String resultMessage = reused
+                ? "已复用同项目内通过完整校验的对象字节，并建立独立文件版本。"
+                : "文件已建立对象存储镜像。";
+            markRowCompleted(rowId, objectId, mirror, resultCode, resultMessage);
+            auditMigrationFile(
+                projectId, fileId, userId, "storage.migration.file.completed", resultCode);
         } catch (BusinessException exception) {
             markRowFailed(rowId, exception.getCode(), safeFailureMessage(exception));
             auditMigrationFile(projectId, fileId, userId, "storage.migration.file.failed", exception.getCode());
@@ -6561,17 +6565,83 @@ public class StorageMigrationApplicationService {
         return rows.getFirst();
     }
 
-    private void publishMirroredObject(
-        FileAssetResponse file,
-        Long objectId,
+    private Long storageObjectIdForMirror(
+        Long projectId,
+        Long sourceFileId,
         StorageService.ObjectMirrorResult mirror,
         Long userId
     ) {
-        transactionTemplate.executeWithoutResult(status -> {
+        if (mirror.reusedStorageObjectId() == null) {
+            return upsertStorageObject(mirror, userId);
+        }
+        List<Long> rows = jdbcTemplate.query("""
+            SELECT object.id
+            FROM data_storage_objects object
+            WHERE object.id = :objectId
+              AND object.provider = :provider
+              AND object.bucket = :bucket
+              AND object.object_key = :objectKey
+              AND object.deleted = 0
+              AND object.storage_state = 'OBJECT_STORED'
+              AND object.size_bytes = :sizeBytes
+              AND object.checksum REGEXP '^[0-9a-fA-F]{64}$'
+              AND LOWER(object.checksum) = LOWER(:checksum)
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions project_version
+                  JOIN data_file_resources project_file
+                    ON project_file.id = project_version.file_id
+                   AND project_file.project_id = :projectId
+                   AND project_file.id <> :sourceFileId
+                   AND project_file.deleted = 0
+                  WHERE project_version.storage_object_id = object.id
+                    AND project_version.active = 1
+                    AND project_version.deleted = 0
+                    AND project_version.storage_state = 'OBJECT_STORED'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions foreign_version
+                  JOIN data_file_resources foreign_file
+                    ON foreign_file.id = foreign_version.file_id
+                  WHERE foreign_version.storage_object_id = object.id
+                    AND foreign_version.deleted = 0
+                    AND foreign_file.project_id <> :projectId
+              )
+            LIMIT 1
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("objectId", mirror.reusedStorageObjectId())
+            .addValue("provider", mirror.provider())
+            .addValue("bucket", mirror.bucket())
+            .addValue("objectKey", mirror.objectKey())
+            .addValue("sizeBytes", mirror.sizeBytes())
+            .addValue("checksum", mirror.checksum())
+            .addValue("projectId", projectId)
+            .addValue("sourceFileId", sourceFileId),
+            (rs, rowNum) -> rs.getLong("id"));
+        if (rows.isEmpty()) {
+            throw new BusinessException(
+                "STORAGE_REUSED_OBJECT_STALE",
+                "同项目对象复用候选已变化，本次不会发布文件版本。",
+                HttpStatus.CONFLICT);
+        }
+        return rows.getFirst();
+    }
+
+    private Long publishMirroredObject(
+        FileAssetResponse file,
+        StorageService.ObjectMirrorResult mirror,
+        Long userId
+    ) {
+        return transactionTemplate.execute(status -> {
+            Long objectId = storageObjectIdForMirror(
+                file.projectId(), file.fileId(), mirror, userId);
             storageService.assertSourceSnapshotCurrent(mirror);
             storageService.markSourceObjectified(file.fileId(), mirror, userId);
             upsertFileObjectVersion(file, objectId, mirror, userId);
             updateFileChecksum(file.fileId(), mirror.checksum(), userId);
+            return objectId;
         });
     }
 

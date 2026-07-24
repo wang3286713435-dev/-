@@ -270,6 +270,28 @@ public class StorageService {
         assertSourceSnapshotUnchanged(sourcePath, before);
         Long sizeBytes = before.sizeBytes();
         String contentType = detectNasContentType(sourcePath, file);
+        ReusableProjectObject reusable = reusableProjectObject(
+            file.projectId(), file.fileId(), provider, checksum, sizeBytes);
+        if (reusable != null) {
+            assertSourceSnapshotUnchanged(sourcePath, before);
+            return new ObjectMirrorResult(
+                providerCode,
+                reusable.bucket(),
+                reusable.objectKey(),
+                reusable.etag(),
+                checksum,
+                hasText(reusable.contentType()) ? reusable.contentType() : contentType,
+                sizeBytes,
+                "NAS",
+                sha256Text(sourceReference.rawReference()),
+                binding.sourcePathDigest(),
+                Instant.now(),
+                binding.id(),
+                binding.sourceMtimeMillis(),
+                binding.rowVersion(),
+                reusable.storageObjectId()
+            );
+        }
         String objectKey = stableObjectKey(file, checksum);
         boolean uploaded = false;
         try {
@@ -295,7 +317,8 @@ public class StorageService {
                         Instant.now(),
                         binding.id(),
                         binding.sourceMtimeMillis(),
-                        binding.rowVersion()
+                        binding.rowVersion(),
+                        null
                     );
                 }
             }
@@ -335,7 +358,8 @@ public class StorageService {
                 verifiedAt,
                 binding.id(),
                 binding.sourceMtimeMillis(),
-                binding.rowVersion()
+                binding.rowVersion(),
+                null
             );
         } catch (BusinessException exception) {
             if (uploaded) {
@@ -974,7 +998,7 @@ public class StorageService {
         }
     }
 
-    private MinioClient minioClient(StorageProperties.ObjectStorageProvider config) {
+    MinioClient minioClient(StorageProperties.ObjectStorageProvider config) {
         return MinioClient.builder()
             .endpoint(config.getEndpoint())
             .credentials(config.getAccessKey(), config.getSecretKey())
@@ -1303,6 +1327,97 @@ public class StorageService {
         }
     }
 
+    private ReusableProjectObject reusableProjectObject(
+        Long projectId,
+        Long sourceFileId,
+        ObjectStorageProvider provider,
+        String checksum,
+        Long sizeBytes
+    ) {
+        if (projectId == null || sourceFileId == null || normalizeSha256(checksum) == null
+            || sizeBytes == null || sizeBytes < 0) {
+            return null;
+        }
+        List<ReusableProjectObject> candidates = jdbcTemplate.query("""
+            SELECT DISTINCT object.id, object.provider, object.bucket, object.object_key,
+                   object.etag, object.content_type
+            FROM data_storage_objects object
+            JOIN data_file_object_versions version
+              ON version.storage_object_id = object.id
+             AND version.active = 1
+             AND version.deleted = 0
+             AND version.storage_state = 'OBJECT_STORED'
+            JOIN data_file_resources file
+              ON file.id = version.file_id
+             AND file.project_id = :projectId
+             AND file.id <> :sourceFileId
+             AND file.deleted = 0
+            WHERE object.provider = :provider
+              AND object.deleted = 0
+              AND object.storage_state = 'OBJECT_STORED'
+              AND object.checksum REGEXP '^[0-9a-fA-F]{64}$'
+              AND LOWER(object.checksum) = :checksum
+              AND object.size_bytes = :sizeBytes
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions foreign_version
+                  JOIN data_file_resources foreign_file
+                    ON foreign_file.id = foreign_version.file_id
+                  WHERE foreign_version.storage_object_id = object.id
+                    AND foreign_version.deleted = 0
+                    AND foreign_file.project_id <> :projectId
+              )
+            ORDER BY object.last_verified_at DESC, object.id
+            LIMIT 3
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("sourceFileId", sourceFileId)
+            .addValue("provider", provider.providerCode())
+            .addValue("checksum", checksum.toLowerCase(Locale.ROOT))
+            .addValue("sizeBytes", sizeBytes), (rs, rowNum) -> new ReusableProjectObject(
+            rs.getLong("id"),
+            rs.getString("provider"),
+            rs.getString("bucket"),
+            rs.getString("object_key"),
+            rs.getString("etag"),
+            rs.getString("content_type")));
+        for (ReusableProjectObject candidate : candidates) {
+            try {
+                StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                    .bucket(candidate.bucket())
+                    .object(candidate.objectKey())
+                    .build());
+                if (stat.size() != sizeBytes) {
+                    continue;
+                }
+                verifyMinimalRange(
+                    provider.client(), candidate.bucket(), candidate.objectKey(), stat.size());
+                String objectChecksum = sha256Object(
+                    provider.client(), candidate.bucket(), candidate.objectKey());
+                if (checksum.equalsIgnoreCase(objectChecksum)) {
+                    return new ReusableProjectObject(
+                        candidate.storageObjectId(),
+                        candidate.provider(),
+                        candidate.bucket(),
+                        candidate.objectKey(),
+                        stat.etag(),
+                        hasText(stat.contentType())
+                            ? stat.contentType() : candidate.contentType());
+                }
+            } catch (Exception ignored) {
+                // A stale candidate is skipped; upload remains the safe fallback.
+            }
+        }
+        return null;
+    }
+
+    private String normalizeSha256(String checksum) {
+        if (checksum == null || !checksum.matches("^[0-9a-fA-F]{64}$")) {
+            return null;
+        }
+        return checksum.toLowerCase(Locale.ROOT);
+    }
+
     private MigrationStatus latestMigrationStatus(Long fileId) {
         List<MigrationStatus> rows = jdbcTemplate.query("""
             SELECT migration_status, last_verified_at
@@ -1516,7 +1631,8 @@ public class StorageService {
         Instant verifiedAt,
         Long sourceBindingId,
         Long sourceMtimeMillis,
-        Long sourceBindingRowVersion
+        Long sourceBindingRowVersion,
+        Long reusedStorageObjectId
     ) {
         public ObjectMirrorResult(
             String provider,
@@ -1534,7 +1650,7 @@ public class StorageService {
             this(
                 provider, bucket, objectKey, etag, checksum, contentType, sizeBytes,
                 sourceProvider, sourceUriDigest, sourcePathDigest, verifiedAt,
-                null, null, null);
+                null, null, null, null);
         }
     }
 
@@ -1562,6 +1678,16 @@ public class StorageService {
     }
 
     private record StorageReference(String provider, String bucket, String objectKey, String rawReference) {
+    }
+
+    private record ReusableProjectObject(
+        Long storageObjectId,
+        String provider,
+        String bucket,
+        String objectKey,
+        String etag,
+        String contentType
+    ) {
     }
 
     private record ObjectLocation(String bucket, String objectKey) {
