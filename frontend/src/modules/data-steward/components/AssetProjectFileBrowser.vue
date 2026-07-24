@@ -181,7 +181,7 @@
         <div class="file-browser__selection-actions">
           <el-tooltip :content="batchDownloadActionTip" placement="top">
             <span>
-              <el-button size="small" :disabled="!selectedRegisteredFileEntries.length" @click="handleBatchDownloadClick">
+              <el-button size="small" :disabled="!batchDownloadAllowed" @click="handleBatchDownloadClick">
                 批量下载入口清单
               </el-button>
             </span>
@@ -384,7 +384,21 @@
           <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row }">
               <div class="file-browser__row-actions">
-                <el-button text @click.stop="handleOpenEntryButtonClick(row)">打开</el-button>
+                <el-tooltip
+                  :content="row.kind === 'FILE' ? fileObjectAccessReason(row.file) : ''"
+                  :disabled="row.kind !== 'FILE' || !fileObjectAccessReason(row.file)"
+                  placement="top"
+                >
+                  <span>
+                    <el-button
+                      text
+                      :disabled="row.kind === 'FILE' && Boolean(fileObjectAccessReason(row.file))"
+                      @click.stop="handleOpenEntryButtonClick(row)"
+                    >
+                      打开
+                    </el-button>
+                  </span>
+                </el-tooltip>
                 <el-button text :icon="MoreFilled" aria-label="打开右键菜单" @click.stop="openContextMenuFromButton(row, $event)" />
               </div>
             </template>
@@ -919,13 +933,23 @@ const currentProjectMismatch = computed(() => {
   return Number.isFinite(globalProjectId) && globalProjectId !== props.projectId;
 });
 const hasNasWriteRole = computed(() => ['DELIVERY_ENGINEER', 'PROJECT_ADMIN'].includes(currentProjectRole.value));
-const canWriteNas = computed(() => hasNasWriteRole.value && Boolean(nasTrialStatus.value?.canWrite));
+const objectPrimaryLogicalMode = computed(() => nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL');
+const canWriteNas = computed(() =>
+  hasNasWriteRole.value
+  && objectPrimaryLogicalMode.value
+  && Boolean(nasTrialStatus.value?.canWrite)
+);
 const canUploadObject = computed(() => hasNasWriteRole.value && Boolean(nasTrialStatus.value?.canUploadObject));
 const canAdminNasProjectTrial = computed(() => currentProjectRole.value === 'PROJECT_ADMIN'
+  && objectPrimaryLogicalMode.value
   && Boolean(nasTrialStatus.value?.enabled)
   && Boolean(nasTrialStatus.value?.roleAllowed)
   && Boolean(nasTrialStatus.value?.accountAllowed));
-const canAdminNas = computed(() => currentProjectRole.value === 'PROJECT_ADMIN' && Boolean(nasTrialStatus.value?.canWrite));
+const canAdminNas = computed(() =>
+  currentProjectRole.value === 'PROJECT_ADMIN'
+  && objectPrimaryLogicalMode.value
+  && Boolean(nasTrialStatus.value?.canWrite)
+);
 const canOperateActiveDirectory = computed(() => canWriteNas.value && Boolean(activeDir.value));
 const canQuarantineActiveDirectory = computed(() => canAdminNas.value && Boolean(activeDir.value));
 const canManageModelPreview = computed(() => authStore.currentUser?.permissions.includes('DATA_STEWARD_MODEL_MANAGE') === true);
@@ -934,15 +958,16 @@ const blenderPreviewAvailable = computed(() => previewProviderCapabilities.value
 ));
 
 const nasWriteActionTip = computed(() => {
-  if (nasTrialLoading.value) return '正在读取真实 NAS 写入灰度状态。';
-  if (!hasRouteProjectAccess.value) return '当前账号没有本项目权限，不能操作公司 NAS 文件。';
+  if (nasTrialLoading.value) return '正在读取对象主存逻辑目录状态。';
+  if (!hasRouteProjectAccess.value) return '当前账号没有本项目权限，不能修改逻辑目录。';
   if (canWriteNas.value) {
     return currentProjectMismatch.value
-      ? '正在使用当前项目工作台项目执行操作，后端仍会校验你的项目权限和灰度范围。'
-      : '当前目录已开启真实 NAS 写入灰度，平台会做权限、路径和审计校验。';
+      ? '正在使用当前项目工作台执行逻辑操作，后端仍会校验项目权限和对象主存状态。'
+      : '平台只修改对象主存的逻辑目录关系，不会写入、移动或删除 NAS 文件。';
   }
-  if (!hasNasWriteRole.value) return '当前项目角色只能查看，不能操作公司 NAS 文件。';
-  return nasTrialStatus.value?.disabledReason || '当前目录暂不可执行真实 NAS 写操作。';
+  if (!hasNasWriteRole.value) return '当前项目角色只能查看，不能修改逻辑目录。';
+  if (!objectPrimaryLogicalMode.value) return 'NAS 仅作为来源，平台不提供 NAS 写操作。';
+  return nasTrialStatus.value?.disabledReason || '当前逻辑目录暂不可修改。';
 });
 
 const uploadActionTip = computed(() => {
@@ -956,7 +981,7 @@ const uploadActionTip = computed(() => {
 const activeDirectoryActionTip = computed(() => {
   if (!canWriteNas.value) return nasWriteActionTip.value;
   if (!activeDir.value) return '请先在左侧选择一个项目内文件夹。';
-  return '将直接操作当前文件夹，平台会校验路径不越出项目。';
+  return '将修改当前对象主存逻辑目录，平台会校验项目权限且不会触碰 NAS 文件。';
 });
 
 const activeDirectoryLabel = computed(() => activeDir.value || '项目根目录');
@@ -1055,6 +1080,10 @@ const selectedFileEntries = computed(() => selectedEntries.value.filter((entry):
 const selectedRegisteredFileEntries = computed(() =>
   selectedFileEntries.value.filter((entry) => isRegisteredFile(entry.file))
 );
+const batchDownloadAllowed = computed(() =>
+  selectedFileEntries.value.length > 0
+  && selectedFileEntries.value.every((entry) => !fileObjectAccessReason(entry.file))
+);
 const selectedDirectoryEntries = computed(() =>
   selectedEntries.value.filter((entry): entry is DirectoryBrowserEntry => entry.kind === 'DIRECTORY')
 );
@@ -1071,6 +1100,10 @@ const selectionSummary = computed(() => {
 });
 
 const batchDownloadActionTip = computed(() => {
+  const blockedEntry = selectedFileEntries.value.find((entry) => fileObjectAccessReason(entry.file));
+  if (blockedEntry) {
+    return `${blockedEntry.file.fileName}：${fileObjectAccessReason(blockedEntry.file)}，批量下载要求所有文件均已对象化。`;
+  }
   if (selectedRegisteredFileEntries.value.length) {
     if (selectedRegisteredFileEntries.value.some((entry) => isCloudCachedDownload(entry.file))) {
       return selectedDirectoryEntries.value.length
@@ -1828,7 +1861,7 @@ async function runNasOperation(action: () => Promise<{ operationId: number; mess
     await refreshBrowserViews();
     return true;
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '真实 NAS 操作失败，平台未执行永久删除');
+    ElMessage.error(error instanceof Error ? error.message : '文件操作失败，平台未触碰 NAS，也未执行永久删除');
     return false;
   } finally {
     nasBusy.value = false;
@@ -1848,22 +1881,20 @@ function writeDisabledReason(requireAdmin: boolean, objectFile = false) {
   if (nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL') {
     return nasTrialStatus.value.canWrite ? '' : (nasTrialStatus.value.disabledReason || '当前逻辑目录不可写');
   }
-  if (!nasTrialStatus.value?.enabled) return '灰度未开启';
-  if (!nasTrialStatus.value.roleAllowed || !nasTrialStatus.value.accountAllowed) {
-    return nasTrialStatus.value.disabledReason || '当前账号不在灰度范围内';
-  }
-  if (!nasTrialStatus.value.directoryAllowed) return nasTrialStatus.value.disabledReason || '当前目录不可写';
-  if (requireAdmin && !canAdminNas.value) return nasTrialStatus.value.disabledReason || '当前目录不可写';
-  if (!requireAdmin && !canWriteNas.value) return nasTrialStatus.value.disabledReason || '当前目录不可写';
-  return '';
+  return 'NAS 仅作为来源，平台不会移动、删除或重命名 NAS 文件';
 }
 
 function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   if (!entries.length) return [];
-  const objectFilesOnly = entries.every((entry) => entry.kind === 'FILE' && normalizeStorageState(entry.file) === 'OBJECT_STORED');
+  const objectFilesOnly = entries.every(
+    (entry) => entry.kind === 'FILE' && !fileObjectAccessReason(entry.file)
+  );
   const writeReason = writeDisabledReason(false, objectFilesOnly);
   const adminReason = writeDisabledReason(true, objectFilesOnly);
   const fileCount = entries.filter((entry) => entry.kind === 'FILE').length;
+  const objectStoredFileCount = entries.filter(
+    (entry) => entry.kind === 'FILE' && !fileObjectAccessReason(entry.file)
+  ).length;
   const directoryCount = entries.length - fileCount;
 
   if (entries.length > 1) {
@@ -1884,9 +1915,11 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
       {
         command: 'batch-download',
         label: '批量下载入口清单',
-        disabled: fileCount === 0,
+        disabled: fileCount === 0 || objectStoredFileCount !== fileCount,
         reason: fileCount === 0
           ? '文件夹打包下载待交付包能力支持'
+          : objectStoredFileCount !== fileCount
+            ? '未对象化或待修复文件不能下载'
           : directoryCount > 0
             ? '只处理文件，文件夹会跳过'
             : undefined,
@@ -1939,6 +1972,7 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   const isModel = preview.previewMode === 'BIM_LIGHTWEIGHT';
   const modelStatus = isModel ? glandarModelStatus(entry.file) : null;
   const unregisteredReason = isRegisteredFile(entry.file) ? '' : '未登记文件需先扫描入库后治理';
+  const objectAccessReason = fileObjectAccessReason(entry.file);
   return [
     {
       command: 'open',
@@ -1949,21 +1983,26 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
             ? '提交 / 查看轻量化'
             : '模型暂不支持轻量化'
         : '打开 / 预览',
-      disabled: Boolean(unregisteredReason),
-      reason: unregisteredReason || (isModel && modelStatus && !modelStatus.supported ? modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化' : undefined)
+      disabled: Boolean(objectAccessReason),
+      reason: objectAccessReason || (isModel && modelStatus && !modelStatus.supported ? modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化' : undefined)
     },
     { command: 'detail', label: '详情', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
     ...(!isModel
       ? [{
           command: 'prepare-preview-artifact' as const,
           label: '准备预览产物状态',
-          disabled: Boolean(unregisteredReason),
-          reason: unregisteredReason || '仅登记对象化状态或转换占位，不读取文件正文'
+          disabled: Boolean(objectAccessReason),
+          reason: objectAccessReason || '仅登记对象化状态或转换占位，不读取文件正文'
         }]
       : []),
     { command: 'metadata', label: '治理', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
     { command: 'hermes-ownership', label: '询问 Hermes 归属建议', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
-    { command: 'checksum', label: '补 checksum', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
+    {
+      command: 'checksum',
+      label: '补 checksum',
+      disabled: Boolean(objectAccessReason),
+      reason: objectAccessReason || undefined
+    },
     {
       command: 'rename',
       label: '重命名',
@@ -1987,8 +2026,8 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
     {
       command: 'download',
       label: downloadActionLabel(entry.file),
-      disabled: Boolean(unregisteredReason),
-      reason: unregisteredReason || undefined,
+      disabled: Boolean(objectAccessReason),
+      reason: objectAccessReason || undefined,
       divided: true
     }
   ];
@@ -2053,8 +2092,9 @@ async function openEntry(entry: BrowserEntry) {
 }
 
 async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file)) {
-    ElMessage.warning('这是直接从真实 NAS 当前目录读取到的未登记文件，需扫描入库后才能预览、治理或归属。');
+  const blockedReason = fileObjectAccessReason(entry.file);
+  if (blockedReason) {
+    ElMessage.warning(blockedReason);
     return;
   }
   rememberFile(entry.file);
@@ -2195,6 +2235,11 @@ function upsertGlandarModelStatus(file: CatalogFile, created: LightweightJobCrea
 }
 
 function handlePreparePreviewArtifact(entry: FileBrowserEntry) {
+  const blockedReason = fileObjectAccessReason(entry.file);
+  if (blockedReason) {
+    ElMessage.warning(blockedReason);
+    return;
+  }
   if (isBlenderConvertibleEntry(entry)) {
     runAsyncAction(() => openBlenderPreview(entry), '快速预览任务处理失败');
     return;
@@ -2362,8 +2407,9 @@ async function preparePreviewArtifactForEntry(entry: FileBrowserEntry) {
 }
 
 async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'DOWNLOAD') {
-  if (!isRegisteredFile(row) || row.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能创建受控访问入口。');
+  const blockedReason = fileObjectAccessReason(row);
+  if (blockedReason || row.fileId == null) {
+    ElMessage.warning(blockedReason || '未登记文件需先扫描入库后才能创建受控访问入口。');
     return;
   }
   if (fileAccessOpening.value) return;
@@ -2533,6 +2579,7 @@ function blenderThumbnailUrl(entry: FileBrowserEntry) {
 
 function showPreviewArtifactAction(entry: FileBrowserEntry) {
   if (!isRegisteredFile(entry.file)) return false;
+  if (fileObjectAccessReason(entry.file)) return false;
   if (isBlenderConvertibleEntry(entry)) {
     return blenderPreviewAvailable.value && canManageModelPreview.value;
   }
@@ -2679,14 +2726,31 @@ function normalizeStorageState(file: CatalogFile) {
   if (!isRegisteredFile(file)) return 'UNREGISTERED';
   const state = (file.storageState || '').toUpperCase();
   if (state) return state;
+  const source = (file.accessSource || '').toUpperCase();
+  if (source === 'OBJECT_STORAGE') return 'OBJECT_STORED';
   const provider = (file.storageProvider || '').toUpperCase();
   return provider === 'OBJECT_STORAGE' || provider === 'MINIO' || provider === 'S3_COMPATIBLE'
     ? 'OBJECT_STORED'
     : 'NAS_ONLY';
 }
 
+function fileObjectAccessReason(file: CatalogFile) {
+  if (!isRegisteredFile(file)) return '未登记文件需先扫描入库后治理';
+  const state = normalizeStorageState(file);
+  if (state === 'OBJECT_REPAIR_REQUIRED' || state === 'OBJECT_UNREADABLE') {
+    return '对象本体待修复';
+  }
+  if (state !== 'OBJECT_STORED' || (file.accessSource || '').toUpperCase() === 'LEGACY_NAS') {
+    return '文件尚未对象化';
+  }
+  return '';
+}
+
 function storageStateLabel(file: CatalogFile) {
-  switch (normalizeStorageState(file)) {
+  const state = normalizeStorageState(file);
+  if (state === 'OBJECT_REPAIR_REQUIRED') return '对象待修复';
+  if ((file.accessSource || '').toUpperCase() === 'LEGACY_NAS') return '未对象化';
+  switch (state) {
     case 'OBJECT_STORED':
       return '已对象化';
     case 'MIGRATION_PENDING':
@@ -2698,13 +2762,16 @@ function storageStateLabel(file: CatalogFile) {
     case 'UNREGISTERED':
       return '未登记';
     default:
-      return '历史 NAS';
+      return '未对象化';
   }
 }
 
 function accessSourceLabel(file: CatalogFile) {
   if (!isRegisteredFile(file)) return '需扫描入库';
-  switch (normalizeStorageState(file)) {
+  const state = normalizeStorageState(file);
+  if (state === 'OBJECT_REPAIR_REQUIRED') return '对象本体待修复';
+  if ((file.accessSource || '').toUpperCase() === 'LEGACY_NAS') return '尚未对象化';
+  switch (state) {
     case 'OBJECT_STORED':
       return 'NAS 侧 MinIO';
     case 'MIGRATION_PENDING':
@@ -2719,7 +2786,10 @@ function accessSourceLabel(file: CatalogFile) {
 }
 
 function storageStateTagType(file: CatalogFile) {
-  switch (normalizeStorageState(file)) {
+  const state = normalizeStorageState(file);
+  if (state === 'OBJECT_REPAIR_REQUIRED') return 'danger';
+  if ((file.accessSource || '').toUpperCase() === 'LEGACY_NAS') return 'info';
+  switch (state) {
     case 'OBJECT_STORED':
       return 'success';
     case 'MIGRATION_PENDING':
@@ -2938,6 +3008,11 @@ async function quarantineFileAction(row: CatalogFile) {
 async function createBatchDownloadTickets() {
   if (!selectedEntries.value.length) {
     ElMessage.warning('请先选择要下载的文件');
+    return;
+  }
+  const blockedEntry = selectedFileEntries.value.find((entry) => fileObjectAccessReason(entry.file));
+  if (blockedEntry) {
+    ElMessage.warning(`${blockedEntry.file.fileName}：${fileObjectAccessReason(blockedEntry.file)}，批量下载要求所有文件均已对象化。`);
     return;
   }
   batchDownloadRows.value = selectedEntries.value
@@ -3429,6 +3504,11 @@ function handleRowCommand(command: string | number | object, row: CatalogFile) {
   const action = String(command);
   rememberFile(row);
   if (action === 'preview') {
+    const blockedReason = fileObjectAccessReason(row);
+    if (blockedReason) {
+      ElMessage.warning(blockedReason);
+      return;
+    }
     if (row.fileId == null) return;
     emit('open-preview', row.fileId);
   } else if (action === 'detail') {
@@ -3438,6 +3518,11 @@ function handleRowCommand(command: string | number | object, row: CatalogFile) {
     if (row.fileId == null) return;
     emit('open-metadata', row.fileId);
   } else if (action === 'checksum') {
+    const blockedReason = fileObjectAccessReason(row);
+    if (blockedReason) {
+      ElMessage.warning(blockedReason);
+      return;
+    }
     if (row.fileId == null) return;
     emit('create-checksum', row.fileId);
   } else if (action === 'rename-file') {

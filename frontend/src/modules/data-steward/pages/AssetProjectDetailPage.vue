@@ -3222,8 +3222,9 @@ function filePathHint(file: FileAsset) {
 function fileStorageModeLabel(file: CatalogFile | FileAsset) {
   const status = 'storageState' in file ? file.storageState : undefined;
   const readSource = 'accessSource' in file ? file.accessSource : undefined;
+  if (status === 'OBJECT_REPAIR_REQUIRED') return '对象本体待修复';
+  if (status === 'NAS_ONLY' || readSource === 'LEGACY_NAS') return '未对象化';
   if (status === 'OBJECT_STORED' || readSource === 'OBJECT_STORAGE') return '对象存储副本可用';
-  if (status === 'NAS_ONLY' || readSource === 'LEGACY_NAS') return 'NAS 侧受控读取';
   if (file.storageProvider) return `${file.storageProvider}，底层路径隐藏`;
   return '存储状态待同步';
 }

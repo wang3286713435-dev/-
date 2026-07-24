@@ -816,8 +816,9 @@ function reviewLabel(status: string) {
 function storageStatusLabel(row: ExportPrecheckRow) {
   const status = (row.storageStatus || '').toUpperCase();
   const source = (row.readSource || '').toUpperCase();
+  if (status === 'OBJECT_REPAIR_REQUIRED') return '对象待修复';
+  if (status === 'NAS_ONLY' || source === 'LEGACY_NAS') return '未对象化';
   if (status === 'OBJECT_STORED' || source === 'OBJECT_STORAGE') return '对象存储';
-  if (status === 'NAS_ONLY' || source === 'LEGACY_NAS') return '历史 NAS';
   if (status === 'MIGRATION_PENDING') return '对象化中';
   if (status === 'MIGRATION_FAILED') return '迁移失败';
   if (status === 'OBJECT_UNREADABLE') return '对象异常';
@@ -828,9 +829,10 @@ function storageStatusLabel(row: ExportPrecheckRow) {
 function storageStatusTagType(row: ExportPrecheckRow) {
   const status = (row.storageStatus || '').toUpperCase();
   const source = (row.readSource || '').toUpperCase();
+  if (status === 'MIGRATION_FAILED' || status === 'OBJECT_UNREADABLE'
+    || status === 'OBJECT_REPAIR_REQUIRED' || status === 'MISSING') return 'danger';
+  if (status === 'NAS_ONLY' || status === 'MIGRATION_PENDING' || source === 'LEGACY_NAS') return 'warning';
   if (status === 'OBJECT_STORED' || source === 'OBJECT_STORAGE') return 'success';
-  if (status === 'MIGRATION_PENDING' || source === 'LEGACY_NAS') return 'warning';
-  if (status === 'MIGRATION_FAILED' || status === 'OBJECT_UNREADABLE' || status === 'MISSING') return 'danger';
   return 'info';
 }
 
