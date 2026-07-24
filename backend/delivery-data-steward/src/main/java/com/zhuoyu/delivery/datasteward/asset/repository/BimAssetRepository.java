@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -330,6 +331,34 @@ public class BimAssetRepository {
             "APPROVED", confidenceLevel, operatorId);
     }
 
+    public Optional<Long> insertIndependentFileAssetIfAbsent(
+        Long projectId,
+        String originalName,
+        String fileKind,
+        Long sizeBytes,
+        String storageUri,
+        String storageProvider,
+        String storageKey,
+        String digest,
+        String discipline,
+        String versionNo,
+        String sourceType,
+        String confidenceLevel,
+        Long operatorId
+    ) {
+        if (findFileIdByStorageUri(projectId, storageUri).isPresent()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(insertNewFileAsset(
+                projectId, originalName, fileKind, sizeBytes, storageUri,
+                storageProvider, storageKey, digest, discipline, versionNo,
+                sourceType, "APPROVED", confidenceLevel, operatorId));
+        } catch (DuplicateKeyException ignored) {
+            return Optional.empty();
+        }
+    }
+
     public Long upsertFileAsset(
         Long projectId,
         String originalName,
@@ -386,7 +415,30 @@ public class BimAssetRepository {
                 .addValue("operatorId", operatorId));
             return existingId.get();
         }
-        String kind = fileKind != null && !fileKind.isBlank() ? fileKind.toUpperCase() : "OTHER";
+        return insertNewFileAsset(
+            projectId, originalName, fileKind, sizeBytes, storageUri,
+            storageProvider, storageKey, digest, discipline, versionNo,
+            sourceType, reviewStatus, confidenceLevel, operatorId);
+    }
+
+    private Long insertNewFileAsset(
+        Long projectId,
+        String originalName,
+        String fileKind,
+        Long sizeBytes,
+        String storageUri,
+        String storageProvider,
+        String storageKey,
+        String digest,
+        String discipline,
+        String versionNo,
+        String sourceType,
+        String reviewStatus,
+        String confidenceLevel,
+        Long operatorId
+    ) {
+        String kind =
+            fileKind != null && !fileKind.isBlank() ? fileKind.toUpperCase() : "OTHER";
         String sql = """
             INSERT INTO data_file_resources (
                 asset_uuid, project_id, original_name, file_kind, mime_type, size_bytes, storage_uri,

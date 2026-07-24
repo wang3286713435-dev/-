@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.ResultSet;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
@@ -23,6 +24,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.namedparam.SqlParameterSource;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class DynamicNasSourceBindingServiceSafetyTest {
 
@@ -73,7 +75,7 @@ class DynamicNasSourceBindingServiceSafetyTest {
 
         assertThat(result.governanceRequired()).isTrue();
         assertThat(result.fileId()).isNull();
-        assertThat(result.checksum()).isEqualTo(checksum);
+        assertThat(result.checksum()).isNull();
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate, times(1))
@@ -86,6 +88,115 @@ class DynamicNasSourceBindingServiceSafetyTest {
             anyString(),
             any(SqlParameterSource.class),
             any(RowMapper.class));
+    }
+
+    @Test
+    void largeRelocationCandidateIsNotFullyHashedOnScanHotPath() throws Exception {
+        long sparseSize = 8L * 1024L * 1024L * 1024L;
+        Path observedPath = tempDir.resolve("large-model.rvt");
+        try (var channel = java.nio.channels.FileChannel.open(
+            observedPath,
+            java.nio.file.StandardOpenOption.CREATE_NEW,
+            java.nio.file.StandardOpenOption.WRITE)) {
+            channel.position(sparseSize - 1);
+            channel.write(java.nio.ByteBuffer.wrap(new byte[] {0}));
+        }
+
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.contains("source_path_digest = :pathDigest")) {
+                return List.of();
+            }
+            if (sql.contains("source_file_key_digest = :fileKeyDigest")) {
+                RowMapper<?> rowMapper = invocation.getArgument(2);
+                return List.of(rowMapper.mapRow(
+                    bindingRow(
+                        tempDir.resolve("missing-large-old-location.rvt"),
+                        "d".repeat(64)),
+                    0));
+            }
+            return List.of();
+        });
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
+        DynamicNasSourceBindingService service =
+            new DynamicNasSourceBindingService(jdbcTemplate);
+        PathMappingResponse mapping = new PathMappingResponse(
+            21L, 11L, "P-11", "Project 11", "NAS", tempDir.toString(),
+            "PREFIX", true, 0, null, Instant.now());
+
+        DynamicNasSourceBindingService.Observation result =
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> service.observe(
+                mapping,
+                observedPath,
+                sparseSize,
+                Files.getLastModifiedTime(observedPath).toMillis(),
+                7L));
+
+        assertThat(result.governanceRequired()).isTrue();
+        assertThat(result.checksum()).isNull();
+        verify(jdbcTemplate, times(1))
+            .update(anyString(), any(SqlParameterSource.class));
+    }
+
+    @Test
+    void differentObservedPathsNeverShareRelocationAggregationKey() throws Exception {
+        Path firstPath = tempDir.resolve("moved-a.rvt");
+        Path secondPath = tempDir.resolve("moved-b.rvt");
+        Files.writeString(firstPath, "same-content");
+        Files.writeString(secondPath, "same-content");
+
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.contains("source_path_digest = :pathDigest")) {
+                return List.of();
+            }
+            if (sql.contains("source_file_key_digest = :fileKeyDigest")) {
+                RowMapper<?> rowMapper = invocation.getArgument(2);
+                return List.of(rowMapper.mapRow(
+                    bindingRow(tempDir.resolve("missing-old-location.rvt"), "d".repeat(64)),
+                    0));
+            }
+            return List.of();
+        });
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
+        DynamicNasSourceBindingService service =
+            new DynamicNasSourceBindingService(jdbcTemplate);
+        PathMappingResponse mapping = new PathMappingResponse(
+            21L, 11L, "P-11", "Project 11", "NAS", tempDir.toString(),
+            "PREFIX", true, 0, null, Instant.now());
+
+        service.observe(
+            mapping,
+            firstPath,
+            Files.size(firstPath),
+            Files.getLastModifiedTime(firstPath).toMillis(),
+            7L);
+        service.observe(
+            mapping,
+            secondPath,
+            Files.size(secondPath),
+            Files.getLastModifiedTime(secondPath).toMillis(),
+            7L);
+
+        ArgumentCaptor<SqlParameterSource> parameters =
+            ArgumentCaptor.forClass(SqlParameterSource.class);
+        verify(jdbcTemplate, times(2)).update(anyString(), parameters.capture());
+        assertThat(parameters.getAllValues())
+            .extracting(value -> value.getValue("candidateIdentityHash"))
+            .doesNotHaveDuplicates();
+        assertThat(parameters.getAllValues())
+            .extracting(value -> value.getValue("aggregationKey"))
+            .doesNotHaveDuplicates();
     }
 
     private ResultSet bindingRow(Path missingPath, String checksum) throws Exception {

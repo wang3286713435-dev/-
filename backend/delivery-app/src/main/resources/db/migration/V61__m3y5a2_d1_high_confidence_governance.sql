@@ -1,6 +1,6 @@
 -- M3Y-5A2-D1: durable evidence for post-scan source governance.
--- Raw source locators and object-storage coordinates are backend-only and may
--- appear only inside protected execution snapshots, never in API responses.
+-- Raw source locators stay in protected source/candidate tables. Governance
+-- execution snapshots and API responses contain only digests and opaque ids.
 
 ALTER TABLE data_file_source_governance_items
     ADD COLUMN candidate_identity_hash CHAR(64) NULL AFTER observed_path_digest,
@@ -35,6 +35,12 @@ SET candidate_identity_hash = SHA2(CONCAT_WS(
         '|',
         project_id,
         evidence_kind,
+        SHA2(CONCAT_WS(
+            '|',
+            project_id,
+            COALESCE(mapping_id, 0),
+            observed_path_digest
+        ), 256),
         COALESCE(CAST(candidate_binding_ids_json AS CHAR), '[]'),
         'M3Y5A2-D1-R1'
     ), 256),

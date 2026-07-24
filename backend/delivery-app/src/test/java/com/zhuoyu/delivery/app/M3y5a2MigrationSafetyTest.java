@@ -104,6 +104,16 @@ class M3y5a2MigrationSafetyTest {
                     JSON_ARRAY(), 128, '%s', 'PENDING', '%s'
                 )
                 """.formatted("c".repeat(64), "a".repeat(64), "d".repeat(64)));
+            execute(connection, """
+                INSERT INTO data_file_source_governance_items (
+                    project_id, observed_path_digest, evidence_kind,
+                    candidate_binding_ids_json, observed_size_bytes,
+                    observed_checksum, governance_status, evidence_hash
+                ) VALUES (
+                    1, '%s', 'UNIQUE_CHECKSUM_RELOCATION_CANDIDATE',
+                    JSON_ARRAY(), 128, '%s', 'PENDING', '%s'
+                )
+                """.formatted("e".repeat(64), "a".repeat(64), "f".repeat(64)));
         }
 
         migrate(url, "61");
@@ -124,7 +134,12 @@ class M3y5a2MigrationSafetyTest {
                   AND aggregation_key IS NOT NULL
                   AND rule_version = 'M3Y5A2-D1-R1'
                   AND last_evidence_at IS NOT NULL
-                """)).isEqualTo(1L);
+                """)).isEqualTo(2L);
+            assertThat(queryLong(connection, """
+                SELECT COUNT(DISTINCT aggregation_key)
+                FROM data_file_source_governance_items
+                WHERE evidence_kind = 'UNIQUE_CHECKSUM_RELOCATION_CANDIDATE'
+                """)).isEqualTo(2L);
         }
     }
 

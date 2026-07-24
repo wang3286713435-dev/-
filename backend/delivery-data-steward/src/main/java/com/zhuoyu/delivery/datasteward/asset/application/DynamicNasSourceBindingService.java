@@ -3,7 +3,6 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -27,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class DynamicNasSourceBindingService {
 
     private static final int QUICK_FINGERPRINT_BYTES = 64 * 1024;
+    private static final String GOVERNANCE_RULE_VERSION = "M3Y5A2-D1-R1";
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final DynamicNasSourceBindingPolicy policy = new DynamicNasSourceBindingPolicy();
@@ -62,36 +62,23 @@ public class DynamicNasSourceBindingService {
         List<BindingRow> fileKeyMatches = missingLocatorMatches(
             findByFileKey(mapping.projectId(), mapping.id(), fileKeyDigest));
         if (!fileKeyMatches.isEmpty()) {
-            String checksum = sha256File(normalizedPath);
             createGovernance(
                 mapping, null, pathDigest,
                 fileKeyMatches.size() == 1
                     ? "UNIQUE_FILE_KEY_RELOCATION_CANDIDATE" : "AMBIGUOUS_FILE_KEY",
-                fileKeyMatches, sizeBytes, quickFingerprint, checksum, operatorId);
-            return Observation.governance(pathDigest, quickFingerprint, checksum);
+                fileKeyMatches, sizeBytes, sourceMtimeMillis,
+                quickFingerprint, null, operatorId);
+            return Observation.governance(pathDigest, quickFingerprint, null);
         }
 
-        String checksum = null;
         List<BindingRow> checksumCandidates = missingLocatorMatches(
             findChecksumCandidates(mapping.projectId(), sizeBytes));
         if (!checksumCandidates.isEmpty()) {
-            checksum = sha256File(normalizedPath);
-            String observedChecksum = checksum;
-            List<BindingRow> checksumMatches = checksumCandidates.stream()
-                .filter(candidate -> observedChecksum.equalsIgnoreCase(candidate.checksum()))
-                .toList();
-            if (checksumMatches.size() == 1) {
-                createGovernance(
-                    mapping, null, pathDigest, "UNIQUE_CHECKSUM_RELOCATION_CANDIDATE",
-                    checksumMatches, sizeBytes, quickFingerprint, checksum, operatorId);
-                return Observation.governance(pathDigest, quickFingerprint, checksum);
-            }
-            if (checksumMatches.size() > 1) {
-                createGovernance(
-                    mapping, null, pathDigest, "AMBIGUOUS_CHECKSUM",
-                    checksumMatches, sizeBytes, quickFingerprint, checksum, operatorId);
-                return Observation.governance(pathDigest, quickFingerprint, checksum);
-            }
+            createGovernance(
+                mapping, null, pathDigest, "CHECKSUM_RELOCATION_HASH_PENDING",
+                checksumCandidates, sizeBytes, sourceMtimeMillis,
+                quickFingerprint, null, operatorId);
+            return Observation.governance(pathDigest, quickFingerprint, null);
         }
 
         List<BindingRow> fingerprintMatches = missingLocatorMatches(
@@ -100,11 +87,12 @@ public class DynamicNasSourceBindingService {
         if (!fingerprintMatches.isEmpty()) {
             createGovernance(
                 mapping, null, pathDigest, "QUICK_FINGERPRINT_CANDIDATE",
-                fingerprintMatches, sizeBytes, quickFingerprint, checksum, operatorId);
-            return Observation.governance(pathDigest, quickFingerprint, checksum);
+                fingerprintMatches, sizeBytes, sourceMtimeMillis,
+                quickFingerprint, null, operatorId);
+            return Observation.governance(pathDigest, quickFingerprint, null);
         }
         return Observation.newSource(
-            pathDigest, fileKeyDigest, quickFingerprint, checksum, 1);
+            pathDigest, fileKeyDigest, quickFingerprint, null, 1);
     }
 
     @Transactional
@@ -274,7 +262,8 @@ public class DynamicNasSourceBindingService {
                     observedMappingId, binding.projectId(), null, null,
                     "NAS", "", "PREFIX", true, 0, null, null),
                 binding, pathDigest, "PLATFORM_PRIMARY_EXTERNAL_VERSION",
-                List.of(binding), sizeBytes, quickFingerprint, checksum, operatorId);
+                List.of(binding), sizeBytes, sourceMtimeMillis,
+                quickFingerprint, checksum, operatorId);
         }
         return new Observation(
             "EXISTING",
@@ -426,6 +415,7 @@ public class DynamicNasSourceBindingService {
         String evidenceKind,
         List<BindingRow> candidates,
         long sizeBytes,
+        long sourceMtimeMillis,
         String quickFingerprint,
         String checksum,
         Long operatorId
@@ -438,36 +428,59 @@ public class DynamicNasSourceBindingService {
         String evidenceHash = sha256Text(
             mapping.projectId() + ":" + mapping.id() + ":" + observedPathDigest + ":"
                 + evidenceKind + ":" + candidateIds + ":" + sizeBytes + ":"
-                + Objects.toString(quickFingerprint, "") + ":" + Objects.toString(checksum, ""));
+                + Objects.toString(quickFingerprint, ""));
+        String candidateIdentityHash = sha256Text(
+            mapping.projectId() + ":" + mapping.id() + ":" + observedPathDigest + ":"
+                + candidateIds);
+        String aggregationKey = sha256Text(
+            mapping.projectId() + ":" + evidenceKind + ":" + candidateIdentityHash + ":"
+                + GOVERNANCE_RULE_VERSION);
+        String disposition = evidenceKind.startsWith("UNIQUE_")
+            ? "WAIT_SOURCE_STABILITY" : "GOVERNANCE_REQUIRED";
         jdbcTemplate.update("""
             INSERT INTO data_file_source_governance_items (
                 project_id, mapping_id, binding_id, observed_path_digest,
+                candidate_identity_hash,
                 evidence_kind, candidate_binding_ids_json, observed_size_bytes,
-                observed_quick_fingerprint, observed_checksum,
-                governance_status, evidence_hash, created_by, updated_by
+                observed_mtime_millis, observed_quick_fingerprint, observed_checksum,
+                governance_status, evidence_hash, rule_version, aggregation_key,
+                disposition, confidence, last_evidence_at, created_by, updated_by
             ) VALUES (
                 :projectId, :mappingId, :bindingId, :observedPathDigest,
+                :candidateIdentityHash,
                 :evidenceKind, CAST(:candidateIds AS JSON), :sizeBytes,
-                :quickFingerprint, :checksum,
-                'PENDING', :evidenceHash, :operatorId, :operatorId
+                :sourceMtimeMillis, :quickFingerprint, :checksum,
+                'PENDING', :evidenceHash, :ruleVersion, :aggregationKey,
+                :disposition, 'UNVERIFIED', CURRENT_TIMESTAMP, :operatorId, :operatorId
             )
             ON DUPLICATE KEY UPDATE
+                candidate_identity_hash = VALUES(candidate_identity_hash),
                 candidate_binding_ids_json = VALUES(candidate_binding_ids_json),
-                observed_size_bytes = VALUES(observed_size_bytes),
-                observed_quick_fingerprint = VALUES(observed_quick_fingerprint),
                 observed_checksum = VALUES(observed_checksum),
+                observed_size_bytes = VALUES(observed_size_bytes),
+                observed_mtime_millis = VALUES(observed_mtime_millis),
+                observed_quick_fingerprint = VALUES(observed_quick_fingerprint),
+                rule_version = VALUES(rule_version),
+                aggregation_key = VALUES(aggregation_key),
+                disposition = VALUES(disposition),
+                last_evidence_at = CURRENT_TIMESTAMP,
                 updated_by = VALUES(updated_by)
             """, new MapSqlParameterSource()
             .addValue("projectId", mapping.projectId())
             .addValue("mappingId", mapping.id())
             .addValue("bindingId", binding == null ? null : binding.id())
             .addValue("observedPathDigest", observedPathDigest)
+            .addValue("candidateIdentityHash", candidateIdentityHash)
             .addValue("evidenceKind", evidenceKind)
             .addValue("candidateIds", candidateIds)
             .addValue("sizeBytes", sizeBytes)
+            .addValue("sourceMtimeMillis", sourceMtimeMillis)
             .addValue("quickFingerprint", quickFingerprint)
             .addValue("checksum", checksum)
             .addValue("evidenceHash", evidenceHash)
+            .addValue("ruleVersion", GOVERNANCE_RULE_VERSION)
+            .addValue("aggregationKey", aggregationKey)
+            .addValue("disposition", disposition)
             .addValue("operatorId", operatorId));
     }
 
@@ -577,25 +590,6 @@ public class DynamicNasSourceBindingService {
             digest.update(buffer);
             position += read;
             remaining -= read;
-        }
-    }
-
-    private String sha256File(Path path) {
-        try (InputStream inputStream = Files.newInputStream(path)) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = inputStream.read(buffer)) >= 0) {
-                if (read > 0) {
-                    digest.update(buffer, 0, read);
-                }
-            }
-            return HexFormat.of().formatHex(digest.digest());
-        } catch (IOException | NoSuchAlgorithmException exception) {
-            throw new BusinessException(
-                "ASSET_FILE_NOT_READABLE",
-                "NAS 文件完整校验值读取失败。",
-                HttpStatus.PRECONDITION_FAILED);
         }
     }
 
