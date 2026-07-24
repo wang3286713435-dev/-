@@ -111,7 +111,9 @@ formal_business_snapshot() {
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('core_projects|', COUNT(1)) FROM core_projects;"
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('core_users|', COUNT(1)) FROM core_users;"
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('data_file_resources|', COUNT(1)) FROM data_file_resources;"
-    mysql_exec "${FORMAL_DB}" "SELECT CONCAT('data_storage_objects|', COUNT(1)) FROM data_storage_objects;"
+    # The formal objectification worker may append storage objects while this
+    # isolated candidate runs. Its tables are intentionally excluded here;
+    # the candidate account is separately proven to have no formal-schema grant.
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('collab_project_spaces|', COUNT(1)) FROM collab_project_spaces;"
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('collab_project_members|', COUNT(1)) FROM collab_project_members;"
     mysql_exec "${FORMAL_DB}" "SELECT CONCAT('collab_member_roles|', COUNT(1)) FROM collab_member_roles;"

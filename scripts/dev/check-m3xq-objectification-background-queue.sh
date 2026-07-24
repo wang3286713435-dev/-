@@ -441,6 +441,17 @@ job_status() {
   json_expr "${response}" "data['data']['job']['jobStatus']"
 }
 
+is_terminal_job_status() {
+  case "$1" in
+    COMPLETED|COMPLETED_WITH_FAILURES|FAILED|CANCELED|CIRCUIT_OPEN)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 poll_job_until_processed() {
   local job_id="$1"
   local min_processed="$2"
@@ -452,12 +463,13 @@ poll_job_until_processed() {
     assert_no_forbidden "queue job ${job_id}" "${response}"
     processed="$(job_processed_files "${response}")"
     status="$(job_status "${response}")"
-    if [[ "${processed}" -ge "${min_processed}" || "${status}" == "COMPLETED" || "${status}" == "FAILED" ]]; then
+    if [[ "${processed}" -ge "${min_processed}" ]] || is_terminal_job_status "${status}"; then
       printf '%s' "${response}"
       return 0
     fi
     sleep 1
   done
+  printf 'M3X-Q job %s did not process in time; last response: %s\n' "${job_id}" "${response:-none}" >&2
   return 1
 }
 
@@ -470,12 +482,13 @@ poll_job_until_terminal() {
     assert_ok "${response}"
     assert_no_forbidden "queue terminal job ${job_id}" "${response}"
     status="$(job_status "${response}")"
-    if [[ "${status}" == "COMPLETED" || "${status}" == "FAILED" || "${status}" == "CANCELED" ]]; then
+    if is_terminal_job_status "${status}"; then
       printf '%s' "${response}"
       return 0
     fi
     sleep 1
   done
+  printf 'M3X-Q job %s did not reach terminal state; last response: %s\n' "${job_id}" "${response:-none}" >&2
   return 1
 }
 
@@ -745,17 +758,23 @@ else
   fail "继续后状态异常：${resume_response}"
 fi
 
-retry_response="$(api_post "/api/data-steward/storage-objectification-queue/jobs/${JOB_ID}:retry-failed" '{}')"
-assert_ok "${retry_response}"
+retry_response="$(api_post "/api/data-steward/storage-objectification-queue/jobs/${JOB_ID}:retry-failed" '{}' || true)"
 assert_no_forbidden "queue retry failed" "${retry_response}"
-pass "失败项重试接口可调用"
+retry_code="$(json_expr "${retry_response}" "data['code']")"
+if [[ "${retry_code}" == "OK" ]]; then
+  pass "失败项重试接口可调用"
+elif [[ "${retry_code}" == "STORAGE_OBJECTIFICATION_QUEUE_NO_RETRYABLE_FAILURES" ]]; then
+  pass "无可重试失败项时重试接口安全拒绝"
+else
+  fail "失败项重试接口返回异常：${retry_response}"
+fi
 
 final_response="$(poll_job_until_terminal "${JOB_ID}" 60)"
 final_status="$(job_status "${final_response}")"
-if [[ "${final_status}" == "COMPLETED" || "${final_status}" == "FAILED" ]]; then
-  pass "队列任务进入终态：${final_status}"
+if [[ "${final_status}" == "COMPLETED" ]]; then
+  pass "队列任务成功进入终态：${final_status}"
 else
-  fail "队列任务未进入终态：${final_response}"
+  fail "可读稳定样本未全部成功对象化：${final_response}"
 fi
 
 echo ""

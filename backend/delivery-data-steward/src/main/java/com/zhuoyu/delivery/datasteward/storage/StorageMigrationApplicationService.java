@@ -71,6 +71,7 @@ import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -98,6 +99,8 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -105,6 +108,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class StorageMigrationApplicationService {
 
+    private static final Logger LOGGER =
+        LoggerFactory.getLogger(StorageMigrationApplicationService.class);
     private static final String MODULE_CODE = "data-steward";
     private static final String SUPER_ADMIN_USERNAME = "admin";
     private static final int DEFAULT_MAX_FILES = 10;
@@ -6502,9 +6507,38 @@ public class StorageMigrationApplicationService {
             markRowFailed(rowId, exception.getCode(), safeFailureMessage(exception));
             auditMigrationFile(projectId, fileId, userId, "storage.migration.file.failed", exception.getCode());
         } catch (Exception exception) {
+            logUnexpectedMigrationFailure(rowId, fileId, exception);
             markRowFailed(rowId, "STORAGE_MIGRATION_FAILED", "对象存储镜像迁移失败。");
             auditMigrationFile(projectId, fileId, userId, "storage.migration.file.failed", "STORAGE_MIGRATION_FAILED");
         }
+    }
+
+    private void logUnexpectedMigrationFailure(Long rowId, Long fileId, Exception exception) {
+        StackTraceElement origin = exception.getStackTrace().length == 0
+            ? null
+            : exception.getStackTrace()[0];
+        SQLException sqlException = findSqlException(exception);
+        LOGGER.error(
+            "Unexpected storage migration failure: rowId={}, fileId={}, exceptionType={}, "
+                + "sqlState={}, vendorCode={}, origin={}:{}",
+            rowId,
+            fileId,
+            exception.getClass().getName(),
+            sqlException == null ? "none" : sqlException.getSQLState(),
+            sqlException == null ? 0 : sqlException.getErrorCode(),
+            origin == null ? "unknown" : origin.getClassName(),
+            origin == null ? -1 : origin.getLineNumber());
+    }
+
+    private SQLException findSqlException(Throwable exception) {
+        Throwable current = exception;
+        while (current != null) {
+            if (current instanceof SQLException sqlException) {
+                return sqlException;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private Long upsertStorageObject(StorageService.ObjectMirrorResult mirror, Long userId) {

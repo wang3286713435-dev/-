@@ -11,6 +11,7 @@ BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
 PROJECT_ID="${PROJECT_ID:-503}"
+OBJECT_SAMPLE_FILE_ID="${M3G8_CANDIDATE_OBJECT_FILE_ID:-}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
 DB_NAME="${DB_NAME:-delivery_platform}"
 DB_USER="${DB_USER:-root}"
@@ -311,7 +312,13 @@ fi
 
 object_file_id=""
 object_ticket=""
-object_candidate_ids="$(object_stored_sample_file_ids || true)"
+if [[ -n "${OBJECT_SAMPLE_FILE_ID}" ]]; then
+  [[ "${OBJECT_SAMPLE_FILE_ID}" =~ ^[1-9][0-9]*$ ]] \
+    || { fail "隔离对象样本 fileId 不合法"; exit 1; }
+  object_candidate_ids="${OBJECT_SAMPLE_FILE_ID}"
+else
+  object_candidate_ids="$(object_stored_sample_file_ids || true)"
+fi
 if [[ -z "${object_candidate_ids}" ]]; then
   prepare_readable_object_sample
 else
@@ -352,12 +359,12 @@ printf 'M3G-8 synthetic NAS-only file. No production NAS mutation.\n' >"${nas_fi
 nas_file_size="$(wc -c <"${nas_file_path}" | tr -d ' ')"
 nas_file_id="$(create_file_resource "m3g8-nas-only-$(date +%s).pdf" "${nas_file_path}" "${nas_file_size}")"
 nas_ticket="$(create_ticket "${nas_file_id}" "DOWNLOAD")"
-assert_ok "${nas_ticket}"
+assert_not_ok "${nas_ticket}"
 assert_no_forbidden "nas-ticket" "${nas_ticket}"
-if [[ "$(json_expr "${nas_ticket}" "data['data']['storageStatus'] == 'NAS_ONLY' and data['data']['readSource'] == 'LEGACY_NAS' and data['data']['fallbackUsed'] is False")" == "true" ]]; then
-  pass "NAS_ONLY 文件仍可受控读取且明确标记 LEGACY_NAS"
+if [[ "$(json_expr "${nas_ticket}" "data.get('code') == 'FILE_NOT_OBJECTIFIED'")" == "true" ]]; then
+  pass "NAS_ONLY 文件只保留台账可见，内容访问 fail-closed"
 else
-  fail "NAS_ONLY 文件读取口径不正确"
+  fail "NAS_ONLY 文件未按对象主存边界拒绝内容访问"
 fi
 
 if [[ -n "${object_file_id}" ]]; then
@@ -371,8 +378,14 @@ if [[ -n "${object_file_id}" ]]; then
   bad_ticket="$(create_ticket "${bad_file_id}" "DOWNLOAD")"
   assert_not_ok "${bad_ticket}"
   assert_no_forbidden "object-unreadable-ticket" "${bad_ticket}"
-  if [[ "$(json_expr "${bad_ticket}" "data.get('code') == 'ASSET_OBJECT_NOT_READABLE'")" == "true" ]]; then
-    pass "对象副本不可读时返回 Missing/异常语义，不静默回退 NAS"
+  if [[ "$(json_expr "${bad_ticket}" "data.get('code') == 'OBJECT_BODY_UNAVAILABLE'")" == "true" ]] \
+    && [[ "$(mysql_exec "SELECT COUNT(1)
+      FROM data_file_object_versions
+      WHERE file_id = ${bad_file_id}
+        AND active = 1
+        AND deleted = 0
+        AND storage_state = 'OBJECT_REPAIR_REQUIRED';")" == "1" ]]; then
+    pass "对象副本不可读时进入修复状态且不静默回退 NAS"
   else
     fail "对象副本不可读时错误码不符合 M3G-8 边界"
   fi

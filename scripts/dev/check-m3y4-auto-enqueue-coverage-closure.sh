@@ -9,7 +9,7 @@ INT_BE1_DB_USER_EXPLICIT="${DB_USER+x}"
 INT_BE1_DB_PASSWORD_EXPLICIT="${DB_PASSWORD+x}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
-STATE_DIR="${INT_BE1_STATE_DIR:-/tmp/delivery-m3y4-runtime}"
+STATE_DIR="${INT_BE1_STATE_DIR:-/tmp/delivery-int-be1-runtime}"
 STATE_FILE="${INT_BE1_STATE_FILE:-${STATE_DIR}/state.env}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
 DB_NAME="${DB_NAME:-delivery_platform}"
@@ -21,6 +21,7 @@ FORMAL_DB="${FORMAL_DB:-delivery_platform}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-123456}"
 MINIO_IMAGE="${MINIO_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}"
+EXPECTED_AUTOPILOT_MAX_FILE_SIZE_BYTES=$((16 * 1024 * 1024 * 1024))
 SCRIPT_DIR="${ROOT_DIR}/scripts/dev"
 # shellcheck source=scripts/dev/lib/int-be1-candidate-db.sh
 source "${SCRIPT_DIR}/lib/int-be1-candidate-db.sh"
@@ -299,7 +300,8 @@ create_project() {
 
 insert_file() {
   local project_id="$1" file_path="$2" file_name="$3" source_state="$4" size="$5" checksum_sql="$6"
-  candidate_exec "INSERT INTO data_file_resources (
+  local file_id mapping_id path_digest source_mtime_millis stable_count content_state
+  file_id="$(candidate_exec "INSERT INTO data_file_resources (
       asset_uuid,project_id,original_name,file_kind,mime_type,size_bytes,storage_uri,
       storage_provider,storage_key,logical_path,checksum,source_type,source_state,
       source_missing_count,last_verified_at,version_no,process_status,review_status,
@@ -308,7 +310,39 @@ insert_file() {
       UUID(),${project_id},'${file_name}','DOCUMENT','text/plain',${size},'nas://${file_path}',
       'NAS','${file_path}','${file_name}',${checksum_sql},'NAS_SCAN','${source_state}',
       0,CURRENT_TIMESTAMP,'V1','PROCESSED','APPROVED','HIGH',${ADMIN_ID},${ADMIN_ID}
-    ); SELECT LAST_INSERT_ID();" | tail -n 1
+    ); SELECT LAST_INSERT_ID();" | tail -n 1)"
+  mapping_id="$(candidate_exec "SELECT id
+    FROM data_asset_project_path_mappings
+    WHERE project_id=${project_id} AND enabled=1 AND deleted=0
+    ORDER BY CHAR_LENGTH(nas_path) DESC,id LIMIT 1;")"
+  path_digest="$(printf '%s' "${file_path}" | shasum -a 256 | awk '{print $1}')"
+  source_mtime_millis="0"
+  if [[ -f "${file_path}" ]]; then
+    source_mtime_millis="$(PATH_VALUE="${file_path}" python3 - <<'PY'
+import os
+
+print(int(os.stat(os.environ["PATH_VALUE"]).st_mtime * 1000))
+PY
+)"
+  fi
+  stable_count="1"
+  content_state="AWAITING_STABILITY"
+  if [[ "${source_state}" != "SOURCE_ACTIVE" ]]; then
+    stable_count="0"
+    content_state="SOURCE_BLOCKED"
+  fi
+  candidate_exec "INSERT INTO data_file_source_bindings (
+      file_id,asset_uuid,project_id,mapping_id,source_provider,source_locator,
+      source_path_digest,size_bytes,source_mtime_millis,checksum,source_state,
+      authority_mode,content_state,stable_observation_count,first_seen_at,last_seen_at,
+      missing_count,created_by,updated_by
+    )
+    SELECT f.id,f.asset_uuid,f.project_id,${mapping_id},'NAS','${file_path}',
+      '${path_digest}',${size},${source_mtime_millis},${checksum_sql},'${source_state}',
+      'NAS_SOURCE','${content_state}',${stable_count},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,
+      0,${ADMIN_ID},${ADMIN_ID}
+    FROM data_file_resources f WHERE f.id=${file_id};" >/dev/null
+  printf '%s' "${file_id}"
 }
 
 run_scan() {
@@ -378,15 +412,15 @@ fi
 if ! rg -n 'readAllBytes\s*\(' \
   backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java \
   backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java >/dev/null \
-  && rg -n 'MAX_FILE_SIZE_BYTES\s*=\s*ObjectWriteArgs\.MAX_OBJECT_SIZE' \
+  && rg -n 'MAX_FILE_SIZE_BYTES\s*=\s*16L\s*\*\s*1024L\s*\*\s*1024L\s*\*\s*1024L' \
     backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageObjectificationQueueCapacityPolicy.java >/dev/null \
   && rg -n 'StorageObjectificationQueueCapacityPolicy\.MAX_FILE_SIZE_BYTES' \
     backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java >/dev/null \
   && rg -n '\.stream\(inputStream,\s*objectSize,\s*partSizeFor\(objectSize\)\)' \
     backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMultipartUploadPolicy.java >/dev/null; then
-  pass "M3Y queue streaming multipart path and SDK object-size limit remain intact"
+  pass "M3Y queue streaming multipart path and bounded 16 GiB object-size limit remain intact"
 else
-  fail "streaming multipart path or SDK object-size limit regressed"
+  fail "streaming multipart path or bounded object-size limit regressed"
 fi
 
 HOST_LAN_IP="${M3Y4_LAN_IP:-$(ipconfig getifaddr en0 2>/dev/null || true)}"
@@ -527,6 +561,19 @@ for index in {1..3}; do
     "$(stat -f %z "${SOURCE_DIR}/queue-regression/${queue_name}")" "'${queue_checksum}'")"
   QUEUE_FILE_IDS+=("${queue_file_id}")
 done
+run_scan "${QUEUE_PROJECT}" "${QUEUE_PROJECT_CODE}" "${QUEUE_NAS_ROOT}" \
+  "M3Y4_QUEUE_STABLE_${RUN_ID}" >/dev/null
+if [[ "$(candidate_exec "SELECT COUNT(1)
+  FROM data_file_source_bindings
+  WHERE file_id IN ($(IFS=,; printf '%s' "${QUEUE_FILE_IDS[*]}"))
+    AND deleted=0
+    AND source_state='SOURCE_ACTIVE'
+    AND content_state='NEW_CONTENT_READY'
+    AND stable_observation_count>=2
+    AND checksum REGEXP '^[0-9a-fA-F]{64}$';")" != "3" ]]; then
+  fail "queue regression fixtures did not reach the V60 stable source gate"
+  exit 1
+fi
 QUEUE_FILE_IDS_CSV="$(IFS=,; printf '%s' "${QUEUE_FILE_IDS[*]}")"
 
 if M3XQ_OUTPUT="$(BASE_URL="${BASE_URL}" INT_BE1_STATE_DIR="${STATE_DIR}" \
@@ -545,12 +592,14 @@ else
 fi
 
 if M3G8_OUTPUT="$(BASE_URL="${BASE_URL}" INT_BE1_STATE_DIR="${STATE_DIR}" \
+  PROJECT_ID="${QUEUE_PROJECT}" \
+  M3G8_CANDIDATE_OBJECT_FILE_ID="${QUEUE_FILE_IDS[0]}" \
   bash "${SCRIPT_DIR}/check-m3g8-object-first-read-fallback.sh" 2>&1)"; then
   printf '%s\n' "${M3G8_OUTPUT}"
-  if grep -q 'M3G-8 smoke finished: PASS=6 FAIL=0' <<<"${M3G8_OUTPUT}"; then
-    pass "M3G-8 object-first read regression is 6/0 on the one-time MinIO"
+  if grep -q 'M3G-8 smoke finished: PASS=7 FAIL=0' <<<"${M3G8_OUTPUT}"; then
+    pass "M3G-8 object-first read regression is 7/0 on the one-time MinIO"
   else
-    fail "M3G-8 output did not match 6/0"
+    fail "M3G-8 output did not match 7/0"
   fi
 else
   printf '%s\n' "${M3G8_OUTPUT}" >&2
@@ -823,12 +872,23 @@ assert_safe "autopilot resume" "${RESUME_RESPONSE}"
 PROJECT_A_AUTO_JOB="$(candidate_exec "SELECT id FROM data_objectification_jobs
   WHERE autopilot_managed=1 AND project_ids_json='[${PROJECT_A}]' AND id>${FAILURE_JOB}
   ORDER BY id LIMIT 1;")"
+for _ in {1..30}; do
+  [[ -n "${PROJECT_A_AUTO_JOB}" ]] && break
+  sleep 1
+  PROJECT_A_AUTO_JOB="$(candidate_exec "SELECT id FROM data_objectification_jobs
+    WHERE autopilot_managed=1 AND project_ids_json='[${PROJECT_A}]' AND id>${FAILURE_JOB}
+    ORDER BY id LIMIT 1;")"
+done
+PROJECT_A_AUTO_CONFIG=""
+if [[ -n "${PROJECT_A_AUTO_JOB}" ]]; then
+  PROJECT_A_AUTO_CONFIG="$(candidate_exec "SELECT CONCAT(scope_type,':',max_file_size_bytes,':',continue_on_failure)
+    FROM data_objectification_jobs WHERE id=${PROJECT_A_AUTO_JOB};")"
+fi
 if [[ -n "${PROJECT_A_AUTO_JOB}" ]] \
-  && [[ "$(candidate_exec "SELECT CONCAT(scope_type,':',max_file_size_bytes,':',continue_on_failure)
-    FROM data_objectification_jobs WHERE id=${PROJECT_A_AUTO_JOB};")" == "PROJECT_CONTINUOUS:5497558138880:1" ]]; then
+  && [[ "${PROJECT_A_AUTO_CONFIG}" == "PROJECT_CONTINUOUS:${EXPECTED_AUTOPILOT_MAX_FILE_SIZE_BYTES}:1" ]]; then
   pass "first executable project receives a bounded continuous autopilot job"
 else
-  fail "autopilot did not create the first project chain"
+  fail "autopilot first project chain mismatch (config=${PROJECT_A_AUTO_CONFIG:-missing})"
 fi
 
 DUPLICATE_TICK="$(api_post '/api/data-steward/storage-objectification-autopilot:tick' '{"confirmed":true}')"

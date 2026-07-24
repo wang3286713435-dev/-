@@ -108,8 +108,11 @@ class StorageServiceProjectObjectReuseTest {
         assertThat(result.objectKey()).isEqualTo("reused/object");
         assertThat(querySql.getAllValues()).anySatisfy(sql -> {
             assertThat(sql).contains(
+                "object.last_verified_at",
                 "file.project_id = :projectId",
                 "foreign_file.project_id <> :projectId");
+            assertThat(sql.indexOf("object.last_verified_at"))
+                .isLessThan(sql.indexOf("FROM data_storage_objects"));
         });
         verify(client, never()).putObject(any());
         verify(client, never()).removeObject(any());

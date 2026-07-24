@@ -1340,7 +1340,7 @@ public class StorageService {
         }
         List<ReusableProjectObject> candidates = jdbcTemplate.query("""
             SELECT DISTINCT object.id, object.provider, object.bucket, object.object_key,
-                   object.etag, object.content_type
+                   object.etag, object.content_type, object.last_verified_at
             FROM data_storage_objects object
             JOIN data_file_object_versions version
               ON version.storage_object_id = object.id
