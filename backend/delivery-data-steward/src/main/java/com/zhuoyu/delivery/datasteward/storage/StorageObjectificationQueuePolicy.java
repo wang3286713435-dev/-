@@ -18,9 +18,13 @@ final class StorageObjectificationQueuePolicy {
                 new FailureDecision("INTEGRITY_CHECK", "AUTO_RETRY");
             case "STORAGE_SOURCE_SNAPSHOT_CHANGED", "STORAGE_SOURCE_NOT_STABLE",
                  "STORAGE_SOURCE_NOT_READY" ->
-                new FailureDecision("SOURCE_CHANGED", "AUTO_RETRY");
+                new FailureDecision("SOURCE_CHANGED", "WAIT_SOURCE_STABILITY");
             case "ASSET_FILE_NOT_READABLE", "SOURCE_MISSING", "SOURCE_UNREADABLE" ->
                 new FailureDecision("SOURCE_UNREADABLE", "GOVERNANCE_REQUIRED");
+            case "STORAGE_OBJECT_MISSING", "STORAGE_OBJECT_NOT_READABLE",
+                 "STORAGE_OBJECT_SIZE_MISMATCH", "STORAGE_OBJECT_CHECKSUM_MISMATCH",
+                 "OBJECT_VERSION_REPAIR_REQUIRED" ->
+                new FailureDecision("OBJECT_INTEGRITY", "OBJECT_REPAIR_REQUIRED");
             case "STORAGE_MIGRATION_FILE_PROJECT_MISMATCH", "PROJECT_ACCESS_DENIED",
                  "FILE_ACCESS_FORBIDDEN" ->
                 new FailureDecision("PERMISSION_DENIED", "GOVERNANCE_REQUIRED");
@@ -31,7 +35,15 @@ final class StorageObjectificationQueuePolicy {
             case "STORAGE_MIGRATION_FILE_NOT_ACTIVE", "SOURCE_MISSING_CONFIRMED",
                  "SOURCE_RETIRED", "LEDGER_GOVERNANCE_REQUIRED" ->
                 new FailureDecision("LEDGER_GOVERNANCE", "GOVERNANCE_REQUIRED");
-            default -> new FailureDecision("UNKNOWN", "MANUAL_RETRY");
+            case "PROJECT_OBJECTIFICATION_CIRCUIT_OPEN", "OBJECTIFICATION_CIRCUIT_OPEN" ->
+                new FailureDecision("PROJECT_CIRCUIT", "PROJECT_CIRCUIT_OPEN");
+            case "DATABASE_NOT_READY", "NAS_MOUNT_UNAVAILABLE", "MINIO_NOT_READY",
+                 "CAPACITY_LOW", "OBJECTIFICATION_GLOBAL_PAUSED" ->
+                new FailureDecision("GLOBAL_DEPENDENCY", "GLOBAL_PAUSED");
+            case "", "UNCLASSIFIED", "UNSET", "QUEUE_ITEM_FAILED",
+                 "STORAGE_MIGRATION_FAILED" ->
+                new FailureDecision("UNCLASSIFIED", "RECLASSIFY_AND_RETRY");
+            default -> new FailureDecision("UNKNOWN", "GOVERNANCE_REQUIRED");
         };
     }
 
@@ -67,7 +79,8 @@ final class StorageObjectificationQueuePolicy {
     }
 
     boolean canManuallyRetry(String retryDisposition) {
-        return "AUTO_RETRY".equals(retryDisposition) || "MANUAL_RETRY".equals(retryDisposition);
+        return "AUTO_RETRY".equals(retryDisposition)
+            || "RECLASSIFY_AND_RETRY".equals(retryDisposition);
     }
 
     record FailureDecision(String failureCategory, String retryDisposition) {

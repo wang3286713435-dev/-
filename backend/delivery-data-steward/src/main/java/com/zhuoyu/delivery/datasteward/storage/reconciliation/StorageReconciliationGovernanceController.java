@@ -1,6 +1,10 @@
 package com.zhuoyu.delivery.datasteward.storage.reconciliation;
 
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationDryRunRequest;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationExecuteRequest;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationResponse;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureReclassificationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.ConfirmedRequest;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceBatchResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceItemResponse;
@@ -27,15 +31,19 @@ public class StorageReconciliationGovernanceController {
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final StorageReconciliationGovernanceApplicationService applicationService;
     private final StorageRelocationAmbiguityApplicationService ambiguityApplicationService;
+    private final StorageObjectificationFailureReclassificationService
+        failureReclassificationService;
 
     public StorageReconciliationGovernanceController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         StorageReconciliationGovernanceApplicationService applicationService,
-        StorageRelocationAmbiguityApplicationService ambiguityApplicationService
+        StorageRelocationAmbiguityApplicationService ambiguityApplicationService,
+        StorageObjectificationFailureReclassificationService failureReclassificationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.applicationService = applicationService;
         this.ambiguityApplicationService = ambiguityApplicationService;
+        this.failureReclassificationService = failureReclassificationService;
     }
 
     @PostMapping("/projects/{projectId}/storage-reconciliation-batches:preview")
@@ -113,6 +121,22 @@ public class StorageReconciliationGovernanceController {
     ) {
         return ApiResponse.success(ambiguityApplicationService.resolve(
             currentUserId(), projectId, batchId, itemId, request));
+    }
+
+    @PostMapping("/file-source-governance/failure-pool:reclassify-dry-run")
+    public ApiResponse<ReclassificationResponse> dryRunFailurePoolReclassification(
+        @RequestBody(required = false) ReclassificationDryRunRequest request
+    ) {
+        return ApiResponse.success(failureReclassificationService.dryRun(
+            currentUserId(), request));
+    }
+
+    @PostMapping("/file-source-governance/failure-pool:reclassify")
+    public ApiResponse<ReclassificationResponse> executeFailurePoolReclassification(
+        @RequestBody ReclassificationExecuteRequest request
+    ) {
+        return ApiResponse.success(failureReclassificationService.execute(
+            currentUserId(), request));
     }
 
     private Long currentUserId() {

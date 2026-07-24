@@ -1,0 +1,218 @@
+package com.zhuoyu.delivery.datasteward.storage;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationDryRunRequest;
+import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationExecuteRequest;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.ResultSet;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
+
+class StorageObjectificationFailureReclassificationServiceTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void stableReobservationMayAdvanceRowVersionWithoutBlockingSafeRetry() throws Exception {
+        byte[] content = "historical-stable-source".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path source = tempDir.resolve("source.bin");
+        Files.write(source, content);
+        long size = Files.size(source);
+        long mtime = Files.getLastModifiedTime(source).toMillis();
+        String checksum = HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256").digest(content));
+        String pathDigest = "a".repeat(64);
+        Instant updatedAt = Instant.parse("2026-07-25T01:00:00Z");
+
+        ResultSet row = failureRow(
+            source, tempDir, size, mtime, checksum, pathDigest, updatedAt, checksum);
+        NamedParameterJdbcTemplate jdbcTemplate = jdbcFor(row);
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
+        AuditLogApplicationService audit = mock(AuditLogApplicationService.class);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(jdbcTemplate, audit);
+
+        var dryRun = service.dryRun(
+            1L,
+            new ReclassificationDryRunRequest(List.of(101L)));
+
+        assertThat(dryRun.dryRun()).isTrue();
+        assertThat(dryRun.retryCandidateCount()).isEqualTo(1);
+        assertThat(dryRun.items()).singleElement().satisfies(item -> {
+            assertThat(item.disposition()).isEqualTo("RECLASSIFY_AND_RETRY");
+            assertThat(item.retryEligible()).isTrue();
+            assertThat(item.toString()).doesNotContain(source.toString());
+        });
+
+        var executed = service.execute(
+            1L,
+            new ReclassificationExecuteRequest(List.of(101L), true, true));
+
+        assertThat(executed.updatedCount()).isEqualTo(1);
+        assertThat(executed.scheduledRetryCount()).isEqualTo(1);
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate, atLeastOnce())
+            .update(sqlCaptor.capture(), any(SqlParameterSource.class));
+        assertThat(sqlCaptor.getAllValues())
+            .anyMatch(sql -> sql.contains("UPDATE data_objectification_job_items"))
+            .anyMatch(sql -> sql.contains("UPDATE data_objectification_jobs"))
+            .noneMatch(sql -> sql.contains("INSERT INTO data_objectification"));
+    }
+
+    @Test
+    void sourceOutsideEnabledMappingRootIsNeverReadAsRetryEvidence() throws Exception {
+        Path mappingRoot = Files.createDirectory(tempDir.resolve("project-root"));
+        byte[] content = "outside-project".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path outside = tempDir.resolve("outside.bin");
+        Files.write(outside, content);
+        String checksum = HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256").digest(content));
+        ResultSet row = failureRow(
+            outside,
+            mappingRoot,
+            Files.size(outside),
+            Files.getLastModifiedTime(outside).toMillis(),
+            checksum,
+            "b".repeat(64),
+            Instant.parse("2026-07-25T01:10:00Z"),
+            checksum);
+        NamedParameterJdbcTemplate jdbcTemplate = jdbcFor(row);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class));
+
+        var response = service.dryRun(
+            1L,
+            new ReclassificationDryRunRequest(List.of(101L)));
+
+        assertThat(response.retryCandidateCount()).isZero();
+        assertThat(response.items()).singleElement().satisfies(item ->
+            assertThat(item.disposition()).isEqualTo("GOVERNANCE_REQUIRED"));
+    }
+
+    @Test
+    void largeFileWithoutPersistedFullScanEvidenceDoesNotHashSynchronously() throws Exception {
+        long oversized = 64L * 1024L * 1024L + 1L;
+        Path source = tempDir.resolve("large-model.bin");
+        try (var channel = java.nio.channels.FileChannel.open(
+            source,
+            java.nio.file.StandardOpenOption.CREATE_NEW,
+            java.nio.file.StandardOpenOption.WRITE)) {
+            channel.position(oversized - 1);
+            channel.write(java.nio.ByteBuffer.wrap(new byte[] {0}));
+        }
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            oversized,
+            Files.getLastModifiedTime(source).toMillis(),
+            "c".repeat(64),
+            "d".repeat(64),
+            Instant.parse("2026-07-25T01:20:00Z"),
+            null);
+        NamedParameterJdbcTemplate jdbcTemplate = jdbcFor(row);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class));
+
+        var response = service.dryRun(
+            1L,
+            new ReclassificationDryRunRequest(List.of(101L)));
+
+        assertThat(response.retryCandidateCount()).isZero();
+        assertThat(response.items()).singleElement().satisfies(item ->
+            assertThat(item.disposition()).isEqualTo("GOVERNANCE_REQUIRED"));
+    }
+
+    private NamedParameterJdbcTemplate jdbcFor(ResultSet row) {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.contains("FROM core_users")) {
+                return List.of("admin");
+            }
+            RowMapper<?> rowMapper = invocation.getArgument(2);
+            return List.of(rowMapper.mapRow(row, 0));
+        });
+        return jdbcTemplate;
+    }
+
+    private ResultSet failureRow(
+        Path source,
+        Path mappingRoot,
+        long size,
+        long mtime,
+        String checksum,
+        String pathDigest,
+        Instant updatedAt,
+        String verifiedScanChecksum
+    ) throws Exception {
+        ResultSet resultSet = mock(ResultSet.class);
+        when(resultSet.getLong("id")).thenReturn(101L);
+        when(resultSet.getLong("job_id")).thenReturn(201L);
+        when(resultSet.getLong("project_id")).thenReturn(301L);
+        when(resultSet.getString("project_code")).thenReturn("P-301");
+        when(resultSet.getString("project_name")).thenReturn("Project 301");
+        when(resultSet.getLong("file_id")).thenReturn(401L);
+        when(resultSet.getString("original_name")).thenReturn("source.bin");
+        when(resultSet.getLong("file_project_id")).thenReturn(301L);
+        when(resultSet.getString("process_status")).thenReturn("PENDING");
+        when(resultSet.getString("failure_code")).thenReturn("UNCLASSIFIED");
+        when(resultSet.getString("failure_category")).thenReturn("UNKNOWN");
+        when(resultSet.getString("retry_disposition")).thenReturn("MANUAL_RETRY");
+        when(resultSet.getObject("item_size_bytes", Long.class)).thenReturn(size);
+        when(resultSet.getString("item_checksum")).thenReturn(checksum);
+        when(resultSet.getObject("source_binding_id", Long.class)).thenReturn(501L);
+        when(resultSet.getObject("source_snapshot_size_bytes", Long.class)).thenReturn(size);
+        when(resultSet.getObject("source_snapshot_mtime_millis", Long.class)).thenReturn(mtime);
+        when(resultSet.getString("source_snapshot_path_digest")).thenReturn(pathDigest);
+        when(resultSet.getObject("source_snapshot_row_version", Long.class)).thenReturn(2L);
+        when(resultSet.getTimestamp("item_updated_at")).thenReturn(Timestamp.from(updatedAt));
+        when(resultSet.getString("circuit_state")).thenReturn("CLOSED");
+        when(resultSet.getString("job_status")).thenReturn("COMPLETED_WITH_FAILURES");
+        when(resultSet.getObject("binding_project_id", Long.class)).thenReturn(301L);
+        when(resultSet.getString("source_locator")).thenReturn(source.toString());
+        when(resultSet.getString("source_path_digest")).thenReturn(pathDigest);
+        when(resultSet.getObject("binding_size_bytes", Long.class)).thenReturn(size);
+        when(resultSet.getObject("source_mtime_millis", Long.class)).thenReturn(mtime);
+        when(resultSet.getString("binding_checksum")).thenReturn(checksum);
+        when(resultSet.getString("source_state")).thenReturn("SOURCE_ACTIVE");
+        when(resultSet.getString("authority_mode")).thenReturn("NAS_SOURCE");
+        when(resultSet.getInt("stable_observation_count")).thenReturn(2);
+        when(resultSet.getObject("binding_row_version", Long.class)).thenReturn(7L);
+        when(resultSet.getString("mapping_root")).thenReturn(mappingRoot.toString());
+        when(resultSet.getString("verified_scan_checksum")).thenReturn(verifiedScanChecksum);
+        when(resultSet.getString("autopilot_status")).thenReturn("RUNNING");
+        when(resultSet.getString("pause_reason")).thenReturn(null);
+        when(resultSet.getInt("active_binding_count")).thenReturn(1);
+        when(resultSet.getInt("object_repair_required")).thenReturn(0);
+        return resultSet;
+    }
+}

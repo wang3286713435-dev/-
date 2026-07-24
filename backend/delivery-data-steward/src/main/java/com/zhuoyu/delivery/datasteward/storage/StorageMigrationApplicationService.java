@@ -1978,11 +1978,38 @@ public class StorageMigrationApplicationService {
             SELECT i.id, i.job_id, i.retry_disposition
             FROM data_objectification_job_items i
             JOIN data_objectification_jobs j ON j.id = i.job_id
+            JOIN data_file_resources file
+              ON file.id = i.file_id
+             AND file.project_id = i.project_id
+             AND file.deleted = 0
+             AND UPPER(COALESCE(file.process_status, 'PENDING'))
+                 NOT IN ('ARCHIVED', 'DELETE_REQUESTED', 'DELETED', 'PENDING_DELETE')
+            JOIN data_file_source_bindings binding
+              ON binding.id = i.source_binding_id
+             AND binding.file_id = i.file_id
+             AND binding.project_id = i.project_id
+             AND binding.deleted = 0
+             AND binding.source_state = 'SOURCE_ACTIVE'
+             AND binding.authority_mode = 'NAS_SOURCE'
+             AND binding.stable_observation_count >= 2
+             AND binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
+             AND i.checksum REGEXP '^[0-9a-fA-F]{64}$'
+             AND LOWER(binding.checksum) = LOWER(i.checksum)
+             AND binding.size_bytes = i.source_snapshot_size_bytes
+             AND binding.source_mtime_millis = i.source_snapshot_mtime_millis
+             AND binding.source_path_digest = i.source_snapshot_path_digest
             WHERE i.id IN (:itemIds)
               AND i.deleted = 0
               AND i.item_status = 'FAILED'
               AND j.deleted = 0
               AND j.circuit_state = 'CLOSED'
+              AND i.retry_disposition IN ('AUTO_RETRY', 'RECLASSIFY_AND_RETRY')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_objectification_autopilot autopilot
+                  WHERE autopilot.id = 1
+                    AND autopilot.autopilot_status = 'PAUSED'
+              )
             """, new MapSqlParameterSource("itemIds", itemIds), (rs, rowNum) -> new RetryableQueueItem(
             rs.getLong("id"),
             rs.getLong("job_id"),
@@ -2120,23 +2147,46 @@ public class StorageMigrationApplicationService {
     public StorageObjectificationQueueJobDetailResponse retryFailedObjectificationQueueJob(Long userId, Long jobId) {
         requireSuperAdminForQueue(userId);
         int retried = jdbcTemplate.update("""
-            UPDATE data_objectification_job_items
-            SET item_status = 'PENDING',
-                failure_reason = NULL,
-                retry_count = retry_count + 1,
-                next_retry_at = NULL,
-                started_at = NULL,
-                completed_at = NULL
-            WHERE job_id = :jobId
-              AND deleted = 0
-              AND item_status = 'FAILED'
-              AND (retry_disposition IS NULL OR retry_disposition IN ('AUTO_RETRY', 'MANUAL_RETRY'))
-              AND EXISTS (
+            UPDATE data_objectification_job_items item
+            JOIN data_objectification_jobs retry_job
+              ON retry_job.id = item.job_id
+             AND retry_job.deleted = 0
+             AND retry_job.circuit_state = 'CLOSED'
+            JOIN data_file_resources file
+              ON file.id = item.file_id
+             AND file.project_id = item.project_id
+             AND file.deleted = 0
+             AND UPPER(COALESCE(file.process_status, 'PENDING'))
+                 NOT IN ('ARCHIVED', 'DELETE_REQUESTED', 'DELETED', 'PENDING_DELETE')
+            JOIN data_file_source_bindings binding
+              ON binding.id = item.source_binding_id
+             AND binding.file_id = item.file_id
+             AND binding.project_id = item.project_id
+             AND binding.deleted = 0
+             AND binding.source_state = 'SOURCE_ACTIVE'
+             AND binding.authority_mode = 'NAS_SOURCE'
+             AND binding.stable_observation_count >= 2
+             AND binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
+             AND item.checksum REGEXP '^[0-9a-fA-F]{64}$'
+             AND LOWER(binding.checksum) = LOWER(item.checksum)
+             AND binding.size_bytes = item.source_snapshot_size_bytes
+             AND binding.source_mtime_millis = item.source_snapshot_mtime_millis
+             AND binding.source_path_digest = item.source_snapshot_path_digest
+            SET item.item_status = 'PENDING',
+                item.failure_reason = NULL,
+                item.retry_count = item.retry_count + 1,
+                item.next_retry_at = NULL,
+                item.started_at = NULL,
+                item.completed_at = NULL
+            WHERE item.job_id = :jobId
+              AND item.deleted = 0
+              AND item.item_status = 'FAILED'
+              AND item.retry_disposition IN ('AUTO_RETRY', 'RECLASSIFY_AND_RETRY')
+              AND NOT EXISTS (
                   SELECT 1
-                  FROM data_objectification_jobs retry_job
-                  WHERE retry_job.id = data_objectification_job_items.job_id
-                    AND retry_job.deleted = 0
-                    AND retry_job.circuit_state = 'CLOSED'
+                  FROM data_objectification_autopilot autopilot
+                  WHERE autopilot.id = 1
+                    AND autopilot.autopilot_status = 'PAUSED'
               )
             """, new MapSqlParameterSource("jobId", jobId));
         if (retried <= 0) {
@@ -2805,9 +2855,10 @@ public class StorageMigrationApplicationService {
     private List<QueueItemWorkRow> pendingQueueItems(QueueJobWorkRow job) {
         List<QueueItemWorkRow> candidates = jdbcTemplate.query("""
             SELECT id, project_id, file_id, COALESCE(size_bytes, 0) AS size_bytes,
+                   checksum,
                    auto_retry_count, source_binding_id,
                    source_snapshot_size_bytes, source_snapshot_mtime_millis,
-                   source_snapshot_path_digest, source_snapshot_row_version
+                   source_snapshot_path_digest
             FROM data_objectification_job_items
             WHERE job_id = :jobId
               AND deleted = 0
@@ -2823,12 +2874,12 @@ public class StorageMigrationApplicationService {
             rs.getLong("project_id"),
             rs.getLong("file_id"),
             rs.getLong("size_bytes"),
+            rs.getString("checksum"),
             rs.getInt("auto_retry_count"),
             rs.getObject("source_binding_id", Long.class),
             rs.getObject("source_snapshot_size_bytes", Long.class),
             rs.getObject("source_snapshot_mtime_millis", Long.class),
-            rs.getString("source_snapshot_path_digest"),
-            rs.getObject("source_snapshot_row_version", Long.class)
+            rs.getString("source_snapshot_path_digest")
         ));
         List<QueueItemWorkRow> result = new ArrayList<>();
         long bytes = 0L;
@@ -2905,7 +2956,7 @@ public class StorageMigrationApplicationService {
             || item.sourceSnapshotSizeBytes() == null
             || item.sourceSnapshotMtimeMillis() == null
             || !hasText(item.sourceSnapshotPathDigest())
-            || item.sourceSnapshotRowVersion() == null) {
+            || !hasText(item.checksum())) {
             throw new BusinessException(
                 "STORAGE_SOURCE_SNAPSHOT_CHANGED",
                 "对象化队列缺少有效的 NAS 来源快照。",
@@ -2929,7 +2980,8 @@ public class StorageMigrationApplicationService {
               AND binding.size_bytes = :sizeBytes
               AND binding.source_mtime_millis = :sourceMtimeMillis
               AND binding.source_path_digest = :pathDigest
-              AND binding.row_version = :rowVersion
+              AND binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
+              AND LOWER(binding.checksum) = LOWER(:checksum)
               AND (
                   binding.content_state IN ('NEW_CONTENT_READY', 'CONTENT_CHANGE_READY')
                   OR EXISTS (
@@ -2948,7 +3000,7 @@ public class StorageMigrationApplicationService {
             .addValue("sizeBytes", item.sourceSnapshotSizeBytes())
             .addValue("sourceMtimeMillis", item.sourceSnapshotMtimeMillis())
             .addValue("pathDigest", item.sourceSnapshotPathDigest())
-            .addValue("rowVersion", item.sourceSnapshotRowVersion()), Integer.class);
+            .addValue("checksum", item.checksum()), Integer.class);
         if (count == null || count != 1) {
             throw new BusinessException(
                 "STORAGE_SOURCE_SNAPSHOT_CHANGED",
@@ -2994,7 +3046,7 @@ public class StorageMigrationApplicationService {
             nextAutomaticRetryCount++;
             nextRetryAt = queuePolicy.nextRetryAt(failedAt, nextAutomaticRetryCount);
             if (nextRetryAt == null) {
-                retryDisposition = "MANUAL_RETRY";
+                retryDisposition = "GOVERNANCE_REQUIRED";
             }
         }
         String status = nextRetryAt == null ? "FAILED" : "RETRY_WAIT";
@@ -8346,19 +8398,28 @@ public class StorageMigrationApplicationService {
     }
 
     private String queueFailureMessage(String category, String retryDisposition) {
-        String action = "AUTO_RETRY".equals(retryDisposition)
-            ? "系统将按有限次数自动重试。"
-            : "GOVERNANCE_REQUIRED".equals(retryDisposition)
-                ? "请先人工治理原因，当前不会自动重试。"
-                : "可由超级管理员在确认原因后手工重试。";
+        String action = switch (retryDisposition == null ? "" : retryDisposition) {
+            case "AUTO_RETRY" -> "系统将按有限次数自动重试。";
+            case "RECLASSIFY_AND_RETRY" -> "需重新核验证据，通过后才可安全重试。";
+            case "WAIT_SOURCE_STABILITY" -> "等待连续两次稳定巡检，当前不会热重试。";
+            case "OBJECT_REPAIR_REQUIRED" -> "对象记录与实际状态不一致，需进入对象修复。";
+            case "PROJECT_CIRCUIT_OPEN" -> "仅当前项目已熔断，其他项目继续处理。";
+            case "GLOBAL_PAUSED" -> "全局依赖未就绪，暂停创建新的重试。";
+            default -> "请先人工治理原因，当前不会自动重试。";
+        };
         String reason = switch (category == null ? "UNKNOWN" : category) {
             case "OBJECT_STORE_TEMPORARY" -> "对象存储临时不可用或写入未完成。";
             case "INTEGRITY_CHECK" -> "对象大小或校验信息未通过验证。";
+            case "OBJECT_INTEGRITY" -> "已记录对象缺失、不可读或校验不一致。";
             case "SOURCE_UNREADABLE" -> "NAS 源文件当前缺失或不可读。";
+            case "SOURCE_CHANGED" -> "NAS 源文件快照仍在变化。";
             case "PERMISSION_DENIED" -> "当前权限不允许处理该项。";
             case "UNSUPPORTED_SOURCE" -> "当前来源或目标存储类型不受支持。";
             case "SAFETY_LIMIT" -> "文件超过当前受控安全上限。";
             case "LEDGER_GOVERNANCE" -> "资产台账状态需要人工治理。";
+            case "PROJECT_CIRCUIT" -> "当前项目连续失败达到熔断阈值。";
+            case "GLOBAL_DEPENDENCY" -> "对象化所需的全局依赖当前不可用。";
+            case "UNCLASSIFIED" -> "历史失败尚未形成稳定失败码。";
             default -> "队列项未完成，未向前端暴露底层异常。";
         };
         return category + ":" + reason + action;
@@ -8733,12 +8794,12 @@ public class StorageMigrationApplicationService {
         Long projectId,
         Long fileId,
         Long sizeBytes,
+        String checksum,
         int autoRetryCount,
         Long sourceBindingId,
         Long sourceSnapshotSizeBytes,
         Long sourceSnapshotMtimeMillis,
-        String sourceSnapshotPathDigest,
-        Long sourceSnapshotRowVersion
+        String sourceSnapshotPathDigest
     ) {
     }
 

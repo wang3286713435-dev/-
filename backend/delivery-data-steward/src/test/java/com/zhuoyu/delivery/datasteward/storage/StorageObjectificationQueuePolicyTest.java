@@ -2,6 +2,8 @@ package com.zhuoyu.delivery.datasteward.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
@@ -64,16 +66,49 @@ class StorageObjectificationQueuePolicyTest {
     void retriesChangedSourceSnapshotsWithoutPublishingThem() {
         assertThat(policy.classify("STORAGE_SOURCE_SNAPSHOT_CHANGED"))
             .isEqualTo(new StorageObjectificationQueuePolicy.FailureDecision(
-                "SOURCE_CHANGED", "AUTO_RETRY"));
+                "SOURCE_CHANGED", "WAIT_SOURCE_STABILITY"));
         assertThat(policy.classify("STORAGE_SOURCE_NOT_STABLE"))
             .isEqualTo(new StorageObjectificationQueuePolicy.FailureDecision(
-                "SOURCE_CHANGED", "AUTO_RETRY"));
+                "SOURCE_CHANGED", "WAIT_SOURCE_STABILITY"));
     }
 
     @Test
     void preventsGovernanceFailuresFromManualQueueRetry() {
         assertThat(policy.canManuallyRetry("AUTO_RETRY")).isTrue();
-        assertThat(policy.canManuallyRetry("MANUAL_RETRY")).isTrue();
+        assertThat(policy.canManuallyRetry("RECLASSIFY_AND_RETRY")).isTrue();
         assertThat(policy.canManuallyRetry("GOVERNANCE_REQUIRED")).isFalse();
+    }
+
+    @Test
+    void coversEveryD1FailureDisposition() {
+        assertThat(policy.classify("STORAGE_MIGRATION_UPLOAD_FAILED").retryDisposition())
+            .isEqualTo("AUTO_RETRY");
+        assertThat(policy.classify("UNCLASSIFIED").retryDisposition())
+            .isEqualTo("RECLASSIFY_AND_RETRY");
+        assertThat(policy.classify("STORAGE_SOURCE_SNAPSHOT_CHANGED").retryDisposition())
+            .isEqualTo("WAIT_SOURCE_STABILITY");
+        assertThat(policy.classify("SOURCE_MISSING").retryDisposition())
+            .isEqualTo("GOVERNANCE_REQUIRED");
+        assertThat(policy.classify("STORAGE_OBJECT_MISSING").retryDisposition())
+            .isEqualTo("OBJECT_REPAIR_REQUIRED");
+        assertThat(policy.classify("PROJECT_OBJECTIFICATION_CIRCUIT_OPEN").retryDisposition())
+            .isEqualTo("PROJECT_CIRCUIT_OPEN");
+        assertThat(policy.classify("NAS_MOUNT_UNAVAILABLE").retryDisposition())
+            .isEqualTo("GLOBAL_PAUSED");
+    }
+
+    @Test
+    void stableReobservationUsesImmutableSnapshotInsteadOfBindingRowVersion() throws Exception {
+        String serviceSource = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/datasteward/storage/"
+                + "StorageMigrationApplicationService.java"));
+
+        assertThat(serviceSource)
+            .doesNotContain("binding.row_version = i.source_snapshot_row_version")
+            .doesNotContain("binding.row_version = item.source_snapshot_row_version")
+            .doesNotContain("binding.row_version = :rowVersion")
+            .contains("LOWER(binding.checksum) = LOWER(i.checksum)")
+            .contains("LOWER(binding.checksum) = LOWER(item.checksum)")
+            .contains("LOWER(binding.checksum) = LOWER(:checksum)");
     }
 }
