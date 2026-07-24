@@ -1,3 +1,42 @@
+# M3Y-5B-F2 超大历史文件自动对象化窄补丁
+
+更新时间：2026-07-24（Asia/Shanghai）
+
+## 结论
+
+- 已将后台队列单文件业务安全上限明确为 `16 GiB`，可覆盖当前约
+  `13.9 GB` 的最大历史文件，同时不采用 MinIO `5 TiB` 理论上限作为业务额度。
+- 普通任务总容量仍受 `4 GiB` 上限约束。
+- 单个文件超过普通任务容量、但未超过 `16 GiB` 时，可以作为唯一文件单独入队；
+  选中后立即停止本批规划，不与其他文件混排。
+- Autopilot 与管理员后台队列复用同一批次准入策略。
+- 实际上传继续复用现有 `StorageMultipartUploadPolicy`、流式 checksum、上传后
+  size/checksum 校验、lease 心跳、失败池和 active object version 幂等逻辑。
+- 未启动、停止或替换正式 `8080`；未访问或修改正式数据库、MinIO、NAS；
+  未执行任何真实超大文件迁移。
+
+## 变更范围
+
+- `StorageMigrationApplicationService.java`
+- `StorageObjectificationQueueCapacityPolicy.java`
+- `StorageObjectificationQueueCapacityPolicyTest.java`
+- `scripts/dev/check-m3y5b-f2-large-history-objectification.sh`
+- 本开发报告
+
+未修改 `frontend/**`、Flyway、`docs/**` 或 `handoff/test-agent/**`。
+
+## 验证
+
+- M3Y-5B-F2 专项：`PASS=7 FAIL=0`
+- `delivery-data-steward` 全部单元测试：`64` 项通过，`0` 失败
+- 后端统一 Reactor 构建：`10/10` 模块 `BUILD SUCCESS`
+- `git diff --check`：通过
+
+本提交只解决“超大文件永远无法入队”的代码缺口，不代表这 19 个真实文件已经完成
+对象化；真实迁移仍需由主 agent 在正式 Worker 灰度和运行门禁下执行。
+
+---
+
 # FM-0 / MAIN-DETAIL-CONTRACT 裁决补充报告
 
 更新时间：2026-07-24（Asia/Shanghai）

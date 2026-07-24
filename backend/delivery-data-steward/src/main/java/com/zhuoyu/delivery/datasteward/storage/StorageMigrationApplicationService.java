@@ -154,8 +154,7 @@ public class StorageMigrationApplicationService {
     private static final int QUEUE_DEFAULT_TOTAL_FILES = 20;
     private static final int QUEUE_MAX_TOTAL_FILES = 200;
     private static final long QUEUE_DEFAULT_TOTAL_BYTES = 200L * 1024L * 1024L;
-    private static final long QUEUE_MAX_TOTAL_BYTES =
-        StorageObjectificationQueueCapacityPolicy.MAX_FILE_SIZE_BYTES;
+    private static final long QUEUE_MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
     private static final int QUEUE_DEFAULT_FILES_PER_TICK = 5;
     private static final int QUEUE_MAX_FILES_PER_TICK = 20;
     private static final long QUEUE_DEFAULT_BYTES_PER_TICK = 50L * 1024L * 1024L;
@@ -2447,6 +2446,7 @@ public class StorageMigrationApplicationService {
         long governanceItemCount = 0L;
         boolean totalFileCapped = false;
         boolean totalBytesCapped = false;
+        boolean singletonSelected = false;
         for (StorageObjectificationRunProject project : executableProjects) {
             ObjectificationRunProjectSelection selection = new ObjectificationRunProjectSelection(project);
             DryRunFilters filters = new DryRunFilters(
@@ -2503,18 +2503,36 @@ public class StorageMigrationApplicationService {
                     totalFileCapped = true;
                     reason = "TOTAL_FILE_LIMIT_EXCEEDED";
                 }
-                if (eligible && selectedTotalBytes + nullToZero(candidate.sizeBytes()) > config.maxTotalBytes()) {
-                    eligible = false;
-                    totalBytesCapped = true;
-                    reason = "TOTAL_BYTES_CAP_EXCEEDED";
+                StorageObjectificationQueueCapacityPolicy.BatchAdmission totalAdmission = null;
+                StorageObjectificationQueueCapacityPolicy.BatchAdmission projectAdmission = null;
+                if (eligible) {
+                    totalAdmission = queueCapacityPolicy.evaluateBatchAdmission(
+                        nullToZero(candidate.sizeBytes()),
+                        selectedFileCount,
+                        selectedTotalBytes,
+                        config.maxTotalBytes()
+                    );
+                    if (!totalAdmission.accepted()) {
+                        eligible = false;
+                        totalBytesCapped = true;
+                        reason = "TOTAL_BYTES_CAP_EXCEEDED";
+                    }
                 }
                 if (eligible && selection.selectedFileCount >= config.maxFilesPerProject()) {
                     eligible = false;
                     reason = "PROJECT_FILE_LIMIT_EXCEEDED";
                 }
-                if (eligible && selection.selectedTotalBytes + nullToZero(candidate.sizeBytes()) > config.maxBytesPerProject()) {
-                    eligible = false;
-                    reason = "PROJECT_BYTES_CAP_EXCEEDED";
+                if (eligible) {
+                    projectAdmission = queueCapacityPolicy.evaluateBatchAdmission(
+                        nullToZero(candidate.sizeBytes()),
+                        selection.selectedFileCount,
+                        selection.selectedTotalBytes,
+                        config.maxBytesPerProject()
+                    );
+                    if (!projectAdmission.accepted()) {
+                        eligible = false;
+                        reason = "PROJECT_BYTES_CAP_EXCEEDED";
+                    }
                 }
                 if (eligible) {
                     selection.fileIds.add(candidate.fileId());
@@ -2522,6 +2540,7 @@ public class StorageMigrationApplicationService {
                     selection.selectedTotalBytes += nullToZero(candidate.sizeBytes());
                     selectedFileCount++;
                     selectedTotalBytes += nullToZero(candidate.sizeBytes());
+                    singletonSelected = totalAdmission.singleton() || projectAdmission.singleton();
                 }
                 if (selection.sampleItems.size() < 20) {
                     selection.sampleItems.add(new StorageObjectificationPlanSampleItem(
@@ -2536,9 +2555,15 @@ public class StorageMigrationApplicationService {
                         reason
                     ));
                 }
+                if (singletonSelected) {
+                    break;
+                }
             }
             if (!selection.sampleItems.isEmpty() || selection.selectedFileCount > 0) {
                 projectSelections.add(selection);
+            }
+            if (singletonSelected) {
+                break;
             }
         }
         List<String> caps = new ArrayList<>();
@@ -3712,7 +3737,7 @@ public class StorageMigrationApplicationService {
         }
         if (value <= 0 || value > QUEUE_MAX_TOTAL_BYTES) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_TOTAL_BYTES_LIMIT_EXCEEDED",
-                "后台任务单次排队容量不能超过 5TiB。", HttpStatus.BAD_REQUEST);
+                "后台任务普通批次容量不能超过 4GiB；超大文件将单独入队。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
@@ -3745,7 +3770,7 @@ public class StorageMigrationApplicationService {
         }
         if (value <= 0 || value > QUEUE_MAX_FILE_SIZE_BYTES) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_FILE_SIZE_LIMIT_EXCEEDED",
-                "后台队列单文件上限为 5TiB。", HttpStatus.BAD_REQUEST);
+                "后台队列单文件安全上限为 16GiB。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
@@ -4564,8 +4589,14 @@ public class StorageMigrationApplicationService {
                 continue;
             }
             long sizeBytes = Math.max(0L, candidate.sizeBytes());
-            if (selection.fileIds.size() >= config.maxTotalFiles()
-                || selectedBytes + sizeBytes > config.maxTotalBytes()) {
+            StorageObjectificationQueueCapacityPolicy.BatchAdmission admission =
+                queueCapacityPolicy.evaluateBatchAdmission(
+                    sizeBytes,
+                    selection.fileIds.size(),
+                    selectedBytes,
+                    config.maxTotalBytes()
+                );
+            if (selection.fileIds.size() >= config.maxTotalFiles() || !admission.accepted()) {
                 break;
             }
             selection.fileIds.add(candidate.fileId());
@@ -4577,6 +4608,9 @@ public class StorageMigrationApplicationService {
                     candidate.fileId(), candidate.assetUuid(), candidate.fileName(), candidate.fileKind(),
                     candidate.extension(), candidate.sizeBytes(), candidate.checksum() == null
                         ? "MISSING_CHECKSUM" : "HAS_CHECKSUM", "NAS_ONLY", decision.reason()));
+            }
+            if (admission.singleton()) {
+                break;
             }
         }
         List<ObjectificationRunProjectSelection> projects = selection.fileIds.isEmpty()
