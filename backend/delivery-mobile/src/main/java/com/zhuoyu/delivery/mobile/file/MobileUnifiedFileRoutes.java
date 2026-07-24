@@ -18,6 +18,8 @@ public final class MobileUnifiedFileRoutes {
         FILE_DETAIL + "/revisions/{revisionId}/preview-tickets";
     public static final String REVISION_DOWNLOAD_TICKET =
         FILE_DETAIL + "/revisions/{revisionId}/download-tickets";
+    public static final String CONTENT =
+        "/api/mobile/v1/file-content/{ticket}";
 
     private MobileUnifiedFileRoutes() {
     }

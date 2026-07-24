@@ -12,7 +12,39 @@ export type OpenApiDocument = {
   components?: {
     schemas?: Record<string, OpenApiSchema>;
   };
+  paths?: Record<string, {
+    get?: { operationId?: string };
+    post?: { operationId?: string };
+  }>;
 };
+
+const MOBILE_FILE_ACCESS_OPERATION_GATES = [
+  [
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/preview-tickets',
+    'post',
+    'createMobileCurrentFilePreviewTicket'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-tickets',
+    'post',
+    'createMobileCurrentFileDownloadTicket'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets',
+    'post',
+    'createMobileRevisionFilePreviewTicket'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets',
+    'post',
+    'createMobileRevisionFileDownloadTicket'
+  ],
+  [
+    '/api/mobile/v1/file-content/{ticket}',
+    'get',
+    'readMobileFileAccessTicketContent'
+  ]
+] as const;
 
 const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
@@ -51,6 +83,18 @@ export function renderUnifiedFileContracts(document: OpenApiDocument): string {
     '',
     ...sections
   ].join('\n').trimEnd() + '\n';
+}
+
+export function assertMobileUnifiedFileAccessOperations(document: OpenApiDocument): void {
+  for (const [path, method, expectedOperationId] of MOBILE_FILE_ACCESS_OPERATION_GATES) {
+    const operationId = document.paths?.[path]?.[method]?.operationId;
+    if (operationId !== expectedOperationId) {
+      throw new Error(
+        `mobile unified file operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
+      );
+    }
+  }
 }
 
 function renderNamedSchema(name: string, schema: OpenApiSchema): string {

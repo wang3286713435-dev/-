@@ -1,11 +1,14 @@
 package com.zhuoyu.delivery;
 
+import com.zhuoyu.delivery.mobile.file.MobileUnifiedFileRoutes;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
 import com.zhuoyu.delivery.shared.contract.file.FileSearchScope;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileErrorCode;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.Operation;
+import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.media.ArraySchema;
 import io.swagger.v3.oas.models.media.BooleanSchema;
 import io.swagger.v3.oas.models.media.IntegerSchema;
@@ -71,6 +74,59 @@ public class UnifiedFileContractOpenApiConfiguration {
         components.addSchemas("UnifiedFileBrowserPage", browserPageSchema());
         components.addSchemas("UnifiedFileDetail", fileDetailSchema());
         components.addSchemas("UnifiedFileAccessTicket", fileAccessTicketSchema());
+        freezeMobileFileAccessOperationIds(openApi);
+    }
+
+    private static void freezeMobileFileAccessOperationIds(OpenAPI openApi) {
+        if (openApi.getPaths() == null) {
+            return;
+        }
+        setOperationId(
+            openApi,
+            MobileUnifiedFileRoutes.CURRENT_PREVIEW_TICKET,
+            true,
+            "createMobileCurrentFilePreviewTicket"
+        );
+        setOperationId(
+            openApi,
+            MobileUnifiedFileRoutes.CURRENT_DOWNLOAD_TICKET,
+            true,
+            "createMobileCurrentFileDownloadTicket"
+        );
+        setOperationId(
+            openApi,
+            MobileUnifiedFileRoutes.REVISION_PREVIEW_TICKET,
+            true,
+            "createMobileRevisionFilePreviewTicket"
+        );
+        setOperationId(
+            openApi,
+            MobileUnifiedFileRoutes.REVISION_DOWNLOAD_TICKET,
+            true,
+            "createMobileRevisionFileDownloadTicket"
+        );
+        setOperationId(
+            openApi,
+            MobileUnifiedFileRoutes.CONTENT,
+            false,
+            "readMobileFileAccessTicketContent"
+        );
+    }
+
+    private static void setOperationId(
+        OpenAPI openApi,
+        String path,
+        boolean post,
+        String operationId
+    ) {
+        PathItem item = openApi.getPaths().get(path);
+        if (item == null) {
+            return;
+        }
+        Operation operation = post ? item.getPost() : item.getGet();
+        if (operation != null) {
+            operation.setOperationId(operationId);
+        }
     }
 
     private static ObjectSchema resourceIdentitySchema() {

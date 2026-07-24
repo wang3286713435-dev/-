@@ -42,6 +42,40 @@ public class FileAccessTicketRepository {
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
 
+    public Long insertMobile(
+        String ticketDigest,
+        Long fileId,
+        Long projectId,
+        Long userId,
+        String action,
+        String sessionBinding,
+        Long sourceObjectVersionId,
+        Instant expiresAt
+    ) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update("""
+            INSERT INTO data_file_access_tickets (
+                ticket, file_id, project_id, user_id, action,
+                trace_id, download_mode, status, read_policy,
+                source_object_version_id, expires_at
+            )
+            VALUES (
+                :ticketDigest, :fileId, :projectId, :userId, :action,
+                :sessionBinding, 'MOBILE_OPAQUE', 'ACTIVE', 'MOBILE_MINIO_ONLY',
+                :sourceObjectVersionId, :expiresAt
+            )
+            """, new MapSqlParameterSource()
+            .addValue("ticketDigest", ticketDigest)
+            .addValue("fileId", fileId)
+            .addValue("projectId", projectId)
+            .addValue("userId", userId)
+            .addValue("action", action)
+            .addValue("sessionBinding", sessionBinding)
+            .addValue("sourceObjectVersionId", sourceObjectVersionId)
+            .addValue("expiresAt", Timestamp.from(expiresAt)), keyHolder);
+        return Objects.requireNonNull(keyHolder.getKey()).longValue();
+    }
+
     public Optional<AccessTicketRow> findByTicket(String ticket) {
         var rows = jdbcTemplate.query("""
             SELECT id, ticket, file_id, project_id, user_id, action, trace_id, download_mode, status, expires_at, used_at, created_at
@@ -64,6 +98,31 @@ public class FileAccessTicketRepository {
                     expiresAt == null ? null : expiresAt.toInstant(),
                     usedAt == null ? null : usedAt.toInstant(),
                     createdAt == null ? null : createdAt.toInstant()
+                );
+            });
+        return rows.stream().findFirst();
+    }
+
+    public Optional<MobileAccessTicketRow> findMobileByTicketDigest(String ticketDigest) {
+        var rows = jdbcTemplate.query("""
+            SELECT id, file_id, project_id, user_id, action, trace_id,
+                   status, read_policy, source_object_version_id, expires_at
+            FROM data_file_access_tickets
+            WHERE ticket = :ticketDigest
+              AND read_policy = 'MOBILE_MINIO_ONLY'
+            """, new MapSqlParameterSource("ticketDigest", ticketDigest), (rs, rowNum) -> {
+                Timestamp expiresAt = rs.getTimestamp("expires_at");
+                return new MobileAccessTicketRow(
+                    rs.getLong("id"),
+                    rs.getLong("file_id"),
+                    rs.getLong("project_id"),
+                    rs.getLong("user_id"),
+                    rs.getString("action"),
+                    rs.getString("trace_id"),
+                    rs.getString("status"),
+                    rs.getString("read_policy"),
+                    rs.getObject("source_object_version_id", Long.class),
+                    expiresAt == null ? null : expiresAt.toInstant()
                 );
             });
         return rows.stream().findFirst();
@@ -98,6 +157,20 @@ public class FileAccessTicketRepository {
         Instant expiresAt,
         Instant usedAt,
         Instant createdAt
+    ) {
+    }
+
+    public record MobileAccessTicketRow(
+        Long id,
+        Long fileId,
+        Long projectId,
+        Long userId,
+        String action,
+        String sessionBinding,
+        String status,
+        String readPolicy,
+        Long sourceObjectVersionId,
+        Instant expiresAt
     ) {
     }
 }

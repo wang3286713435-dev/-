@@ -54,6 +54,12 @@ class MobileSecurityConfigurationTest {
     }
 
     @Test
+    void rejectsUnauthenticatedMobileFileTicketContent() throws Exception {
+        mockMvc.perform(get("/api/mobile/v1/file-content/opaque-ticket"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
     void disablesServletAutoRegistrationForBothAuthenticationFilters() {
         assertThat(applicationContext.getBean(
             "mobileAccessTokenFilterServletRegistration",
@@ -104,6 +110,11 @@ class MobileSecurityConfigurationTest {
 
         @GetMapping("/api/mobile/v1/projects/503/files-v2/root")
         ResponseEntity<Void> files() {
+            return ResponseEntity.noContent().build();
+        }
+
+        @GetMapping("/api/mobile/v1/file-content/opaque-ticket")
+        ResponseEntity<Void> fileContent() {
             return ResponseEntity.noContent().build();
         }
     }

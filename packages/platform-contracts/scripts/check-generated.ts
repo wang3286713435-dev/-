@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import {
+  assertMobileUnifiedFileAccessOperations,
   renderUnifiedFileContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
@@ -12,6 +13,7 @@ if (!response.ok) {
   throw new Error(`OpenAPI request failed with HTTP ${response.status}`);
 }
 const document = await response.json() as OpenApiDocument;
+assertMobileUnifiedFileAccessOperations(document);
 const target = resolve('src/generated/unified-file-contracts.ts');
 const current = await readFile(target, 'utf8');
 if (current !== renderUnifiedFileContracts(document)) {

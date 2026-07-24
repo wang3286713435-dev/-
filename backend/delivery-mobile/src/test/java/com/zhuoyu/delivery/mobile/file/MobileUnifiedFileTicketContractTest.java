@@ -24,8 +24,12 @@ class MobileUnifiedFileTicketContractTest {
             .contains("/revisions/{revisionId}/preview-tickets");
         assertThat(MobileUnifiedFileRoutes.REVISION_DOWNLOAD_TICKET)
             .contains("/revisions/{revisionId}/download-tickets");
+        assertThat(MobileUnifiedFileRoutes.CONTENT)
+            .isEqualTo("/api/mobile/v1/file-content/{ticket}");
         assertThat(MobileUnifiedFileRoutes.CURRENT_PREVIEW_TICKET)
             .doesNotContain("workspace");
+        assertThat(MobileUnifiedFileRoutes.CONTENT)
+            .doesNotContain("workspace", "bucket", "object");
     }
 
     @Test

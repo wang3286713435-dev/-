@@ -408,13 +408,9 @@ required = (
     "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}",
 )
 assert all(path in paths for path in required), [path for path in required if path not in paths]
-ticket_paths = [path for path in paths if path.startswith(
-    "/api/mobile/v1/projects/{projectId}/files-v2/files/"
-) and path.endswith("-tickets")]
-assert not ticket_paths, ticket_paths
 PY
 then
-  pass "OpenAPI 包含四条 MOBILE-READ 路由，未伪造移动票据端点"
+  pass "OpenAPI 包含四条 MOBILE-READ 查询路由"
 else
   fail "MOBILE-READ OpenAPI 路由异常"
 fi

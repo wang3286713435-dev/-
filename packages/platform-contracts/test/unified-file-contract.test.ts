@@ -5,7 +5,13 @@ import {
   FILE_DIRECTORY_IDENTITY_MODES,
   FILE_ACTIONS,
   FILE_SEARCH_SCOPES,
+  MOBILE_FILE_CONTENT_PATH_PREFIX,
+  MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS,
   UNIFIED_FILE_ERROR_CODES,
+  mobileCurrentDownloadTicketPath,
+  mobileCurrentPreviewTicketPath,
+  mobileRevisionDownloadTicketPath,
+  mobileRevisionPreviewTicketPath,
   type UnifiedFileAccessTicket,
   type UnifiedFileBrowserPage,
   type UnifiedFileDetail,
@@ -13,6 +19,7 @@ import {
 } from '../src/index.js';
 import {
   renderUnifiedFileContracts,
+  assertMobileUnifiedFileAccessOperations,
   type OpenApiDocument
 } from '../scripts/openapi-generator.js';
 
@@ -126,6 +133,60 @@ test('exports the opaque short-lived file access ticket contract', () => {
   assert.equal(ticket.action, 'PREVIEW');
   assert.equal(ticket.rangeSupported, true);
   assert.equal('objectKey' in ticket, false);
+});
+
+test('exports encoded mobile access paths and the only allowed content prefix', () => {
+  assert.equal(
+    mobileCurrentPreviewTicketPath('项目/503', 'lfh/a+b'),
+    '/api/mobile/v1/projects/%E9%A1%B9%E7%9B%AE%2F503/files-v2/files/lfh%2Fa%2Bb/preview-tickets'
+  );
+  assert.equal(
+    mobileCurrentDownloadTicketPath('503', 'lfh_file'),
+    '/api/mobile/v1/projects/503/files-v2/files/lfh_file/download-tickets'
+  );
+  assert.equal(
+    mobileRevisionPreviewTicketPath('503', 'lfh_file', 'lrh/v1'),
+    '/api/mobile/v1/projects/503/files-v2/files/lfh_file/revisions/lrh%2Fv1/preview-tickets'
+  );
+  assert.equal(
+    mobileRevisionDownloadTicketPath('503', 'lfh_file', 'lrh_v1'),
+    '/api/mobile/v1/projects/503/files-v2/files/lfh_file/revisions/lrh_v1/download-tickets'
+  );
+  assert.equal(MOBILE_FILE_CONTENT_PATH_PREFIX, '/api/mobile/v1/file-content/');
+  assert.deepEqual(MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS, {
+    currentPreview: 'createMobileCurrentFilePreviewTicket',
+    currentDownload: 'createMobileCurrentFileDownloadTicket',
+    revisionPreview: 'createMobileRevisionFilePreviewTicket',
+    revisionDownload: 'createMobileRevisionFileDownloadTicket',
+    content: 'readMobileFileAccessTicketContent'
+  });
+});
+
+test('rejects an OpenAPI document whose mobile access operation ids drift', () => {
+  const paths: NonNullable<OpenApiDocument['paths']> = {
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/preview-tickets': {
+      post: { operationId: 'createMobileCurrentFilePreviewTicket' }
+    },
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-tickets': {
+      post: { operationId: 'createMobileCurrentFileDownloadTicket' }
+    },
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets': {
+      post: { operationId: 'createMobileRevisionFilePreviewTicket' }
+    },
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets': {
+      post: { operationId: 'createMobileRevisionFileDownloadTicket' }
+    },
+    '/api/mobile/v1/file-content/{ticket}': {
+      get: { operationId: 'readMobileFileAccessTicketContent' }
+    }
+  };
+
+  assert.doesNotThrow(() => assertMobileUnifiedFileAccessOperations({ paths }));
+  paths['/api/mobile/v1/file-content/{ticket}']!.get!.operationId = 'unsafeOperation';
+  assert.throws(
+    () => assertMobileUnifiedFileAccessOperations({ paths }),
+    /mobile unified file operation drift/
+  );
 });
 
 test('generates the TypeScript contract from OpenAPI components', () => {

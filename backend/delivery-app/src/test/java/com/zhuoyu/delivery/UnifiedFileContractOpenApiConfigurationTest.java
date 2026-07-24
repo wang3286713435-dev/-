@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.Operation;
+import io.swagger.v3.oas.models.PathItem;
+import io.swagger.v3.oas.models.Paths;
 import io.swagger.v3.oas.models.media.Schema;
 import java.util.List;
 import java.util.Map;
@@ -134,5 +137,55 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "workspaceToken"
         );
         assertThat(List.of(components.getSchemas().keySet())).isNotEmpty();
+    }
+
+    @Test
+    void freezes_mobile_file_access_operation_ids() {
+        OpenAPI openApi = new OpenAPI()
+            .components(new Components())
+            .paths(new Paths()
+                .addPathItem(
+                    "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/preview-tickets",
+                    new PathItem().post(new Operation())
+                )
+                .addPathItem(
+                    "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-tickets",
+                    new PathItem().post(new Operation())
+                )
+                .addPathItem(
+                    "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets",
+                    new PathItem().post(new Operation())
+                )
+                .addPathItem(
+                    "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets",
+                    new PathItem().post(new Operation())
+                )
+                .addPathItem(
+                    "/api/mobile/v1/file-content/{ticket}",
+                    new PathItem().get(new Operation())
+                ));
+
+        UnifiedFileContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(openApi.getPaths()
+            .get("/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/preview-tickets")
+            .getPost()
+            .getOperationId()).isEqualTo("createMobileCurrentFilePreviewTicket");
+        assertThat(openApi.getPaths()
+            .get("/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-tickets")
+            .getPost()
+            .getOperationId()).isEqualTo("createMobileCurrentFileDownloadTicket");
+        assertThat(openApi.getPaths()
+            .get("/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets")
+            .getPost()
+            .getOperationId()).isEqualTo("createMobileRevisionFilePreviewTicket");
+        assertThat(openApi.getPaths()
+            .get("/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets")
+            .getPost()
+            .getOperationId()).isEqualTo("createMobileRevisionFileDownloadTicket");
+        assertThat(openApi.getPaths()
+            .get("/api/mobile/v1/file-content/{ticket}")
+            .getGet()
+            .getOperationId()).isEqualTo("readMobileFileAccessTicketContent");
     }
 }
