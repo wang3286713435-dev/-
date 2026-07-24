@@ -2207,6 +2207,7 @@ public class StorageMigrationApplicationService {
         normalizeCanceledQueueItems();
         promoteDueRetryWaitItems();
         recoverStaleQueueItems();
+        recoverExpiredQueueJobLeases();
         QueueJobWorkRow job = leaseNextQueueJob(workerLeaseOwner);
         if (job == null) {
             return;
@@ -2708,6 +2709,13 @@ public class StorageMigrationApplicationService {
                     AND pending_item.deleted = 0
                     AND pending_item.item_status = 'PENDING'
               )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_objectification_job_items running_item
+                  WHERE running_item.job_id = data_objectification_jobs.id
+                    AND running_item.deleted = 0
+                    AND running_item.item_status = 'RUNNING'
+              )
             ORDER BY created_at, id
             LIMIT 1
             """, new MapSqlParameterSource(), (rs, rowNum) -> new QueueJobWorkRow(
@@ -2728,17 +2736,24 @@ public class StorageMigrationApplicationService {
         }
         QueueJobWorkRow row = rows.getFirst();
         int updated = jdbcTemplate.update("""
-            UPDATE data_objectification_jobs
-            SET job_status = 'RUNNING',
-                started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
-                worker_lease_until = :leaseUntil,
-                worker_lease_owner = :leaseOwner,
-                worker_heartbeat_at = CURRENT_TIMESTAMP,
-                updated_by = COALESCE(updated_by, created_by)
-            WHERE id = :jobId
-              AND deleted = 0
-              AND job_status IN ('QUEUED', 'RUNNING')
-              AND (worker_lease_until IS NULL OR worker_lease_until < CURRENT_TIMESTAMP)
+            UPDATE data_objectification_jobs j
+            SET j.job_status = 'RUNNING',
+                j.started_at = COALESCE(j.started_at, CURRENT_TIMESTAMP),
+                j.worker_lease_until = :leaseUntil,
+                j.worker_lease_owner = :leaseOwner,
+                j.worker_heartbeat_at = CURRENT_TIMESTAMP,
+                j.updated_by = COALESCE(j.updated_by, j.created_by)
+            WHERE j.id = :jobId
+              AND j.deleted = 0
+              AND j.job_status IN ('QUEUED', 'RUNNING')
+              AND (j.worker_lease_until IS NULL OR j.worker_lease_until < CURRENT_TIMESTAMP)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_objectification_job_items running_item
+                  WHERE running_item.job_id = j.id
+                    AND running_item.deleted = 0
+                    AND running_item.item_status = 'RUNNING'
+              )
             """, new MapSqlParameterSource()
             .addValue("jobId", row.jobId())
             .addValue("leaseOwner", safeLeaseOwner)
@@ -2988,20 +3003,35 @@ public class StorageMigrationApplicationService {
             SET i.item_status = 'PENDING',
                 i.failure_reason = 'WORKER_RECOVERED:后台 worker 重启后恢复待处理。',
                 i.started_at = NULL,
-                i.last_heartbeat_at = NULL,
-                j.worker_lease_until = NULL,
-                j.worker_lease_owner = NULL,
-                j.worker_heartbeat_at = NULL,
-                j.job_status = 'QUEUED'
+                i.last_heartbeat_at = NULL
             WHERE i.deleted = 0
               AND j.deleted = 0
               AND i.item_status = 'RUNNING'
               AND j.job_status = 'RUNNING'
-              AND j.worker_lease_until IS NOT NULL
-              AND j.worker_lease_until < CURRENT_TIMESTAMP
               AND (i.last_heartbeat_at IS NULL
                    OR i.last_heartbeat_at < TIMESTAMPADD(SECOND, -:staleSeconds, CURRENT_TIMESTAMP))
             """, new MapSqlParameterSource("staleSeconds", QUEUE_STALE_HEARTBEAT_SECONDS));
+    }
+
+    private void recoverExpiredQueueJobLeases() {
+        jdbcTemplate.update("""
+            UPDATE data_objectification_jobs j
+            SET j.worker_lease_until = NULL,
+                j.worker_lease_owner = NULL,
+                j.worker_heartbeat_at = NULL,
+                j.job_status = 'QUEUED'
+            WHERE j.deleted = 0
+              AND j.job_status = 'RUNNING'
+              AND j.worker_lease_until IS NOT NULL
+              AND j.worker_lease_until < CURRENT_TIMESTAMP
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_objectification_job_items running_item
+                  WHERE running_item.job_id = j.id
+                    AND running_item.deleted = 0
+                    AND running_item.item_status = 'RUNNING'
+              )
+            """, new MapSqlParameterSource());
     }
 
     private void normalizeCanceledQueueItems() {
