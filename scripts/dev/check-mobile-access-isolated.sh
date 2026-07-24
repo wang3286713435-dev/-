@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_JAR="${APP_JAR:-${ROOT_DIR}/backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar}"
 CANDIDATE_PORT="${CANDIDATE_PORT:-18184}"
+KEEP_CANDIDATE="${KEEP_CANDIDATE:-false}"
 BASE_URL="http://127.0.0.1:${CANDIDATE_PORT}"
 DB_CONTAINER="${DB_CONTAINER:-delivery-mysql}"
 FORMAL_DB="${FORMAL_DB:-delivery_platform}"
@@ -34,6 +35,7 @@ FORMAL_PID=""
 FORMAL_JAR=""
 FORMAL_JAR_SHA=""
 FORMAL_FLYWAY=""
+PROJECT_ROLE_IDS=""
 PASS=0
 FAIL=0
 
@@ -385,6 +387,15 @@ if [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "
   WHERE user_id=${ADMIN_ID} AND project_id=${PROJECT_ID} AND deleted=0;
 ")" == "0" ]]; then
   fail "隔离账号缺少项目访问关系"
+  exit 1
+fi
+PROJECT_ROLE_IDS="$(mysql_exec "${CANDIDATE_SCHEMA}" "
+  SELECT GROUP_CONCAT(id ORDER BY id)
+  FROM core_user_project_roles
+  WHERE user_id=${ADMIN_ID} AND project_id=${PROJECT_ID} AND deleted=0;
+")"
+if [[ ! "${PROJECT_ROLE_IDS}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+  fail "隔离账号项目角色夹具无效"
   exit 1
 fi
 
@@ -924,4 +935,45 @@ if ! rg -n "NamedParameterJdbcTemplate|JdbcTemplate|data_file_resources|storage_
   pass "MOBILE-ACCESS 未复制 DataHub 文件 SQL 或新增移动文件 Repository"
 else
   fail "MOBILE-ACCESS 出现直接文件 SQL/底层定位依赖"
+fi
+
+if [[ "${KEEP_CANDIDATE}" == "true" && "${FAIL}" -eq 0 ]]; then
+  mysql_exec "${CANDIDATE_SCHEMA}" "
+    UPDATE data_file_resources
+    SET deleted=0
+    WHERE id=${OBJECT_FILE_INTERNAL_ID} AND project_id=${PROJECT_ID};
+    UPDATE core_user_project_roles
+    SET deleted=0
+    WHERE id IN (${PROJECT_ROLE_IDS})
+      AND user_id=${ADMIN_ID}
+      AND project_id=${PROJECT_ID};
+    UPDATE mobile_device_sessions
+    SET access_expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR),
+        refresh_expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY),
+        status='ACTIVE',
+        last_seen_at=UTC_TIMESTAMP()
+    WHERE access_token_hash='${ACCESS_HASH}'
+      AND user_id=${ADMIN_ID}
+      AND current_project_id=${PROJECT_ID};
+  " >/dev/null
+  STATE_FILE="${STATE_DIR}/state.env"
+  {
+    printf 'BASE_URL=%q\n' "${BASE_URL}"
+    printf 'PROJECT_ID=%q\n' "${PROJECT_ID}"
+    printf 'ACCESS_TOKEN=%q\n' "${ACCESS_TOKEN}"
+    printf 'OBJECT_FILE_ID=%q\n' "${OBJECT_FILE_HANDLE}"
+    printf 'OBJECT_REVISION_ID=%q\n' "${OBJECT_REVISION_HANDLE}"
+    printf 'CANDIDATE_PID=%q\n' "${CANDIDATE_PID}"
+    printf 'STATE_DIR=%q\n' "${STATE_DIR}"
+  } >"${STATE_FILE}"
+  chmod 600 "${STATE_FILE}"
+  pass "隔离候选已恢复为可联调状态并写入 0600 本地状态文件"
+  printf '\nMOBILE-ACCESS candidate retained on %s\n' "${BASE_URL}"
+  printf 'Secure state file: %s\n' "${STATE_FILE}"
+  printf 'Stop this script to clean all isolated resources.\n'
+  while kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; do
+    sleep 5
+  done
+  fail "保留中的隔离候选进程意外退出"
+  exit 1
 fi
