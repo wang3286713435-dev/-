@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import okhttp3.OkHttpClient;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
@@ -51,50 +51,40 @@ public class StorageService {
     }
 
     public ReadDecision ensureReadable(FileAssetResponse file) {
+        StoredObjectStatus objectStatus = activeObjectStatus(file.fileId());
+        if (objectStatus == null) {
+            throw fileNotObjectified();
+        }
+        if (!"OBJECT_STORED".equalsIgnoreCase(objectStatus.storageState())) {
+            throw objectBodyUnavailable();
+        }
         StorageReference activeObjectReference = activeObjectReference(file.fileId());
-        if (activeObjectReference != null) {
-            return ensureObjectReadable(activeObjectReference);
+        if (activeObjectReference == null) {
+            markObjectRepairRequired(objectStatus.objectVersionId());
+            throw objectBodyUnavailable();
         }
-
-        MigrationStatus migrationStatus = latestMigrationStatus(file.fileId());
-        assertMigrationReadable(migrationStatus);
-
-        StorageReference reference = sourceReferenceForMigration(file);
-        if ("NAS".equals(reference.provider())) {
-            resolveNasPath(reference);
-            return legacyNasDecision();
-        }
-        return ensureObjectReadable(reference);
+        return ensureObjectReadable(
+            activeObjectReference,
+            objectStatus.objectVersionId(),
+            objectStatus.checksum()
+        );
     }
 
     public StoredResource openReadable(FileAssetResponse file) {
+        StoredObjectStatus objectStatus = activeObjectStatus(file.fileId());
+        if (objectStatus == null) {
+            throw fileNotObjectified();
+        }
+        if (!"OBJECT_STORED".equalsIgnoreCase(objectStatus.storageState())) {
+            throw objectBodyUnavailable();
+        }
         StorageReference activeObjectReference = activeObjectReference(file.fileId());
-        if (activeObjectReference != null) {
-            return openObjectReadable(activeObjectReference, file);
+        if (activeObjectReference == null) {
+            markObjectRepairRequired(objectStatus.objectVersionId());
+            throw objectBodyUnavailable();
         }
-
-        MigrationStatus migrationStatus = latestMigrationStatus(file.fileId());
-        assertMigrationReadable(migrationStatus);
-
-        StorageReference reference = sourceReferenceForMigration(file);
-        if ("NAS".equals(reference.provider())) {
-            Path path = resolveNasPath(reference);
-            ReadDecision decision = legacyNasDecision();
-            return new StoredResource(
-                new FileSystemResource(path),
-                detectNasContentType(path, file),
-                readableSize(path),
-                reference.provider(),
-                decision.storageStatus(),
-                decision.readSource(),
-                decision.fallbackUsed(),
-                decision.fallbackReason(),
-                decision.storageHealth(),
-                decision.objectReadable(),
-                decision.userMessage()
-            );
-        }
-        return openObjectReadable(reference, file);
+        return openObjectReadable(
+            activeObjectReference, file, objectStatus.objectVersionId());
     }
 
     public StoredResource openStoredObject(Long storageObjectId, String fallbackContentType) {
@@ -113,6 +103,8 @@ public class StorageService {
         try {
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(reference.bucket()).object(reference.objectKey()).build());
+            verifyMinimalRange(
+                provider.client(), reference.bucket(), reference.objectKey(), stat.size());
             String contentType = hasText(stat.contentType()) ? stat.contentType()
                 : hasText(fallbackContentType) ? fallbackContentType : "application/octet-stream";
             return new StoredResource(
@@ -151,6 +143,7 @@ public class StorageService {
             """, new MapSqlParameterSource()
             .addValue("fileId", fileId)
             .addValue("objectVersionId", objectVersionId), (rs, rowNum) -> new ExactObjectVersion(
+            rs.getLong("id"),
             rs.getLong("storage_object_id"),
             rs.getString("checksum"),
             rs.getString("content_type"),
@@ -162,6 +155,9 @@ public class StorageService {
         ExactObjectVersion version = rows.stream().findFirst()
             .orElseThrow(() -> new BusinessException("STORAGE_OBJECT_VERSION_NOT_FOUND",
                 "固定对象版本不存在", HttpStatus.NOT_FOUND));
+        if ("OBJECT_REPAIR_REQUIRED".equalsIgnoreCase(version.storageState())) {
+            throw objectBodyUnavailable();
+        }
         if (version.versionDeleted() || version.objectDeleted()
             || !"OBJECT_STORED".equalsIgnoreCase(version.storageState())) {
             throw new BusinessException("STORAGE_OBJECT_VERSION_NOT_READABLE",
@@ -171,17 +167,28 @@ public class StorageService {
             throw new BusinessException("STORAGE_OBJECT_VERSION_CHECKSUM_MISMATCH",
                 "固定对象版本校验失败", HttpStatus.CONFLICT);
         }
-        return openStoredObject(version.storageObjectId(),
-            hasText(version.contentType()) ? version.contentType() : fallbackContentType);
+        try {
+            return openStoredObject(version.storageObjectId(),
+                hasText(version.contentType()) ? version.contentType() : fallbackContentType);
+        } catch (BusinessException exception) {
+            markObjectRepairRequired(version.objectVersionId());
+            throw objectBodyUnavailable();
+        }
     }
 
-    private StoredResource openObjectReadable(StorageReference reference, FileAssetResponse file) {
+    private StoredResource openObjectReadable(
+        StorageReference reference,
+        FileAssetResponse file,
+        Long objectVersionId
+    ) {
         ObjectStorageProvider provider = providerFor(reference.provider());
         try {
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(reference.bucket())
                 .object(reference.objectKey())
                 .build());
+            verifyMinimalRange(
+                provider.client(), reference.bucket(), reference.objectKey(), stat.size());
             return new StoredResource(
                 new InputStreamResource(provider.client().getObject(GetObjectArgs.builder()
                     .bucket(reference.bucket())
@@ -199,18 +206,24 @@ public class StorageService {
                 "文件已从对象存储读取；未暴露底层对象定位信息或原始路径。"
             );
         } catch (Exception exception) {
-            throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
-                "对象存储副本不存在或不可读取；平台不会静默回退 NAS，请先修复对象副本。", HttpStatus.PRECONDITION_FAILED);
+            markObjectRepairRequired(objectVersionId);
+            throw objectBodyUnavailable();
         }
     }
 
-    private ReadDecision ensureObjectReadable(StorageReference reference) {
+    private ReadDecision ensureObjectReadable(
+        StorageReference reference,
+        Long objectVersionId,
+        String objectChecksum
+    ) {
         ObjectStorageProvider provider = providerFor(reference.provider());
         try {
-            provider.client().statObject(StatObjectArgs.builder()
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(reference.bucket())
                 .object(reference.objectKey())
                 .build());
+            verifyMinimalRange(
+                provider.client(), reference.bucket(), reference.objectKey(), stat.size());
             return new ReadDecision(
                 "OBJECT_STORED",
                 "OBJECT_STORAGE",
@@ -218,24 +231,14 @@ public class StorageService {
                 "fallback_disabled",
                 "OBJECT_READABLE",
                 true,
-                "文件已准备从对象存储读取；不会返回底层对象定位信息或原始路径。"
+                "文件已准备从对象存储读取；不会返回底层对象定位信息或原始路径。",
+                objectVersionId,
+                objectChecksum
             );
         } catch (Exception exception) {
-            throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
-                "对象存储副本不存在或不可读取；平台不会静默回退 NAS，请先修复对象副本。", HttpStatus.PRECONDITION_FAILED);
+            markObjectRepairRequired(objectVersionId);
+            throw objectBodyUnavailable();
         }
-    }
-
-    private ReadDecision legacyNasDecision() {
-        return new ReadDecision(
-            "NAS_ONLY",
-            "LEGACY_NAS",
-            false,
-            "not_objectified",
-            "NAS_READABLE",
-            false,
-            "文件尚未对象化，本次按历史 NAS 受控读取；不会暴露原始 NAS 路径。"
-        );
     }
 
     private void assertMigrationReadable(MigrationStatus migrationStatus) {
@@ -257,18 +260,51 @@ public class StorageService {
         String providerCode = normalizeTargetProvider(targetProvider);
         ObjectStorageProvider provider = providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
-        StorageReference sourceReference = sourceReferenceForMigration(file);
+        NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId());
+        StorageReference sourceReference = new StorageReference(
+            "NAS", null, null, binding.sourceLocator());
         Path sourcePath = resolveNasPath(sourceReference);
-        Long sizeBytes = readableSize(sourcePath);
-        String checksum = hasText(file.checksum()) ? file.checksum() : sha256File(sourcePath);
+        SourceFileSnapshot before = sourceFileSnapshot(sourcePath);
+        assertSourceSnapshotMatches(binding, before);
+        String checksum = sha256File(sourcePath);
+        assertSourceSnapshotUnchanged(sourcePath, before);
+        Long sizeBytes = before.sizeBytes();
         String contentType = detectNasContentType(sourcePath, file);
         String objectKey = stableObjectKey(file, checksum);
+        boolean uploaded = false;
         try {
             ensureBucket(provider.client(), bucket);
+            ObjectProbeResult existing = probeObject(
+                providerCode, bucket, objectKey, sizeBytes);
+            if (existing.verified()) {
+                String existingChecksum = sha256Object(
+                    provider.client(), bucket, objectKey);
+                assertSourceSnapshotUnchanged(sourcePath, before);
+                if (checksum.equalsIgnoreCase(existingChecksum)) {
+                    return new ObjectMirrorResult(
+                        providerCode,
+                        bucket,
+                        objectKey,
+                        existing.etag(),
+                        checksum,
+                        contentType,
+                        sizeBytes,
+                        "NAS",
+                        sha256Text(sourceReference.rawReference()),
+                        binding.sourcePathDigest(),
+                        Instant.now(),
+                        binding.id(),
+                        binding.sourceMtimeMillis(),
+                        binding.rowVersion()
+                    );
+                }
+            }
             try (InputStream inputStream = Files.newInputStream(sourcePath)) {
                 multipartUploadPolicy.upload(
                     provider.client(), bucket, objectKey, contentType, inputStream, sizeBytes);
             }
+            uploaded = true;
+            assertSourceSnapshotUnchanged(sourcePath, before);
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(bucket)
                 .object(objectKey)
@@ -282,6 +318,8 @@ public class StorageService {
                 throw new BusinessException("STORAGE_MIGRATION_CHECKSUM_FAILED",
                     "对象存储校验失败：内容校验值不一致", HttpStatus.PRECONDITION_FAILED);
             }
+            verifyMinimalRange(provider.client(), bucket, objectKey, stat.size());
+            assertSourceSnapshotUnchanged(sourcePath, before);
             Instant verifiedAt = Instant.now();
             return new ObjectMirrorResult(
                 providerCode,
@@ -293,14 +331,131 @@ public class StorageService {
                 sizeBytes,
                 "NAS",
                 sha256Text(sourceReference.rawReference()),
-                sha256Text(sourcePath.toString()),
-                verifiedAt
+                binding.sourcePathDigest(),
+                verifiedAt,
+                binding.id(),
+                binding.sourceMtimeMillis(),
+                binding.rowVersion()
             );
         } catch (BusinessException exception) {
+            if (uploaded) {
+                removeObjectQuietly(provider.client(), bucket, objectKey);
+            }
             throw exception;
         } catch (Exception exception) {
+            if (uploaded) {
+                removeObjectQuietly(provider.client(), bucket, objectKey);
+            }
             throw new BusinessException("STORAGE_MIGRATION_UPLOAD_FAILED",
                 "对象存储镜像上传失败", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    public boolean sourceRequiresObjectification(Long fileId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
+            WHERE binding.file_id = :fileId
+              AND binding.deleted = 0
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.stable_observation_count >= 2
+              AND (
+                  binding.content_state IN ('NEW_CONTENT_READY', 'CONTENT_CHANGE_READY')
+                  OR EXISTS (
+                      SELECT 1
+                      FROM data_file_object_versions version
+                      WHERE version.file_id = binding.file_id
+                        AND version.active = 1
+                        AND version.deleted = 0
+                        AND version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+                  )
+              )
+            """, new MapSqlParameterSource("fileId", fileId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public void assertSourceSnapshotCurrent(ObjectMirrorResult mirror) {
+        if (mirror == null || mirror.sourceBindingId() == null) {
+            return;
+        }
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
+            WHERE binding.id = :bindingId
+              AND binding.deleted = 0
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.size_bytes = :sizeBytes
+              AND binding.source_mtime_millis = :sourceMtimeMillis
+              AND binding.source_path_digest = :sourcePathDigest
+              AND binding.row_version = :rowVersion
+            """, new MapSqlParameterSource()
+            .addValue("bindingId", mirror.sourceBindingId())
+            .addValue("sizeBytes", mirror.sizeBytes())
+            .addValue("sourceMtimeMillis", mirror.sourceMtimeMillis())
+            .addValue("sourcePathDigest", mirror.sourcePathDigest())
+            .addValue("rowVersion", mirror.sourceBindingRowVersion()), Integer.class);
+        if (count == null || count != 1) {
+            throw sourceSnapshotChanged();
+        }
+    }
+
+    public void markSourceObjectified(
+        Long fileId,
+        ObjectMirrorResult mirror,
+        Long userId
+    ) {
+        if (mirror == null || mirror.sourceBindingId() == null) {
+            return;
+        }
+        int updated = jdbcTemplate.update("""
+            UPDATE data_file_source_bindings binding
+            SET checksum = :checksum,
+                objectified_size_bytes = :sizeBytes,
+                objectified_source_mtime_millis = :sourceMtimeMillis,
+                objectified_checksum = :checksum,
+                content_state = 'IN_SYNC',
+                row_version = row_version + 1,
+                updated_by = :userId
+            WHERE binding.id = :bindingId
+              AND binding.file_id = :fileId
+              AND binding.deleted = 0
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.size_bytes = :sizeBytes
+              AND binding.source_mtime_millis = :sourceMtimeMillis
+              AND binding.source_path_digest = :sourcePathDigest
+              AND binding.row_version = :rowVersion
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_asset_project_path_mappings mapping
+                  WHERE mapping.id = binding.mapping_id
+                    AND mapping.project_id = binding.project_id
+                    AND mapping.deleted = 0
+                    AND mapping.enabled = 1
+              )
+            """, new MapSqlParameterSource()
+            .addValue("bindingId", mirror.sourceBindingId())
+            .addValue("fileId", fileId)
+            .addValue("checksum", mirror.checksum())
+            .addValue("sizeBytes", mirror.sizeBytes())
+            .addValue("sourceMtimeMillis", mirror.sourceMtimeMillis())
+            .addValue("sourcePathDigest", mirror.sourcePathDigest())
+            .addValue("rowVersion", mirror.sourceBindingRowVersion())
+            .addValue("userId", userId));
+        if (updated != 1) {
+            throw sourceSnapshotChanged();
         }
     }
 
@@ -476,6 +631,7 @@ public class StorageService {
             if (expectedSizeBytes != null && expectedSizeBytes >= 0 && stat.size() != expectedSizeBytes) {
                 return new ObjectProbeResult(false, true, false, stat.size(), stat.etag(), "SIZE_MISMATCH");
             }
+            verifyMinimalRange(provider.client(), bucket, objectKey, stat.size());
             return new ObjectProbeResult(true, true, false, stat.size(), stat.etag(), null);
         } catch (Exception exception) {
             return new ObjectProbeResult(false, false, true, null, null, "OBJECT_NOT_READABLE");
@@ -488,8 +644,11 @@ public class StorageService {
         if (objectStatus != null && "OBJECT_STORED".equals(objectStorageState)) {
             StorageReference activeReference = activeObjectReference(file.fileId());
             boolean objectReadable = activeReference != null && isObjectReadable(activeReference, objectStatus.sizeBytes());
-            String storageState = objectReadable ? "OBJECT_STORED" : "OBJECT_UNREADABLE";
-            String storageHealth = objectReadable ? "OBJECT_READABLE" : "OBJECT_UNREADABLE";
+            if (!objectReadable) {
+                markObjectRepairRequired(objectStatus.objectVersionId());
+            }
+            String storageState = objectReadable ? "OBJECT_STORED" : "OBJECT_REPAIR_REQUIRED";
+            String storageHealth = objectReadable ? "OBJECT_READABLE" : "OBJECT_REPAIR_REQUIRED";
             String userMessage = objectReadable
                 ? "文件已有对象存储版本，默认从对象存储读取；平台不暴露底层对象定位信息。"
                 : "对象存储副本不可读，平台不会静默回退 NAS；请先修复对象副本。";
@@ -499,15 +658,39 @@ public class StorageService {
                 file.projectId(),
                 storageState,
                 normalizeProvider(objectStatus.provider(), file.storageProvider(), file.storagePath()),
-                true,
+                objectReadable,
                 hasText(objectStatus.checksum()) || hasText(file.checksum()),
                 objectStatus.lastVerifiedAt(),
-                safeMigrationStatus(objectStatus.migrationStatus(), "COMPLETED"),
-                "OBJECT_STORAGE",
+                objectReadable ? safeMigrationStatus(objectStatus.migrationStatus(), "COMPLETED") : "REPAIR_REQUIRED",
+                objectReadable ? "OBJECT_STORAGE" : "NONE",
                 false,
                 "fallback_disabled",
                 storageHealth,
                 objectReadable,
+                userMessage,
+                userMessage
+            );
+        }
+        if (objectStatus != null) {
+            if (!"OBJECT_REPAIR_REQUIRED".equals(objectStorageState)) {
+                markObjectRepairRequired(objectStatus.objectVersionId());
+            }
+            String userMessage = "对象本体不可读，已进入对象修复状态；平台不会回退读取 NAS。";
+            return new FileStorageStatusResponse(
+                file.fileId(),
+                file.assetUuid(),
+                file.projectId(),
+                "OBJECT_REPAIR_REQUIRED",
+                normalizeProvider(objectStatus.provider(), file.storageProvider(), file.storagePath()),
+                false,
+                hasText(objectStatus.checksum()) || hasText(file.checksum()),
+                objectStatus.lastVerifiedAt(),
+                "REPAIR_REQUIRED",
+                "NONE",
+                false,
+                "fallback_disabled",
+                "OBJECT_REPAIR_REQUIRED",
+                false,
                 userMessage,
                 userMessage
             );
@@ -554,42 +737,22 @@ public class StorageService {
             );
         }
         String activeProvider = normalizeProvider(file.storageProvider(), null, file.storagePath());
-        boolean objectStored = isObjectProvider(activeProvider);
-        boolean objectReadable = false;
-        if (objectStored) {
-            try {
-                objectReadable = isObjectReadable(sourceReferenceForMigration(file), file.sizeBytes());
-            } catch (BusinessException ignored) {
-                objectReadable = false;
-            }
-        }
-        String storageState = objectStored
-            ? (objectReadable ? "OBJECT_STORED" : "OBJECT_UNREADABLE")
-            : "NAS_ONLY";
-        String readSource = objectStored ? "OBJECT_STORAGE" : "LEGACY_NAS";
-        String storageHealth = objectStored
-            ? (objectReadable ? "OBJECT_READABLE" : "OBJECT_UNREADABLE")
-            : "NAS_READABLE";
-        String userMessage = objectStored
-            ? (objectReadable
-                ? "文件当前指向对象存储；平台不返回底层对象定位信息。"
-                : "对象存储副本不可读，平台不会静默回退 NAS。")
-            : "文件当前仍为 NAS 源文件，访问时会标记为历史 NAS 读取。";
+        String userMessage = "文件尚未对象化，用户侧打开、预览、下载和转换均不可用。";
         return new FileStorageStatusResponse(
             file.fileId(),
             file.assetUuid(),
             file.projectId(),
-            storageState,
+            "NAS_ONLY",
             activeProvider,
-            objectStored,
+            false,
             hasText(file.checksum()),
             file.lastSeenAt(),
-            objectStored ? "COMPLETED" : "NOT_STARTED",
-            readSource,
+            "NOT_STARTED",
+            "NONE",
             false,
-            objectStored ? "fallback_disabled" : "not_objectified",
-            storageHealth,
-            objectReadable,
+            "not_objectified",
+            "NOT_OBJECTIFIED",
+            false,
             userMessage,
             userMessage
         );
@@ -718,6 +881,10 @@ public class StorageService {
     }
 
     private StorageReference sourceReferenceForMigration(FileAssetResponse file) {
+        NasSourceSnapshot binding = sourceSnapshot(file.fileId());
+        if (binding != null) {
+            return new StorageReference("NAS", null, null, binding.sourceLocator());
+        }
         String storagePath = text(file.storagePath());
         if (storagePath == null) {
             throw new BusinessException("ASSET_FILE_PATH_INVALID", "文件缺少存储引用", HttpStatus.PRECONDITION_FAILED);
@@ -866,6 +1033,88 @@ public class StorageService {
         }
     }
 
+    private NasSourceSnapshot requireObjectificationSourceSnapshot(Long fileId) {
+        NasSourceSnapshot binding = sourceSnapshot(fileId);
+        if (binding == null) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_BINDING_NOT_FOUND",
+                "文件缺少可治理的 NAS 来源绑定。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!"SOURCE_ACTIVE".equalsIgnoreCase(binding.sourceState())) {
+            throw new BusinessException(
+                "SOURCE_UNREADABLE",
+                "NAS 来源当前不可用，不能进入对象化。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!"NAS_SOURCE".equalsIgnoreCase(binding.authorityMode())) {
+            throw new BusinessException(
+                "LEDGER_GOVERNANCE_REQUIRED",
+                "平台主版本存在，NAS 变化只能进入外部版本治理。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (binding.stableObservationCount() < 2) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_NOT_STABLE",
+                "NAS 来源尚未通过两次 size 和 mtime 稳定观察。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        boolean repairRequired = activeObjectRepairRequired(fileId);
+        if (!repairRequired
+            && !List.of("NEW_CONTENT_READY", "CONTENT_CHANGE_READY")
+                .contains(binding.contentState())) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_NOT_READY",
+                "NAS 来源当前没有可发布的稳定内容版本。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        return binding;
+    }
+
+    private NasSourceSnapshot sourceSnapshot(Long fileId) {
+        List<NasSourceSnapshot> rows = jdbcTemplate.query("""
+            SELECT binding.id, binding.source_locator, binding.source_path_digest,
+                   binding.size_bytes, binding.source_mtime_millis,
+                   binding.source_state, binding.authority_mode,
+                   binding.content_state, binding.stable_observation_count,
+                   binding.row_version
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
+            WHERE binding.file_id = :fileId
+              AND binding.deleted = 0
+            ORDER BY binding.id DESC
+            LIMIT 1
+            """, new MapSqlParameterSource("fileId", fileId), (rs, rowNum) -> new NasSourceSnapshot(
+            rs.getLong("id"),
+            rs.getString("source_locator"),
+            rs.getString("source_path_digest"),
+            rs.getLong("size_bytes"),
+            rs.getLong("source_mtime_millis"),
+            rs.getString("source_state"),
+            rs.getString("authority_mode"),
+            rs.getString("content_state"),
+            rs.getInt("stable_observation_count"),
+            rs.getLong("row_version")
+        ));
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private boolean activeObjectRepairRequired(Long fileId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_file_object_versions
+            WHERE file_id = :fileId
+              AND active = 1
+              AND deleted = 0
+              AND storage_state = 'OBJECT_REPAIR_REQUIRED'
+            """, new MapSqlParameterSource("fileId", fileId), Integer.class);
+        return count != null && count > 0;
+    }
+
     private Path resolveNasPath(StorageReference reference) {
         String rawPath = reference.rawReference();
         if (rawPath == null) {
@@ -885,6 +1134,92 @@ public class StorageService {
             throw new BusinessException("ASSET_FILE_NOT_READABLE", "文件不存在或不可读取", HttpStatus.PRECONDITION_FAILED);
         }
         return path;
+    }
+
+    private SourceFileSnapshot sourceFileSnapshot(Path path) {
+        try {
+            return new SourceFileSnapshot(
+                Files.size(path),
+                Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis());
+        } catch (IOException exception) {
+            throw new BusinessException(
+                "ASSET_FILE_NOT_READABLE",
+                "NAS 来源快照读取失败。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    private void assertSourceSnapshotMatches(
+        NasSourceSnapshot binding,
+        SourceFileSnapshot actual
+    ) {
+        if (binding.sizeBytes() != actual.sizeBytes()
+            || binding.sourceMtimeMillis() != actual.sourceMtimeMillis()) {
+            throw sourceSnapshotChanged();
+        }
+    }
+
+    private void assertSourceSnapshotUnchanged(
+        Path path,
+        SourceFileSnapshot expected
+    ) {
+        SourceFileSnapshot current = sourceFileSnapshot(path);
+        if (!expected.equals(current)) {
+            throw sourceSnapshotChanged();
+        }
+    }
+
+    private BusinessException sourceSnapshotChanged() {
+        return new BusinessException(
+            "STORAGE_SOURCE_SNAPSHOT_CHANGED",
+            "NAS 来源在对象化期间发生变化，本次结果不会发布。",
+            HttpStatus.CONFLICT);
+    }
+
+    private void verifyMinimalRange(
+        MinioClient client,
+        String bucket,
+        String objectKey,
+        long sizeBytes
+    ) throws Exception {
+        GetObjectArgs.Builder builder = GetObjectArgs.builder()
+            .bucket(bucket)
+            .object(objectKey);
+        if (sizeBytes > 0) {
+            builder.offset(0L).length(1L);
+        }
+        try (InputStream inputStream = client.getObject(builder.build())) {
+            if (sizeBytes > 0 && inputStream.read() < 0) {
+                throw new IOException("Object range returned no bytes");
+            }
+        }
+    }
+
+    private void markObjectRepairRequired(Long objectVersionId) {
+        if (objectVersionId == null) {
+            return;
+        }
+        jdbcTemplate.update("""
+            UPDATE data_file_object_versions
+            SET storage_state = 'OBJECT_REPAIR_REQUIRED',
+                migration_status = 'FAILED'
+            WHERE id = :objectVersionId
+              AND deleted = 0
+            """, new MapSqlParameterSource("objectVersionId", objectVersionId));
+    }
+
+    private BusinessException fileNotObjectified() {
+        return new BusinessException(
+            "FILE_NOT_OBJECTIFIED",
+            "文件尚未对象化，当前不能打开、预览、下载或转换。",
+            HttpStatus.PRECONDITION_FAILED);
+    }
+
+    private BusinessException objectBodyUnavailable() {
+        return new BusinessException(
+            "OBJECT_BODY_UNAVAILABLE",
+            "对象本体不存在或不可读取，已进入修复状态；平台不会回退读取 NAS。",
+            HttpStatus.PRECONDITION_FAILED);
     }
 
     private String detectNasContentType(Path path, FileAssetResponse file) {
@@ -929,7 +1264,8 @@ public class StorageService {
 
     private StoredObjectStatus activeObjectStatus(Long fileId) {
         List<StoredObjectStatus> rows = jdbcTemplate.query("""
-            SELECT so.provider, fov.storage_state, fov.migration_status,
+            SELECT fov.id AS object_version_id, so.provider,
+                   fov.storage_state, fov.migration_status,
                    COALESCE(fov.checksum, so.checksum) AS checksum,
                    COALESCE(fov.size_bytes, so.size_bytes) AS size_bytes,
                    COALESCE(fov.last_verified_at, so.last_verified_at) AS last_verified_at
@@ -943,6 +1279,7 @@ public class StorageService {
             """, new MapSqlParameterSource("fileId", fileId), (rs, rowNum) -> {
             Timestamp verifiedAt = rs.getTimestamp("last_verified_at");
             return new StoredObjectStatus(
+                rs.getLong("object_version_id"),
                 rs.getString("provider"),
                 rs.getString("storage_state"),
                 rs.getString("migration_status"),
@@ -1014,7 +1351,8 @@ public class StorageService {
         String normalized = text(value);
         if (normalized == null) return fallback;
         return switch (normalized.toUpperCase(Locale.ROOT)) {
-            case "NAS_ONLY", "MIGRATION_PENDING", "OBJECT_STORED", "MIGRATION_FAILED", "OBJECT_UNREADABLE" -> normalized.toUpperCase(Locale.ROOT);
+            case "NAS_ONLY", "MIGRATION_PENDING", "OBJECT_STORED", "MIGRATION_FAILED",
+                 "OBJECT_UNREADABLE", "OBJECT_REPAIR_REQUIRED" -> normalized.toUpperCase(Locale.ROOT);
             case "MIGRATION_PARTIAL" -> "MIGRATION_PENDING";
             default -> fallback;
         };
@@ -1133,8 +1471,7 @@ public class StorageService {
     }
 
     public boolean nasFallbackEnabled() {
-        StorageProperties.ReadPolicy policy = storageProperties.getReadPolicy();
-        return policy != null && policy.isNasFallbackEnabled();
+        return false;
     }
 
     public record ReadDecision(
@@ -1144,7 +1481,9 @@ public class StorageService {
         String fallbackReason,
         String storageHealth,
         Boolean objectReadable,
-        String userMessage
+        String userMessage,
+        Long objectVersionId,
+        String objectChecksum
     ) {
     }
 
@@ -1174,8 +1513,29 @@ public class StorageService {
         String sourceProvider,
         String sourceUriDigest,
         String sourcePathDigest,
-        Instant verifiedAt
+        Instant verifiedAt,
+        Long sourceBindingId,
+        Long sourceMtimeMillis,
+        Long sourceBindingRowVersion
     ) {
+        public ObjectMirrorResult(
+            String provider,
+            String bucket,
+            String objectKey,
+            String etag,
+            String checksum,
+            String contentType,
+            Long sizeBytes,
+            String sourceProvider,
+            String sourceUriDigest,
+            String sourcePathDigest,
+            Instant verifiedAt
+        ) {
+            this(
+                provider, bucket, objectKey, etag, checksum, contentType, sizeBytes,
+                sourceProvider, sourceUriDigest, sourcePathDigest, verifiedAt,
+                null, null, null);
+        }
     }
 
     public record ObjectProbeResult(
@@ -1211,6 +1571,7 @@ public class StorageService {
     }
 
     private record StoredObjectStatus(
+        Long objectVersionId,
         String provider,
         String storageState,
         String migrationStatus,
@@ -1221,6 +1582,7 @@ public class StorageService {
     }
 
     private record ExactObjectVersion(
+        Long objectVersionId,
         Long storageObjectId,
         String checksum,
         String contentType,
@@ -1229,6 +1591,23 @@ public class StorageService {
         boolean versionDeleted,
         boolean objectDeleted
     ) {
+    }
+
+    private record NasSourceSnapshot(
+        Long id,
+        String sourceLocator,
+        String sourcePathDigest,
+        long sizeBytes,
+        long sourceMtimeMillis,
+        String sourceState,
+        String authorityMode,
+        String contentState,
+        int stableObservationCount,
+        long rowVersion
+    ) {
+    }
+
+    private record SourceFileSnapshot(long sizeBytes, long sourceMtimeMillis) {
     }
 
     private record MigrationStatus(String migrationStatus, Instant lastVerifiedAt) {

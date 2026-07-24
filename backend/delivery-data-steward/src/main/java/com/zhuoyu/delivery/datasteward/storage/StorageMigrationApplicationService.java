@@ -99,6 +99,8 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class StorageMigrationApplicationService {
@@ -175,6 +177,7 @@ public class StorageMigrationApplicationService {
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final TransactionTemplate transactionTemplate;
     private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
     private final StorageObjectificationQueueCapacityPolicy queueCapacityPolicy =
         new StorageObjectificationQueueCapacityPolicy();
@@ -196,12 +199,14 @@ public class StorageMigrationApplicationService {
         NamedParameterJdbcTemplate jdbcTemplate,
         AssetApplicationService assetApplicationService,
         StorageService storageService,
-        AuditLogApplicationService auditLogApplicationService
+        AuditLogApplicationService auditLogApplicationService,
+        PlatformTransactionManager transactionManager
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.assetApplicationService = assetApplicationService;
         this.storageService = storageService;
         this.auditLogApplicationService = auditLogApplicationService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public StorageMigrationTaskDetailResponse createTask(
@@ -2670,17 +2675,37 @@ public class StorageMigrationApplicationService {
             for (Long fileId : project.fileIds()) {
                 jdbcTemplate.update("""
                     INSERT INTO data_objectification_job_items (
-                        job_id, project_id, file_id, item_status, size_bytes, checksum
+                        job_id, project_id, file_id, source_binding_id,
+                        item_status, size_bytes, checksum,
+                        source_snapshot_size_bytes, source_snapshot_mtime_millis,
+                        source_snapshot_path_digest, source_snapshot_row_version
                     )
-                    SELECT :jobId, f.project_id, f.id, 'PENDING', f.size_bytes, f.checksum
+                    SELECT :jobId, f.project_id, f.id, binding.id,
+                           'PENDING', binding.size_bytes, binding.checksum,
+                           binding.size_bytes, binding.source_mtime_millis,
+                           binding.source_path_digest, binding.row_version
                     FROM data_file_resources f
+                    JOIN data_file_source_bindings binding
+                      ON binding.file_id = f.id
+                     AND binding.project_id = f.project_id
+                     AND binding.deleted = 0
+                    JOIN data_asset_project_path_mappings mapping
+                      ON mapping.id = binding.mapping_id
+                     AND mapping.project_id = binding.project_id
+                     AND mapping.deleted = 0
+                     AND mapping.enabled = 1
                     WHERE f.id = :fileId
                       AND f.project_id = :projectId
                       AND f.deleted = 0
                     ON DUPLICATE KEY UPDATE
                         item_status = IF(item_status IN ('OBJECT_STORED', 'RUNNING'), item_status, 'PENDING'),
+                        source_binding_id = VALUES(source_binding_id),
                         size_bytes = VALUES(size_bytes),
                         checksum = VALUES(checksum),
+                        source_snapshot_size_bytes = VALUES(source_snapshot_size_bytes),
+                        source_snapshot_mtime_millis = VALUES(source_snapshot_mtime_millis),
+                        source_snapshot_path_digest = VALUES(source_snapshot_path_digest),
+                        source_snapshot_row_version = VALUES(source_snapshot_row_version),
                         deleted = 0,
                         delete_token = 0
                     """, new MapSqlParameterSource()
@@ -2780,7 +2805,9 @@ public class StorageMigrationApplicationService {
     private List<QueueItemWorkRow> pendingQueueItems(QueueJobWorkRow job) {
         List<QueueItemWorkRow> candidates = jdbcTemplate.query("""
             SELECT id, project_id, file_id, COALESCE(size_bytes, 0) AS size_bytes,
-                   auto_retry_count
+                   auto_retry_count, source_binding_id,
+                   source_snapshot_size_bytes, source_snapshot_mtime_millis,
+                   source_snapshot_path_digest, source_snapshot_row_version
             FROM data_objectification_job_items
             WHERE job_id = :jobId
               AND deleted = 0
@@ -2796,7 +2823,12 @@ public class StorageMigrationApplicationService {
             rs.getLong("project_id"),
             rs.getLong("file_id"),
             rs.getLong("size_bytes"),
-            rs.getInt("auto_retry_count")
+            rs.getInt("auto_retry_count"),
+            rs.getObject("source_binding_id", Long.class),
+            rs.getObject("source_snapshot_size_bytes", Long.class),
+            rs.getObject("source_snapshot_mtime_millis", Long.class),
+            rs.getString("source_snapshot_path_digest"),
+            rs.getObject("source_snapshot_row_version", Long.class)
         ));
         List<QueueItemWorkRow> result = new ArrayList<>();
         long bytes = 0L;
@@ -2840,6 +2872,7 @@ public class StorageMigrationApplicationService {
             TimeUnit.SECONDS
         );
         try {
+            assertQueueSourceSnapshotCurrent(item);
             StorageMigrationTaskDetailResponse detail = createTask(
                 job.userId(),
                 item.projectId(),
@@ -2864,6 +2897,63 @@ public class StorageMigrationApplicationService {
         } finally {
             heartbeat.cancel(false);
             heartbeatExecutor.shutdownNow();
+        }
+    }
+
+    private void assertQueueSourceSnapshotCurrent(QueueItemWorkRow item) {
+        if (item.sourceBindingId() == null
+            || item.sourceSnapshotSizeBytes() == null
+            || item.sourceSnapshotMtimeMillis() == null
+            || !hasText(item.sourceSnapshotPathDigest())
+            || item.sourceSnapshotRowVersion() == null) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_SNAPSHOT_CHANGED",
+                "对象化队列缺少有效的 NAS 来源快照。",
+                HttpStatus.CONFLICT);
+        }
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
+            WHERE binding.id = :bindingId
+              AND binding.file_id = :fileId
+              AND binding.project_id = :projectId
+              AND binding.deleted = 0
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.stable_observation_count >= 2
+              AND binding.size_bytes = :sizeBytes
+              AND binding.source_mtime_millis = :sourceMtimeMillis
+              AND binding.source_path_digest = :pathDigest
+              AND binding.row_version = :rowVersion
+              AND (
+                  binding.content_state IN ('NEW_CONTENT_READY', 'CONTENT_CHANGE_READY')
+                  OR EXISTS (
+                      SELECT 1
+                      FROM data_file_object_versions version
+                      WHERE version.file_id = binding.file_id
+                        AND version.active = 1
+                        AND version.deleted = 0
+                        AND version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+                  )
+              )
+            """, new MapSqlParameterSource()
+            .addValue("bindingId", item.sourceBindingId())
+            .addValue("fileId", item.fileId())
+            .addValue("projectId", item.projectId())
+            .addValue("sizeBytes", item.sourceSnapshotSizeBytes())
+            .addValue("sourceMtimeMillis", item.sourceSnapshotMtimeMillis())
+            .addValue("pathDigest", item.sourceSnapshotPathDigest())
+            .addValue("rowVersion", item.sourceSnapshotRowVersion()), Integer.class);
+        if (count == null || count != 1) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_SNAPSHOT_CHANGED",
+                "NAS 来源快照已变化，本次队列 attempt 不会发布对象版本。",
+                HttpStatus.CONFLICT);
         }
     }
 
@@ -2983,9 +3073,25 @@ public class StorageMigrationApplicationService {
         jdbcTemplate.update("""
             UPDATE data_objectification_job_items i
             JOIN data_objectification_jobs j ON j.id = i.job_id
+            JOIN data_file_source_bindings binding
+              ON binding.id = i.source_binding_id
+             AND binding.file_id = i.file_id
+             AND binding.project_id = i.project_id
+             AND binding.deleted = 0
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
             SET i.item_status = 'PENDING',
                 i.next_retry_at = NULL,
-                i.completed_at = NULL
+                i.completed_at = NULL,
+                i.size_bytes = binding.size_bytes,
+                i.checksum = binding.checksum,
+                i.source_snapshot_size_bytes = binding.size_bytes,
+                i.source_snapshot_mtime_millis = binding.source_mtime_millis,
+                i.source_snapshot_path_digest = binding.source_path_digest,
+                i.source_snapshot_row_version = binding.row_version
             WHERE i.deleted = 0
               AND j.deleted = 0
               AND j.circuit_state = 'CLOSED'
@@ -2993,6 +3099,9 @@ public class StorageMigrationApplicationService {
               AND i.item_status = 'RETRY_WAIT'
               AND i.next_retry_at IS NOT NULL
               AND i.next_retry_at <= CURRENT_TIMESTAMP
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.stable_observation_count >= 2
             """, new MapSqlParameterSource());
     }
 
@@ -4453,12 +4562,21 @@ public class StorageMigrationApplicationService {
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
             JOIN core_user_project_roles upr
               ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            JOIN data_file_source_bindings binding
+              ON binding.file_id = f.id
+             AND binding.project_id = f.project_id
+             AND binding.deleted = 0
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
             JOIN data_objectification_scan_observations observation
               ON observation.file_id = f.id
              AND observation.project_id = f.project_id
              AND observation.readable = 1
              AND observation.stable = 1
-             AND observation.observed_size_bytes = f.size_bytes
+             AND observation.observed_size_bytes = binding.size_bytes
              AND observation.complete_mapping_scan = 1
              AND observation.source_state_gate_applied = 1
             JOIN data_asset_scan_tasks evidence_task
@@ -4475,15 +4593,21 @@ public class StorageMigrationApplicationService {
               ON object_version.file_id = f.id
              AND object_version.active = 1
              AND object_version.deleted = 0
-             AND object_version.storage_state = 'OBJECT_STORED'
             WHERE f.deleted = 0
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
-              AND f.source_state = 'SOURCE_ACTIVE'
-              AND UPPER(COALESCE(f.storage_provider, 'NAS')) = 'NAS'
-              AND f.storage_key IS NOT NULL AND f.storage_key <> ''
-              AND object_version.file_id IS NULL
-              AND COALESCE(f.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.source_provider = 'NAS'
+              AND binding.source_locator <> ''
+              AND binding.stable_observation_count >= 2
+              AND (
+                  (object_version.file_id IS NULL
+                      AND binding.content_state = 'NEW_CONTENT_READY')
+                  OR binding.content_state = 'CONTENT_CHANGE_READY'
+                  OR object_version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+              )
+              AND COALESCE(binding.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
               AND NOT EXISTS (
                   SELECT 1 FROM data_object_migration_tasks migration
                   WHERE migration.file_id = f.id AND migration.deleted = 0
@@ -4654,7 +4778,8 @@ public class StorageMigrationApplicationService {
         return jdbcTemplate.query("""
             SELECT f.id AS file_id, f.asset_uuid, f.original_name, f.file_kind,
                    LOWER(SUBSTRING_INDEX(f.original_name, '.', -1)) AS extension,
-                   COALESCE(f.size_bytes, 0) AS size_bytes, f.checksum, f.source_state,
+                   COALESCE(binding.size_bytes, 0) AS size_bytes,
+                   binding.checksum, binding.source_state,
                    CASE WHEN f.deleted = 0 THEN 1 ELSE 0 END AS ledger_active,
                    CASE WHEN COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
                           AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
@@ -4662,14 +4787,37 @@ public class StorageMigrationApplicationService {
                    CASE WHEN object_version.file_id IS NULL
                           AND COALESCE(migration.pending_or_failed, 0) = 0 THEN 1 ELSE 0 END AS nas_only,
                    CASE WHEN object_version.file_id IS NOT NULL THEN 1 ELSE 0 END AS active_object_version,
+                   CASE
+                       WHEN binding.content_state = 'CONTENT_CHANGE_READY'
+                         OR EXISTS (
+                             SELECT 1
+                             FROM data_file_object_versions repair_version
+                             WHERE repair_version.file_id = f.id
+                               AND repair_version.active = 1
+                               AND repair_version.deleted = 0
+                               AND repair_version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+                         )
+                       THEN 1 ELSE 0
+                   END AS source_refresh_allowed,
                    CASE WHEN COALESCE(failure_pool.blocked, 0) = 1
                           OR COALESCE(migration.failed, 0) = 1 THEN 1 ELSE 0 END AS terminal_governance_failure,
                    COALESCE(ambiguity.ambiguous, 0) AS ambiguous_governance_item,
                    CASE WHEN observation.readable = 1 AND observation.stable = 1
-                          AND observation.observed_size_bytes = f.size_bytes THEN 1 ELSE 0 END AS stable_scan_evidence,
+                          AND observation.observed_size_bytes = binding.size_bytes
+                          AND binding.stable_observation_count >= 2
+                        THEN 1 ELSE 0 END AS stable_scan_evidence,
                    observation.complete_mapping_scan AS complete_mapping_scan_evidence,
                    observation.source_state_gate_applied AS source_state_gate_applied
             FROM data_file_resources f
+            JOIN data_file_source_bindings binding
+              ON binding.file_id = f.id
+             AND binding.project_id = f.project_id
+             AND binding.deleted = 0
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.deleted = 0
+             AND mapping.enabled = 1
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
             JOIN core_user_project_roles upr
               ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
@@ -4719,18 +4867,34 @@ public class StorageMigrationApplicationService {
             ) ambiguity ON ambiguity.governed_file_id = f.id
             WHERE f.project_id = :projectId
               AND f.deleted = 0
-              AND f.source_state = 'SOURCE_ACTIVE'
-              AND UPPER(COALESCE(f.storage_provider, 'NAS')) = 'NAS'
-              AND f.storage_key IS NOT NULL AND f.storage_key <> ''
-              AND object_version.file_id IS NULL
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.source_provider = 'NAS'
+              AND binding.source_locator <> ''
+              AND (
+                  binding.content_state IN ('NEW_CONTENT_READY', 'CONTENT_CHANGE_READY')
+                  OR EXISTS (
+                      SELECT 1
+                      FROM data_file_object_versions repair_version
+                      WHERE repair_version.file_id = f.id
+                        AND repair_version.active = 1
+                        AND repair_version.deleted = 0
+                        AND repair_version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+                  )
+              )
+              AND (
+                  object_version.file_id IS NULL
+                  OR binding.content_state = 'CONTENT_CHANGE_READY'
+              )
               AND COALESCE(migration.pending_or_failed, 0) = 0
               AND COALESCE(failure_pool.blocked, 0) = 0
               AND COALESCE(ambiguity.ambiguous, 0) = 0
               AND observation.readable = 1 AND observation.stable = 1
-              AND observation.observed_size_bytes = f.size_bytes
+              AND observation.observed_size_bytes = binding.size_bytes
+              AND binding.stable_observation_count >= 2
               AND observation.complete_mapping_scan = 1
               AND observation.source_state_gate_applied = 1
-              AND COALESCE(f.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
+              AND COALESCE(binding.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
             ORDER BY
                 CASE
                     WHEN EXISTS (
@@ -4760,7 +4924,8 @@ public class StorageMigrationApplicationService {
                 rs.getString("file_kind"), normalizeExtension(rs.getString("extension")),
                 rs.getLong("size_bytes"), rs.getString("checksum"), rs.getString("source_state"),
                 rs.getBoolean("ledger_active"), rs.getBoolean("project_active"), rs.getBoolean("nas_only"),
-                rs.getBoolean("active_object_version"), rs.getBoolean("terminal_governance_failure"),
+                rs.getBoolean("active_object_version"), rs.getBoolean("source_refresh_allowed"),
+                rs.getBoolean("terminal_governance_failure"),
                 rs.getBoolean("ambiguous_governance_item"), rs.getBoolean("stable_scan_evidence"),
                 rs.getBoolean("complete_mapping_scan_evidence"),
                 rs.getBoolean("source_state_gate_applied")
@@ -5608,8 +5773,7 @@ public class StorageMigrationApplicationService {
             }
             StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
             Long objectId = upsertStorageObject(mirror, userId);
-            upsertFileObjectVersion(file, objectId, mirror, userId);
-            updateFileChecksum(file.fileId(), mirror.checksum(), userId);
+            publishMirroredObject(file, objectId, mirror, userId);
             StorageService.ObjectProbeResult repairedProbe = storageService.probeObject(
                 mirror.provider(), mirror.bucket(), mirror.objectKey(), mirror.sizeBytes());
             if (!repairedProbe.verified()) {
@@ -6267,15 +6431,15 @@ public class StorageMigrationApplicationService {
             validateLifecycle(file);
             validateSize(file, maxFileSizeBytes);
             FileStorageStatusResponse status = storageService.fileStorageStatus(file);
-            if (Boolean.TRUE.equals(status.objectStored())) {
+            if (Boolean.TRUE.equals(status.objectStored())
+                && !storageService.sourceRequiresObjectification(file.fileId())) {
                 markRowSkipped(rowId, "ALREADY_STORED", "文件已有对象存储镜像，已跳过。");
                 auditMigrationFile(projectId, fileId, userId, "storage.migration.file.skipped", "ALREADY_STORED");
                 return;
             }
             StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
             Long objectId = upsertStorageObject(mirror, userId);
-            upsertFileObjectVersion(file, objectId, mirror, userId);
-            updateFileChecksum(file.fileId(), mirror.checksum(), userId);
+            publishMirroredObject(file, objectId, mirror, userId);
             markRowCompleted(rowId, objectId, mirror, "MIRRORED", "文件已建立对象存储镜像。");
             auditMigrationFile(projectId, fileId, userId, "storage.migration.file.completed", "MIRRORED");
         } catch (BusinessException exception) {
@@ -6343,6 +6507,20 @@ public class StorageMigrationApplicationService {
                 "对象存储记录写入失败", HttpStatus.INTERNAL_SERVER_ERROR);
         }
         return rows.getFirst();
+    }
+
+    private void publishMirroredObject(
+        FileAssetResponse file,
+        Long objectId,
+        StorageService.ObjectMirrorResult mirror,
+        Long userId
+    ) {
+        transactionTemplate.executeWithoutResult(status -> {
+            storageService.assertSourceSnapshotCurrent(mirror);
+            storageService.markSourceObjectified(file.fileId(), mirror, userId);
+            upsertFileObjectVersion(file, objectId, mirror, userId);
+            updateFileChecksum(file.fileId(), mirror.checksum(), userId);
+        });
     }
 
     private void upsertFileObjectVersion(
@@ -6419,7 +6597,7 @@ public class StorageMigrationApplicationService {
     private void updateFileChecksum(Long fileId, String checksum, Long userId) {
         jdbcTemplate.update("""
             UPDATE data_file_resources
-            SET checksum = COALESCE(checksum, :checksum),
+            SET checksum = :checksum,
                 last_verified_at = CURRENT_TIMESTAMP,
                 updated_by = :userId
             WHERE id = :fileId
@@ -7260,7 +7438,7 @@ public class StorageMigrationApplicationService {
     private void markActiveObjectVersionRepairFailed(Long fileId, Long userId) {
         jdbcTemplate.update("""
             UPDATE data_file_object_versions
-            SET storage_state = 'MIGRATION_FAILED',
+            SET storage_state = 'OBJECT_REPAIR_REQUIRED',
                 migration_status = 'FAILED',
                 updated_by = :userId
             WHERE file_id = :fileId
@@ -8555,7 +8733,12 @@ public class StorageMigrationApplicationService {
         Long projectId,
         Long fileId,
         Long sizeBytes,
-        int autoRetryCount
+        int autoRetryCount,
+        Long sourceBindingId,
+        Long sourceSnapshotSizeBytes,
+        Long sourceSnapshotMtimeMillis,
+        String sourceSnapshotPathDigest,
+        Long sourceSnapshotRowVersion
     ) {
     }
 
@@ -8690,6 +8873,7 @@ public class StorageMigrationApplicationService {
         boolean projectActive,
         boolean nasOnly,
         boolean activeObjectVersion,
+        boolean sourceRefreshAllowed,
         boolean terminalGovernanceFailure,
         boolean ambiguousGovernanceItem,
         boolean stableScanEvidence,
@@ -8703,6 +8887,7 @@ public class StorageMigrationApplicationService {
                 sourceState,
                 nasOnly,
                 activeObjectVersion,
+                sourceRefreshAllowed,
                 terminalGovernanceFailure,
                 ambiguousGovernanceItem,
                 stableScanEvidence,

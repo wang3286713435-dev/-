@@ -65,6 +65,7 @@ public class StagedUploadRepository {
             .addValue("fileId", fileId)
             .addValue("storageObjectId", object.id()), (rs, rowNum) -> rs.getLong("id"));
         if (!existing.isEmpty()) {
+            markSourceBindingPlatformPrimary(fileId, object.checksum(), userId);
             return existing.getFirst();
         }
         jdbcTemplate.update("""
@@ -92,7 +93,31 @@ public class StagedUploadRepository {
             .addValue("contentType", object.contentType())
             .addValue("sizeBytes", object.sizeBytes())
             .addValue("userId", userId), keyHolder);
-        return Objects.requireNonNull(keyHolder.getKey()).longValue();
+        Long objectVersionId = Objects.requireNonNull(keyHolder.getKey()).longValue();
+        markSourceBindingPlatformPrimary(fileId, object.checksum(), userId);
+        return objectVersionId;
+    }
+
+    private void markSourceBindingPlatformPrimary(
+        Long fileId,
+        String objectChecksum,
+        Long userId
+    ) {
+        jdbcTemplate.update("""
+            UPDATE data_file_source_bindings
+            SET authority_mode = 'PLATFORM_PRIMARY',
+                content_state = 'IN_SYNC',
+                objectified_size_bytes = size_bytes,
+                objectified_source_mtime_millis = source_mtime_millis,
+                objectified_checksum = :objectChecksum,
+                row_version = row_version + 1,
+                updated_by = :userId
+            WHERE file_id = :fileId
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("fileId", fileId)
+            .addValue("objectChecksum", objectChecksum)
+            .addValue("userId", userId));
     }
 
     public void markObjectVersionLabel(Long objectVersionId, String versionLabel, Long userId) {

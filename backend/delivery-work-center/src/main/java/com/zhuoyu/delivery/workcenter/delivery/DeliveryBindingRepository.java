@@ -921,17 +921,26 @@ public class DeliveryBindingRepository {
                 f.file_kind,
                 f.version_no,
                 LOWER(SUBSTRING_INDEX(f.original_name, '.', -1)) AS file_ext,
-                CASE WHEN obj.file_id IS NOT NULL THEN 'OBJECT_STORED' ELSE 'NAS_ONLY' END AS storage_status,
-                CASE WHEN obj.file_id IS NOT NULL THEN 'OBJECT_STORAGE' ELSE 'LEGACY_NAS' END AS read_source,
+                CASE
+                    WHEN COALESCE(obj.repair_required, 0) = 1 THEN 'OBJECT_REPAIR_REQUIRED'
+                    WHEN COALESCE(obj.object_stored, 0) = 1 THEN 'OBJECT_STORED'
+                    ELSE 'NAS_ONLY'
+                END AS storage_status,
+                CASE
+                    WHEN COALESCE(obj.object_stored, 0) = 1 THEN 'OBJECT_STORAGE'
+                    ELSE 'NONE'
+                END AS read_source,
                 b.review_status
             FROM work_delivery_bindings b
             JOIN data_file_resources f ON f.id = b.file_resource_id AND f.project_id = b.project_id AND f.deleted = 0
             LEFT JOIN (
-                SELECT DISTINCT file_id
+                SELECT file_id,
+                       MAX(CASE WHEN storage_state = 'OBJECT_STORED' THEN 1 ELSE 0 END) AS object_stored,
+                       MAX(CASE WHEN storage_state = 'OBJECT_REPAIR_REQUIRED' THEN 1 ELSE 0 END) AS repair_required
                 FROM data_file_object_versions
                 WHERE active = 1
                   AND deleted = 0
-                  AND storage_state = 'OBJECT_STORED'
+                GROUP BY file_id
             ) obj ON obj.file_id = f.id
             JOIN masterdata_deliverable_types dt ON dt.id = b.deliverable_type_id AND dt.project_id = b.project_id AND dt.deleted = 0
             JOIN masterdata_deliverable_definitions dd ON dd.id = dt.deliverable_definition_id AND dd.project_id = b.project_id AND dd.deleted = 0

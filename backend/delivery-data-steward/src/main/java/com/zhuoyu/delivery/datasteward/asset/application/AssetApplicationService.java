@@ -68,6 +68,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -139,6 +140,7 @@ public class AssetApplicationService {
     private final EventApplicationService eventApplicationService;
     private final StorageService storageService;
     private final LogicalDirectoryRepository logicalDirectoryRepository;
+    private final DynamicNasSourceBindingService dynamicNasSourceBindingService;
     private final Environment environment;
     private final ApplicationEventPublisher applicationEventPublisher;
 
@@ -180,6 +182,7 @@ public class AssetApplicationService {
         EventApplicationService eventApplicationService,
         StorageService storageService,
         LogicalDirectoryRepository logicalDirectoryRepository,
+        DynamicNasSourceBindingService dynamicNasSourceBindingService,
         Environment environment,
         ApplicationEventPublisher applicationEventPublisher
     ) {
@@ -202,6 +205,7 @@ public class AssetApplicationService {
         this.eventApplicationService = eventApplicationService;
         this.storageService = storageService;
         this.logicalDirectoryRepository = logicalDirectoryRepository;
+        this.dynamicNasSourceBindingService = dynamicNasSourceBindingService;
         this.environment = environment;
         this.applicationEventPublisher = applicationEventPublisher;
     }
@@ -1001,10 +1005,9 @@ public class AssetApplicationService {
     public List<FileAssetResponse> listFileAssetsForDisplay(Long userId, Long projectId, String fileKind,
                                                              String discipline, String fileName, String fileExt,
                                                              String sourceType, String keyword, String qualityIssue) {
-        return listFileAssets(userId, projectId, fileKind, discipline, fileName, fileExt, sourceType, keyword, qualityIssue)
-            .stream()
-            .map(file -> maskStoragePathIfNeeded(userId, file))
-            .toList();
+        return maskStoragePathsForDisplay(listFileAssets(
+            userId, projectId, fileKind, discipline, fileName, fileExt,
+            sourceType, keyword, qualityIssue));
     }
 
     public PageResponse<FileAssetResponse> listFileAssetsPage(Long userId, Long projectId, String fileKind,
@@ -1028,7 +1031,7 @@ public class AssetApplicationService {
         PageResponse<FileAssetResponse> page = listFileAssetsPage(userId, projectId, fileKind, discipline,
             fileName, fileExt, sourceType, keyword, assetSource, qualityIssue, pageNo, pageSize);
         return new PageResponse<>(
-            page.items().stream().map(file -> maskStoragePathIfNeeded(userId, file)).toList(),
+            maskStoragePathsForDisplay(page.items()),
             page.pageNo(),
             page.pageSize(),
             page.total()
@@ -1044,7 +1047,11 @@ public class AssetApplicationService {
     }
 
     public FileAssetResponse getFileByIdForDisplay(Long userId, Long fileId) {
-        return maskStoragePathIfNeeded(userId, getFileById(userId, fileId));
+        FileAssetResponse file = getFileById(userId, fileId);
+        return maskStoragePathForDisplay(
+            file,
+            pathMappingRepository.list(file.projectId(), null)
+        );
     }
 
     public FilePreviewResponse getFilePreview(Long userId, Long fileId) {
@@ -1054,21 +1061,7 @@ public class AssetApplicationService {
         boolean previewPermission = hasFilePermission(userId, file.projectId(), PERMISSION_FILE_PREVIEW);
         boolean downloadPermission = hasFilePermission(userId, file.projectId(), PERMISSION_FILE_DOWNLOAD);
         PreviewDecision decision;
-        if (file.storagePath() == null || file.storagePath().isBlank()) {
-            decision = new PreviewDecision(
-                "BLOCKED",
-                "NONE",
-                false,
-                "NOT_STARTED",
-                false,
-                "文件缺少存储路径，先完成路径治理后才能接入预览。",
-                List.of("FIX_METADATA"),
-                false,
-                "文件不可用",
-                "文件缺少存储路径，先完成路径治理后才能接入预览。",
-                "DANGER"
-            );
-        } else if (List.of("DELETED", "QUARANTINED").contains(lifecycleStatus)) {
+        if (List.of("DELETED", "QUARANTINED").contains(lifecycleStatus)) {
             decision = new PreviewDecision(
                 "BLOCKED",
                 "NONE",
@@ -1083,6 +1076,7 @@ public class AssetApplicationService {
                 "DANGER"
             );
         } else {
+            storageService.ensureReadable(file);
             decision = decidePreview(ext, file.fileKind());
         }
         String accessPolicyMessage = accessPolicyMessage(previewPermission, downloadPermission, decision);
@@ -1203,7 +1197,7 @@ public class AssetApplicationService {
             throw exception;
         }
         boolean accelerated = isAcceleratedDownloadCandidate(file);
-        CloudCacheLink cloudCacheLink = resolveCloudCacheLink(file);
+        CloudCacheLink cloudCacheLink = CloudCacheLink.miss();
         boolean cloudCacheHit = cloudCacheLink.hit();
         return new FileDownloadStrategyResponse(
             file.fileId(),
@@ -1262,9 +1256,7 @@ public class AssetApplicationService {
             throw new BusinessException("ASSET_FILE_DOWNLOAD_FORBIDDEN", "当前账号没有下载该文件的权限", HttpStatus.FORBIDDEN);
         }
         boolean acceleratedCandidate = isAcceleratedDownloadCandidate(file);
-        CloudCacheLink cloudCacheLink = "DOWNLOAD".equals(action) && "ACCELERATED".equalsIgnoreCase(downloadMode)
-            ? resolveCloudCacheLink(file)
-            : CloudCacheLink.miss();
+        CloudCacheLink cloudCacheLink = CloudCacheLink.miss();
         boolean cloudCacheHit = cloudCacheLink.hit();
         if (requireAcceleratedCandidate && !acceleratedCandidate && !cloudCacheHit) {
             recordFileAccessAudit(file, "asset.file.accelerated_download.denied", userId, "NOT_LARGE_FILE");
@@ -1284,7 +1276,7 @@ public class AssetApplicationService {
         String ticket = UUID.randomUUID().toString().replace("-", "");
         String traceId = currentTraceId();
         Long ticketId = fileAccessTicketRepository.insert(ticket, file.fileId(), file.projectId(), userId, action,
-            traceId, downloadMode, expiresAt);
+            traceId, downloadMode, readDecision.objectVersionId(), expiresAt);
         recordFileAccessAudit(file,
             cloudCacheHit ? "asset.file.cloud_cache_download.ticket.create" : ticketActionCode(action, downloadMode),
             userId, "ticket=" + ticketId, readDecision);
@@ -1342,7 +1334,14 @@ public class AssetApplicationService {
 
         StorageService.StoredResource storedResource;
         try {
-            storedResource = storageService.openReadable(file);
+            storedResource = "OBJECT_VERSION_PINNED".equalsIgnoreCase(row.readPolicy())
+                ? storageService.openExactObjectVersion(
+                    file.fileId(),
+                    row.sourceObjectVersionId(),
+                    row.sourceObjectChecksum(),
+                    null
+                )
+                : storageService.openReadable(file);
         } catch (BusinessException exception) {
             recordFileAccessAudit(file, "asset.file.access.failed", row.userId(), exception.getCode());
             throw exception;
@@ -1433,30 +1432,14 @@ public class AssetApplicationService {
         ActiveObjectVersion activeObject,
         Long userId
     ) {
-        if (activeObject != null) {
-            try {
-                storageService.ensureReadable(file);
-                return activeObject;
-            } catch (BusinessException exception) {
-                if (!"ASSET_FILE_NOT_READABLE".equals(exception.getCode())
-                    && !"ASSET_OBJECT_NOT_READABLE".equals(exception.getCode())) {
-                    throw exception;
-                }
-            }
+        if (activeObject == null) {
+            throw new BusinessException(
+                "FILE_NOT_OBJECTIFIED",
+                "文件尚未对象化，当前不能创建预览或转换任务。",
+                HttpStatus.PRECONDITION_FAILED);
         }
-        StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, "MINIO");
-        Long objectId = upsertStorageObject(mirror, userId);
-        upsertFileObjectVersion(file, objectId, mirror, userId);
-        updateFileChecksum(file.fileId(), mirror.checksum(), userId);
-        auditLogApplicationService.record(file.projectId(), MODULE_CODE, "asset.file.preview_artifact.object_repaired",
-            "FILE_RESOURCE", String.valueOf(file.fileId()), userId,
-            Map.of("fileId", file.fileId(), "reason", activeObject == null ? "NO_ACTIVE_OBJECT" : "ACTIVE_OBJECT_NOT_READABLE"));
-        ActiveObjectVersion repaired = findActiveObjectVersion(file.fileId());
-        if (repaired == null) {
-            throw new BusinessException("ASSET_PREVIEW_OBJECT_REPAIR_FAILED",
-                "预览对象化准备失败，请检查受控文件状态", HttpStatus.PRECONDITION_FAILED);
-        }
-        return repaired;
+        storageService.ensureReadable(file);
+        return activeObject;
     }
 
     private Long upsertStorageObject(StorageService.ObjectMirrorResult mirror, Long userId) {
@@ -1547,7 +1530,7 @@ public class AssetApplicationService {
     private void updateFileChecksum(Long fileId, String checksum, Long userId) {
         jdbcTemplate.update("""
             UPDATE data_file_resources
-            SET checksum = COALESCE(checksum, ?),
+            SET checksum = ?,
                 last_verified_at = CURRENT_TIMESTAMP,
                 updated_by = ?
             WHERE id = ?
@@ -1823,8 +1806,28 @@ public class AssetApplicationService {
         return value == null ? "-" : value;
     }
 
-    private FileAssetResponse maskStoragePathIfNeeded(Long userId, FileAssetResponse file) {
-        if (file == null || canViewStoragePath(userId, file.projectId())) {
+    private List<FileAssetResponse> maskStoragePathsForDisplay(List<FileAssetResponse> files) {
+        if (files == null || files.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, List<PathMappingResponse>> mappingsByProject = new HashMap<>();
+        for (PathMappingResponse mapping : pathMappingRepository.list(null, null)) {
+            mappingsByProject.computeIfAbsent(mapping.projectId(), ignored -> new java.util.ArrayList<>())
+                .add(mapping);
+        }
+        return files.stream()
+            .map(file -> maskStoragePathForDisplay(
+                file,
+                mappingsByProject.getOrDefault(file.projectId(), List.of())
+            ))
+            .toList();
+    }
+
+    private FileAssetResponse maskStoragePathForDisplay(
+        FileAssetResponse file,
+        List<PathMappingResponse> mappings
+    ) {
+        if (file == null) {
             return file;
         }
         return new FileAssetResponse(
@@ -1842,7 +1845,7 @@ public class AssetApplicationService {
             file.checksum(),
             file.storageProvider(),
             null,
-            file.logicalPath(),
+            safeDisplayLogicalPath(file, mappings),
             file.sourceType(),
             file.processStatus(),
             file.reviewStatus(),
@@ -1858,20 +1861,74 @@ public class AssetApplicationService {
         );
     }
 
-    private boolean canViewStoragePath(Long userId, Long projectId) {
-        if (userId == null || projectId == null) {
-            return false;
+    private String safeDisplayLogicalPath(
+        FileAssetResponse file,
+        List<PathMappingResponse> mappings
+    ) {
+        String logicalPath = normalizeDisplayPath(file.logicalPath());
+        if (logicalPath == null) {
+            return file.fileName();
         }
-        Integer count = jdbcTemplate.queryForObject("""
-            SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_roles r ON r.id = upr.role_id AND r.deleted = 0
-            WHERE upr.user_id = ?
-              AND upr.project_id = ?
-              AND upr.deleted = 0
-              AND r.code = 'PROJECT_ADMIN'
-            """, Integer.class, userId, projectId);
-        return count != null && count > 0;
+        for (PathMappingResponse mapping : mappings == null ? List.<PathMappingResponse>of() : mappings) {
+            String mappingRoot = normalizeDisplayPath(mapping.nasPath());
+            if (mappingRoot == null) {
+                continue;
+            }
+            if (logicalPath.equals(mappingRoot)) {
+                return file.fileName();
+            }
+            if (logicalPath.startsWith(mappingRoot + "/")) {
+                String relative = logicalPath.substring(mappingRoot.length() + 1);
+                return relative.isBlank() ? file.fileName() : relative;
+            }
+        }
+        String storagePath = normalizeDisplayPath(file.storagePath());
+        if (storagePath != null && storagePath.equals(logicalPath)) {
+            return file.fileName();
+        }
+        if (looksLikePhysicalDisplayPath(logicalPath)) {
+            return file.fileName();
+        }
+        return trimLeadingDisplaySlash(logicalPath);
+    }
+
+    private String normalizeDisplayPath(String value) {
+        String normalized = blankToNull(value);
+        if (normalized == null) {
+            return null;
+        }
+        normalized = normalized.replace('\\', '/');
+        if (normalized.regionMatches(true, 0, "nas://", 0, "nas://".length())) {
+            normalized = normalized.substring("nas://".length());
+        }
+        while (normalized.contains("//")) {
+            normalized = normalized.replace("//", "/");
+        }
+        while (normalized.length() > 1 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
+    private boolean looksLikePhysicalDisplayPath(String value) {
+        String normalized = value.toLowerCase();
+        return normalized.startsWith("/volumes/")
+            || normalized.startsWith("/users/")
+            || normalized.startsWith("/tmp/")
+            || normalized.startsWith("/private/")
+            || normalized.startsWith("/var/")
+            || normalized.startsWith("/mnt/")
+            || normalized.startsWith("/data/")
+            || normalized.startsWith("smb:/")
+            || normalized.matches("^[a-z]:/.*");
+    }
+
+    private String trimLeadingDisplaySlash(String value) {
+        String normalized = value;
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        return normalized.isBlank() ? null : normalized;
     }
 
     private boolean hasFilePermission(Long userId, Long projectId, String permissionCode) {
@@ -2300,6 +2357,8 @@ public class AssetApplicationService {
         String filePath = file.getAbsolutePath();
         long fileSize = file.length();
         long fileMtime = file.lastModified();
+        DynamicNasSourceBindingService.Observation sourceObservation = null;
+        Long observedFileId = null;
 
         PathMappingResponse directMapping = mappings.stream()
             .filter(mapping -> mapping.projectId() != null
@@ -2310,12 +2369,15 @@ public class AssetApplicationService {
         boolean readable = Files.isReadable(file.toPath());
         try {
             if (directMapping != null) {
-                nasSourceStateRepository.recordSeen(
-                    directMapping.projectId(), filePath, readable, userId);
                 if (!readable) {
+                    observedFileId = dynamicNasSourceBindingService.recordUnreadable(
+                        directMapping, file.toPath(), userId);
                     maybeUpdateScanProgress(task.id(), counters, "文件当前不可读: " + name);
                     return;
                 }
+                sourceObservation = dynamicNasSourceBindingService.observe(
+                    directMapping, file.toPath(), fileSize, fileMtime, userId);
+                observedFileId = sourceObservation.fileId();
             }
 
             if (isLowValueFile(name, fileSize)) {
@@ -2343,13 +2405,10 @@ public class AssetApplicationService {
                 Long matchedProjectId = null;
                 String matchedProjectCode = null;
                 String confidence = "LOW";
-                for (PathMappingResponse m : mappings) {
-                    if (filePath.startsWith(m.nasPath())) {
-                        matchedProjectId = m.projectId();
-                        matchedProjectCode = m.projectCode();
-                        confidence = "HIGH";
-                        break;
-                    }
+                if (directMapping != null) {
+                    matchedProjectId = directMapping.projectId();
+                    matchedProjectCode = directMapping.projectCode();
+                    confidence = "HIGH";
                 }
                 if (confidence.equals("LOW")) {
                     for (PathMappingResponse m : mappings) {
@@ -2370,19 +2429,40 @@ public class AssetApplicationService {
                 if ("LOW".equals(confidence) && matchedProjectId != null && isHighConfidenceDirectory(filePath)) {
                     confidence = "HIGH";
                 }
-                String reviewStatus = "HIGH".equals(confidence) ? "AUTO_INGESTED" : "PENDING";
+                boolean sourceGovernanceRequired =
+                    directMapping == null
+                        || (sourceObservation != null && sourceObservation.governanceRequired());
+                String reviewStatus = "HIGH".equals(confidence) && !sourceGovernanceRequired
+                    ? "AUTO_INGESTED" : "PENDING";
                 Long candidateId = scanCandidateRepository.insert(
                     task.id(), matchedProjectId, matchedProjectCode,
                     filePath, name, ext, fileSize,
                     fileMtime, detectedKind, detectedDiscipline,
                     detectedVersion, confidence, reviewStatus, userId);
-                if ("HIGH".equals(confidence)) {
-                    Long fileId = bimAssetRepository.insertFileAsset(
-                        matchedProjectId, name, detectedKind, fileSize,
-                        "nas://" + filePath, "NAS",
-                        filePath,
-                        null, detectedDiscipline, detectedVersion,
-                        "NAS_SCAN", "HIGH", userId);
+                if ("HIGH".equals(confidence) && !sourceGovernanceRequired) {
+                    Long fileId;
+                    boolean existingSourceBinding =
+                        sourceObservation != null && sourceObservation.existingAsset();
+                    if (existingSourceBinding) {
+                        fileId = sourceObservation.fileId();
+                    } else {
+                        fileId = bimAssetRepository.insertFileAsset(
+                            matchedProjectId, name, detectedKind, fileSize,
+                            "nas://" + filePath, "NAS",
+                            filePath,
+                            sourceObservation == null ? null : sourceObservation.pathDigest(),
+                            detectedDiscipline, detectedVersion,
+                            "NAS_SCAN", "HIGH", userId);
+                        FileAssetResponse inserted = bimAssetRepository.getFileByIdPlain(fileId)
+                            .orElseThrow(() -> new BusinessException(
+                                "ASSET_SCAN_FILE_CREATE_FAILED",
+                                "扫描文件入库后无法读取。",
+                                HttpStatus.INTERNAL_SERVER_ERROR));
+                        sourceObservation = dynamicNasSourceBindingService.bindNew(
+                            fileId, inserted.assetUuid(), directMapping, file.toPath(),
+                            fileSize, fileMtime, sourceObservation, userId);
+                    }
+                    observedFileId = fileId;
                     scanCandidateRepository.updateReview(
                         candidateId, matchedProjectId, matchedProjectCode,
                         detectedKind, detectedDiscipline, detectedVersion,
@@ -2391,10 +2471,16 @@ public class AssetApplicationService {
                     auditLogApplicationService.record(matchedProjectId, MODULE_CODE,
                         "asset.scan.autoIngest", "FILE_RESOURCE",
                         String.valueOf(fileId), userId,
-                        Map.of("candidateId", candidateId, "rawPath", filePath));
+                        Map.of(
+                            "candidateId", candidateId,
+                            "sourcePathDigest", valueOrDash(sourceObservation.pathDigest()),
+                            "sourceBindingOutcome", valueOrDash(sourceObservation.outcome())));
                     eventApplicationService.record("FILE", matchedProjectId, "FILE_RESOURCE",
-                        String.valueOf(fileId), "file.create", userId, "SCAN",
-                        "自动入库: " + name, null);
+                        String.valueOf(fileId),
+                        existingSourceBinding ? "file.source.observe" : "file.create",
+                        userId, "SCAN",
+                        existingSourceBinding ? "更新 NAS 来源绑定观测" : "自动入库: " + name,
+                        null);
                 } else {
                     counters.pendingReview++;
                 }
@@ -2404,12 +2490,14 @@ public class AssetApplicationService {
             }
             maybeUpdateScanProgress(task.id(), counters, "扫描中: " + name);
         } finally {
-            if (directMapping != null) {
+            if (directMapping != null && observedFileId != null) {
                 boolean stable = readable
+                    && sourceObservation != null
+                    && sourceObservation.stable()
                     && fileSize == file.length()
                     && fileMtime == file.lastModified();
                 nasSourceStateRepository.recordObjectificationScanObservation(
-                    task.id(), directMapping.projectId(), filePath,
+                    task.id(), observedFileId, directMapping.projectId(),
                     fileSize, fileMtime, readable, stable);
             }
         }

@@ -17,6 +17,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 
 class StorageMigrationStaleQueueRecoveryTest {
 
@@ -30,7 +31,8 @@ class StorageMigrationStaleQueueRecoveryTest {
             jdbcTemplate,
             mock(AssetApplicationService.class),
             mock(StorageService.class),
-            mock(AuditLogApplicationService.class)
+            mock(AuditLogApplicationService.class),
+            mock(PlatformTransactionManager.class)
         );
         when(jdbcTemplate.update(any(String.class), any(MapSqlParameterSource.class))).thenReturn(1);
     }

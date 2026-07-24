@@ -16,6 +16,9 @@ final class StorageObjectificationQueuePolicy {
             case "STORAGE_MIGRATION_VERIFY_FAILED", "STORAGE_MIGRATION_CHECKSUM_FAILED",
                  "OBJECT_UPLOAD_VERIFY_FAILED" ->
                 new FailureDecision("INTEGRITY_CHECK", "AUTO_RETRY");
+            case "STORAGE_SOURCE_SNAPSHOT_CHANGED", "STORAGE_SOURCE_NOT_STABLE",
+                 "STORAGE_SOURCE_NOT_READY" ->
+                new FailureDecision("SOURCE_CHANGED", "AUTO_RETRY");
             case "ASSET_FILE_NOT_READABLE", "SOURCE_MISSING", "SOURCE_UNREADABLE" ->
                 new FailureDecision("SOURCE_UNREADABLE", "GOVERNANCE_REQUIRED");
             case "STORAGE_MIGRATION_FILE_PROJECT_MISMATCH", "PROJECT_ACCESS_DENIED",

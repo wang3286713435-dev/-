@@ -20,13 +20,17 @@ public class FileAccessTicketRepository {
     }
 
     public Long insert(String ticket, Long fileId, Long projectId, Long userId,
-                        String action, String traceId, String downloadMode, Instant expiresAt) {
+                        String action, String traceId, String downloadMode,
+                        Long sourceObjectVersionId, Instant expiresAt) {
         String sql = """
             INSERT INTO data_file_access_tickets (
-                ticket, file_id, project_id, user_id, action, trace_id, download_mode, status, expires_at
+                ticket, file_id, project_id, user_id, action, trace_id,
+                download_mode, status, read_policy, source_object_version_id, expires_at
             )
             VALUES (
-                :ticket, :fileId, :projectId, :userId, :action, :traceId, :downloadMode, 'ACTIVE', :expiresAt
+                :ticket, :fileId, :projectId, :userId, :action, :traceId,
+                :downloadMode, 'ACTIVE', 'OBJECT_VERSION_PINNED',
+                :sourceObjectVersionId, :expiresAt
             )
             """;
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -38,6 +42,7 @@ public class FileAccessTicketRepository {
             .addValue("action", action)
             .addValue("traceId", traceId)
             .addValue("downloadMode", downloadMode)
+            .addValue("sourceObjectVersionId", sourceObjectVersionId)
             .addValue("expiresAt", Timestamp.from(expiresAt)), keyHolder);
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
@@ -78,9 +83,19 @@ public class FileAccessTicketRepository {
 
     public Optional<AccessTicketRow> findByTicket(String ticket) {
         var rows = jdbcTemplate.query("""
-            SELECT id, ticket, file_id, project_id, user_id, action, trace_id, download_mode, status, expires_at, used_at, created_at
-            FROM data_file_access_tickets
-            WHERE ticket = :ticket
+            SELECT access_ticket.id, access_ticket.ticket, access_ticket.file_id,
+                   access_ticket.project_id, access_ticket.user_id, access_ticket.action,
+                   access_ticket.trace_id, access_ticket.download_mode, access_ticket.status,
+                   access_ticket.read_policy, access_ticket.source_object_version_id,
+                   COALESCE(object_version.checksum, storage_object.checksum) AS source_object_checksum,
+                   access_ticket.expires_at, access_ticket.used_at, access_ticket.created_at
+            FROM data_file_access_tickets access_ticket
+            LEFT JOIN data_file_object_versions object_version
+              ON object_version.id = access_ticket.source_object_version_id
+             AND object_version.file_id = access_ticket.file_id
+            LEFT JOIN data_storage_objects storage_object
+              ON storage_object.id = object_version.storage_object_id
+            WHERE access_ticket.ticket = :ticket
             """, new MapSqlParameterSource("ticket", ticket), (rs, rowNum) -> {
                 Timestamp expiresAt = rs.getTimestamp("expires_at");
                 Timestamp usedAt = rs.getTimestamp("used_at");
@@ -95,6 +110,9 @@ public class FileAccessTicketRepository {
                     rs.getString("trace_id"),
                     rs.getString("download_mode"),
                     rs.getString("status"),
+                    rs.getString("read_policy"),
+                    rs.getObject("source_object_version_id", Long.class),
+                    rs.getString("source_object_checksum"),
                     expiresAt == null ? null : expiresAt.toInstant(),
                     usedAt == null ? null : usedAt.toInstant(),
                     createdAt == null ? null : createdAt.toInstant()
@@ -154,6 +172,9 @@ public class FileAccessTicketRepository {
         String traceId,
         String downloadMode,
         String status,
+        String readPolicy,
+        Long sourceObjectVersionId,
+        String sourceObjectChecksum,
         Instant expiresAt,
         Instant usedAt,
         Instant createdAt

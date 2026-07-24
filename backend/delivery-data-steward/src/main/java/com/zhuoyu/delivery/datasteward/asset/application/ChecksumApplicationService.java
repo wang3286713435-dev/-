@@ -6,6 +6,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.JobResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetJobRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
+import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -18,12 +19,14 @@ public class ChecksumApplicationService {
     private final AssetJobRepository jobRepository;
     private final BimAssetRepository bimAssetRepository;
     private final EventApplicationService eventService;
+    private final StorageService storageService;
 
     public ChecksumApplicationService(AssetJobRepository jobRepository, BimAssetRepository bimAssetRepository,
-                                       EventApplicationService eventService) {
+                                       EventApplicationService eventService, StorageService storageService) {
         this.jobRepository = jobRepository;
         this.bimAssetRepository = bimAssetRepository;
         this.eventService = eventService;
+        this.storageService = storageService;
     }
 
     @Transactional
@@ -35,9 +38,10 @@ public class ChecksumApplicationService {
         if (file.checksum() != null && !file.checksum().isBlank()) {
             throw new BusinessException("ASSET_FILE_CHECKSUM_EXISTS", "文件已有checksum，无需重新计算", HttpStatus.BAD_REQUEST);
         }
+        storageService.ensureReadable(file);
 
         Long jobId = jobRepository.insert("CHECKSUM_CALC", file.projectId(),
-            "FILE_RESOURCE", request.fileId(), "{\"storagePath\":\"" + escapeJson(file.storagePath()) + "\"}", 3, userId);
+            "FILE_RESOURCE", request.fileId(), "{}", 3, userId);
 
         eventService.record("CHECKSUM", file.projectId(), "FILE_RESOURCE", String.valueOf(request.fileId()),
             "checksum.create", userId, "API", "创建checksum任务: " + file.fileName(), null);
@@ -60,9 +64,13 @@ public class ChecksumApplicationService {
 
         int created = 0;
         for (FileAssetResponse file : filesWithoutChecksum) {
-            String payload = "{\"storagePath\":\"" + escapeJson(file.storagePath()) + "\"}";
+            try {
+                storageService.ensureReadable(file);
+            } catch (BusinessException exception) {
+                continue;
+            }
             jobRepository.insert("CHECKSUM_CALC", file.projectId(),
-                "FILE_RESOURCE", file.fileId(), payload, 3, userId);
+                "FILE_RESOURCE", file.fileId(), "{}", 3, userId);
             created++;
         }
         return created;
@@ -100,8 +108,4 @@ public class ChecksumApplicationService {
         }
     }
 
-    private static String escapeJson(String value) {
-        if (value == null) return "";
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
 }

@@ -52,11 +52,11 @@ class StorageObjectificationAutopilotPolicyTest {
     @Test
     void blocksIncompleteOrUngatedScanEvidence() {
         assertThat(policy.evaluate(new StorageObjectificationAutopilotPolicy.CandidateFacts(
-            true, true, "SOURCE_ACTIVE", true, false, false, false,
+            true, true, "SOURCE_ACTIVE", true, false, false, false, false,
             true, false, true, 1024L, TWO_GIB
         )).reason()).isEqualTo("SCAN_EVIDENCE_INCOMPLETE");
         assertThat(policy.evaluate(new StorageObjectificationAutopilotPolicy.CandidateFacts(
-            true, true, "SOURCE_ACTIVE", true, false, false, false,
+            true, true, "SOURCE_ACTIVE", true, false, false, false, false,
             true, true, false, 1024L, TWO_GIB
         )).reason()).isEqualTo("SOURCE_STATE_GATE_NOT_APPLIED");
     }
@@ -66,15 +66,27 @@ class StorageObjectificationAutopilotPolicyTest {
         assertThat(policy.evaluate(candidate("SOURCE_ACTIVE", false, false, false, false, true, 1024L)).reason())
             .isEqualTo("PROJECT_ARCHIVED");
         assertThat(policy.evaluate(new StorageObjectificationAutopilotPolicy.CandidateFacts(
-            false, true, "SOURCE_ACTIVE", true, false, false, false,
+            false, true, "SOURCE_ACTIVE", true, false, false, false, false,
             true, true, true, 1024L, TWO_GIB
         )).reason()).isEqualTo("LEDGER_INACTIVE");
         assertThat(policy.evaluate(new StorageObjectificationAutopilotPolicy.CandidateFacts(
-            true, true, "SOURCE_ACTIVE", false, false, false, false,
+            true, true, "SOURCE_ACTIVE", false, false, false, false, false,
             true, true, true, 1024L, TWO_GIB
         )).reason()).isEqualTo("NOT_NAS_ONLY");
         assertThat(policy.evaluate(candidate("SOURCE_ACTIVE", true, false, false, false, true, TWO_GIB + 1)).reason())
             .isEqualTo("FILE_SIZE_LIMIT_EXCEEDED");
+    }
+
+    @Test
+    void allowsStableContentRefreshWithAnActiveObjectVersion() {
+        StorageObjectificationAutopilotPolicy.CandidateFacts facts =
+            new StorageObjectificationAutopilotPolicy.CandidateFacts(
+                true, true, "SOURCE_ACTIVE", false, true, true, false, false,
+                true, true, true, 1024L, TWO_GIB);
+
+        assertThat(policy.evaluate(facts))
+            .isEqualTo(new StorageObjectificationAutopilotPolicy.CandidateDecision(
+                true, "AUTO_ENQUEUE_ELIGIBLE"));
     }
 
     private StorageObjectificationAutopilotPolicy.CandidateFacts candidate(
@@ -92,6 +104,7 @@ class StorageObjectificationAutopilotPolicyTest {
             sourceState,
             true,
             activeObjectVersion,
+            false,
             terminalGovernanceFailure,
             ambiguousGovernanceItem,
             stableScanEvidence,

@@ -61,6 +61,16 @@ class StorageObjectificationQueuePolicyTest {
     }
 
     @Test
+    void retriesChangedSourceSnapshotsWithoutPublishingThem() {
+        assertThat(policy.classify("STORAGE_SOURCE_SNAPSHOT_CHANGED"))
+            .isEqualTo(new StorageObjectificationQueuePolicy.FailureDecision(
+                "SOURCE_CHANGED", "AUTO_RETRY"));
+        assertThat(policy.classify("STORAGE_SOURCE_NOT_STABLE"))
+            .isEqualTo(new StorageObjectificationQueuePolicy.FailureDecision(
+                "SOURCE_CHANGED", "AUTO_RETRY"));
+    }
+
+    @Test
     void preventsGovernanceFailuresFromManualQueueRetry() {
         assertThat(policy.canManuallyRetry("AUTO_RETRY")).isTrue();
         assertThat(policy.canManuallyRetry("MANUAL_RETRY")).isTrue();

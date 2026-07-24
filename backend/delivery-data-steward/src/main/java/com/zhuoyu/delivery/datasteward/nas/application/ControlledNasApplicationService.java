@@ -356,20 +356,7 @@ public class ControlledNasApplicationService {
                 null, null, null, null, newName, targetRelativePath,
                 "文件已逻辑重命名，活跃对象版本和 MinIO 对象保持不变");
         }
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path source = resolveExistingFileFromRecord(root, file);
-        Path target = resolveNewChild(root, source.getParent(), newName);
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(root.relativePath(source), root.relativePath(target)));
-        ensureTargetAvailable(target, "NAS_FILE_RENAME_EXISTS", "同名文件已存在，当前批次不覆盖文件");
-        try {
-            Files.move(source, target);
-            repository.updateFilePathAndName(projectId, fileId, newName, storageUri(target), logicalPath(target), Files.size(target), userId);
-            String targetRelativePath = root.relativePath(target);
-            return recordSuccess(userId, projectId, "FILE_RENAME", "FILE", fileId, fileId, null, null,
-                source, target, newName, targetRelativePath, "文件已重命名");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_FILE_RENAME_FAILED", "文件重命名失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -392,21 +379,7 @@ public class ControlledNasApplicationService {
                 directory.id(), null, null, null, file.originalName(), targetRelativePath,
                 "文件已移动到目标逻辑目录，未复制或改名 MinIO 对象");
         }
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path source = resolveExistingFileFromRecord(root, file);
-        Path targetParent = resolveExistingDirectory(root, targetDirectory);
-        Path target = resolveNewChild(root, targetParent, file.originalName());
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(root.relativePath(source), root.relativePath(target)));
-        ensureTargetAvailable(target, "NAS_FILE_MOVE_EXISTS", "目标目录已有同名文件，当前批次不覆盖文件");
-        try {
-            Files.move(source, target);
-            repository.updateFilePathAndName(projectId, fileId, file.originalName(), storageUri(target), logicalPath(target), Files.size(target), userId);
-            String targetRelativePath = root.relativePath(target);
-            return recordSuccess(userId, projectId, "FILE_MOVE", "FILE", fileId, fileId, null, null,
-                source, target, file.originalName(), targetRelativePath, "文件已移动");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_FILE_MOVE_FAILED", "文件移动失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -429,26 +402,7 @@ public class ControlledNasApplicationService {
                 file.logicalDirectoryId(), quarantineId, null, null, file.originalName(), originalRelativePath,
                 "文件已逻辑移入回收站，MinIO 原始对象未删除");
         }
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path source = resolveExistingFileFromRecord(root, file);
-        String originalRelativePath = root.relativePath(source);
-        requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(originalRelativePath));
-        Path quarantineTarget = quarantineTarget(root, file.originalName());
-        try {
-            Files.createDirectories(quarantineTarget.getParent());
-            Files.move(source, quarantineTarget);
-            String quarantineRelativePath = root.relativePath(quarantineTarget);
-            Long quarantineId = repository.insertQuarantineRecord(projectId, "FILE", fileId, null,
-                originalRelativePath, quarantineRelativePath, file.originalName(),
-                request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
-            repository.markFileQuarantined(projectId, fileId, storageUri(quarantineTarget), logicalPath(quarantineTarget), userId);
-            repository.markBindingsFileQuarantined(projectId, fileId, userId);
-            return recordSuccess(userId, projectId, "FILE_QUARANTINE", "FILE", fileId, fileId,
-                null, quarantineId, source, quarantineTarget, file.originalName(), originalRelativePath,
-                "文件已移入回收站，可在保留期内恢复");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_FILE_QUARANTINE_FAILED", "文件移入回收站失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -475,23 +429,7 @@ public class ControlledNasApplicationService {
                 sourceDirectory.id(), null, sourceDirectory.id(), null, null, null,
                 newName, targetRelativePath, "逻辑文件夹已重命名，未改名 NAS 或 MinIO 对象");
         }
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(sourceRelativePath, targetRelativePath));
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path source = resolveExistingDirectory(root, sourceRelativePath);
-        Path target = resolveNewChild(root, source.getParent(), newName);
-        ensureTargetAvailable(target, "NAS_DIRECTORY_RENAME_EXISTS", "同名文件夹已存在");
-        try {
-            Files.move(source, target);
-            targetRelativePath = root.relativePath(target);
-            updateDirectoryMetadata(projectId, sourceRelativePath, targetRelativePath, newName, userId);
-            repository.updateFilePrefix(projectId, storageUri(source), storageUri(target),
-                logicalPath(source), logicalPath(target), "PROCESSED", userId);
-            return recordSuccess(userId, projectId, "DIRECTORY_RENAME", "DIRECTORY", null, null,
-                repository.findDirectory(projectId, targetRelativePath).map(DirectoryRecord::id).orElse(null),
-                null, source, target, newName, targetRelativePath, "文件夹已重命名");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_DIRECTORY_RENAME_FAILED", "文件夹重命名失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -524,26 +462,7 @@ public class ControlledNasApplicationService {
                 sourceDirectory.id(), null, sourceDirectory.id(), null, null, null,
                 displayName, targetRelativePath, "逻辑文件夹已移动，未复制或移动 MinIO 对象");
         }
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(sourceRelativePath, targetRelativePath));
-        ProjectRoot root = resolveProjectRoot(projectId);
-        Path source = resolveExistingDirectory(root, sourceRelativePath);
-        Path targetParent = resolveExistingDirectory(root, targetParentRelativePath);
-        if (sameOrChild(targetRelativePath, sourceRelativePath)) {
-            throw new BusinessException("NAS_DIRECTORY_MOVE_INTO_SELF", "不能把文件夹移动到自身或子文件夹内", HttpStatus.BAD_REQUEST);
-        }
-        Path target = resolveNewChild(root, targetParent, displayName);
-        ensureTargetAvailable(target, "NAS_DIRECTORY_MOVE_EXISTS", "目标目录已有同名文件夹");
-        try {
-            Files.move(source, target);
-            updateDirectoryMetadata(projectId, sourceRelativePath, targetRelativePath, displayName, userId);
-            repository.updateFilePrefix(projectId, storageUri(source), storageUri(target),
-                logicalPath(source), logicalPath(target), "PROCESSED", userId);
-            return recordSuccess(userId, projectId, "DIRECTORY_MOVE", "DIRECTORY", null, null,
-                repository.findDirectory(projectId, targetRelativePath).map(DirectoryRecord::id).orElse(null),
-                null, source, target, displayName, targetRelativePath, "文件夹已移动");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_DIRECTORY_MOVE_FAILED", "文件夹移动失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -568,28 +487,7 @@ public class ControlledNasApplicationService {
                 sourceDirectory.displayName(), sourceRelativePath,
                 "逻辑文件夹已移入回收站，不删除 NAS 文件或 MinIO 对象");
         }
-        requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(sourceRelativePath));
-        ProjectRoot root = resolveProjectRoot(projectId);
-        String displayName = leafName(sourceRelativePath);
-        Path source = resolveExistingDirectory(root, sourceRelativePath);
-        Path quarantineTarget = quarantineTarget(root, displayName);
-        try {
-            Files.createDirectories(quarantineTarget.getParent());
-            Files.move(source, quarantineTarget);
-            Long directoryId = repository.findDirectory(projectId, sourceRelativePath).map(DirectoryRecord::id).orElse(null);
-            String quarantineRelativePath = root.relativePath(quarantineTarget);
-            Long quarantineId = repository.insertQuarantineRecord(projectId, "DIRECTORY", null, directoryId,
-                sourceRelativePath, quarantineRelativePath, displayName,
-                request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
-            repository.markDirectoryPrefixQuarantined(projectId, sourceRelativePath, quarantineId, userId);
-            repository.updateFilePrefix(projectId, storageUri(source), storageUri(quarantineTarget),
-                logicalPath(source), logicalPath(quarantineTarget), "QUARANTINED", userId);
-            return recordSuccess(userId, projectId, "DIRECTORY_QUARANTINE", "DIRECTORY", directoryId, null,
-                directoryId, quarantineId, source, quarantineTarget, displayName, sourceRelativePath,
-                "文件夹已移入回收站，可在保留期内恢复");
-        } catch (IOException exception) {
-            throw sanitizedIo("NAS_DIRECTORY_QUARANTINE_FAILED", "文件夹移入回收站失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     @Transactional
@@ -630,33 +528,7 @@ public class ControlledNasApplicationService {
                     "逻辑文件夹已恢复，文件对象未复制或删除");
             }
         }
-        ProjectRoot root = resolveProjectRoot(projectId);
-        requireTrialWriteAllowed(userId, projectId, ADMIN_ROLES, List.of(record.originalRelativePath()));
-        Path source = resolveExistingPath(root, record.quarantineRelativePath());
-        Path target = resolveTargetPath(root, record.originalRelativePath());
-        if (Files.exists(target)) {
-            throw new BusinessException("NAS_RESTORE_TARGET_EXISTS", "原位置已有同名文件或文件夹，请先人工处理冲突", HttpStatus.CONFLICT);
-        }
-        try {
-            Files.createDirectories(target.getParent());
-            Files.move(source, target);
-            if ("FILE".equalsIgnoreCase(record.targetType()) && record.fileId() != null) {
-                repository.restoreFile(projectId, record.fileId(), storageUri(target), logicalPath(target), Files.size(target), userId);
-                repository.restoreBindingsForFile(projectId, record.fileId(), userId);
-            } else {
-                repository.restoreDirectoryPrefix(projectId, record.id(), userId);
-                repository.updateFilePrefix(projectId, storageUri(source), storageUri(target),
-                    logicalPath(source), logicalPath(target), "PROCESSED", userId);
-            }
-            repository.markQuarantineRestored(projectId, quarantineRecordId, userId, null);
-            return recordSuccess(userId, projectId, "QUARANTINE_RESTORE", record.targetType(),
-                record.targetType().equalsIgnoreCase("FILE") ? record.fileId() : record.directoryId(),
-                record.fileId(), record.directoryId(), quarantineRecordId, source, target,
-                record.displayName(), record.originalRelativePath(), "回收站项目已恢复到原位置");
-        } catch (IOException exception) {
-            repository.markQuarantineRestored(projectId, quarantineRecordId, userId, "恢复失败");
-            throw sanitizedIo("NAS_RESTORE_FAILED", "回收站项目恢复失败，请稍后重试");
-        }
+        throw nasSourceMutationForbidden();
     }
 
     public List<NasOperationRecordResponse> listOperations(Long userId, Long projectId, Integer limit) {
@@ -1362,6 +1234,13 @@ public class ControlledNasApplicationService {
 
     private BusinessException sanitizedIo(String code, String message) {
         return new BusinessException(code, message, HttpStatus.BAD_REQUEST);
+    }
+
+    private BusinessException nasSourceMutationForbidden() {
+        return new BusinessException(
+            "NAS_SOURCE_MUTATION_FORBIDDEN",
+            "NAS 仅作为动态来源；平台不会移动、删除或重命名 NAS 文件。",
+            HttpStatus.PRECONDITION_FAILED);
     }
 
     private String blankToNull(String value) {

@@ -3,8 +3,12 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.JobResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetJobRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
+import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -22,13 +26,15 @@ public class AssetJobWorker {
     private final AssetJobRepository jobRepository;
     private final BimAssetRepository bimAssetRepository;
     private final EventApplicationService eventService;
+    private final StorageService storageService;
     private ScheduledExecutorService scheduler;
 
     public AssetJobWorker(AssetJobRepository jobRepository, BimAssetRepository bimAssetRepository,
-                           EventApplicationService eventService) {
+                           EventApplicationService eventService, StorageService storageService) {
         this.jobRepository = jobRepository;
         this.bimAssetRepository = bimAssetRepository;
         this.eventService = eventService;
+        this.storageService = storageService;
     }
 
     @PostConstruct
@@ -110,30 +116,23 @@ public class AssetJobWorker {
         }
 
         var file = fileOpt.get();
-        String storagePath = file.storagePath();
-        if (storagePath == null || storagePath.isBlank()) {
-            failJob(job, "文件存储路径为空");
-            eventService.record("CHECKSUM", job.projectId(), "FILE_RESOURCE",
-                String.valueOf(fileId), "checksum.fail", null, "SYSTEM",
-                "checksum计算失败: 存储路径为空", null);
-            return;
-        }
-
-        String filePath = resolveLocalPath(storagePath);
-
-        java.io.File diskFile = new java.io.File(filePath);
-        if (!diskFile.exists() || !diskFile.isFile()) {
-            String failureReason = "文件不存在: " + filePath;
-            failJob(job, failureReason);
-            eventService.record("CHECKSUM", job.projectId(), "FILE_RESOURCE",
-                String.valueOf(fileId), "checksum.fail", null, "SYSTEM",
-                "checksum计算失败: " + failureReason, null);
-            return;
-        }
-
         jobRepository.updateProgress(job.id(), 1, 2, "正在计算SHA-256...");
 
-        String checksum = ChecksumApplicationService.computeSha256(filePath);
+        String checksum;
+        try (InputStream inputStream =
+                 storageService.openReadable(file).resource().getInputStream()) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = inputStream.read(buffer)) >= 0) {
+                if (read > 0) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            checksum = HexFormat.of().formatHex(digest.digest());
+        } catch (Exception exception) {
+            checksum = null;
+        }
         if (checksum == null || checksum.isBlank()) {
             String failureReason = "SHA-256计算异常: " + file.fileName();
             failJob(job, failureReason);
@@ -161,30 +160,6 @@ public class AssetJobWorker {
         jobRepository.markFailed(job.id(), reason);
         eventService.record("JOB", job.projectId(), "JOB", String.valueOf(job.id()),
             "job.fail", null, "SYSTEM", "任务失败: " + job.jobType() + " - " + reason, null);
-    }
-
-    static String resolveLocalPath(String storagePath) {
-        if (storagePath == null) {
-            return null;
-        }
-        if (!storagePath.startsWith("nas://")) {
-            return storagePath;
-        }
-        try {
-            java.net.URI uri = java.net.URI.create(storagePath);
-            String path = uri.getPath();
-            if (path != null && !path.isBlank()) {
-                return path;
-            }
-            String authority = uri.getAuthority();
-            if (authority != null && !authority.isBlank()) {
-                return "/" + authority;
-            }
-        } catch (IllegalArgumentException ignored) {
-            // Fall back to prefix stripping below for legacy or malformed values.
-        }
-        String raw = storagePath.substring("nas://".length());
-        return raw.startsWith("/") ? raw : "/" + raw;
     }
 
     private static String truncate(String value, int maxLen) {

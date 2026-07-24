@@ -1,7 +1,6 @@
 package com.zhuoyu.delivery.datasteward.asset.repository;
 
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
-import java.io.File;
 import java.time.Instant;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -16,48 +15,16 @@ public class NasSourceStateRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public int recordSeen(Long projectId, String storageKey, boolean readable, Long operatorId) {
-        if (projectId == null || storageKey == null || storageKey.isBlank()) {
-            return 0;
-        }
-        String sql = readable
-            ? """
-                UPDATE data_file_resources
-                SET last_verified_at = CURRENT_TIMESTAMP,
-                    source_state = 'SOURCE_ACTIVE',
-                    source_missing_count = 0,
-                    source_state_updated_at = CURRENT_TIMESTAMP,
-                    updated_by = :operatorId
-                WHERE project_id = :projectId
-                  AND storage_key = :storageKey
-                  AND deleted = 0
-                """
-            : """
-                UPDATE data_file_resources
-                SET source_state = 'SOURCE_UNREADABLE',
-                    source_missing_count = 0,
-                    source_state_updated_at = CURRENT_TIMESTAMP,
-                    updated_by = :operatorId
-                WHERE project_id = :projectId
-                  AND storage_key = :storageKey
-                  AND deleted = 0
-                """;
-        return jdbcTemplate.update(sql, new MapSqlParameterSource()
-            .addValue("projectId", projectId)
-            .addValue("storageKey", storageKey)
-            .addValue("operatorId", operatorId));
-    }
-
     public int recordObjectificationScanObservation(
         Long scanTaskId,
+        Long fileId,
         Long projectId,
-        String storageKey,
         long observedSizeBytes,
         long observedMtimeMillis,
         boolean readable,
         boolean stable
     ) {
-        if (scanTaskId == null || projectId == null || storageKey == null || storageKey.isBlank()) {
+        if (scanTaskId == null || fileId == null || projectId == null) {
             return 0;
         }
         return jdbcTemplate.update("""
@@ -69,8 +36,8 @@ public class NasSourceStateRepository {
             SELECT f.id, f.project_id, :scanTaskId, :observedSizeBytes,
                    :observedMtimeMillis, :readable, :stable, 0, 0, CURRENT_TIMESTAMP
             FROM data_file_resources f
-            WHERE f.project_id = :projectId
-              AND f.storage_key = :storageKey
+            WHERE f.id = :fileId
+              AND f.project_id = :projectId
               AND f.deleted = 0
             ON DUPLICATE KEY UPDATE
                 project_id = VALUES(project_id),
@@ -84,8 +51,8 @@ public class NasSourceStateRepository {
                 observed_at = CURRENT_TIMESTAMP
             """, new MapSqlParameterSource()
             .addValue("scanTaskId", scanTaskId)
+            .addValue("fileId", fileId)
             .addValue("projectId", projectId)
-            .addValue("storageKey", storageKey)
             .addValue("observedSizeBytes", Math.max(0L, observedSizeBytes))
             .addValue("observedMtimeMillis", Math.max(0L, observedMtimeMillis))
             .addValue("readable", readable ? 1 : 0)
@@ -122,38 +89,44 @@ public class NasSourceStateRepository {
         Instant seenCutoff,
         Long operatorId
     ) {
-        String root = stripTrailingSeparators(mapping.nasPath());
-        String prefix = root + File.separator;
-        return jdbcTemplate.update("""
-            UPDATE data_file_resources
+        int updated = jdbcTemplate.update("""
+            UPDATE data_file_source_bindings
             SET source_state = CASE
-                    WHEN source_missing_count + 1 >= 3 THEN 'SOURCE_MISSING_CONFIRMED'
+                    WHEN missing_count + 1 >= 3 THEN 'SOURCE_MISSING_CONFIRMED'
                     ELSE 'SOURCE_MISSING_PENDING'
                 END,
-                source_missing_count = source_missing_count + 1,
-                source_state_updated_at = CURRENT_TIMESTAMP,
+                missing_count = missing_count + 1,
+                content_state = 'SOURCE_BLOCKED',
+                row_version = row_version + 1,
                 updated_by = :operatorId
             WHERE project_id = :projectId
+              AND mapping_id = :mappingId
               AND deleted = 0
-              AND UPPER(COALESCE(storage_provider, 'NAS')) = 'NAS'
-              AND (storage_key = :rootPath
-                   OR LEFT(storage_key, CHAR_LENGTH(:pathPrefix)) = :pathPrefix)
-              AND (source_state_updated_at IS NULL OR source_state_updated_at < :seenCutoff)
+              AND (last_seen_at IS NULL OR last_seen_at < :seenCutoff)
               AND source_state NOT IN ('SOURCE_RELOCATED_CANDIDATE', 'SOURCE_RETIRED')
             """, new MapSqlParameterSource()
+            .addValue("mappingId", mapping.id())
             .addValue("projectId", mapping.projectId())
-            .addValue("rootPath", root)
-            .addValue("pathPrefix", prefix)
             .addValue("seenCutoff", seenCutoff)
             .addValue("operatorId", operatorId));
+        jdbcTemplate.update("""
+            UPDATE data_file_resources file
+            JOIN data_file_source_bindings binding
+              ON binding.file_id = file.id
+             AND binding.project_id = file.project_id
+             AND binding.deleted = 0
+            SET file.source_state = binding.source_state,
+                file.source_missing_count = binding.missing_count,
+                file.source_state_updated_at = CURRENT_TIMESTAMP,
+                file.updated_by = :operatorId
+            WHERE binding.mapping_id = :mappingId
+              AND file.project_id = :projectId
+              AND file.deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("mappingId", mapping.id())
+            .addValue("projectId", mapping.projectId())
+            .addValue("operatorId", operatorId));
+        return updated;
     }
 
-    private String stripTrailingSeparators(String value) {
-        String normalized = value == null ? "" : value;
-        while (normalized.length() > 1
-            && (normalized.endsWith("/") || normalized.endsWith("\\"))) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        return normalized;
-    }
 }

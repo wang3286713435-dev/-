@@ -23,10 +23,10 @@ final class StorageObjectificationAutopilotPolicy {
             || BLOCKED_SOURCE_STATES.contains(facts.sourceState())) {
             return blocked("SOURCE_NOT_ACTIVE");
         }
-        if (!facts.nasOnly()) {
+        if (!facts.nasOnly() && !facts.sourceRefreshAllowed()) {
             return blocked("NOT_NAS_ONLY");
         }
-        if (facts.activeObjectVersion()) {
+        if (facts.activeObjectVersion() && !facts.sourceRefreshAllowed()) {
             return blocked("ACTIVE_OBJECT_VERSION_EXISTS");
         }
         if (facts.terminalGovernanceFailure()) {
@@ -60,6 +60,7 @@ final class StorageObjectificationAutopilotPolicy {
         String sourceState,
         boolean nasOnly,
         boolean activeObjectVersion,
+        boolean sourceRefreshAllowed,
         boolean terminalGovernanceFailure,
         boolean ambiguousGovernanceItem,
         boolean stableScanEvidence,

@@ -53,25 +53,29 @@ public class CatalogApplicationService {
     private static final int MAX_DIRECT_CHILD_COUNT = 5_000;
     private static final String CATALOG_STORAGE_STATE_COLUMNS = """
                    CASE
-                       WHEN obj.file_id IS NOT NULL THEN 'OBJECT_STORED'
+                       WHEN COALESCE(obj.repair_required, 0) = 1 THEN 'OBJECT_REPAIR_REQUIRED'
+                       WHEN COALESCE(obj.object_stored, 0) = 1 THEN 'OBJECT_STORED'
                        WHEN COALESCE(mig.pending, 0) = 1 THEN 'MIGRATION_PENDING'
                        WHEN COALESCE(mig.failed, 0) = 1 THEN 'MIGRATION_FAILED'
                        ELSE 'NAS_ONLY'
                    END AS storage_state,
                    CASE
-                       WHEN obj.file_id IS NOT NULL THEN 'NAS_SIDE_MINIO'
+                       WHEN COALESCE(obj.repair_required, 0) = 1 THEN 'NONE'
+                       WHEN COALESCE(obj.object_stored, 0) = 1 THEN 'OBJECT_STORAGE'
                        WHEN COALESCE(mig.pending, 0) = 1 THEN 'MIGRATION_QUEUE'
                        WHEN COALESCE(mig.failed, 0) = 1 THEN 'HISTORICAL_NAS_RETRY_REQUIRED'
-                       ELSE 'HISTORICAL_NAS'
+                       ELSE 'NONE'
                    END AS access_source,
         """;
     private static final String CATALOG_STORAGE_STATE_JOINS = """
             LEFT JOIN (
-                SELECT DISTINCT file_id
+                SELECT file_id,
+                       MAX(CASE WHEN storage_state = 'OBJECT_STORED' THEN 1 ELSE 0 END) AS object_stored,
+                       MAX(CASE WHEN storage_state = 'OBJECT_REPAIR_REQUIRED' THEN 1 ELSE 0 END) AS repair_required
                 FROM data_file_object_versions
                 WHERE active = 1
                   AND deleted = 0
-                  AND storage_state = 'OBJECT_STORED'
+                GROUP BY file_id
             ) obj ON obj.file_id = f.id
             LEFT JOIN (
                 SELECT file_id,

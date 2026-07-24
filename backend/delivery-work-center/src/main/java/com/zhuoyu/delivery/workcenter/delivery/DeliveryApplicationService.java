@@ -867,7 +867,8 @@ public class DeliveryApplicationService {
         }
         String normalized = storageStatus.trim().toUpperCase();
         return switch (normalized) {
-            case "OBJECT_STORED", "NAS_ONLY", "MIGRATION_PENDING", "MIGRATION_FAILED", "OBJECT_UNREADABLE", "MISSING" -> normalized;
+            case "OBJECT_STORED", "OBJECT_REPAIR_REQUIRED", "NAS_ONLY",
+                 "MIGRATION_PENDING", "MIGRATION_FAILED", "OBJECT_UNREADABLE", "MISSING" -> normalized;
             default -> "NAS_ONLY";
         };
     }
