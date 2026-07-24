@@ -38,6 +38,9 @@ public class AssetNasScanPatrolWorker {
     @Value("${delivery.asset.nas-scan-patrol.interval-ms:3600000}")
     private long intervalMs;
 
+    @Value("${delivery.asset.nas-scan-patrol.stale-task-timeout-ms:1800000}")
+    private long staleTaskTimeoutMs;
+
     @Value("${delivery.asset.nas-scan-patrol.max-mappings-per-run:10}")
     private int maxMappingsPerRun;
 
@@ -76,7 +79,13 @@ public class AssetNasScanPatrolWorker {
 
             int hardLimit = Math.max(1, Math.min(maxMappingsPerRun, 50));
             int candidateLimit = Math.min(200, Math.max(hardLimit * 4, hardLimit));
-            Instant cutoff = Instant.now().minusMillis(Math.max(intervalMs, 60_000L));
+            Instant now = Instant.now();
+            Instant cutoff = now.minusMillis(Math.max(intervalMs, 60_000L));
+            Instant staleCutoff = now.minusMillis(Math.max(staleTaskTimeoutMs, 60_000L));
+            int recovered = scanTaskRepository.recoverStaleActiveScans(staleCutoff);
+            if (recovered > 0) {
+                log.warn("NAS scan patrol recovered {} stale scan task(s)", recovered);
+            }
             List<PathMappingResponse> candidates = pathMappingRepository.listEnabledPatrolMappings(
                 candidateLimit, cutoff);
 
@@ -96,7 +105,8 @@ public class AssetNasScanPatrolWorker {
                         mapping.projectId(), mapping.id());
                     continue;
                 }
-                if (scanTaskRepository.hasActiveOrRecentMappingScan(mapping.projectId(), mapping.nasPath(), cutoff)) {
+                if (scanTaskRepository.hasActiveOrRecentMappingScan(
+                    mapping.projectId(), mapping.nasPath(), cutoff, staleCutoff)) {
                     continue;
                 }
                 try {

@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.notification;
 
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
 import com.zhuoyu.delivery.datasteward.notification.dto.DataStewardNotificationDtos.DataStewardNotificationRefreshResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageRelocationAmbiguityApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
 import java.sql.Date;
@@ -31,15 +32,18 @@ public class DataStewardNotificationApplicationService {
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final NotificationApplicationService notificationApplicationService;
+    private final StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService;
     private final boolean enabled;
 
     public DataStewardNotificationApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
         NotificationApplicationService notificationApplicationService,
+        StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService,
         @Value("${delivery.notification.data-steward.enabled:true}") boolean enabled
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationApplicationService = notificationApplicationService;
+        this.relocationAmbiguityApplicationService = relocationAmbiguityApplicationService;
         this.enabled = enabled;
     }
 
@@ -67,6 +71,7 @@ public class DataStewardNotificationApplicationService {
     public DataStewardNotificationRefreshResponse refreshSystemNotifications() {
         PaymentRefreshResult payment = refreshPaymentRiskNotifications();
         ObjectificationRefreshResult objectification = refreshObjectificationFailureNotifications();
+        relocationAmbiguityApplicationService.refreshAllNotifications();
         return new DataStewardNotificationRefreshResponse(
             payment.projectCount(),
             payment.notificationCount(),

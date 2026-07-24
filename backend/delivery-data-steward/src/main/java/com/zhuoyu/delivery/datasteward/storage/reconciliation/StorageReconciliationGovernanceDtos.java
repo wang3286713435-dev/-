@@ -19,6 +19,37 @@ public final class StorageReconciliationGovernanceDtos {
     ) {
     }
 
+    public record RelocationSelectionRequest(
+        Boolean confirmed,
+        Long candidateFileId,
+        String note,
+        Long rowVersion
+    ) {
+    }
+
+    public record RelocationCandidateResponse(
+        Long fileId,
+        String assetUuid,
+        String fileName,
+        long sizeBytes,
+        String logicalDirectory,
+        Instant updatedAt
+    ) {
+    }
+
+    public record RelocationAmbiguityItemResponse(
+        Long batchId,
+        Long itemId,
+        Long projectId,
+        String sourceFileName,
+        long sourceSizeBytes,
+        String sourcePathHint,
+        List<RelocationCandidateResponse> candidates,
+        long rowVersion,
+        Instant updatedAt
+    ) {
+    }
+
     public record GovernancePreviewResponse(
         boolean dryRun,
         boolean persisted,

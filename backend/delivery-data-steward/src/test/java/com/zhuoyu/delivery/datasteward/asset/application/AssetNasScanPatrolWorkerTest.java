@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -66,13 +67,15 @@ class AssetNasScanPatrolWorkerTest {
             attemptOrder.put(invocation.getArgument(0), sequence.getAndIncrement());
             return 1;
         }).when(mappingRepository).markPatrolAttempted(anyLong());
-        when(scanTaskRepository.hasActiveOrRecentMappingScan(anyLong(), any(String.class), any(Instant.class)))
+        when(scanTaskRepository.hasActiveOrRecentMappingScan(
+            anyLong(), any(String.class), any(Instant.class), any(Instant.class)))
             .thenReturn(false);
 
         AssetNasScanPatrolWorker worker = new AssetNasScanPatrolWorker(
             mappingRepository, scanTaskRepository, assetApplicationService, notificationService, jdbcTemplate);
         ReflectionTestUtils.setField(worker, "enabled", true);
         ReflectionTestUtils.setField(worker, "intervalMs", 3_600_000L);
+        ReflectionTestUtils.setField(worker, "staleTaskTimeoutMs", 1_800_000L);
         ReflectionTestUtils.setField(worker, "maxMappingsPerRun", 1);
 
         worker.patrol();
@@ -82,6 +85,7 @@ class AssetNasScanPatrolWorkerTest {
         verify(assetApplicationService).createAndRunPatrolScan(99L, mappings.get(0));
         verify(assetApplicationService).createAndRunPatrolScan(99L, mappings.get(1));
         verify(assetApplicationService).createAndRunPatrolScan(99L, mappings.get(2));
+        verify(scanTaskRepository, times(3)).recoverStaleActiveScans(any(Instant.class));
     }
 
     private PathMappingResponse mapping(Long id, Long projectId, Path path) {

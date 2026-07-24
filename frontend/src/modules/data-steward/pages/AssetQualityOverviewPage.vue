@@ -19,6 +19,57 @@
       </article>
     </section>
 
+    <section v-if="ambiguityProjectId" class="quality-panel ambiguity-panel">
+      <div class="ambiguity-panel__heading">
+        <div>
+          <span class="reconciliation-panel__eyebrow">项目管理员</span>
+          <h2>文件位置待确认</h2>
+        </div>
+        <el-button :icon="Refresh" :loading="ambiguityLoading" @click="loadAmbiguities">刷新</el-button>
+      </div>
+
+      <el-empty
+        v-if="!ambiguityLoading && !ambiguityItems.length"
+        description="当前没有待确认文件"
+        :image-size="72"
+      />
+      <article v-for="item in ambiguityItems" :key="item.itemId" class="ambiguity-item">
+        <div class="ambiguity-item__source">
+          <strong>{{ item.sourceFileName }}</strong>
+          <span>{{ formatBytes(item.sourceSizeBytes) }}</span>
+        </div>
+        <el-radio-group v-model="ambiguitySelections[item.itemId]" class="ambiguity-candidates">
+          <el-radio
+            v-for="candidate in item.candidates"
+            :key="candidate.fileId"
+            :value="candidate.fileId"
+            border
+          >
+            <span class="ambiguity-candidate">
+              <strong>{{ candidate.fileName }}</strong>
+              <small>{{ candidate.logicalDirectory }} · {{ formatBytes(candidate.sizeBytes) }}</small>
+            </span>
+          </el-radio>
+        </el-radio-group>
+        <el-button
+          type="primary"
+          :loading="ambiguitySubmittingId === item.itemId"
+          :disabled="!ambiguitySelections[item.itemId]"
+          @click="submitAmbiguity(item)"
+        >
+          确认对应文件
+        </el-button>
+      </article>
+      <el-pagination
+        v-if="ambiguityTotal > ambiguityPageSize"
+        v-model:current-page="ambiguityPageNo"
+        :page-size="ambiguityPageSize"
+        :total="ambiguityTotal"
+        layout="prev, pager, next"
+        @current-change="loadAmbiguities"
+      />
+    </section>
+
     <section v-if="isSuperAdmin" class="quality-panel reconciliation-panel">
       <div class="reconciliation-panel__heading">
         <div>
@@ -422,8 +473,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Refresh } from '@element-plus/icons-vue';
 
@@ -434,16 +485,19 @@ import {
   fetchAssetQualityOverview,
   fetchReconciliationGovernanceBatches,
   fetchReconciliationGovernanceItems,
+  fetchRelocationAmbiguities,
   fetchReconciliationSoftRetirementExecutions,
   fetchStorageReconciliationOverview,
   previewReconciliationSoftRetirement,
   previewReconciliationGovernance,
   reviewReconciliationGovernanceItem,
+  resolveRelocationAmbiguity,
   rollbackReconciliationSoftRetirement,
   type AssetQualityOverview,
   type ReconciliationGovernanceBatch,
   type ReconciliationGovernanceItem,
   type ReconciliationGovernancePreview,
+  type RelocationAmbiguityItem,
   type ReconciliationSoftRetirementExecution,
   type ReconciliationSoftRetirementPreview,
   type StorageReconciliationOverview
@@ -451,6 +505,7 @@ import {
 import { useAuthStore } from '@/stores/auth';
 
 const router = useRouter();
+const route = useRoute();
 const authStore = useAuthStore();
 const loading = ref(false);
 const sourceFilter = ref('REAL_NAS');
@@ -482,11 +537,25 @@ const governanceFilters = reactive({
   reviewStatus: '',
   blockedOnly: false
 });
+const ambiguityLoading = ref(false);
+const ambiguitySubmittingId = ref<number | null>(null);
+const ambiguityItems = ref<RelocationAmbiguityItem[]>([]);
+const ambiguitySelections = reactive<Record<number, number | undefined>>({});
+const ambiguityPageNo = ref(1);
+const ambiguityPageSize = 20;
+const ambiguityTotal = ref(0);
 const sourceOptions = [
   { label: '真实NAS', value: 'REAL_NAS' },
   { label: '全部', value: 'ALL' }
 ];
 const isSuperAdmin = computed(() => authStore.currentUser?.username?.toLowerCase() === 'admin');
+const ambiguityProjectId = computed(() => {
+  const raw = Array.isArray(route.query.ambiguityProjectId)
+    ? route.query.ambiguityProjectId[0]
+    : route.query.ambiguityProjectId;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+});
 const governanceProjects = computed(() => [...(reconciliationOverview.value?.projects ?? [])]
   .sort((left, right) => right.missingCandidateCount - left.missingCandidateCount));
 const selectedBatch = computed(() => governanceBatches.value.find(
@@ -535,6 +604,70 @@ async function loadPage() {
   }
   if (isSuperAdmin.value) {
     await loadGovernanceProjects();
+  }
+  if (ambiguityProjectId.value) {
+    await loadAmbiguities();
+  }
+}
+
+watch(ambiguityProjectId, async (projectId, previousProjectId) => {
+  if (projectId === previousProjectId) return;
+  ambiguityPageNo.value = 1;
+  ambiguityItems.value = [];
+  ambiguityTotal.value = 0;
+  if (projectId) {
+    await loadAmbiguities();
+  }
+});
+
+async function loadAmbiguities() {
+  if (!ambiguityProjectId.value) return;
+  ambiguityLoading.value = true;
+  try {
+    const page = await fetchRelocationAmbiguities(ambiguityProjectId.value, {
+      pageNo: ambiguityPageNo.value,
+      pageSize: ambiguityPageSize
+    });
+    ambiguityItems.value = page.items;
+    ambiguityTotal.value = page.total;
+    for (const item of page.items) {
+      if (!item.candidates.some((candidate) => candidate.fileId === ambiguitySelections[item.itemId])) {
+        ambiguitySelections[item.itemId] = undefined;
+      }
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '待确认文件加载失败'));
+  } finally {
+    ambiguityLoading.value = false;
+  }
+}
+
+async function submitAmbiguity(item: RelocationAmbiguityItem) {
+  const candidateFileId = ambiguitySelections[item.itemId];
+  if (!ambiguityProjectId.value || !candidateFileId) return;
+  try {
+    await ElMessageBox.confirm(
+      '确认后只更新平台台账对应关系，不会移动、删除或改名任何文件。',
+      '确认对应文件',
+      { type: 'warning', confirmButtonText: '确认提交', cancelButtonText: '取消' }
+    );
+  } catch {
+    return;
+  }
+  ambiguitySubmittingId.value = item.itemId;
+  try {
+    await resolveRelocationAmbiguity(
+      ambiguityProjectId.value,
+      item.batchId,
+      item.itemId,
+      { candidateFileId, rowVersion: item.rowVersion }
+    );
+    ElMessage.success('文件对应关系已确认');
+    await loadAmbiguities();
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '文件对应关系提交失败'));
+  } finally {
+    ambiguitySubmittingId.value = null;
   }
 }
 
@@ -1102,6 +1235,83 @@ function severityTag(value: string) {
   font-size: 13px;
 }
 
+.ambiguity-panel {
+  padding: 18px;
+  border: 1px solid var(--zy-border);
+  border-radius: 8px;
+  background: var(--zy-surface);
+}
+
+.ambiguity-panel__heading,
+.ambiguity-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ambiguity-panel__heading {
+  justify-content: space-between;
+}
+
+.ambiguity-panel__heading h2 {
+  margin: 4px 0 0;
+  font-size: 20px;
+}
+
+.ambiguity-item {
+  padding: 14px 0;
+  border-top: 1px solid var(--zy-border);
+}
+
+.ambiguity-item__source {
+  width: min(300px, 28vw);
+  min-width: 180px;
+  display: grid;
+  gap: 4px;
+}
+
+.ambiguity-item__source strong,
+.ambiguity-item__source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ambiguity-item__source span,
+.ambiguity-candidate small {
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.ambiguity-candidates {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ambiguity-candidates :deep(.el-radio) {
+  width: 100%;
+  height: auto;
+  min-height: 52px;
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.ambiguity-candidate {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.ambiguity-candidate strong,
+.ambiguity-candidate small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .reconciliation-panel {
   gap: 18px;
   padding: 18px;
@@ -1356,6 +1566,19 @@ function severityTag(value: string) {
 }
 
 @media (max-width: 760px) {
+  .ambiguity-item {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .ambiguity-item__source {
+    width: 100%;
+  }
+
+  .ambiguity-candidates {
+    grid-template-columns: 1fr;
+  }
+
   .reconciliation-panel__actions,
   .reconciliation-project-select,
   .reconciliation-batch-select {

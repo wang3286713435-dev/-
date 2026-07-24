@@ -1,0 +1,46 @@
+package com.zhuoyu.delivery.datasteward.storage.reconciliation;
+
+import com.zhuoyu.delivery.datasteward.asset.application.NasScanCompletedEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.core.task.TaskRejectedException;
+import org.springframework.stereotype.Component;
+
+@Component
+public class StorageRelocationAmbiguityScanListener {
+
+    private static final Logger log = LoggerFactory.getLogger(StorageRelocationAmbiguityScanListener.class);
+
+    private final StorageRelocationAmbiguityApplicationService applicationService;
+    private final TaskExecutor taskExecutor;
+
+    public StorageRelocationAmbiguityScanListener(
+        StorageRelocationAmbiguityApplicationService applicationService,
+        @Qualifier("storageRelocationTaskExecutor") TaskExecutor taskExecutor
+    ) {
+        this.applicationService = applicationService;
+        this.taskExecutor = taskExecutor;
+    }
+
+    @EventListener
+    public void onNasScanCompleted(NasScanCompletedEvent event) {
+        try {
+            taskExecutor.execute(() -> handleCompletedScan(event));
+        } catch (TaskRejectedException exception) {
+            log.warn("Relocation ambiguity scan hook queue is full for taskId={}",
+                event == null ? null : event.scanTaskId());
+        }
+    }
+
+    private void handleCompletedScan(NasScanCompletedEvent event) {
+        try {
+            applicationService.handleCompletedScan(event);
+        } catch (Exception exception) {
+            log.warn("Relocation ambiguity scan hook failed for taskId={}: {}",
+                event == null ? null : event.scanTaskId(), exception.getMessage());
+        }
+    }
+}

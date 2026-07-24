@@ -266,41 +266,6 @@ public class NotificationApplicationService {
         Map<String, Object> metadata
     ) {
         String normalizedSeverity = normalizeSeverity(severity);
-        int updated = jdbcTemplate.update("""
-            UPDATE core_notifications
-            SET notification_type = :type,
-                severity = :severity,
-                title = :title,
-                message = :message,
-                source_module = :sourceModule,
-                source_ref_type = :sourceRefType,
-                source_ref_id = :sourceRefId,
-                action_label = :actionLabel,
-                action_url = :actionUrl,
-                active = 1,
-                resolved_at = NULL,
-                metadata_json = :metadataJson,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE notification_code = :notificationCode
-              AND recipient_user_id = :recipientUserId
-              AND deleted = 0
-            """, notificationParams(
-            recipientUserId,
-            notificationCode,
-            type,
-            normalizedSeverity,
-            title,
-            message,
-            sourceModule,
-            sourceRefType,
-            sourceRefId,
-            actionLabel,
-            actionUrl,
-            metadata
-        ));
-        if (updated > 0) {
-            return;
-        }
         jdbcTemplate.update("""
             INSERT INTO core_notifications (
                 notification_code, recipient_user_id, notification_type, severity, title, message,
@@ -311,6 +276,22 @@ public class NotificationApplicationService {
                 :sourceModule, :sourceRefType, :sourceRefId, :actionLabel, :actionUrl,
                 1, :metadataJson, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
             )
+            ON DUPLICATE KEY UPDATE
+                recipient_user_id = VALUES(recipient_user_id),
+                notification_type = VALUES(notification_type),
+                severity = VALUES(severity),
+                title = VALUES(title),
+                message = VALUES(message),
+                source_module = VALUES(source_module),
+                source_ref_type = VALUES(source_ref_type),
+                source_ref_id = VALUES(source_ref_id),
+                action_label = VALUES(action_label),
+                action_url = VALUES(action_url),
+                active = 1,
+                resolved_at = NULL,
+                metadata_json = VALUES(metadata_json),
+                deleted = 0,
+                updated_at = CURRENT_TIMESTAMP
             """, notificationParams(
             recipientUserId,
             notificationCode,

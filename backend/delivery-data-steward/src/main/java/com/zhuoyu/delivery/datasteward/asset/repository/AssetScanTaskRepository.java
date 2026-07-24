@@ -250,7 +250,25 @@ public class AssetScanTaskRepository {
             """, new MapSqlParameterSource("limit", Math.max(1, Math.min(limit, 100))), ROW_MAPPER);
     }
 
-    public boolean hasActiveOrRecentMappingScan(Long projectId, String rootPath, Instant cutoff) {
+    public int recoverStaleActiveScans(Instant staleCutoff) {
+        return jdbcTemplate.update("""
+            UPDATE data_asset_scan_tasks
+            SET status = 'FAILED',
+                progress_message = '扫描任务租约已过期，等待重新巡检',
+                failure_reason = 'SCAN_LEASE_EXPIRED',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE deleted = 0
+              AND status IN ('PENDING', 'RUNNING')
+              AND COALESCE(updated_at, started_at, created_at) < :staleCutoff
+            """, new MapSqlParameterSource("staleCutoff", Timestamp.from(staleCutoff)));
+    }
+
+    public boolean hasActiveOrRecentMappingScan(
+        Long projectId,
+        String rootPath,
+        Instant recentCutoff,
+        Instant activeCutoff
+    ) {
         Integer count = jdbcTemplate.queryForObject("""
             SELECT COUNT(1)
             FROM data_asset_scan_tasks
@@ -258,13 +276,21 @@ public class AssetScanTaskRepository {
               AND project_id = :projectId
               AND root_path = :rootPath
               AND (
-                    status IN ('PENDING', 'RUNNING')
-                    OR COALESCE(completed_at, started_at, created_at) >= :cutoff
+                    (
+                        status IN ('PENDING', 'RUNNING')
+                        AND COALESCE(updated_at, started_at, created_at) >= :activeCutoff
+                    )
+                    OR (
+                        status NOT IN ('PENDING', 'RUNNING')
+                        AND COALESCE(failure_reason, '') <> 'SCAN_LEASE_EXPIRED'
+                        AND COALESCE(completed_at, started_at, created_at) >= :recentCutoff
+                    )
                   )
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("rootPath", rootPath)
-            .addValue("cutoff", Timestamp.from(cutoff)), Integer.class);
+            .addValue("recentCutoff", Timestamp.from(recentCutoff))
+            .addValue("activeCutoff", Timestamp.from(activeCutoff)), Integer.class);
         return count != null && count > 0;
     }
 

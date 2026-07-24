@@ -5,6 +5,8 @@ import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliat
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceBatchResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceItemResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernancePreviewResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.RelocationAmbiguityItemResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.RelocationSelectionRequest;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.ReviewRequest;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.api.PageResponse;
@@ -24,13 +26,16 @@ public class StorageReconciliationGovernanceController {
 
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final StorageReconciliationGovernanceApplicationService applicationService;
+    private final StorageRelocationAmbiguityApplicationService ambiguityApplicationService;
 
     public StorageReconciliationGovernanceController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
-        StorageReconciliationGovernanceApplicationService applicationService
+        StorageReconciliationGovernanceApplicationService applicationService,
+        StorageRelocationAmbiguityApplicationService ambiguityApplicationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.applicationService = applicationService;
+        this.ambiguityApplicationService = ambiguityApplicationService;
     }
 
     @PostMapping("/projects/{projectId}/storage-reconciliation-batches:preview")
@@ -86,6 +91,28 @@ public class StorageReconciliationGovernanceController {
     ) {
         return ApiResponse.success(applicationService.cancel(
             currentUserId(), batchId, request == null ? null : request.confirmed()));
+    }
+
+    @GetMapping("/projects/{projectId}/storage-relocation-ambiguities")
+    public ApiResponse<PageResponse<RelocationAmbiguityItemResponse>> relocationAmbiguities(
+        @PathVariable Long projectId,
+        @RequestParam(defaultValue = "1") Integer pageNo,
+        @RequestParam(defaultValue = "20") Integer pageSize
+    ) {
+        return ApiResponse.success(ambiguityApplicationService.list(
+            currentUserId(), projectId, pageNo, pageSize));
+    }
+
+    @PutMapping(
+        "/projects/{projectId}/storage-relocation-ambiguities/{batchId}/items/{itemId}:resolve")
+    public ApiResponse<RelocationAmbiguityItemResponse> resolveRelocationAmbiguity(
+        @PathVariable Long projectId,
+        @PathVariable Long batchId,
+        @PathVariable Long itemId,
+        @RequestBody RelocationSelectionRequest request
+    ) {
+        return ApiResponse.success(ambiguityApplicationService.resolve(
+            currentUserId(), projectId, batchId, itemId, request));
     }
 
     private Long currentUserId() {

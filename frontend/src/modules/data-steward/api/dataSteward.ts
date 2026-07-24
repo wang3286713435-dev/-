@@ -625,6 +625,34 @@ export interface ReconciliationGovernanceItemsPage {
   total: number;
 }
 
+export interface RelocationCandidate {
+  fileId: number;
+  assetUuid: string;
+  fileName: string;
+  sizeBytes: number;
+  logicalDirectory: string;
+  updatedAt: string | null;
+}
+
+export interface RelocationAmbiguityItem {
+  batchId: number;
+  itemId: number;
+  projectId: number;
+  sourceFileName: string;
+  sourceSizeBytes: number;
+  sourcePathHint: string | null;
+  candidates: RelocationCandidate[];
+  rowVersion: number;
+  updatedAt: string | null;
+}
+
+export interface RelocationAmbiguityItemsPage {
+  items: RelocationAmbiguityItem[];
+  pageNo: number;
+  pageSize: number;
+  total: number;
+}
+
 export interface ReconciliationSoftRetirementRequest {
   itemIds: number[];
   batchVersion: number;
@@ -2300,6 +2328,31 @@ export async function cancelReconciliationGovernanceBatch(batchId: number) {
   const { data } = await http.post<ApiResponse<ReconciliationGovernanceBatch>>(
     `/api/data-steward/storage-reconciliation-batches/${batchId}:cancel`,
     { confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchRelocationAmbiguities(
+  projectId: number,
+  params: { pageNo?: number; pageSize?: number } = {}
+) {
+  const { data } = await http.get<ApiResponse<RelocationAmbiguityItemsPage>>(
+    `/api/data-steward/projects/${projectId}/storage-relocation-ambiguities`,
+    { ...reconciliationRequest, params }
+  );
+  return data.data;
+}
+
+export async function resolveRelocationAmbiguity(
+  projectId: number,
+  batchId: number,
+  itemId: number,
+  payload: { candidateFileId: number; rowVersion: number; note?: string }
+) {
+  const { data } = await http.put<ApiResponse<RelocationAmbiguityItem>>(
+    `/api/data-steward/projects/${projectId}/storage-relocation-ambiguities/${batchId}/items/${itemId}:resolve`,
+    { ...payload, confirmed: true },
     reconciliationRequest
   );
   return data.data;

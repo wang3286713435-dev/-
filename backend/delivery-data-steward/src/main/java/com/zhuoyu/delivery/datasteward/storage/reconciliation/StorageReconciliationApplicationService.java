@@ -565,7 +565,7 @@ public class StorageReconciliationApplicationService {
             .map(GovernanceCandidateEvidence::evidenceHash)
             .collect(Collectors.joining("|"));
         return sha256(String.join("|",
-            String.valueOf(projectId), scan.sourceStateGateVersion(), String.valueOf(scan.latestCompletedAt()),
+            String.valueOf(projectId), scan.sourceStateGateVersion(),
             String.valueOf(scan.enabledMappingCount()),
             String.valueOf(scan.sourceStateGateVerifiedMappingCount()), itemHashes
         ));

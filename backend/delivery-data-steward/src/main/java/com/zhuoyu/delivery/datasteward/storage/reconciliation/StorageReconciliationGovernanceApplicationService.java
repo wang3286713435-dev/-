@@ -83,7 +83,21 @@ public class StorageReconciliationGovernanceApplicationService {
         requireConfirmed(confirmed);
         GovernanceEvidence evidence = reconciliationService.governanceEvidence(projectId);
         validateGovernanceEvidence(evidence);
+        return persistEvidence(userId, evidence);
+    }
 
+    @Transactional
+    GovernanceBatchResponse ensureSystemBatch(Long projectId) {
+        GovernanceEvidence evidence = reconciliationService.governanceEvidence(projectId);
+        validateGovernanceEvidence(evidence);
+        if (evidence.ambiguousCandidateCount() == 0) {
+            return null;
+        }
+        return persistEvidence(requireSystemAdminId(), evidence);
+    }
+
+    private GovernanceBatchResponse persistEvidence(Long userId, GovernanceEvidence evidence) {
+        Long projectId = evidence.projectId();
         GovernanceBatchResponse existing = findBatchByEvidence(projectId, evidence.evidenceHash());
         if (existing != null) {
             return existing;
@@ -629,6 +643,30 @@ public class StorageReconciliationGovernanceApplicationService {
     private long count(String sql, MapSqlParameterSource params) {
         Long value = jdbcTemplate.queryForObject(sql, params, Long.class);
         return value == null ? 0 : value;
+    }
+
+    private Long requireSystemAdminId() {
+        List<Long> rows = jdbcTemplate.query("""
+            SELECT id
+            FROM core_users
+            WHERE deleted = 0
+              AND status = 'ACTIVE'
+              AND LOWER(username) IN ('admin', 'platform.admin')
+            ORDER BY CASE LOWER(username)
+                WHEN 'admin' THEN 0
+                WHEN 'platform.admin' THEN 1
+                ELSE 2
+              END
+            LIMIT 1
+            """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
+        if (rows.isEmpty()) {
+            throw new BusinessException(
+                "STORAGE_RECONCILIATION_SYSTEM_ADMIN_MISSING",
+                "平台管理员账号不可用，暂时无法生成文件位置确认任务。",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+        return rows.getFirst();
     }
 
     private record BatchRecord(Long id, Long projectId, String status, long rowVersion) {
