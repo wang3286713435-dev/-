@@ -378,11 +378,15 @@ fi
 if ! rg -n 'readAllBytes\s*\(' \
   backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java \
   backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java >/dev/null \
-  && rg -n 'QUEUE_MAX_FILE_SIZE_BYTES\s*=\s*2L\s*\*\s*1024' \
-    backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java >/dev/null; then
-  pass "M3Y-3 streaming path and 2 GiB hard limit remain intact"
+  && rg -n 'MAX_FILE_SIZE_BYTES\s*=\s*ObjectWriteArgs\.MAX_OBJECT_SIZE' \
+    backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageObjectificationQueueCapacityPolicy.java >/dev/null \
+  && rg -n 'StorageObjectificationQueueCapacityPolicy\.MAX_FILE_SIZE_BYTES' \
+    backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMigrationApplicationService.java >/dev/null \
+  && rg -n '\.stream\(inputStream,\s*objectSize,\s*partSizeFor\(objectSize\)\)' \
+    backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageMultipartUploadPolicy.java >/dev/null; then
+  pass "M3Y queue streaming multipart path and SDK object-size limit remain intact"
 else
-  fail "streaming path or 2 GiB hard limit regressed"
+  fail "streaming multipart path or SDK object-size limit regressed"
 fi
 
 HOST_LAN_IP="${M3Y4_LAN_IP:-$(ipconfig getifaddr en0 2>/dev/null || true)}"

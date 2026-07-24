@@ -43,6 +43,7 @@ public class StorageService {
 
     private final StorageProperties storageProperties;
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final StorageMultipartUploadPolicy multipartUploadPolicy = new StorageMultipartUploadPolicy();
 
     public StorageService(StorageProperties storageProperties, NamedParameterJdbcTemplate jdbcTemplate) {
         this.storageProperties = storageProperties;
@@ -265,12 +266,8 @@ public class StorageService {
         try {
             ensureBucket(provider.client(), bucket);
             try (InputStream inputStream = Files.newInputStream(sourcePath)) {
-                provider.client().putObject(PutObjectArgs.builder()
-                    .bucket(bucket)
-                    .object(objectKey)
-                    .contentType(contentType)
-                    .stream(inputStream, sizeBytes, -1)
-                    .build());
+                multipartUploadPolicy.upload(
+                    provider.client(), bucket, objectKey, contentType, inputStream, sizeBytes);
             }
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(bucket)

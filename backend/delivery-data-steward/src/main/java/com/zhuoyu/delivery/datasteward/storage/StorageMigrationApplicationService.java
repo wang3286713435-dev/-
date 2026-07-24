@@ -154,12 +154,14 @@ public class StorageMigrationApplicationService {
     private static final int QUEUE_DEFAULT_TOTAL_FILES = 20;
     private static final int QUEUE_MAX_TOTAL_FILES = 200;
     private static final long QUEUE_DEFAULT_TOTAL_BYTES = 200L * 1024L * 1024L;
-    private static final long QUEUE_MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
+    private static final long QUEUE_MAX_TOTAL_BYTES =
+        StorageObjectificationQueueCapacityPolicy.MAX_FILE_SIZE_BYTES;
     private static final int QUEUE_DEFAULT_FILES_PER_TICK = 5;
     private static final int QUEUE_MAX_FILES_PER_TICK = 20;
     private static final long QUEUE_DEFAULT_BYTES_PER_TICK = 50L * 1024L * 1024L;
     private static final long QUEUE_MAX_BYTES_PER_TICK = 200L * 1024L * 1024L;
-    private static final long QUEUE_MAX_FILE_SIZE_BYTES = 2L * 1024L * 1024L * 1024L;
+    private static final long QUEUE_MAX_FILE_SIZE_BYTES =
+        StorageObjectificationQueueCapacityPolicy.MAX_FILE_SIZE_BYTES;
     private static final long QUEUE_LEASE_SECONDS = 180L;
     private static final long QUEUE_HEARTBEAT_SECONDS = 30L;
     private static final long QUEUE_STALE_HEARTBEAT_SECONDS = 360L;
@@ -175,6 +177,8 @@ public class StorageMigrationApplicationService {
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
     private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
+    private final StorageObjectificationQueueCapacityPolicy queueCapacityPolicy =
+        new StorageObjectificationQueueCapacityPolicy();
     private final StorageObjectificationAutopilotPolicy autopilotPolicy =
         new StorageObjectificationAutopilotPolicy();
     private final StorageObjectificationRuntimePolicy runtimePolicy =
@@ -2568,7 +2572,7 @@ public class StorageMigrationApplicationService {
             config.maxTotalFiles(),
             config.maxTotalBytes(),
             Math.min(config.maxTotalFiles(), RUN_MAX_FILES_PER_PROJECT),
-            Math.min(config.maxTotalBytes(), RUN_MAX_BYTES_PER_PROJECT),
+            queueCapacityPolicy.maximumBytesPerProject(config.maxTotalBytes()),
             config.maxFileSizeBytes(),
             1,
             null,
@@ -3708,7 +3712,7 @@ public class StorageMigrationApplicationService {
         }
         if (value <= 0 || value > QUEUE_MAX_TOTAL_BYTES) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_TOTAL_BYTES_LIMIT_EXCEEDED",
-                "后台任务单次排队容量不能超过 4GB。", HttpStatus.BAD_REQUEST);
+                "后台任务单次排队容量不能超过 5TiB。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
@@ -3741,7 +3745,7 @@ public class StorageMigrationApplicationService {
         }
         if (value <= 0 || value > QUEUE_MAX_FILE_SIZE_BYTES) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_FILE_SIZE_LIMIT_EXCEEDED",
-                "后台队列单文件上限为 2GiB。", HttpStatus.BAD_REQUEST);
+                "后台队列单文件上限为 5TiB。", HttpStatus.BAD_REQUEST);
         }
         return value;
     }
