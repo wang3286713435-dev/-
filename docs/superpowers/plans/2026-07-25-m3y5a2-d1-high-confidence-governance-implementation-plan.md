@@ -135,7 +135,7 @@ Owner：frontend/data-steward
 
 允许修改：
 
-- `frontend/src/modules/data-steward/pages/DataStewardIssuesPage.vue`
+- `frontend/src/modules/data-steward/pages/AssetQualityOverviewPage.vue`
 - 必要的同模块 API、类型和样式文件
 - 专项前端测试
 
