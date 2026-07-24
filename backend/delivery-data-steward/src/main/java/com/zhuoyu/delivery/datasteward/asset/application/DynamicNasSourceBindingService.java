@@ -54,23 +54,21 @@ public class DynamicNasSourceBindingService {
 
         BindingRow exact = findExact(mapping.projectId(), mapping.id(), pathDigest);
         if (exact != null) {
-            return updateObservedBinding(
+            return updateExactObservedBinding(
                 exact, mapping.id(), sourceLocator, pathDigest, fileKeyDigest, quickFingerprint,
-                null, sizeBytes, sourceMtimeMillis, false, operatorId);
+                null, sizeBytes, sourceMtimeMillis, operatorId);
         }
 
         List<BindingRow> fileKeyMatches = missingLocatorMatches(
             findByFileKey(mapping.projectId(), mapping.id(), fileKeyDigest));
         if (!fileKeyMatches.isEmpty()) {
-            if (fileKeyMatches.size() == 1) {
-                return updateObservedBinding(
-                    fileKeyMatches.getFirst(), mapping.id(), sourceLocator, pathDigest, fileKeyDigest,
-                    quickFingerprint, null, sizeBytes, sourceMtimeMillis, true, operatorId);
-            }
+            String checksum = sha256File(normalizedPath);
             createGovernance(
-                mapping, null, pathDigest, "AMBIGUOUS_FILE_KEY",
-                fileKeyMatches, sizeBytes, quickFingerprint, null, operatorId);
-            return Observation.governance(pathDigest, quickFingerprint, null);
+                mapping, null, pathDigest,
+                fileKeyMatches.size() == 1
+                    ? "UNIQUE_FILE_KEY_RELOCATION_CANDIDATE" : "AMBIGUOUS_FILE_KEY",
+                fileKeyMatches, sizeBytes, quickFingerprint, checksum, operatorId);
+            return Observation.governance(pathDigest, quickFingerprint, checksum);
         }
 
         String checksum = null;
@@ -83,9 +81,10 @@ public class DynamicNasSourceBindingService {
                 .filter(candidate -> observedChecksum.equalsIgnoreCase(candidate.checksum()))
                 .toList();
             if (checksumMatches.size() == 1) {
-                return updateObservedBinding(
-                    checksumMatches.getFirst(), mapping.id(), sourceLocator, pathDigest, fileKeyDigest,
-                    quickFingerprint, checksum, sizeBytes, sourceMtimeMillis, true, operatorId);
+                createGovernance(
+                    mapping, null, pathDigest, "UNIQUE_CHECKSUM_RELOCATION_CANDIDATE",
+                    checksumMatches, sizeBytes, quickFingerprint, checksum, operatorId);
+                return Observation.governance(pathDigest, quickFingerprint, checksum);
             }
             if (checksumMatches.size() > 1) {
                 createGovernance(
@@ -184,7 +183,7 @@ public class DynamicNasSourceBindingService {
         return binding.fileId();
     }
 
-    private Observation updateObservedBinding(
+    private Observation updateExactObservedBinding(
         BindingRow binding,
         Long observedMappingId,
         String sourceLocator,
@@ -194,7 +193,6 @@ public class DynamicNasSourceBindingService {
         String observedChecksum,
         long sizeBytes,
         long sourceMtimeMillis,
-        boolean rebound,
         Long operatorId
     ) {
         int stableCount = policy.nextStableObservationCount(
@@ -279,7 +277,7 @@ public class DynamicNasSourceBindingService {
                 List.of(binding), sizeBytes, quickFingerprint, checksum, operatorId);
         }
         return new Observation(
-            rebound ? "REBOUND" : "EXISTING",
+            "EXISTING",
             binding.fileId(),
             binding.assetUuid(),
             pathDigest,

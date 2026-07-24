@@ -2,6 +2,8 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 
 final class DynamicNasSourceBindingPolicy {
 
+    static final String GOVERNANCE_RULE_VERSION = "M3Y5A2-D1-R1";
+
     String contentState(
         String authorityMode,
         int stableObservationCount,
@@ -37,5 +39,33 @@ final class DynamicNasSourceBindingPolicy {
             return Math.max(1, previousCount + 1);
         }
         return 1;
+    }
+
+    boolean canApplyRelocation(RelocationEvidence evidence) {
+        return evidence != null
+            && evidence.completeRecursiveScan()
+            && evidence.successfulScan()
+            && evidence.stableObservationCount() >= 2
+            && evidence.fullSha256()
+            && evidence.sameProject()
+            && evidence.uniqueCandidate()
+            && evidence.sourceMissingOrInvalid()
+            && evidence.lifecycleActive()
+            && !evidence.businessReferenceConflict()
+            && !evidence.multipleActivePaths();
+    }
+
+    record RelocationEvidence(
+        boolean completeRecursiveScan,
+        boolean successfulScan,
+        int stableObservationCount,
+        boolean fullSha256,
+        boolean sameProject,
+        boolean uniqueCandidate,
+        boolean sourceMissingOrInvalid,
+        boolean lifecycleActive,
+        boolean businessReferenceConflict,
+        boolean multipleActivePaths
+    ) {
     }
 }

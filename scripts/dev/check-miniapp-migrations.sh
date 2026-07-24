@@ -5,7 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MIGRATION_DIR="${ROOT_DIR}/backend/delivery-app/src/main/resources/db/migration"
 FIXED_BASE_REF="375a5651ab1d1ed5b0994f042931768170ba7811"
 BASE_REF="${MINIAPP_BASE_REF:-${FIXED_BASE_REF}}"
-EXPECTED_NEW_MIGRATION="V59__miniapp_minimum_launch_hardening.sql"
+EXPECTED_NEW_MIGRATIONS=(
+  "V59__miniapp_minimum_launch_hardening.sql"
+  "V60__m3y5a2_dynamic_nas_source_binding.sql"
+  "V61__m3y5a2_d1_high_confidence_governance.sql"
+)
 
 pass() {
   printf '[PASS] %s\n' "$1"
@@ -43,10 +47,9 @@ comm -23 "${TMP_DIR}/base.txt" "${TMP_DIR}/current.txt" >"${TMP_DIR}/deleted.txt
   || fail "BASE-0 迁移被删除：$(paste -sd ',' "${TMP_DIR}/deleted.txt")"
 
 comm -13 "${TMP_DIR}/base.txt" "${TMP_DIR}/current.txt" >"${TMP_DIR}/added.txt"
-[[ "$(wc -l <"${TMP_DIR}/added.txt" | tr -d ' ')" == "1" ]] \
-  || fail "DB-0 相对 BASE-0 必须且只能新增 1 个迁移"
-[[ "$(cat "${TMP_DIR}/added.txt")" == "${EXPECTED_NEW_MIGRATION}" ]] \
-  || fail "唯一新增迁移必须是 ${EXPECTED_NEW_MIGRATION}"
+printf '%s\n' "${EXPECTED_NEW_MIGRATIONS[@]}" | sort >"${TMP_DIR}/expected-added.txt"
+cmp -s "${TMP_DIR}/expected-added.txt" "${TMP_DIR}/added.txt" \
+  || fail "DB-0 相对 BASE-0 只能新增 V59、M3Y-5A2 V60 与 M3Y-5A2-D1 V61"
 
 while IFS= read -r migration_name; do
   git -C "${ROOT_DIR}" show \
@@ -56,7 +59,7 @@ while IFS= read -r migration_name; do
     || fail "已执行迁移被修改：${migration_name}"
 done <"${TMP_DIR}/base.txt"
 
-for version in 52 53 54 55 56 57 58; do
+for version in 52 53 54 55 56 57 58 59 60 61; do
   count="$(find "${MIGRATION_DIR}" -maxdepth 1 -type f -name "V${version}__*.sql" | wc -l | tr -d ' ')"
   [[ "${count}" == "1" ]] || fail "V${version} 必须且只能存在一份"
 done
@@ -67,10 +70,10 @@ base_max="$(
 current_max="$(
   sed -nE 's/^V([0-9]+)__.*/\1/p' "${TMP_DIR}/current.txt" | sort -n | tail -1
 )"
-[[ "${base_max}" == "58" && "${current_max}" == "59" ]] \
+[[ "${base_max}" == "58" && "${current_max}" == "61" ]] \
   || fail "迁移序列异常：BASE-0=V${base_max}，当前=V${current_max}"
 
 pass "固定 BASE-0 SHA 为 ${FIXED_BASE_REF}"
 pass "V52-V58 均逐字节保持不变"
-pass "相对 BASE-0 仅新增 ${EXPECTED_NEW_MIGRATION}"
-pass "Flyway 版本唯一且当前最高为 V59"
+pass "相对 BASE-0 仅新增 ${EXPECTED_NEW_MIGRATIONS[*]}"
+pass "Flyway 版本唯一且当前最高为 V61"

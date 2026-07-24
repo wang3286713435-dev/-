@@ -41,4 +41,33 @@ class DynamicNasSourceBindingPolicyTest {
         assertThat(policy.contentState("PLATFORM_PRIMARY", 5, 10L, 20L, 10L, 20L))
             .isEqualTo("IN_SYNC");
     }
+
+    @Test
+    void relocationFailsClosedUntilEveryPostScanGatePasses() {
+        DynamicNasSourceBindingPolicy.RelocationEvidence eligible =
+            new DynamicNasSourceBindingPolicy.RelocationEvidence(
+                true, true, 2, true, true, true, true, true, false, false);
+
+        assertThat(policy.canApplyRelocation(eligible)).isTrue();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            false, true, 2, true, true, true, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, false, 2, true, true, true, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 1, true, true, true, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, false, true, true, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, false, true, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, true, false, true, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, true, true, false, true, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, true, true, true, false, false, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, true, true, true, true, true, false))).isFalse();
+        assertThat(policy.canApplyRelocation(new DynamicNasSourceBindingPolicy.RelocationEvidence(
+            true, true, 2, true, true, true, true, true, false, true))).isFalse();
+    }
 }
