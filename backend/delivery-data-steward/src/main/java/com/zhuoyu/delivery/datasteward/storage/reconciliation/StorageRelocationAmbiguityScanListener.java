@@ -15,13 +15,22 @@ public class StorageRelocationAmbiguityScanListener {
     private static final Logger log = LoggerFactory.getLogger(StorageRelocationAmbiguityScanListener.class);
 
     private final StorageRelocationAmbiguityApplicationService applicationService;
+    private final StorageHighConfidenceSourceGovernanceApplicationService
+        highConfidenceGovernanceService;
+    private final StorageFileSourceGovernanceApplicationService
+        fileSourceGovernanceService;
     private final TaskExecutor taskExecutor;
 
     public StorageRelocationAmbiguityScanListener(
         StorageRelocationAmbiguityApplicationService applicationService,
+        StorageHighConfidenceSourceGovernanceApplicationService
+            highConfidenceGovernanceService,
+        StorageFileSourceGovernanceApplicationService fileSourceGovernanceService,
         @Qualifier("storageRelocationTaskExecutor") TaskExecutor taskExecutor
     ) {
         this.applicationService = applicationService;
+        this.highConfidenceGovernanceService = highConfidenceGovernanceService;
+        this.fileSourceGovernanceService = fileSourceGovernanceService;
         this.taskExecutor = taskExecutor;
     }
 
@@ -40,6 +49,20 @@ public class StorageRelocationAmbiguityScanListener {
             applicationService.handleCompletedScan(event);
         } catch (Exception exception) {
             log.warn("Relocation ambiguity scan hook failed for taskId={}: {}",
+                event == null ? null : event.scanTaskId(), exception.getMessage());
+        }
+        try {
+            highConfidenceGovernanceService.recordCompletedScanEvidence(event);
+            highConfidenceGovernanceService.applyCompletedScanHighConfidence(event);
+        } catch (Exception exception) {
+            log.warn("High-confidence source governance scan hook failed for taskId={}: {}",
+                event == null ? null : event.scanTaskId(), exception.getMessage());
+        }
+        try {
+            fileSourceGovernanceService.refreshProjects(
+                event == null ? null : event.projectIds());
+        } catch (Exception exception) {
+            log.warn("Source governance notification hook failed for taskId={}: {}",
                 event == null ? null : event.scanTaskId(), exception.getMessage());
         }
     }

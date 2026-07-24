@@ -5,6 +5,9 @@ import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGove
 import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationExecuteRequest;
 import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureGovernanceDtos.ReclassificationResponse;
 import com.zhuoyu.delivery.datasteward.storage.StorageObjectificationFailureReclassificationService;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceDtos.GovernanceGroupDetailResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceDtos.GovernanceGroupListResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceDtos.GovernanceGroupResolveRequest;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.ConfirmedRequest;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceBatchResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationGovernanceDtos.GovernanceItemResponse;
@@ -33,17 +36,23 @@ public class StorageReconciliationGovernanceController {
     private final StorageRelocationAmbiguityApplicationService ambiguityApplicationService;
     private final StorageObjectificationFailureReclassificationService
         failureReclassificationService;
+    private final StorageFileSourceGovernanceApplicationService
+        fileSourceGovernanceApplicationService;
 
     public StorageReconciliationGovernanceController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
         StorageReconciliationGovernanceApplicationService applicationService,
         StorageRelocationAmbiguityApplicationService ambiguityApplicationService,
-        StorageObjectificationFailureReclassificationService failureReclassificationService
+        StorageObjectificationFailureReclassificationService failureReclassificationService,
+        StorageFileSourceGovernanceApplicationService
+            fileSourceGovernanceApplicationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.applicationService = applicationService;
         this.ambiguityApplicationService = ambiguityApplicationService;
         this.failureReclassificationService = failureReclassificationService;
+        this.fileSourceGovernanceApplicationService =
+            fileSourceGovernanceApplicationService;
     }
 
     @PostMapping("/projects/{projectId}/storage-reconciliation-batches:preview")
@@ -137,6 +146,35 @@ public class StorageReconciliationGovernanceController {
     ) {
         return ApiResponse.success(failureReclassificationService.execute(
             currentUserId(), request));
+    }
+
+    @GetMapping("/file-source-governance/groups")
+    public ApiResponse<GovernanceGroupListResponse> fileSourceGovernanceGroups(
+        @RequestParam(required = false) Long projectId,
+        @RequestParam(required = false) String status,
+        @RequestParam(required = false) String disposition,
+        @RequestParam(defaultValue = "1") Integer pageNo,
+        @RequestParam(defaultValue = "20") Integer pageSize
+    ) {
+        return ApiResponse.success(fileSourceGovernanceApplicationService.list(
+            currentUserId(), projectId, status, disposition, pageNo, pageSize));
+    }
+
+    @GetMapping("/file-source-governance/groups/{groupId}")
+    public ApiResponse<GovernanceGroupDetailResponse> fileSourceGovernanceGroup(
+        @PathVariable String groupId
+    ) {
+        return ApiResponse.success(fileSourceGovernanceApplicationService.get(
+            currentUserId(), groupId));
+    }
+
+    @PostMapping("/file-source-governance/groups/{groupId}:resolve")
+    public ApiResponse<GovernanceGroupDetailResponse> resolveFileSourceGovernanceGroup(
+        @PathVariable String groupId,
+        @RequestBody GovernanceGroupResolveRequest request
+    ) {
+        return ApiResponse.success(fileSourceGovernanceApplicationService.resolve(
+            currentUserId(), groupId, request));
     }
 
     private Long currentUserId() {

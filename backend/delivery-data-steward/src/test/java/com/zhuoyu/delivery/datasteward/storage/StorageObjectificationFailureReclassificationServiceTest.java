@@ -18,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,7 +51,8 @@ class StorageObjectificationFailureReclassificationServiceTest {
         when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
         AuditLogApplicationService audit = mock(AuditLogApplicationService.class);
         StorageObjectificationFailureReclassificationService service =
-            new StorageObjectificationFailureReclassificationService(jdbcTemplate, audit);
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate, audit, false);
 
         var dryRun = service.dryRun(
             1L,
@@ -77,6 +79,16 @@ class StorageObjectificationFailureReclassificationServiceTest {
             .anyMatch(sql -> sql.contains("UPDATE data_objectification_job_items"))
             .anyMatch(sql -> sql.contains("UPDATE data_objectification_jobs"))
             .noneMatch(sql -> sql.contains("INSERT INTO data_objectification"));
+        String retrySql = sqlCaptor.getAllValues().stream()
+            .filter(sql -> sql.contains("UPDATE data_objectification_job_items"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(retrySql)
+            .doesNotContain("current_binding.row_version")
+            .contains("current_binding.size_bytes = :snapshotSizeBytes")
+            .contains("current_binding.source_mtime_millis = :snapshotMtimeMillis")
+            .contains("current_binding.source_path_digest = :snapshotPathDigest")
+            .contains("LOWER(current_binding.checksum) = LOWER(:snapshotChecksum)");
     }
 
     @Test
@@ -101,7 +113,8 @@ class StorageObjectificationFailureReclassificationServiceTest {
         StorageObjectificationFailureReclassificationService service =
             new StorageObjectificationFailureReclassificationService(
                 jdbcTemplate,
-                mock(AuditLogApplicationService.class));
+                mock(AuditLogApplicationService.class),
+                false);
 
         var response = service.dryRun(
             1L,
@@ -136,7 +149,8 @@ class StorageObjectificationFailureReclassificationServiceTest {
         StorageObjectificationFailureReclassificationService service =
             new StorageObjectificationFailureReclassificationService(
                 jdbcTemplate,
-                mock(AuditLogApplicationService.class));
+                mock(AuditLogApplicationService.class),
+                false);
 
         var response = service.dryRun(
             1L,
@@ -145,6 +159,69 @@ class StorageObjectificationFailureReclassificationServiceTest {
         assertThat(response.retryCandidateCount()).isZero();
         assertThat(response.items()).singleElement().satisfies(item ->
             assertThat(item.disposition()).isEqualTo("GOVERNANCE_REQUIRED"));
+    }
+
+    @Test
+    void runningAutopilotGroupsSourceFailuresWithoutBindingIdsInAggregationKey()
+        throws Exception {
+        Path missingOne = tempDir.resolve("missing-one.bin");
+        Path missingTwo = tempDir.resolve("missing-two.bin");
+        Instant updatedAt = Instant.parse("2026-07-25T01:30:00Z");
+        ResultSet first = failureRow(
+            missingOne, tempDir, 12L, 100L, "e".repeat(64),
+            "f".repeat(64), updatedAt, null);
+        ResultSet second = failureRow(
+            missingTwo, tempDir, 12L, 100L, "e".repeat(64),
+            "1".repeat(64), updatedAt.plusSeconds(1), null);
+        when(second.getLong("id")).thenReturn(102L);
+        when(second.getLong("file_id")).thenReturn(402L);
+        when(second.getObject("source_binding_id", Long.class)).thenReturn(502L);
+        when(second.getObject("binding_mapping_id", Long.class)).thenReturn(22L);
+
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            RowMapper<?> mapper = invocation.getArgument(2);
+            if (sql.contains("SELECT operator_user_id")) {
+                ResultSet operator = mock(ResultSet.class);
+                when(operator.getLong("operator_user_id")).thenReturn(7L);
+                return List.of(mapper.mapRow(operator, 0));
+            }
+            return List.of(mapper.mapRow(first, 0), mapper.mapRow(second, 1));
+        });
+        List<String> sqlUpdates = new ArrayList<>();
+        List<SqlParameterSource> parameters = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                sqlUpdates.add(invocation.getArgument(0));
+                parameters.add(invocation.getArgument(1));
+                return 1;
+            });
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isEqualTo(2);
+        assertThat(result.scheduledRetryCount()).isZero();
+        assertThat(result.governanceItemCount()).isEqualTo(2);
+        assertThat(result.affectedProjectIds()).containsExactly(301L);
+        assertThat(sqlUpdates).filteredOn(sql ->
+            sql.contains("INSERT INTO data_file_source_governance_items"))
+            .allMatch(sql -> sql.contains("JSON_ARRAY()"));
+        List<Object> aggregationKeys = parameters.stream()
+            .filter(source -> source.hasValue("aggregationKey"))
+            .map(source -> source.getValue("aggregationKey"))
+            .toList();
+        assertThat(aggregationKeys).hasSize(2).allSatisfy(key ->
+            assertThat(key).isEqualTo(aggregationKeys.getFirst()));
     }
 
     private NamedParameterJdbcTemplate jdbcFor(ResultSet row) {
@@ -187,6 +264,8 @@ class StorageObjectificationFailureReclassificationServiceTest {
         when(resultSet.getString("failure_code")).thenReturn("UNCLASSIFIED");
         when(resultSet.getString("failure_category")).thenReturn("UNKNOWN");
         when(resultSet.getString("retry_disposition")).thenReturn("MANUAL_RETRY");
+        when(resultSet.getInt("retry_count")).thenReturn(0);
+        when(resultSet.getInt("auto_retry_count")).thenReturn(0);
         when(resultSet.getObject("item_size_bytes", Long.class)).thenReturn(size);
         when(resultSet.getString("item_checksum")).thenReturn(checksum);
         when(resultSet.getObject("source_binding_id", Long.class)).thenReturn(501L);
@@ -198,6 +277,7 @@ class StorageObjectificationFailureReclassificationServiceTest {
         when(resultSet.getString("circuit_state")).thenReturn("CLOSED");
         when(resultSet.getString("job_status")).thenReturn("COMPLETED_WITH_FAILURES");
         when(resultSet.getObject("binding_project_id", Long.class)).thenReturn(301L);
+        when(resultSet.getObject("binding_mapping_id", Long.class)).thenReturn(21L);
         when(resultSet.getString("source_locator")).thenReturn(source.toString());
         when(resultSet.getString("source_path_digest")).thenReturn(pathDigest);
         when(resultSet.getObject("binding_size_bytes", Long.class)).thenReturn(size);

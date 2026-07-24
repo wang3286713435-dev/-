@@ -253,7 +253,7 @@ public class StorageRelocationAmbiguityApplicationService {
             notificationApplicationService.resolveNotificationsByCodePrefix(prefix);
             return 0;
         }
-        return notificationApplicationService.notifyProjectRoleUsers(
+        int notified = notificationApplicationService.notifyProjectRoleUsers(
             projectId,
             PROJECT_ADMIN_ROLE,
             prefix,
@@ -267,6 +267,22 @@ public class StorageRelocationAmbiguityApplicationService {
             "去确认",
             "/data-steward/quality?ambiguityProjectId=" + projectId
         );
+        if (notified == 0) {
+            notificationApplicationService.notifySuperAdmins(
+                prefix + ":SUPERADMIN",
+                "FILE_RELOCATION_AMBIGUITY",
+                "WARNING",
+                "有文件位置需要确认",
+                "巡检发现 " + unresolved
+                    + " 个改名或移动后的文件存在多个候选，且项目没有管理员，已回退通知超级管理员。",
+                MODULE_CODE,
+                "PROJECT",
+                String.valueOf(projectId),
+                "去确认",
+                "/data-steward/quality?ambiguityProjectId=" + projectId
+            );
+        }
+        return notified;
     }
 
     private AmbiguityItemRecord requireAmbiguityItem(Long projectId, Long batchId, Long itemId) {

@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.notification;
 
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
 import com.zhuoyu.delivery.datasteward.notification.dto.DataStewardNotificationDtos.DataStewardNotificationRefreshResponse;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageRelocationAmbiguityApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
@@ -28,22 +29,26 @@ public class DataStewardNotificationApplicationService {
     private static final Logger log = LoggerFactory.getLogger(DataStewardNotificationApplicationService.class);
     private static final String PAYMENT_RISK_ROOT = "PAYMENT_RISK";
     private static final String OBJECTIFICATION_FAILURE_ROOT = "OBJECTIFICATION_FAILURE";
+    private static final int FILE_SOURCE_GOVERNANCE_NOTIFICATION_BATCH_SIZE = 25;
     private static final Set<String> PROJECT_ADMIN_ROLE = Set.of("PROJECT_ADMIN");
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final NotificationApplicationService notificationApplicationService;
     private final StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService;
+    private final StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService;
     private final boolean enabled;
 
     public DataStewardNotificationApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
         NotificationApplicationService notificationApplicationService,
         StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService,
+        StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService,
         @Value("${delivery.notification.data-steward.enabled:true}") boolean enabled
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationApplicationService = notificationApplicationService;
         this.relocationAmbiguityApplicationService = relocationAmbiguityApplicationService;
+        this.fileSourceGovernanceApplicationService = fileSourceGovernanceApplicationService;
         this.enabled = enabled;
     }
 
@@ -72,6 +77,8 @@ public class DataStewardNotificationApplicationService {
         PaymentRefreshResult payment = refreshPaymentRiskNotifications();
         ObjectificationRefreshResult objectification = refreshObjectificationFailureNotifications();
         relocationAmbiguityApplicationService.refreshAllNotifications();
+        fileSourceGovernanceApplicationService.refreshPendingProjectNotifications(
+            FILE_SOURCE_GOVERNANCE_NOTIFICATION_BATCH_SIZE);
         return new DataStewardNotificationRefreshResponse(
             payment.projectCount(),
             payment.notificationCount(),

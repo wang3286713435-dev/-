@@ -41,20 +41,27 @@ public class StorageObjectificationFailureReclassificationService {
 
     private static final String MODULE_CODE = "data-steward";
     private static final int MAX_ITEMS = 10;
+    private static final int MAX_AUTOMATIC_RETRIES = 3;
     private static final long MAX_SYNCHRONOUS_HASH_BYTES = 64L * 1024L * 1024L;
     private static final String FULL_SHA256 = "^[0-9a-fA-F]{64}$";
+    private static final String GOVERNANCE_RULE_VERSION = "M3Y5A2-D1-R1";
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final boolean automaticEnabled;
     private final StorageObjectificationFailureReclassificationPolicy policy =
         new StorageObjectificationFailureReclassificationPolicy();
 
     public StorageObjectificationFailureReclassificationService(
         NamedParameterJdbcTemplate jdbcTemplate,
-        AuditLogApplicationService auditLogApplicationService
+        AuditLogApplicationService auditLogApplicationService,
+        @org.springframework.beans.factory.annotation.Value(
+            "${delivery.storage.high-confidence-governance.auto-apply-enabled:false}")
+        boolean automaticEnabled
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.auditLogApplicationService = auditLogApplicationService;
+        this.automaticEnabled = automaticEnabled;
     }
 
     public ReclassificationResponse dryRun(
@@ -63,7 +70,7 @@ public class StorageObjectificationFailureReclassificationService {
     ) {
         requireSuperAdmin(userId);
         List<Long> itemIds = normalizeItemIds(request == null ? null : request.itemIds(), false);
-        List<ClassifiedItem> classified = classify(loadRows(itemIds));
+        List<ClassifiedItem> classified = classify(loadRows(itemIds, false));
         return response(true, classified, 0, 0);
     }
 
@@ -81,7 +88,7 @@ public class StorageObjectificationFailureReclassificationService {
         }
         List<Long> itemIds = normalizeItemIds(request.itemIds(), true);
         boolean scheduleRetry = Boolean.TRUE.equals(request.scheduleRetry());
-        List<ClassifiedItem> classified = classify(loadRows(itemIds));
+        List<ClassifiedItem> classified = classify(loadRows(itemIds, false));
         if (classified.size() != itemIds.size()) {
             throw new BusinessException(
                 "STORAGE_FAILURE_RECLASSIFICATION_STALE",
@@ -94,7 +101,7 @@ public class StorageObjectificationFailureReclassificationService {
         Set<Long> retryJobIds = new LinkedHashSet<>();
         for (ClassifiedItem item : classified) {
             boolean schedule = scheduleRetry && item.decision().retryEligible();
-            int changed = updateItem(item, schedule);
+            int changed = updateItem(item, schedule, false);
             if (changed != 1) {
                 throw new BusinessException(
                     "STORAGE_FAILURE_RECLASSIFICATION_STALE",
@@ -123,8 +130,172 @@ public class StorageObjectificationFailureReclassificationService {
         return response(false, classified, updated, scheduled);
     }
 
-    private List<FailureRow> loadRows(List<Long> itemIds) {
+    @Transactional
+    public AutomaticBatchResult runAutomaticBatch() {
+        if (!automaticEnabled) {
+            return AutomaticBatchResult.empty();
+        }
+        List<Long> operators = jdbcTemplate.query("""
+            SELECT operator_user_id
+            FROM data_objectification_autopilot
+            WHERE id = 1
+              AND autopilot_status = 'RUNNING'
+              AND operator_user_id IS NOT NULL
+            LIMIT 1
+            """, new MapSqlParameterSource(),
+            (rs, rowNum) -> rs.getLong("operator_user_id"));
+        if (operators.isEmpty()) {
+            return AutomaticBatchResult.empty();
+        }
+
+        Long operatorId = operators.getFirst();
+        List<ClassifiedItem> classified = classify(loadRows(List.of(), true));
+        int updated = 0;
+        int scheduled = 0;
+        int governanceItems = 0;
+        Set<Long> retryJobIds = new LinkedHashSet<>();
+        Set<Long> affectedProjects = new LinkedHashSet<>();
+        for (ClassifiedItem original : classified) {
+            ClassifiedItem item = enforceAutomaticRetryLimit(original);
+            boolean schedule = item.decision().retryEligible();
+            int changed = updateItem(item, schedule, schedule);
+            if (changed != 1) {
+                continue;
+            }
+            updated++;
+            affectedProjects.add(item.row().projectId());
+            if (schedule) {
+                scheduled++;
+                retryJobIds.add(item.row().jobId());
+            } else if ("GOVERNANCE_REQUIRED".equals(item.decision().disposition())) {
+                governanceItems += materializeGovernanceItem(item, operatorId);
+            }
+        }
+        queueExistingJobs(retryJobIds, operatorId);
+        if (updated > 0) {
+            auditLogApplicationService.record(
+                null,
+                MODULE_CODE,
+                "storage.objectification.failure-pool.auto-converge",
+                "OBJECTIFICATION_ITEM_BATCH",
+                sha256Text("M3Y5A2-D1:AUTO:" + operatorId + ":" + classified.size()),
+                operatorId,
+                Map.of(
+                    "classifiedCount", classified.size(),
+                    "updatedCount", updated,
+                    "scheduledRetryCount", scheduled,
+                    "governanceItemCount", governanceItems));
+        }
+        return new AutomaticBatchResult(
+            classified.size(),
+            updated,
+            scheduled,
+            governanceItems,
+            List.copyOf(affectedProjects));
+    }
+
+    private ClassifiedItem enforceAutomaticRetryLimit(ClassifiedItem item) {
+        if (!item.decision().retryEligible()
+            || (item.row().retryCount() < MAX_AUTOMATIC_RETRIES
+                && item.row().autoRetryCount() < MAX_AUTOMATIC_RETRIES)) {
+            return item;
+        }
+        return new ClassifiedItem(
+            item.row(),
+            new StorageObjectificationFailureReclassificationPolicy.Decision(
+                "RETRY_EXHAUSTED",
+                "GOVERNANCE_REQUIRED",
+                false,
+                "安全自动重试次数已达上限。",
+                "由项目管理员核对来源和对象存储状态后再处理。"));
+    }
+
+    private int materializeGovernanceItem(ClassifiedItem item, Long operatorId) {
+        FailureRow row = item.row();
+        String pathDigest = row.sourcePathDigest() == null
+            ? sha256Text("M3Y5A2-D1:MISSING-PATH:" + row.projectId() + ":" + row.fileId())
+            : row.sourcePathDigest();
+        String evidenceKind = switch (item.decision().failureCategory()) {
+            case "SOURCE_UNREADABLE" -> "OBJECTIFICATION_SOURCE_UNREADABLE";
+            case "CHECKSUM_CONFLICT" -> "OBJECTIFICATION_CHECKSUM_CONFLICT";
+            case "RETRY_EXHAUSTED" -> "OBJECTIFICATION_RETRY_EXHAUSTED";
+            default -> "OBJECTIFICATION_LEDGER_CONFLICT";
+        };
+        String candidateIdentity = sha256Text(String.join("|",
+            String.valueOf(row.projectId()),
+            String.valueOf(row.sourceBindingId()),
+            String.valueOf(row.bindingSizeBytes()),
+            String.valueOf(row.sourceMtimeMillis()),
+            pathDigest,
+            Objects.toString(normalizeFullSha(row.bindingChecksum()), ""),
+            GOVERNANCE_RULE_VERSION));
+        String evidenceHash = sha256Text(String.join("|",
+            String.valueOf(row.projectId()),
+            String.valueOf(row.fileId()),
+            Objects.toString(row.failureCode(), ""),
+            item.decision().failureCategory(),
+            candidateIdentity,
+            GOVERNANCE_RULE_VERSION));
+        String aggregationKey = sha256Text(String.join("|",
+            String.valueOf(row.projectId()),
+            evidenceKind,
+            item.decision().failureCategory(),
+            item.decision().suggestedAction(),
+            GOVERNANCE_RULE_VERSION));
+        return jdbcTemplate.update("""
+            INSERT INTO data_file_source_governance_items (
+                project_id, mapping_id, binding_id, observed_path_digest,
+                candidate_identity_hash, evidence_kind,
+                candidate_binding_ids_json, observed_size_bytes,
+                observed_mtime_millis, observed_checksum,
+                governance_status, evidence_hash, rule_version, aggregation_key,
+                disposition, confidence, last_evidence_at, created_by, updated_by
+            ) VALUES (
+                :projectId, :mappingId, :bindingId, :pathDigest,
+                :candidateIdentity, :evidenceKind,
+                JSON_ARRAY(),
+                :sizeBytes, :mtimeMillis, :checksum,
+                'PENDING', :evidenceHash, :ruleVersion, :aggregationKey,
+                'GOVERNANCE_REQUIRED', 'UNVERIFIED', CURRENT_TIMESTAMP,
+                :operatorId, :operatorId
+            )
+            ON DUPLICATE KEY UPDATE id = id
+            """, new MapSqlParameterSource()
+            .addValue("projectId", row.projectId())
+            .addValue("mappingId", row.bindingMappingId())
+            .addValue("bindingId", row.sourceBindingId())
+            .addValue("pathDigest", pathDigest)
+            .addValue("candidateIdentity", candidateIdentity)
+            .addValue("evidenceKind", evidenceKind)
+            .addValue("sizeBytes", firstNonNull(
+                row.bindingSizeBytes(), row.sourceSnapshotSizeBytes()))
+            .addValue("mtimeMillis", firstNonNull(
+                row.sourceMtimeMillis(), row.sourceSnapshotMtimeMillis()))
+            .addValue("checksum", normalizeFullSha(row.bindingChecksum()))
+            .addValue("evidenceHash", evidenceHash)
+            .addValue("ruleVersion", GOVERNANCE_RULE_VERSION)
+            .addValue("aggregationKey", aggregationKey)
+            .addValue("operatorId", operatorId));
+    }
+
+    private long firstNonNull(Long preferred, Long fallback) {
+        if (preferred != null) {
+            return preferred;
+        }
+        return fallback == null ? 0L : fallback;
+    }
+
+    private List<FailureRow> loadRows(List<Long> itemIds, boolean automaticOnly) {
         String itemFilter = itemIds.isEmpty() ? "" : " AND i.id IN (:itemIds)\n";
+        String automaticFilter = automaticOnly ? """
+              AND (
+                  COALESCE(i.failure_category, '') IN ('', 'UNKNOWN', 'UNCLASSIFIED', 'UNSET')
+                  OR COALESCE(i.retry_disposition, '') IN (
+                      '', 'UNSET', 'MANUAL_RETRY', 'AUTO_RETRY',
+                      'RECLASSIFY_AND_RETRY', 'WAIT_SOURCE_STABILITY'
+                  )
+              )
+            """ : "";
         MapSqlParameterSource parameters = new MapSqlParameterSource()
             .addValue("limit", MAX_ITEMS);
         if (!itemIds.isEmpty()) {
@@ -135,12 +306,14 @@ public class StorageObjectificationFailureReclassificationService {
                    p.name AS project_name, i.file_id, f.original_name,
                    f.project_id AS file_project_id, f.process_status,
                    i.failure_code, i.failure_category, i.retry_disposition,
+                   i.retry_count, i.auto_retry_count,
                    i.size_bytes AS item_size_bytes, i.checksum AS item_checksum,
                    i.source_binding_id, i.source_snapshot_size_bytes,
                    i.source_snapshot_mtime_millis, i.source_snapshot_path_digest,
                    i.source_snapshot_row_version, i.updated_at AS item_updated_at,
                    j.circuit_state, j.job_status,
                    binding.project_id AS binding_project_id,
+                   binding.mapping_id AS binding_mapping_id,
                    binding.source_locator, binding.source_path_digest,
                    binding.size_bytes AS binding_size_bytes,
                    binding.source_mtime_millis, binding.checksum AS binding_checksum,
@@ -205,6 +378,7 @@ public class StorageObjectificationFailureReclassificationService {
             WHERE i.deleted = 0
               AND i.item_status IN ('FAILED', 'RETRY_WAIT')
             """ + itemFilter + """
+            """ + automaticFilter + """
             ORDER BY i.id
             LIMIT :limit
             """, parameters, (rs, rowNum) -> new FailureRow(
@@ -220,6 +394,8 @@ public class StorageObjectificationFailureReclassificationService {
             rs.getString("failure_code"),
             rs.getString("failure_category"),
             rs.getString("retry_disposition"),
+            rs.getInt("retry_count"),
+            rs.getInt("auto_retry_count"),
             rs.getObject("item_size_bytes", Long.class),
             rs.getString("item_checksum"),
             rs.getObject("source_binding_id", Long.class),
@@ -231,6 +407,7 @@ public class StorageObjectificationFailureReclassificationService {
             rs.getString("circuit_state"),
             rs.getString("job_status"),
             rs.getObject("binding_project_id", Long.class),
+            rs.getObject("binding_mapping_id", Long.class),
             rs.getString("source_locator"),
             rs.getString("source_path_digest"),
             rs.getObject("binding_size_bytes", Long.class),
@@ -311,7 +488,7 @@ public class StorageObjectificationFailureReclassificationService {
                 && sizeMatches
                 && mtimeMatches
                 && hashBudget.reserve(attributes.size())) {
-                String observedChecksum = sha256(path);
+                String observedChecksum = sha256(path, attributes.size());
                 BasicFileAttributes afterHash = Files.readAttributes(
                     path,
                     BasicFileAttributes.class,
@@ -335,7 +512,9 @@ public class StorageObjectificationFailureReclassificationService {
         }
         Path mappingRoot = Path.of(row.mappingRoot()).toAbsolutePath().normalize();
         Path source = Path.of(row.sourceLocator()).toAbsolutePath().normalize();
-        if (!source.startsWith(mappingRoot) || Files.isSymbolicLink(source)) {
+        if (Files.isSymbolicLink(mappingRoot)
+            || !source.startsWith(mappingRoot)
+            || Files.isSymbolicLink(source)) {
             return null;
         }
         Path relative = mappingRoot.relativize(source);
@@ -346,15 +525,19 @@ public class StorageObjectificationFailureReclassificationService {
                 return null;
             }
         }
-        Path realRoot = mappingRoot.toRealPath();
-        Path realSource = source.toRealPath();
+        Path realRoot = mappingRoot.toRealPath(LinkOption.NOFOLLOW_LINKS);
+        Path realSource = source.toRealPath(LinkOption.NOFOLLOW_LINKS);
         if (!realSource.startsWith(realRoot)) {
             return null;
         }
         return source;
     }
 
-    private int updateItem(ClassifiedItem item, boolean scheduleRetry) {
+    private int updateItem(
+        ClassifiedItem item,
+        boolean scheduleRetry,
+        boolean automaticRetry
+    ) {
         FailureRow row = item.row();
         StorageObjectificationFailureReclassificationPolicy.Decision decision = item.decision();
         return jdbcTemplate.update("""
@@ -363,13 +546,20 @@ public class StorageObjectificationFailureReclassificationService {
                 retry_disposition = :disposition,
                 failure_reason = :failureReason,
                 item_status = :itemStatus,
-                size_bytes = :snapshotSizeBytes,
-                checksum = :snapshotChecksum,
-                source_snapshot_size_bytes = :snapshotSizeBytes,
-                source_snapshot_mtime_millis = :snapshotMtimeMillis,
-                source_snapshot_path_digest = :snapshotPathDigest,
-                source_snapshot_row_version = :observedBindingRowVersion,
+                size_bytes = CASE WHEN :scheduleRetry = 1
+                    THEN :snapshotSizeBytes ELSE size_bytes END,
+                checksum = CASE WHEN :scheduleRetry = 1
+                    THEN :snapshotChecksum ELSE checksum END,
+                source_snapshot_size_bytes = CASE WHEN :scheduleRetry = 1
+                    THEN :snapshotSizeBytes ELSE source_snapshot_size_bytes END,
+                source_snapshot_mtime_millis = CASE WHEN :scheduleRetry = 1
+                    THEN :snapshotMtimeMillis ELSE source_snapshot_mtime_millis END,
+                source_snapshot_path_digest = CASE WHEN :scheduleRetry = 1
+                    THEN :snapshotPathDigest ELSE source_snapshot_path_digest END,
+                source_snapshot_row_version = CASE WHEN :scheduleRetry = 1
+                    THEN :observedBindingRowVersion ELSE source_snapshot_row_version END,
                 retry_count = retry_count + :retryIncrement,
+                auto_retry_count = auto_retry_count + :autoRetryIncrement,
                 next_retry_at = NULL,
                 started_at = CASE WHEN :scheduleRetry = 1 THEN NULL ELSE started_at END,
                 completed_at = CASE WHEN :scheduleRetry = 1 THEN NULL ELSE completed_at END,
@@ -381,7 +571,9 @@ public class StorageObjectificationFailureReclassificationService {
               AND item_status IN ('FAILED', 'RETRY_WAIT')
               AND updated_at = :expectedUpdatedAt
               AND COALESCE(failure_code, '') = COALESCE(:failureCode, '')
-              AND EXISTS (
+              AND (
+                  :scheduleRetry = 0
+                  OR EXISTS (
                   SELECT 1
                   FROM data_objectification_jobs job
                   JOIN data_file_source_bindings current_binding
@@ -389,7 +581,6 @@ public class StorageObjectificationFailureReclassificationService {
                    AND current_binding.file_id = data_objectification_job_items.file_id
                    AND current_binding.project_id = data_objectification_job_items.project_id
                    AND current_binding.deleted = 0
-                   AND current_binding.row_version = :observedBindingRowVersion
                    AND current_binding.source_state = 'SOURCE_ACTIVE'
                    AND current_binding.stable_observation_count >= 2
                    AND current_binding.size_bytes = :snapshotSizeBytes
@@ -398,7 +589,8 @@ public class StorageObjectificationFailureReclassificationService {
                    AND LOWER(current_binding.checksum) = LOWER(:snapshotChecksum)
                   WHERE job.id = data_objectification_job_items.job_id
                     AND job.deleted = 0
-                    AND (:scheduleRetry = 0 OR job.circuit_state = 'CLOSED')
+                    AND job.circuit_state = 'CLOSED'
+                  )
               )
             """, new MapSqlParameterSource()
             .addValue("itemId", row.itemId())
@@ -418,6 +610,7 @@ public class StorageObjectificationFailureReclassificationService {
                 + decision.suggestedAction())
             .addValue("itemStatus", scheduleRetry ? "PENDING" : "FAILED")
             .addValue("retryIncrement", scheduleRetry ? 1 : 0)
+            .addValue("autoRetryIncrement", automaticRetry ? 1 : 0)
             .addValue("scheduleRetry", scheduleRetry ? 1 : 0));
     }
 
@@ -527,7 +720,7 @@ public class StorageObjectificationFailureReclassificationService {
         return checksum.toLowerCase(Locale.ROOT);
     }
 
-    private String sha256(Path path) throws IOException {
+    private String sha256(Path path, long expectedSize) throws IOException {
         Set<OpenOption> options = Set.of(
             StandardOpenOption.READ,
             LinkOption.NOFOLLOW_LINKS);
@@ -535,11 +728,20 @@ public class StorageObjectificationFailureReclassificationService {
              InputStream inputStream = Channels.newInputStream(channel)) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[8192];
-            int read;
-            while ((read = inputStream.read(buffer)) >= 0) {
+            long remaining = expectedSize;
+            while (remaining > 0) {
+                int read = inputStream.read(
+                    buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read < 0) {
+                    throw new IOException("Source became shorter while hashing");
+                }
                 if (read > 0) {
                     digest.update(buffer, 0, read);
+                    remaining -= read;
                 }
+            }
+            if (inputStream.read() >= 0) {
+                throw new IOException("Source grew while hashing");
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException exception) {
@@ -547,8 +749,30 @@ public class StorageObjectificationFailureReclassificationService {
         }
     }
 
+    private String sha256Text(String value) {
+        try {
+            return HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
     private static Instant instant(Timestamp value) {
         return value == null ? Instant.EPOCH : value.toInstant();
+    }
+
+    public record AutomaticBatchResult(
+        int classifiedCount,
+        int updatedCount,
+        int scheduledRetryCount,
+        int governanceItemCount,
+        List<Long> affectedProjectIds
+    ) {
+        static AutomaticBatchResult empty() {
+            return new AutomaticBatchResult(0, 0, 0, 0, List.of());
+        }
     }
 
     private record SourceEvidence(
@@ -598,6 +822,8 @@ public class StorageObjectificationFailureReclassificationService {
         String failureCode,
         String failureCategory,
         String retryDisposition,
+        int retryCount,
+        int autoRetryCount,
         Long itemSizeBytes,
         String itemChecksum,
         Long sourceBindingId,
@@ -609,6 +835,7 @@ public class StorageObjectificationFailureReclassificationService {
         String circuitState,
         String jobStatus,
         Long bindingProjectId,
+        Long bindingMappingId,
         String sourceLocator,
         String sourcePathDigest,
         Long bindingSizeBytes,
