@@ -653,6 +653,81 @@ export interface RelocationAmbiguityItemsPage {
   total: number;
 }
 
+export type FileSourceGovernanceAction =
+  | 'CONFIRM_RELOCATION'
+  | 'MARK_INDEPENDENT_COPY'
+  | 'REQUEST_RESCAN'
+  | 'CONFIRM_SOFT_RETIREMENT'
+  | 'DEFER';
+
+export type FileSourceGovernanceCandidateId = string | number;
+
+export interface FileSourceGovernanceGroup {
+  groupId: string;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  issueType: string;
+  disposition: string;
+  confidence: string;
+  representativeFileName: string;
+  affectedFileCount: number;
+  candidateCount: number;
+  reason: string;
+  suggestedAction: string;
+  status: string;
+  lastEvidenceAt: string | null;
+  rowVersion: number;
+  allowedActions: FileSourceGovernanceAction[];
+}
+
+export interface FileSourceGovernanceCandidate {
+  candidateId: FileSourceGovernanceCandidateId;
+  fileName: string;
+  confidence?: string | null;
+  reason?: string | null;
+  lastEvidenceAt?: string | null;
+}
+
+export interface FileSourceGovernanceMember {
+  memberId: string;
+  fileName: string;
+  reason?: string | null;
+  status?: string | null;
+  lastEvidenceAt?: string | null;
+}
+
+export interface FileSourceGovernanceGroupDetail extends FileSourceGovernanceGroup {
+  aggregationReason?: string | null;
+  candidates?: FileSourceGovernanceCandidate[];
+  members?: FileSourceGovernanceMember[];
+}
+
+export interface FileSourceGovernanceGroupsPage {
+  totalGroups: number;
+  affectedFileCount: number;
+  manualGroupTarget: number;
+  overTarget: boolean;
+  pageNo?: number;
+  pageSize?: number;
+  items: FileSourceGovernanceGroup[];
+}
+
+export interface FileSourceGovernanceGroupsQuery {
+  projectId?: number;
+  status?: string;
+  disposition?: string;
+  pageNo?: number;
+  pageSize?: number;
+}
+
+export interface FileSourceGovernanceResolvePayload {
+  action: FileSourceGovernanceAction;
+  candidateId?: FileSourceGovernanceCandidateId;
+  rowVersion: number;
+  note?: string;
+}
+
 export interface ReconciliationSoftRetirementRequest {
   itemIds: number[];
   batchVersion: number;
@@ -2352,6 +2427,39 @@ export async function resolveRelocationAmbiguity(
 ) {
   const { data } = await http.put<ApiResponse<RelocationAmbiguityItem>>(
     `/api/data-steward/projects/${projectId}/storage-relocation-ambiguities/${batchId}/items/${itemId}:resolve`,
+    { ...payload, confirmed: true },
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function fetchFileSourceGovernanceGroups(
+  params: FileSourceGovernanceGroupsQuery = {}
+) {
+  const normalized = Object.fromEntries(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== '')
+  );
+  const { data } = await http.get<ApiResponse<FileSourceGovernanceGroupsPage>>(
+    '/api/data-steward/file-source-governance/groups',
+    { ...reconciliationRequest, params: normalized }
+  );
+  return data.data;
+}
+
+export async function fetchFileSourceGovernanceGroup(groupId: string) {
+  const { data } = await http.get<ApiResponse<FileSourceGovernanceGroupDetail>>(
+    `/api/data-steward/file-source-governance/groups/${encodeURIComponent(groupId)}`,
+    reconciliationRequest
+  );
+  return data.data;
+}
+
+export async function resolveFileSourceGovernanceGroup(
+  groupId: string,
+  payload: FileSourceGovernanceResolvePayload
+) {
+  const { data } = await http.post<ApiResponse<FileSourceGovernanceGroupDetail>>(
+    `/api/data-steward/file-source-governance/groups/${encodeURIComponent(groupId)}:resolve`,
     { ...payload, confirmed: true },
     reconciliationRequest
   );
