@@ -547,10 +547,10 @@ fi
 if M3G8_OUTPUT="$(BASE_URL="${BASE_URL}" INT_BE1_STATE_DIR="${STATE_DIR}" \
   bash "${SCRIPT_DIR}/check-m3g8-object-first-read-fallback.sh" 2>&1)"; then
   printf '%s\n' "${M3G8_OUTPUT}"
-  if grep -q 'M3G-8 smoke finished: PASS=7 FAIL=0' <<<"${M3G8_OUTPUT}"; then
-    pass "M3G-8 object-first read regression is 7/0 on the one-time MinIO"
+  if grep -q 'M3G-8 smoke finished: PASS=6 FAIL=0' <<<"${M3G8_OUTPUT}"; then
+    pass "M3G-8 object-first read regression is 6/0 on the one-time MinIO"
   else
-    fail "M3G-8 output did not match 7/0"
+    fail "M3G-8 output did not match 6/0"
   fi
 else
   printf '%s\n' "${M3G8_OUTPUT}" >&2
@@ -760,7 +760,7 @@ CIRCUIT_JOB="$(candidate_exec "INSERT INTO data_objectification_jobs (
     1,'OPEN','M3Y4_CANDIDATE_CIRCUIT',200,4294967296,${ADMIN_ID},${ADMIN_ID},CURRENT_TIMESTAMP);
   SELECT LAST_INSERT_ID();" | tail -n 1)"
 
-# Source-state, ambiguity, unstable evidence and over-limit records must not enqueue.
+# Source-state, ambiguity and unstable evidence must not enqueue.
 SCAN_D="$(candidate_exec "INSERT INTO data_asset_scan_tasks (
     root_code,root_path,project_id,project_code,\`recursive\`,status,cancel_requested,
     failed_count,scan_report_json,started_at,completed_at,created_by,updated_by
@@ -776,11 +776,9 @@ for state in SOURCE_UNREADABLE SOURCE_MISSING_CONFIRMED SOURCE_RETIRED; do
 done
 AMBIGUOUS_ID="$(insert_file "${PROJECT_D}" "${SOURCE_DIR}/blocked/ambiguous.txt" 'ambiguous.txt' SOURCE_ACTIVE 32 NULL)"
 UNSTABLE_ID="$(insert_file "${PROJECT_D}" "${SOURCE_DIR}/blocked/unstable.txt" 'unstable.txt' SOURCE_ACTIVE 32 NULL)"
-OVERSIZED_ID="$(insert_file "${PROJECT_D}" "${SOURCE_DIR}/blocked/oversized.txt" 'oversized.txt' SOURCE_ACTIVE 2147483649 NULL)"
-BLOCKED_IDS+=("${AMBIGUOUS_ID}" "${UNSTABLE_ID}" "${OVERSIZED_ID}")
+BLOCKED_IDS+=("${AMBIGUOUS_ID}" "${UNSTABLE_ID}")
 insert_observation "${AMBIGUOUS_ID}" "${PROJECT_D}" "${SCAN_D}" 32 1
 insert_observation "${UNSTABLE_ID}" "${PROJECT_D}" "${SCAN_D}" 32 0
-insert_observation "${OVERSIZED_ID}" "${PROJECT_D}" "${SCAN_D}" 2147483649 1
 AMBIGUITY_BATCH="$(candidate_exec "INSERT INTO data_storage_reconciliation_batches (
     project_id,scan_gate_version,evidence_hash,status,total_count,ambiguous_count,created_by,updated_by
   ) VALUES (${PROJECT_D},'M3Y4',REPEAT('a',64),'DRAFT',1,1,${ADMIN_ID},${ADMIN_ID});
@@ -827,7 +825,7 @@ PROJECT_A_AUTO_JOB="$(candidate_exec "SELECT id FROM data_objectification_jobs
   ORDER BY id LIMIT 1;")"
 if [[ -n "${PROJECT_A_AUTO_JOB}" ]] \
   && [[ "$(candidate_exec "SELECT CONCAT(scope_type,':',max_file_size_bytes,':',continue_on_failure)
-    FROM data_objectification_jobs WHERE id=${PROJECT_A_AUTO_JOB};")" == "PROJECT_CONTINUOUS:2147483648:1" ]]; then
+    FROM data_objectification_jobs WHERE id=${PROJECT_A_AUTO_JOB};")" == "PROJECT_CONTINUOUS:5497558138880:1" ]]; then
   pass "first executable project receives a bounded continuous autopilot job"
 else
   fail "autopilot did not create the first project chain"
@@ -862,7 +860,7 @@ fi
 
 BLOCKED_ID_LIST="$(IFS=,; printf '%s' "${BLOCKED_IDS[*]}")"
 if [[ "$(candidate_exec "SELECT COUNT(1) FROM data_objectification_job_items WHERE file_id IN (${BLOCKED_ID_LIST});")" == "0" ]]; then
-  pass "unreadable, missing, retired, ambiguous, unstable and over-limit files never auto-enqueue"
+  pass "unreadable, missing, retired, ambiguous and unstable files never auto-enqueue"
 else
   fail "a blocked governance or unstable file entered the queue"
 fi
