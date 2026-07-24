@@ -660,7 +660,7 @@ export type FileSourceGovernanceAction =
   | 'CONFIRM_SOFT_RETIREMENT'
   | 'DEFER';
 
-export type FileSourceGovernanceCandidateId = string | number;
+export type FileSourceGovernanceCandidateId = string;
 
 export interface FileSourceGovernanceGroup {
   groupId: string;

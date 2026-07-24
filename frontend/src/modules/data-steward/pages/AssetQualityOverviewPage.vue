@@ -70,7 +70,7 @@
       />
     </section>
 
-    <section class="quality-panel file-governance-panel">
+    <section v-if="canViewFileGovernance" class="quality-panel file-governance-panel">
       <div class="file-governance-panel__heading">
         <div>
           <span class="reconciliation-panel__eyebrow">资产治理</span>
@@ -114,7 +114,7 @@
           v-model="fileGovernanceFilters.projectId"
           clearable
           filterable
-          placeholder="全部可见项目"
+          :placeholder="isSuperAdmin ? '全部可见项目' : '全部可管理项目'"
           @change="resetFileGovernancePage"
         >
           <el-option
@@ -315,6 +315,7 @@
     </section>
 
     <el-drawer
+      v-if="canViewFileGovernance"
       v-model="fileGovernanceDrawerVisible"
       title="文件来源与对象化详情"
       size="min(680px, 96vw)"
@@ -406,6 +407,7 @@
     </el-drawer>
 
     <el-dialog
+      v-if="canViewFileGovernance"
       v-model="fileGovernanceResolveVisible"
       :title="fileGovernanceResolveAction ? fileGovernanceActionLabel(fileGovernanceResolveAction) : '整改确认'"
       width="min(560px, 94vw)"
@@ -1009,6 +1011,11 @@ const fileGovernanceActionValues = new Set<FileSourceGovernanceAction>([
   'DEFER'
 ]);
 const isSuperAdmin = computed(() => authStore.currentUser?.username?.toLowerCase() === 'admin');
+const fileGovernanceAdminProjects = computed(() => (authStore.currentUser?.projects ?? [])
+  .filter((project) => project.roleCode === 'PROJECT_ADMIN'));
+const canViewFileGovernance = computed(() =>
+  isSuperAdmin.value || fileGovernanceAdminProjects.value.length > 0
+);
 const ambiguityProjectId = computed(() => {
   const raw = Array.isArray(route.query.ambiguityProjectId)
     ? route.query.ambiguityProjectId[0]
@@ -1025,19 +1032,24 @@ const fileGovernanceRouteContextKey = computed(() => [
 ].join('|'));
 const fileGovernanceProjectOptions = computed(() => {
   const options = new Map<number, { projectId: number; projectCode: string; projectName: string }>();
-  for (const project of authStore.currentUser?.projects ?? []) {
+  const projects = isSuperAdmin.value
+    ? authStore.currentUser?.projects ?? []
+    : fileGovernanceAdminProjects.value;
+  for (const project of projects) {
     options.set(project.id, {
       projectId: project.id,
       projectCode: project.code,
       projectName: project.name
     });
   }
-  for (const item of fileGovernanceItems.value) {
-    options.set(item.projectId, {
-      projectId: item.projectId,
-      projectCode: item.projectCode,
-      projectName: item.projectName
-    });
+  if (isSuperAdmin.value) {
+    for (const item of fileGovernanceItems.value) {
+      options.set(item.projectId, {
+        projectId: item.projectId,
+        projectCode: item.projectCode,
+        projectName: item.projectName
+      });
+    }
   }
   return [...options.values()].sort((left, right) =>
     `${left.projectCode}${left.projectName}`.localeCompare(`${right.projectCode}${right.projectName}`, 'zh-CN')
@@ -1137,9 +1149,11 @@ async function loadPage() {
   if (ambiguityProjectId.value) {
     await loadAmbiguities();
   }
-  await loadFileSourceGovernanceGroups();
-  if (fileGovernanceRouteGroupId.value) {
-    await openFileGovernanceDetails(fileGovernanceRouteGroupId.value);
+  if (canViewFileGovernance.value) {
+    await loadFileSourceGovernanceGroups();
+    if (fileGovernanceRouteGroupId.value) {
+      await openFileGovernanceDetails(fileGovernanceRouteGroupId.value);
+    }
   }
 }
 
@@ -1155,7 +1169,13 @@ watch(ambiguityProjectId, async (projectId, previousProjectId) => {
 
 watch(fileGovernanceRouteContextKey, async (nextContext, previousContext) => {
   if (nextContext === previousContext) return;
-  fileGovernanceFilters.projectId = routePositiveInteger(route.query.projectId);
+  if (!canViewFileGovernance.value) {
+    closeFileGovernanceUi();
+    return;
+  }
+  fileGovernanceFilters.projectId = normalizeFileGovernanceProjectId(
+    routePositiveInteger(route.query.projectId)
+  );
   fileGovernanceFilters.status = routeQueryString(route.query.status) ?? '';
   fileGovernanceFilters.disposition = routeQueryString(route.query.disposition) ?? '';
   fileGovernancePageNo.value = 1;
@@ -1220,6 +1240,10 @@ async function submitAmbiguity(item: RelocationAmbiguityItem) {
 }
 
 async function loadFileSourceGovernanceGroups() {
+  if (!canViewFileGovernance.value) return;
+  fileGovernanceFilters.projectId = normalizeFileGovernanceProjectId(
+    fileGovernanceFilters.projectId
+  );
   const requestSequence = ++fileGovernanceRequestSequence;
   fileGovernanceLoading.value = true;
   try {
@@ -1266,6 +1290,7 @@ async function handleFileGovernancePageSizeChange() {
 }
 
 async function openFileGovernanceDetails(group: FileSourceGovernanceGroup | string) {
+  if (!canViewFileGovernance.value) return;
   const groupId = typeof group === 'string' ? group : group.groupId;
   selectedFileGovernanceGroupId.value = groupId;
   fileGovernanceDrawerVisible.value = true;
@@ -1274,6 +1299,7 @@ async function openFileGovernanceDetails(group: FileSourceGovernanceGroup | stri
 }
 
 async function loadFileGovernanceDetail(groupId: string) {
+  if (!canViewFileGovernance.value) return null;
   const requestSequence = ++fileGovernanceDetailRequestSequence;
   fileGovernanceDetailLoading.value = true;
   fileGovernanceDetailError.value = '';
@@ -1307,6 +1333,7 @@ async function openFileGovernanceResolve(
   group: FileSourceGovernanceGroup,
   action: FileSourceGovernanceAction
 ) {
+  if (!canViewFileGovernance.value) return;
   if (!fileGovernanceActions(group).includes(action)) return;
   let latestGroup: FileSourceGovernanceGroup = fileGovernanceDetails[group.groupId] ?? group;
   if (!fileGovernanceDetails[group.groupId]) {
@@ -1329,6 +1356,7 @@ async function openFileGovernanceResolve(
 }
 
 async function submitFileGovernanceResolve() {
+  if (!canViewFileGovernance.value) return;
   const target = fileGovernanceResolveTarget.value;
   const action = fileGovernanceResolveAction.value;
   if (!target || !action || !fileGovernanceResolveReady.value) return;
@@ -1812,6 +1840,22 @@ function routeQueryString(value: unknown) {
 function routePositiveInteger(value: unknown) {
   const parsed = Number(routeQueryString(value));
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function normalizeFileGovernanceProjectId(projectId: number | null) {
+  if (projectId === null || isSuperAdmin.value) return projectId;
+  return fileGovernanceAdminProjects.value.some((project) => project.id === projectId)
+    ? projectId
+    : null;
+}
+
+function closeFileGovernanceUi() {
+  fileGovernanceDrawerVisible.value = false;
+  selectedFileGovernanceGroupId.value = null;
+  fileGovernanceResolveVisible.value = false;
+  fileGovernanceResolveTarget.value = null;
+  fileGovernanceResolveAction.value = null;
+  fileGovernanceResolveCandidateId.value = null;
 }
 
 function isFileGovernanceAction(value: unknown): value is FileSourceGovernanceAction {
