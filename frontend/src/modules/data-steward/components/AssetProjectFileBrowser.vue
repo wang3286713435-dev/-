@@ -188,7 +188,7 @@
           </el-tooltip>
           <el-tooltip :content="batchMoveActionTip" placement="top">
             <span>
-              <el-button size="small" :disabled="!selectedEntries.length || Boolean(writeDisabledReason(false)) || nasBusy" @click="handleMoveSelectedClick">
+              <el-button size="small" :disabled="!selectedEntries.length || Boolean(batchMoveDisabledReason) || nasBusy" @click="handleMoveSelectedClick">
                 移动
               </el-button>
             </span>
@@ -199,7 +199,7 @@
                 size="small"
                 type="danger"
                 plain
-                :disabled="!selectedEntries.length || Boolean(writeDisabledReason(true)) || nasBusy"
+                :disabled="!selectedEntries.length || Boolean(batchQuarantineDisabledReason) || nasBusy"
                 @click="handleQuarantineSelectedClick"
               >
                 移入回收站
@@ -697,6 +697,8 @@ const DIRECTORY_CHILDREN_CACHE_TTL_MS = 60_000;
 const MAX_DIRECTORY_CHILDREN_CACHE_SIZE = 80;
 const DIRECTORY_PREFETCH_LIMIT = 4;
 const PAGE_SIZE_OPTIONS = new Set([20, 50, 100, 200]);
+const NON_OBJECT_WRITE_MESSAGE = '未对象化文件仅可治理，不能修改';
+const NON_LOGICAL_DIRECTORY_WRITE_MESSAGE = '物理目录仅可浏览，不能修改';
 const QUERY_KEYS = [
   'tab',
   'fileDir',
@@ -779,6 +781,7 @@ let resizePointerId: number | null = null;
 let tableLayoutFrame = 0;
 let directoryRequestId = 0;
 let fileRequestId = 0;
+let nasTrialRequestId = 0;
 let applyingSavedState = false;
 let stateReady = false;
 
@@ -938,8 +941,14 @@ const canWriteNas = computed(() =>
   hasNasWriteRole.value
   && objectPrimaryLogicalMode.value
   && Boolean(nasTrialStatus.value?.canWrite)
+  && isLogicalDirectoryPath(activeDir.value)
 );
-const canUploadObject = computed(() => hasNasWriteRole.value && Boolean(nasTrialStatus.value?.canUploadObject));
+const canUploadObject = computed(() =>
+  hasNasWriteRole.value
+  && Boolean(nasTrialStatus.value?.objectPrimaryReady)
+  && Boolean(nasTrialStatus.value?.canUploadObject)
+  && isLogicalDirectoryPath(activeDir.value)
+);
 const canAdminNasProjectTrial = computed(() => currentProjectRole.value === 'PROJECT_ADMIN'
   && objectPrimaryLogicalMode.value
   && Boolean(nasTrialStatus.value?.enabled)
@@ -949,6 +958,7 @@ const canAdminNas = computed(() =>
   currentProjectRole.value === 'PROJECT_ADMIN'
   && objectPrimaryLogicalMode.value
   && Boolean(nasTrialStatus.value?.canWrite)
+  && isLogicalDirectoryPath(activeDir.value)
 );
 const canOperateActiveDirectory = computed(() => canWriteNas.value && Boolean(activeDir.value));
 const canQuarantineActiveDirectory = computed(() => canAdminNas.value && Boolean(activeDir.value));
@@ -974,6 +984,7 @@ const uploadActionTip = computed(() => {
   if (nasTrialLoading.value) return '正在读取项目对象存储工作区状态。';
   if (!hasRouteProjectAccess.value) return '当前账号没有本项目权限。';
   if (canUploadObject.value) return '新文件将写入 MinIO 对象主存，不在真实 NAS 目录生成文件本体。';
+  if (!isLogicalDirectoryPath(activeDir.value)) return NON_LOGICAL_DIRECTORY_WRITE_MESSAGE;
   if (!hasNasWriteRole.value) return '当前项目角色只能查看，不能上传文件。';
   return nasTrialStatus.value?.disabledReason || '当前项目对象存储工作区尚未就绪。';
 });
@@ -1087,6 +1098,8 @@ const batchDownloadAllowed = computed(() =>
 const selectedDirectoryEntries = computed(() =>
   selectedEntries.value.filter((entry): entry is DirectoryBrowserEntry => entry.kind === 'DIRECTORY')
 );
+const batchMoveDisabledReason = computed(() => batchWriteDisabledReason(selectedEntries.value, false));
+const batchQuarantineDisabledReason = computed(() => batchWriteDisabledReason(selectedEntries.value, true));
 
 const selectionSummary = computed(() => {
   if (!selectedEntries.value.length) {
@@ -1123,12 +1136,12 @@ const batchDownloadActionTip = computed(() => {
 
 const batchMoveActionTip = computed(() => {
   if (!selectedEntries.value.length) return '请先选择要移动的文件或文件夹。';
-  return writeDisabledReason(false) || '将逐项调用平台现有移动接口，后端继续校验权限、灰度和路径。';
+  return batchMoveDisabledReason.value || '将逐项调用平台现有移动接口，后端继续校验权限、灰度和路径。';
 });
 
 const batchQuarantineActionTip = computed(() => {
   if (!selectedEntries.value.length) return '请先选择要移入回收站的文件或文件夹。';
-  return writeDisabledReason(true) || '将逐项移入回收站，不会永久删除。';
+  return batchQuarantineDisabledReason.value || '将逐项移入回收站，不会永久删除。';
 });
 
 const contextMenuStyle = computed(() => ({
@@ -1245,8 +1258,10 @@ onUnmounted(() => {
 function initializeBrowserState() {
   applyingSavedState = true;
   stateReady = false;
+  directories.value = [];
   files.value = [];
   directDirectories.value = [];
+  nasTrialStatus.value = null;
   pagination.total = 0;
 
   const state = readQueryState() ?? readStoredBrowserState() ?? {};
@@ -1586,16 +1601,25 @@ function closeContextMenu() {
 
 async function loadNasWriteTrialStatus() {
   if (!Number.isFinite(props.projectId)) return;
+  const requestId = ++nasTrialRequestId;
+  const projectId = props.projectId;
   nasTrialLoading.value = true;
   nasTrialLoadFailed.value = false;
   try {
-    nasTrialStatus.value = await fetchNasWriteTrialStatus(props.projectId, activeDir.value);
+    const status = await fetchNasWriteTrialStatus(projectId, activeDir.value);
+    if (requestId === nasTrialRequestId && projectId === props.projectId) {
+      nasTrialStatus.value = status;
+    }
   } catch (error) {
-    nasTrialStatus.value = null;
-    nasTrialLoadFailed.value = true;
-    ElMessage.error(error instanceof Error ? error.message : '真实 NAS 写入灰度状态加载失败');
+    if (requestId === nasTrialRequestId && projectId === props.projectId) {
+      nasTrialStatus.value = null;
+      nasTrialLoadFailed.value = true;
+      ElMessage.error(error instanceof Error ? error.message : '真实 NAS 写入灰度状态加载失败');
+    }
   } finally {
-    nasTrialLoading.value = false;
+    if (requestId === nasTrialRequestId && projectId === props.projectId) {
+      nasTrialLoading.value = false;
+    }
   }
 }
 
@@ -1605,7 +1629,10 @@ async function loadDirectories() {
   dirLoading.value = true;
   dirLoadFailed.value = false;
   try {
-    const nextDirectories = await fetchCatalogDirectories(props.projectId);
+    const nextDirectories = (await fetchCatalogDirectories(props.projectId)).map((directory) => ({
+      ...directory,
+      physicalDirectory: null
+    }));
     if (requestId === directoryRequestId) {
       directories.value = mergeDirectories(directories.value, nextDirectories, activeDir.value);
       dirLoadFailed.value = false;
@@ -1872,11 +1899,13 @@ async function runNasOperation(action: () => Promise<{ operationId: number; mess
 function writeDisabledReason(requireAdmin: boolean, objectFile = false) {
   if (nasBusy.value) return '操作正在执行中';
   if (nasTrialLoading.value) return '正在读取灰度状态';
+  if (nasTrialStatus.value?.projectId !== props.projectId) return '正在读取当前项目写入状态';
   if (!hasRouteProjectAccess.value) return '无写权限：当前账号没有本项目权限';
   if (requireAdmin && currentProjectRole.value !== 'PROJECT_ADMIN') return '无写权限：需要项目管理员';
   if (!requireAdmin && !hasNasWriteRole.value) return '无写权限：当前项目角色只能查看';
   if (objectFile) {
-    return nasTrialStatus.value?.canManageObjectFiles ? '' : '对象主存文件当前不可修改';
+    if (!nasTrialStatus.value?.objectPrimaryReady) return '对象主存工作区当前不可修改';
+    return nasTrialStatus.value.canManageObjectFiles ? '' : '对象主存文件当前不可修改';
   }
   if (nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL') {
     return nasTrialStatus.value.canWrite ? '' : (nasTrialStatus.value.disabledReason || '当前逻辑目录不可写');
@@ -1884,13 +1913,60 @@ function writeDisabledReason(requireAdmin: boolean, objectFile = false) {
   return 'NAS 仅作为来源，平台不会移动、删除或重命名 NAS 文件';
 }
 
+function isObjectStoredLogicalFile(file: CatalogFile) {
+  return isRegisteredFile(file)
+    && file.fileId != null
+    && (file.storageState || '').toUpperCase() === 'OBJECT_STORED'
+    && (file.accessSource || '').toUpperCase() !== 'LEGACY_NAS';
+}
+
+function fileWriteDisabledReason(file: CatalogFile, requireAdmin: boolean) {
+  if (!isObjectStoredLogicalFile(file)) return NON_OBJECT_WRITE_MESSAGE;
+  return writeDisabledReason(requireAdmin, true);
+}
+
+function isLogicalDirectoryPath(path: string) {
+  if (nasTrialStatus.value?.projectId !== props.projectId) return false;
+  const normalized = normalizeProjectDirectoryPath(path);
+  const checkedDirectory = normalizeProjectDirectoryPath(nasTrialStatus.value?.checkedDirectory || '');
+  if (normalized === checkedDirectory) {
+    return nasTrialStatus.value?.writeMode === 'OBJECT_PRIMARY_LOGICAL'
+      && nasTrialStatus.value.logicalDirectoryId != null;
+  }
+  if (!normalized) return Boolean(nasTrialStatus.value?.objectPrimaryReady);
+  const directory = directories.value.find(
+    (item) => normalizeProjectDirectoryPath(item.directoryPath || '') === normalized
+  );
+  return directory?.physicalDirectory === false;
+}
+
+function directoryWriteDisabledReason(path: string, requireAdmin: boolean) {
+  if (!isLogicalDirectoryPath(path)) return NON_LOGICAL_DIRECTORY_WRITE_MESSAGE;
+  return writeDisabledReason(requireAdmin);
+}
+
+function entryWriteDisabledReason(entry: BrowserEntry, requireAdmin: boolean) {
+  return entry.kind === 'FILE'
+    ? fileWriteDisabledReason(entry.file, requireAdmin)
+    : directoryWriteDisabledReason(entry.path, requireAdmin);
+}
+
+function batchWriteDisabledReason(entries: BrowserEntry[], requireAdmin: boolean) {
+  for (const entry of entries) {
+    const reason = entryWriteDisabledReason(entry, requireAdmin);
+    if (reason) return reason;
+  }
+  return '';
+}
+
 function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   if (!entries.length) return [];
-  const objectFilesOnly = entries.every(
-    (entry) => entry.kind === 'FILE' && !fileObjectAccessReason(entry.file)
-  );
-  const writeReason = writeDisabledReason(false, objectFilesOnly);
-  const adminReason = writeDisabledReason(true, objectFilesOnly);
+  const writeReason = entries.length > 1
+    ? batchWriteDisabledReason(entries, false)
+    : entryWriteDisabledReason(entries[0], false);
+  const adminReason = entries.length > 1
+    ? batchWriteDisabledReason(entries, true)
+    : entryWriteDisabledReason(entries[0], true);
   const fileCount = entries.filter((entry) => entry.kind === 'FILE').length;
   const objectStoredFileCount = entries.filter(
     (entry) => entry.kind === 'FILE' && !fileObjectAccessReason(entry.file)
@@ -2837,7 +2913,11 @@ async function quarantineEntry(entry: BrowserEntry) {
 }
 
 async function renameDirectoryEntry(entry: DirectoryBrowserEntry) {
-  if (writeDisabledReason(false)) return;
+  const reason = directoryWriteDisabledReason(entry.path, false);
+  if (reason) {
+    ElMessage.warning(reason);
+    return;
+  }
   const { value } = await ElMessageBox.prompt('请输入新的文件夹名称', '重命名文件夹', {
     inputValue: pathLeaf(entry.path),
     confirmButtonText: '确认重命名',
@@ -2845,7 +2925,7 @@ async function renameDirectoryEntry(entry: DirectoryBrowserEntry) {
     inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
-  await confirmNasOperation('重命名文件夹', entry.path);
+  await confirmNasOperation('重命名文件夹', entry.path, true);
   const ok = await runNasOperation(() => renameNasDirectory(props.projectId, { sourcePath: entry.path, newName: value }));
   if (ok && activeDir.value === entry.path) {
     selectDir(parentPath(entry.path) ? `${parentPath(entry.path)}/${value}` : value);
@@ -2853,21 +2933,29 @@ async function renameDirectoryEntry(entry: DirectoryBrowserEntry) {
 }
 
 async function moveDirectoryEntry(entry: DirectoryBrowserEntry) {
-  if (writeDisabledReason(false)) return;
+  const reason = directoryWriteDisabledReason(entry.path, false);
+  if (reason) {
+    ElMessage.warning(reason);
+    return;
+  }
   const targetDirectory = await promptTargetDirectory('移动文件夹', entry.path);
-  await confirmNasOperation('移动文件夹', `${entry.path} -> ${targetDirectory || '项目根目录'}`);
+  await confirmNasOperation('移动文件夹', `${entry.path} -> ${targetDirectory || '项目根目录'}`, true);
   const ok = await runNasOperation(() => moveNasDirectory(props.projectId, { sourcePath: entry.path, targetDirectory }));
   if (ok && activeDir.value === entry.path) selectDir(joinDirectoryPath(targetDirectory, pathLeaf(entry.path)));
 }
 
 async function quarantineDirectoryEntry(entry: DirectoryBrowserEntry) {
-  if (writeDisabledReason(true)) return;
+  const reason = directoryWriteDisabledReason(entry.path, true);
+  if (reason) {
+    ElMessage.warning(reason);
+    return;
+  }
   const { value } = await ElMessageBox.prompt('可填写删除原因', '移入回收站', {
     confirmButtonText: '确认移入回收站',
     cancelButtonText: '取消',
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
-  await confirmNasOperation('移入回收站', entry.path);
+  await confirmNasOperation('移入回收站', entry.path, true);
   const ok = await runNasOperation(() => quarantineNasDirectory(props.projectId, { sourcePath: entry.path, reason: value }));
   if (ok && activeDir.value === entry.path) selectDir(parentPath(entry.path));
 }
@@ -2892,14 +2980,18 @@ async function confirmNasOperation(
 }
 
 async function createDirectoryAction() {
-  if (!canWriteNas.value) return;
+  const reason = directoryWriteDisabledReason(activeDir.value, false);
+  if (reason) {
+    ElMessage.warning(reason);
+    return;
+  }
   const { value } = await ElMessageBox.prompt('请输入新文件夹名称', '新建文件夹', {
     confirmButtonText: '确认创建',
     cancelButtonText: '取消',
     inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
-  await confirmNasOperation('新建文件夹', activeDir.value || '项目根目录');
+  await confirmNasOperation('新建文件夹', activeDir.value || '项目根目录', true);
   const newDirectoryPath = joinDirectoryPath(activeDir.value, value);
   const ok = await runNasOperation(() => createNasDirectory(props.projectId, {
     parentPath: activeDir.value,
@@ -2910,7 +3002,10 @@ async function createDirectoryAction() {
 }
 
 function openUploadPicker() {
-  if (!canUploadObject.value || nasBusy.value) return;
+  if (!canUploadObject.value || nasBusy.value) {
+    if (!nasBusy.value) ElMessage.warning(uploadActionTip.value);
+    return;
+  }
   uploadInputRef.value?.click();
 }
 
@@ -2919,6 +3014,10 @@ async function handleUploadFilePicked(event: Event) {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  if (!canUploadObject.value) {
+    ElMessage.warning(uploadActionTip.value);
+    return;
+  }
   uploadingNasFile.value = true;
   try {
     await confirmNasOperation('上传文件', activeDir.value || '项目根目录', true);
@@ -2929,7 +3028,11 @@ async function handleUploadFilePicked(event: Event) {
 }
 
 async function renameActiveDirectory() {
-  if (!canOperateActiveDirectory.value) return;
+  const reason = directoryWriteDisabledReason(activeDir.value, false);
+  if (!activeDir.value || reason) {
+    if (reason) ElMessage.warning(reason);
+    return;
+  }
   const { value } = await ElMessageBox.prompt('请输入新的文件夹名称', '重命名当前文件夹', {
     inputValue: pathLeaf(activeDir.value),
     confirmButtonText: '确认重命名',
@@ -2937,37 +3040,46 @@ async function renameActiveDirectory() {
     inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
-  await confirmNasOperation('重命名文件夹', activeDir.value);
+  await confirmNasOperation('重命名文件夹', activeDir.value, true);
   const previousDir = activeDir.value;
   const ok = await runNasOperation(() => renameNasDirectory(props.projectId, { sourcePath: previousDir, newName: value }));
   if (ok) selectDir(parentPath(previousDir) ? `${parentPath(previousDir)}/${value}` : value);
 }
 
 async function moveActiveDirectory() {
-  if (!canOperateActiveDirectory.value) return;
+  const reason = directoryWriteDisabledReason(activeDir.value, false);
+  if (!activeDir.value || reason) {
+    if (reason) ElMessage.warning(reason);
+    return;
+  }
   const targetDirectory = await promptTargetDirectory('移动当前文件夹', activeDir.value);
-  await confirmNasOperation('移动文件夹', `${activeDir.value} -> ${targetDirectory || '项目根目录'}`);
+  await confirmNasOperation('移动文件夹', `${activeDir.value} -> ${targetDirectory || '项目根目录'}`, true);
   const previousDir = activeDir.value;
   const ok = await runNasOperation(() => moveNasDirectory(props.projectId, { sourcePath: previousDir, targetDirectory }));
   if (ok) selectDir(joinDirectoryPath(targetDirectory, pathLeaf(previousDir)));
 }
 
 async function quarantineActiveDirectory() {
-  if (!canQuarantineActiveDirectory.value) return;
+  const reason = directoryWriteDisabledReason(activeDir.value, true);
+  if (!activeDir.value || reason) {
+    if (reason) ElMessage.warning(reason);
+    return;
+  }
   const { value } = await ElMessageBox.prompt('可填写删除原因', '删除到回收站', {
     confirmButtonText: '确认移入回收站',
     cancelButtonText: '取消',
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
-  await confirmNasOperation('删除到回收站', activeDir.value);
+  await confirmNasOperation('删除到回收站', activeDir.value, true);
   const previousDir = activeDir.value;
   const ok = await runNasOperation(() => quarantineNasDirectory(props.projectId, { sourcePath: previousDir, reason: value }));
   if (ok) selectDir(parentPath(previousDir));
 }
 
 async function renameFileAction(row: CatalogFile) {
-  if (!isRegisteredFile(row) || row.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能重命名。');
+  const reason = fileWriteDisabledReason(row, false);
+  if (reason) {
+    ElMessage.warning(reason);
     return;
   }
   const { value } = await ElMessageBox.prompt('请输入新的文件名', '重命名文件', {
@@ -2977,23 +3089,25 @@ async function renameFileAction(row: CatalogFile) {
     inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
-  await confirmNasOperation('重命名文件', row.fileName, normalizeStorageState(row) === 'OBJECT_STORED');
+  await confirmNasOperation('重命名文件', row.fileName, true);
   await runNasOperation(() => renameNasFile(props.projectId, row.fileId, value));
 }
 
 async function moveFileAction(row: CatalogFile) {
-  if (!isRegisteredFile(row) || row.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能移动。');
+  const reason = fileWriteDisabledReason(row, false);
+  if (reason) {
+    ElMessage.warning(reason);
     return;
   }
   const targetDirectory = await promptTargetDirectory('移动文件');
-  await confirmNasOperation('移动文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}`, normalizeStorageState(row) === 'OBJECT_STORED');
+  await confirmNasOperation('移动文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}`, true);
   await runNasOperation(() => moveNasFile(props.projectId, row.fileId, targetDirectory));
 }
 
 async function quarantineFileAction(row: CatalogFile) {
-  if (!isRegisteredFile(row) || row.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能移入回收站。');
+  const reason = fileWriteDisabledReason(row, true);
+  if (reason) {
+    ElMessage.warning(reason);
     return;
   }
   const { value } = await ElMessageBox.prompt('可填写删除原因', '删除文件到回收站', {
@@ -3001,7 +3115,7 @@ async function quarantineFileAction(row: CatalogFile) {
     cancelButtonText: '取消',
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
-  await confirmNasOperation('删除文件到回收站', row.fileName, normalizeStorageState(row) === 'OBJECT_STORED');
+  await confirmNasOperation('删除文件到回收站', row.fileName, true);
   await runNasOperation(() => quarantineNasFile(props.projectId, row.fileId, value));
 }
 
@@ -3074,13 +3188,13 @@ async function moveSelectedEntries() {
     ElMessage.warning('请先选择要移动的文件或文件夹');
     return;
   }
-  const reason = writeDisabledReason(false);
+  const reason = batchWriteDisabledReason(entries, false);
   if (reason) {
     ElMessage.warning(reason);
     return;
   }
   const targetDirectory = await promptTargetDirectory('批量移动所选项目');
-  await confirmNasOperation('批量移动', `${entries.length} 项 -> ${targetDirectory || '项目根目录'}`);
+  await confirmNasOperation('批量移动', `${entries.length} 项 -> ${targetDirectory || '项目根目录'}`, true);
   await runBatchNasOperation('批量移动', entries, async (entry) => {
     if (entry.kind === 'DIRECTORY') {
       if (sameOrChild(targetDirectory, entry.path)) {
@@ -3106,7 +3220,7 @@ async function quarantineSelectedEntries() {
     ElMessage.warning('请先选择要移入回收站的文件或文件夹');
     return;
   }
-  const reason = writeDisabledReason(true);
+  const reason = batchWriteDisabledReason(entries, true);
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -3116,7 +3230,7 @@ async function quarantineSelectedEntries() {
     cancelButtonText: '取消',
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
-  await confirmNasOperation('批量移入回收站', `${entries.length} 项；不会永久删除`);
+  await confirmNasOperation('批量移入回收站', `${entries.length} 项；不会永久删除`, true);
   await runBatchNasOperation('批量移入回收站', entries, async (entry) => {
     if (entry.kind === 'DIRECTORY') {
       const result = await quarantineNasDirectory(props.projectId, { sourcePath: entry.path, reason: value });
@@ -3244,11 +3358,15 @@ function validateTargetDirectoryInput(input: string, movingSourcePath = '') {
   if (!directoryExists(normalized)) {
     return '目标文件夹不在当前目录树中，请先新建或刷新后再选择。';
   }
+  if (!isLogicalDirectoryPath(normalized)) {
+    return NON_LOGICAL_DIRECTORY_WRITE_MESSAGE;
+  }
   return true;
 }
 
 function directoryInputPlaceholder() {
   const examples = directories.value
+    .filter((item) => item.physicalDirectory === false)
     .map((item) => normalizeDirectoryPath(item.directoryPath))
     .filter(Boolean)
     .slice(0, 2);
@@ -3293,7 +3411,7 @@ function dedupeDirectories(items: CatalogDirectory[]) {
       fileCount: Math.max(previous?.fileCount ?? 0, item.fileCount ?? 0),
       totalSizeBytes: Math.max(previous?.totalSizeBytes ?? 0, item.totalSizeBytes ?? 0),
       hasChildren: Boolean(previous?.hasChildren || item.hasChildren),
-      physicalDirectory: Boolean(previous?.physicalDirectory || item.physicalDirectory)
+      physicalDirectory: mergePhysicalDirectoryState(previous?.physicalDirectory, item.physicalDirectory)
     });
   }
   return Array.from(byPath.values()).sort((left, right) =>
@@ -3314,9 +3432,18 @@ function ancestorDirectories(path: string): CatalogDirectory[] {
       totalSizeBytes: 0,
       directoryName: pathLeaf(directoryPath),
       hasChildren: true,
-      physicalDirectory: true
+      physicalDirectory: null
     };
   });
+}
+
+function mergePhysicalDirectoryState(
+  previous: boolean | null | undefined,
+  incoming: boolean | null | undefined
+) {
+  if (previous === true || incoming === true) return true;
+  if (previous === false || incoming === false) return false;
+  return null;
 }
 
 function sameOrChild(path: string, root: string) {
