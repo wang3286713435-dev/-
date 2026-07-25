@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileStorageStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageProviderHealthResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageProviderReadinessResponse;
+import com.zhuoyu.delivery.datasteward.storage.port.ObjectificationReadPort;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
@@ -39,7 +40,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
-public class StorageService {
+public class StorageService implements ObjectificationReadPort {
 
     private final StorageProperties storageProperties;
     private final NamedParameterJdbcTemplate jdbcTemplate;
@@ -48,6 +49,63 @@ public class StorageService {
     public StorageService(StorageProperties storageProperties, NamedParameterJdbcTemplate jdbcTemplate) {
         this.storageProperties = storageProperties;
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Override
+    public ObjectifiedSource describe(
+        long projectId,
+        long fileId,
+        long sourceObjectVersionId,
+        String expectedChecksum
+    ) {
+        VerifiedPinnedObject verified = verifyPinnedObject(
+            projectId, fileId, sourceObjectVersionId, expectedChecksum);
+        PinnedObjectVersion pinned = verified.pinned();
+        return new ObjectifiedSource(
+            pinned.projectId(),
+            pinned.fileId(),
+            pinned.objectVersionId(),
+            pinned.checksum(),
+            pinned.sizeBytes(),
+            verified.contentType(),
+            sourceFormat(pinned.originalName()),
+            pinned.lastVerifiedAt()
+        );
+    }
+
+    @Override
+    public ObjectRange openRange(
+        long projectId,
+        long fileId,
+        long sourceObjectVersionId,
+        String expectedChecksum,
+        long offset,
+        long length
+    ) {
+        VerifiedPinnedObject verified = verifyPinnedObject(
+            projectId, fileId, sourceObjectVersionId, expectedChecksum);
+        validateObjectRange(offset, length, verified.pinned().sizeBytes());
+        try {
+            InputStream stream = verified.client().getObject(GetObjectArgs.builder()
+                .bucket(verified.pinned().bucket())
+                .object(verified.pinned().objectKey())
+                .offset(offset)
+                .length(length)
+                .build());
+            return new ObjectRange(
+                stream,
+                verified.pinned().sizeBytes(),
+                offset,
+                length,
+                verified.contentType(),
+                verified.pinned().checksum()
+            );
+        } catch (Exception exception) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_RANGE_UNAVAILABLE",
+                "对象化源文件分段读取失败。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
     }
 
     public ReadDecision ensureReadable(FileAssetResponse file) {
@@ -1173,6 +1231,223 @@ public class StorageService {
         }
     }
 
+    private VerifiedPinnedObject verifyPinnedObject(
+        long projectId,
+        long fileId,
+        long sourceObjectVersionId,
+        String expectedChecksum
+    ) {
+        if (projectId <= 0 || fileId <= 0 || sourceObjectVersionId <= 0) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_TARGET_REQUIRED",
+                "对象化源文件读取目标不完整。",
+                HttpStatus.BAD_REQUEST);
+        }
+        String normalizedExpectedChecksum = normalizedChecksum(expectedChecksum);
+        if (!isSha256(normalizedExpectedChecksum)) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_CHECKSUM_REQUIRED",
+                "对象化源文件必须绑定有效的 SHA-256。",
+                HttpStatus.BAD_REQUEST);
+        }
+
+        List<PinnedObjectVersion> rows = jdbcTemplate.query("""
+            SELECT file.project_id,
+                   file.id AS file_id,
+                   file.original_name,
+                   file.deleted AS file_deleted,
+                   project.deleted AS project_deleted,
+                   object_version.id AS object_version_id,
+                   object_version.active AS object_version_active,
+                   object_version.storage_state AS version_storage_state,
+                   object_version.migration_status AS version_migration_status,
+                   object_version.deleted AS version_deleted,
+                   storage_object.provider,
+                   storage_object.bucket,
+                   storage_object.object_key,
+                   storage_object.storage_state AS object_storage_state,
+                   storage_object.migration_status AS object_migration_status,
+                   storage_object.deleted AS object_deleted,
+                   COALESCE(object_version.checksum, storage_object.checksum) AS checksum,
+                   COALESCE(object_version.size_bytes, storage_object.size_bytes) AS size_bytes,
+                   COALESCE(object_version.content_type, storage_object.content_type) AS content_type,
+                   COALESCE(object_version.last_verified_at, storage_object.last_verified_at)
+                       AS last_verified_at
+            FROM data_file_resources file
+            JOIN core_projects project
+              ON project.id = file.project_id
+            JOIN data_file_object_versions object_version
+              ON object_version.file_id = file.id
+            JOIN data_storage_objects storage_object
+              ON storage_object.id = object_version.storage_object_id
+            WHERE file.project_id = :projectId
+              AND file.id = :fileId
+              AND object_version.id = :objectVersionId
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId)
+            .addValue("objectVersionId", sourceObjectVersionId), (rs, rowNum) -> {
+                Timestamp verifiedAt = rs.getTimestamp("last_verified_at");
+                return new PinnedObjectVersion(
+                    rs.getLong("project_id"),
+                    rs.getLong("file_id"),
+                    rs.getString("original_name"),
+                    rs.getLong("object_version_id"),
+                    rs.getBoolean("object_version_active"),
+                    rs.getString("version_storage_state"),
+                    rs.getString("version_migration_status"),
+                    rs.getBoolean("project_deleted"),
+                    rs.getBoolean("file_deleted"),
+                    rs.getBoolean("version_deleted"),
+                    rs.getBoolean("object_deleted"),
+                    normalizeProvider(rs.getString("provider"), null, null),
+                    rs.getString("bucket"),
+                    rs.getString("object_key"),
+                    rs.getString("object_storage_state"),
+                    rs.getString("object_migration_status"),
+                    normalizedChecksum(rs.getString("checksum")),
+                    rs.getObject("size_bytes", Long.class),
+                    rs.getString("content_type"),
+                    verifiedAt == null ? null : verifiedAt.toInstant()
+                );
+            });
+
+        PinnedObjectVersion pinned = rows.stream().findFirst()
+            .orElseThrow(() -> new BusinessException(
+                "OBJECTIFIED_SOURCE_NOT_FOUND",
+                "对象化源文件版本不存在或不属于当前项目。",
+                HttpStatus.NOT_FOUND));
+        validatePinnedObject(pinned, normalizedExpectedChecksum);
+
+        ObjectStorageProvider provider = providerFor(pinned.provider());
+        try {
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                .bucket(pinned.bucket())
+                .object(pinned.objectKey())
+                .build());
+            if (stat.size() != pinned.sizeBytes()) {
+                throw new BusinessException(
+                    "OBJECTIFIED_SOURCE_SIZE_MISMATCH",
+                    "对象化源文件大小校验失败。",
+                    HttpStatus.CONFLICT);
+            }
+            String contentType = hasText(stat.contentType())
+                ? stat.contentType()
+                : hasText(pinned.contentType())
+                    ? pinned.contentType()
+                    : "application/octet-stream";
+            return new VerifiedPinnedObject(pinned, provider.client(), contentType);
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_UNAVAILABLE",
+                "对象化源文件不存在或不可读取。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    private void validatePinnedObject(
+        PinnedObjectVersion pinned,
+        String normalizedExpectedChecksum
+    ) {
+        if (pinned.projectDeleted() || pinned.fileDeleted()
+            || pinned.versionDeleted() || pinned.objectDeleted()) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_LIFECYCLE_BLOCKED",
+                "对象化源文件当前不可读取。",
+                HttpStatus.CONFLICT);
+        }
+        if (!pinned.objectVersionActive()) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_NOT_ACTIVE",
+                "对象化源文件不是当前 active 对象版本。",
+                HttpStatus.CONFLICT);
+        }
+        if (!"OBJECT_STORED".equalsIgnoreCase(pinned.versionStorageState())
+            || !"OBJECT_STORED".equalsIgnoreCase(pinned.objectStorageState())
+            || !completedMigrationState(pinned.versionMigrationStatus())
+            || !completedMigrationState(pinned.objectMigrationStatus())) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_NOT_READY",
+                "对象化源文件尚未完成或需要修复。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!"MINIO".equalsIgnoreCase(pinned.provider())) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_PROVIDER_UNSUPPORTED",
+                "当前对象化源文件不在受控 MinIO 主存。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!hasText(pinned.bucket()) || !hasText(pinned.objectKey())) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_UNAVAILABLE",
+                "对象化源文件定位不完整。",
+                HttpStatus.PRECONDITION_FAILED);
+        }
+        if (!isSha256(pinned.checksum())
+            || !normalizedExpectedChecksum.equals(pinned.checksum())) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_CHECKSUM_MISMATCH",
+                "对象化源文件 SHA-256 校验失败。",
+                HttpStatus.CONFLICT);
+        }
+        if (pinned.sizeBytes() == null || pinned.sizeBytes() <= 0) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_SIZE_INVALID",
+                "对象化源文件大小无效。",
+                HttpStatus.CONFLICT);
+        }
+    }
+
+    private void validateObjectRange(long offset, long length, long totalSizeBytes) {
+        if (offset < 0 || length <= 0) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_RANGE_INVALID",
+                "对象化源文件分段范围无效。",
+                HttpStatus.BAD_REQUEST);
+        }
+        if (length > ObjectificationReadPort.MAX_RANGE_BYTES) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_RANGE_TOO_LARGE",
+                "单次对象化源文件分段读取超过安全上限。",
+                HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        if (offset >= totalSizeBytes || length > totalSizeBytes - offset) {
+            throw new BusinessException(
+                "OBJECTIFIED_SOURCE_RANGE_NOT_SATISFIABLE",
+                "对象化源文件分段范围超出文件边界。",
+                HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE);
+        }
+    }
+
+    private boolean completedMigrationState(String state) {
+        String normalized = text(state);
+        return normalized != null
+            && List.of("COMPLETED", "NOT_REQUIRED").contains(normalized.toUpperCase(Locale.ROOT));
+    }
+
+    private boolean isSha256(String checksum) {
+        return checksum != null && checksum.matches("[0-9a-f]{64}");
+    }
+
+    private String sourceFormat(String originalName) {
+        String name = text(originalName);
+        if (name == null) {
+            return "UNKNOWN";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return "UNKNOWN";
+        }
+        String extension = name.substring(dot + 1).trim();
+        if (extension.length() > 16 || !extension.matches("[A-Za-z0-9]+")) {
+            return "UNKNOWN";
+        }
+        return extension.toUpperCase(Locale.ROOT);
+    }
+
     private void assertSourceSnapshotMatches(
         NasSourceSnapshot binding,
         SourceFileSnapshot actual
@@ -1716,6 +1991,37 @@ public class StorageService {
         String storageState,
         boolean versionDeleted,
         boolean objectDeleted
+    ) {
+    }
+
+    private record PinnedObjectVersion(
+        long projectId,
+        long fileId,
+        String originalName,
+        long objectVersionId,
+        boolean objectVersionActive,
+        String versionStorageState,
+        String versionMigrationStatus,
+        boolean projectDeleted,
+        boolean fileDeleted,
+        boolean versionDeleted,
+        boolean objectDeleted,
+        String provider,
+        String bucket,
+        String objectKey,
+        String objectStorageState,
+        String objectMigrationStatus,
+        String checksum,
+        Long sizeBytes,
+        String contentType,
+        Instant lastVerifiedAt
+    ) {
+    }
+
+    private record VerifiedPinnedObject(
+        PinnedObjectVersion pinned,
+        MinioClient client,
+        String contentType
     ) {
     }
 

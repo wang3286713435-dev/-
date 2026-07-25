@@ -1,6 +1,6 @@
 # BIM-LW 多引擎轻量化与可回退任务图
 
-更新时间：2026-07-24
+更新时间：2026-07-25
 
 当前状态：`BIM-LW1A / BIM-LW1B 已收口；M3Y-5A2 正在开发；M3Y-6 完成前 LW2 正式扩散保持阻塞`
 
@@ -117,8 +117,12 @@
 
 Main 前置窄交付已排队，当前不得抢占 M3Y Worker 热点或操作正式环境：
 
-- [ ] `ObjectificationReadPort`：只读返回已固化、已对象化、可 Range 的
+- [x] `ObjectificationReadPort`：只读返回已固化、已对象化、可 Range 的
   MinIO 模型源对象版本、SHA-256 和大小；禁止 NAS fallback。
+- [x] 2 RVT + 2 IFC 真实 active 对象版本已通过 1 KiB Range 抽检；当前仅允许
+  生成 `CANDIDATE_UNBOUND`，缺失 model/revision 绑定时不得进入 READY。
+- [ ] Artifact Store 固定为 8 个业务 artifact items 加 1 份 out-of-band
+  immutable manifest；READY CAS、失败清理和 model/revision 建档尚未实现。
 - [ ] `ObjectificationPriorityPort`：只允许幂等提升既有对象化队列优先级；
   不复制 Worker、SQL、Repository，不抢占现有 lease。
 - [ ] Core canonical BIM 权限：区分模型查看、图纸查看、轻量化申请、
