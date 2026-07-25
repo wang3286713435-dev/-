@@ -5,10 +5,16 @@ import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageHighConfide
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(
+    name = "spring.task.scheduling.enabled",
+    havingValue = "true",
+    matchIfMissing = true
+)
 public class StorageObjectificationAutopilotScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(StorageObjectificationAutopilotScheduler.class);
@@ -20,6 +26,7 @@ public class StorageObjectificationAutopilotScheduler {
         highConfidenceGovernanceService;
     private final StorageFileSourceGovernanceApplicationService
         fileSourceGovernanceService;
+    private final StorageObjectIntegritySweepService objectIntegritySweepService;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     public StorageObjectificationAutopilotScheduler(
@@ -28,12 +35,14 @@ public class StorageObjectificationAutopilotScheduler {
             failureReclassificationService,
         StorageHighConfidenceSourceGovernanceApplicationService
             highConfidenceGovernanceService,
-        StorageFileSourceGovernanceApplicationService fileSourceGovernanceService
+        StorageFileSourceGovernanceApplicationService fileSourceGovernanceService,
+        StorageObjectIntegritySweepService objectIntegritySweepService
     ) {
         this.storageMigrationApplicationService = storageMigrationApplicationService;
         this.failureReclassificationService = failureReclassificationService;
         this.highConfidenceGovernanceService = highConfidenceGovernanceService;
         this.fileSourceGovernanceService = fileSourceGovernanceService;
+        this.objectIntegritySweepService = objectIntegritySweepService;
     }
 
     @Scheduled(
@@ -45,6 +54,7 @@ public class StorageObjectificationAutopilotScheduler {
             return;
         }
         try {
+            runObjectIntegritySweep();
             runMigrationTick();
             runFailureReclassification();
             runChecksumEnrichment();
@@ -52,6 +62,15 @@ public class StorageObjectificationAutopilotScheduler {
             refreshGovernanceNotifications();
         } finally {
             running.set(false);
+        }
+    }
+
+    private void runObjectIntegritySweep() {
+        try {
+            objectIntegritySweepService.runAutomaticBatch();
+        } catch (Exception exception) {
+            log.warn("Object integrity sweep skipped safely ({})",
+                exception.getClass().getSimpleName());
         }
     }
 

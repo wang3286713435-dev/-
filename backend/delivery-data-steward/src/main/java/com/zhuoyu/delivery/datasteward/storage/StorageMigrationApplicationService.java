@@ -1067,7 +1067,7 @@ public class StorageMigrationApplicationService {
     }
 
     public StorageObjectificationIntegrityResponse objectificationIntegrity(Long userId, Long projectId, Integer sampleLimit) {
-        ensureLongRunPilot(userId, projectId);
+        ensureProjectAccess(userId, projectId);
         int limit = normalizeIntegritySampleLimit(sampleLimit);
         String targetProvider = "MINIO";
         String targetBucket = storageService.defaultBucketFor(targetProvider);
@@ -1087,7 +1087,7 @@ public class StorageMigrationApplicationService {
             scan.latestFailureReason(),
             scan.issues(),
             List.of(
-                "对象实体校验只做对象存储 stat 和大小比对，不读取文件正文。",
+                "对象实体校验使用对象存储 SDK 完成 stat、大小和最小 Range 读取，不读取文件正文。",
                 "响应只返回脱敏状态，不返回底层对象定位信息或真实路径。"
             )
         );
@@ -1098,7 +1098,8 @@ public class StorageMigrationApplicationService {
         Long projectId,
         StorageObjectificationIntegrityRepairRequest request
     ) {
-        ensureLongRunPilot(userId, projectId);
+        requireSuperAdminForQueue(userId);
+        ensureProjectAccess(userId, projectId);
         if (!Boolean.TRUE.equals(request == null ? null : request.confirmed())) {
             throw new BusinessException("STORAGE_INTEGRITY_REPAIR_CONFIRM_REQUIRED",
                 "对象版本对齐修复必须 confirmed=true。", HttpStatus.BAD_REQUEST);

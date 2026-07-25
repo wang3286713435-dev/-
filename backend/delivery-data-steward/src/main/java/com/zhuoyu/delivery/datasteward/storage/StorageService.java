@@ -16,6 +16,7 @@ import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.StatObjectArgs;
 import io.minio.StatObjectResponse;
+import io.minio.errors.ErrorResponseException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -1076,8 +1077,22 @@ public class StorageService implements ObjectificationReadPort {
             }
             verifyMinimalRange(provider.client(), bucket, objectKey, stat.size());
             return new ObjectProbeResult(true, true, false, stat.size(), stat.etag(), null);
+        } catch (ErrorResponseException exception) {
+            String responseCode = exception.errorResponse() == null
+                ? null
+                : exception.errorResponse().code();
+            boolean missing = "NoSuchKey".equals(responseCode)
+                || "NoSuchObject".equals(responseCode)
+                || "NoSuchBucket".equals(responseCode);
+            return new ObjectProbeResult(
+                false,
+                false,
+                missing,
+                null,
+                null,
+                missing ? "OBJECT_MISSING" : "OBJECT_NOT_READABLE");
         } catch (Exception exception) {
-            return new ObjectProbeResult(false, false, true, null, null, "OBJECT_NOT_READABLE");
+            return new ObjectProbeResult(false, false, false, null, null, "OBJECT_NOT_READABLE");
         }
     }
 
