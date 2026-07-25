@@ -36,6 +36,7 @@ public class PlatformContractOpenApiConfiguration {
         "ProjectSummaryResponse",
         "MenuItemResponse",
         "CurrentUserResponse",
+        "EmployeeProfileDto",
         "DeviceSessionDto",
         "DeviceSessionListResponse",
         "EmployeeRegistrationSummaryDto",
@@ -243,6 +244,10 @@ public class PlatformContractOpenApiConfiguration {
         fields.put("RegistrationOptionDto", List.of("code"));
         fields.put("ProjectSummaryResponse", List.of("projectManagerName"));
         fields.put("CurrentUserResponse", List.of(
+            "nickname", "avatarUrl", "phoneNumber", "organizationUnitId", "departmentName",
+            "positionId", "positionName", "lastLoginAt", "currentProject"
+        ));
+        fields.put("EmployeeProfileDto", List.of(
             "nickname", "avatarUrl", "phoneNumber", "organizationUnitId", "departmentName",
             "positionId", "positionName", "lastLoginAt", "currentProject"
         ));

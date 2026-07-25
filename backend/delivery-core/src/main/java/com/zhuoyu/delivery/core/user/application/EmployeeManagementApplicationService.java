@@ -8,7 +8,9 @@ import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleItem;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeStatusUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeSummaryResponse;
+import com.zhuoyu.delivery.core.user.dto.EmployeeSystemRoleUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.ProjectRoleOptionResponse;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository.EmployeeBaseRecord;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -25,22 +27,24 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class EmployeeManagementApplicationService {
 
-    private static final String SUPER_ADMIN_USERNAME = "admin";
     private static final Set<String> ALLOWED_PROJECT_ROLES = Set.of("PROJECT_VIEWER", "DELIVERY_ENGINEER", "PROJECT_ADMIN");
     private static final Set<String> ALLOWED_USER_STATUS = Set.of("ACTIVE", "DISABLED");
 
     private final EmployeeManagementRepository employeeManagementRepository;
     private final AuditLogApplicationService auditLogApplicationService;
     private final PasswordEncoder passwordEncoder;
+    private final SystemRoleApplicationService systemRoles;
 
     public EmployeeManagementApplicationService(
         EmployeeManagementRepository employeeManagementRepository,
         AuditLogApplicationService auditLogApplicationService,
-        PasswordEncoder passwordEncoder
+        PasswordEncoder passwordEncoder,
+        SystemRoleApplicationService systemRoles
     ) {
         this.employeeManagementRepository = employeeManagementRepository;
         this.auditLogApplicationService = auditLogApplicationService;
         this.passwordEncoder = passwordEncoder;
+        this.systemRoles = systemRoles;
     }
 
     public List<EmployeeSummaryResponse> listEmployees(Long operatorId, String keyword, String status) {
@@ -151,6 +155,7 @@ public class EmployeeManagementApplicationService {
             throw new BusinessException("CORE_PROJECT_ROLE_CONFIG_INVALID", "项目角色配置不完整", HttpStatus.INTERNAL_SERVER_ERROR);
         }
         employeeManagementRepository.replaceProjectRoles(userId, assignments, roleIds, operatorId);
+        systemRoles.invalidateAuthorizationSessions(userId, operatorId);
         auditLogApplicationService.record(
             null,
             "core.user.project_roles.update",
@@ -171,6 +176,33 @@ public class EmployeeManagementApplicationService {
         return employeeManagementRepository.findAllActiveProjects();
     }
 
+    @Transactional
+    public EmployeeDetailResponse updateSystemRoles(
+        Long operatorId,
+        Long userId,
+        EmployeeSystemRoleUpdateRequest request
+    ) {
+        EmployeeBaseRecord user = requireEmployee(userId);
+        List<String> roleCodes = systemRoles.updateSuperAdmin(
+            operatorId,
+            userId,
+            Boolean.TRUE.equals(request.superAdmin()),
+            request.confirmed()
+        );
+        auditLogApplicationService.record(
+            null,
+            "core.user.system_roles.update",
+            "USER",
+            String.valueOf(userId),
+            operatorId,
+            Map.of(
+                "username", user.username(),
+                "systemRoleCodes", roleCodes
+            )
+        );
+        return getEmployeeDetail(userId);
+    }
+
     public List<ProjectRoleOptionResponse> listProjectRoleOptions(Long operatorId) {
         requireManagementPermission(operatorId);
         return List.of(
@@ -181,10 +213,8 @@ public class EmployeeManagementApplicationService {
     }
 
     private void requireManagementPermission(Long operatorId) {
-        EmployeeBaseRecord operator = requireEmployee(operatorId);
-        if (!SUPER_ADMIN_USERNAME.equalsIgnoreCase(operator.username())) {
-            throw new BusinessException("CORE_USER_MANAGE_FORBIDDEN", "仅超级管理员可管理员工账号和项目权限", HttpStatus.FORBIDDEN);
-        }
+        requireEmployee(operatorId);
+        systemRoles.requireSuperAdmin(operatorId);
     }
 
     private EmployeeDetailResponse getEmployeeDetail(Long userId) {
@@ -199,7 +229,8 @@ public class EmployeeManagementApplicationService {
             user.lastLoginAt(),
             user.createdAt(),
             user.updatedAt(),
-            employeeManagementRepository.findProjectRoleAssignments(userId)
+            employeeManagementRepository.findProjectRoleAssignments(userId),
+            systemRoles.listSystemRoleCodes(userId)
         );
     }
 

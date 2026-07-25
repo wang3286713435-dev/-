@@ -98,7 +98,12 @@ public class AuthApplicationService {
         List<com.zhuoyu.delivery.core.project.domain.AccessibleProject> projects =
             projectAccessApplicationService.listAccessibleProjects(user.id());
         Long currentProjectId = projects.isEmpty() ? null : projects.getFirst().id();
-        SessionTokenResponse response = jwtTokenProvider.issueTokens(user.id(), user.username(), currentProjectId);
+        SessionTokenResponse response = jwtTokenProvider.issueTokens(
+            user.id(),
+            user.username(),
+            currentProjectId,
+            user.authVersion()
+        );
         userAccountRepository.updateLastLoginAt(user.id());
         auditLogApplicationService.record(
             currentProjectId,
@@ -124,6 +129,13 @@ public class AuthApplicationService {
         if (!"ACTIVE".equalsIgnoreCase(user.status())) {
             throw new BusinessException("CORE_AUTH_DISABLED", "当前账号已停用", HttpStatus.FORBIDDEN);
         }
+        if (!user.authVersion().equals(claims.authVersion())) {
+            throw new BusinessException(
+                "CORE_AUTH_SESSION_EXPIRED",
+                "登录状态已失效，请重新登录",
+                HttpStatus.UNAUTHORIZED
+            );
+        }
         requireCompanyAccount(user);
         List<com.zhuoyu.delivery.core.project.domain.AccessibleProject> projects =
             projectAccessApplicationService.listAccessibleProjects(user.id());
@@ -140,7 +152,7 @@ public class AuthApplicationService {
                 .map(com.zhuoyu.delivery.core.project.domain.AccessibleProject::id)
                 .orElse(projects.getFirst().id());
         }
-        return jwtTokenProvider.issueTokens(user.id(), user.username(), projectId);
+        return jwtTokenProvider.issueTokens(user.id(), user.username(), projectId, user.authVersion());
     }
 
     public SessionTokenResponse switchProject(Long userId, Long projectId) {
@@ -151,7 +163,12 @@ public class AuthApplicationService {
         }
         requireCompanyAccount(user);
         var project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
-        SessionTokenResponse response = jwtTokenProvider.issueTokens(user.id(), user.username(), project.id());
+        SessionTokenResponse response = jwtTokenProvider.issueTokens(
+            user.id(),
+            user.username(),
+            project.id(),
+            user.authVersion()
+        );
         auditLogApplicationService.record(
             project.id(),
             "core.project.switch",

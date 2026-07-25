@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationServ
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse;
 import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.user.dto.CurrentUserResponse;
 import com.zhuoyu.delivery.core.user.dto.MenuItemResponse;
 import com.zhuoyu.delivery.core.user.dto.UserPasswordChangeRequest;
@@ -24,7 +25,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class CurrentUserApplicationService {
 
-    private static final String SUPER_ADMIN_USERNAME = "admin";
     private static final Set<String> MANAGEMENT_PERMISSIONS = Set.of("CORE_USER_MANAGE", "CORE_PROJECT_ROLE_MANAGE");
 
     private final UserAccountRepository userAccountRepository;
@@ -32,19 +32,22 @@ public class CurrentUserApplicationService {
     private final PermissionApplicationService permissionApplicationService;
     private final PasswordEncoder passwordEncoder;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final SystemRoleApplicationService systemRoles;
 
     public CurrentUserApplicationService(
         UserAccountRepository userAccountRepository,
         ProjectAccessApplicationService projectAccessApplicationService,
         PermissionApplicationService permissionApplicationService,
         PasswordEncoder passwordEncoder,
-        AuditLogApplicationService auditLogApplicationService
+        AuditLogApplicationService auditLogApplicationService,
+        SystemRoleApplicationService systemRoles
     ) {
         this.userAccountRepository = userAccountRepository;
         this.projectAccessApplicationService = projectAccessApplicationService;
         this.permissionApplicationService = permissionApplicationService;
         this.passwordEncoder = passwordEncoder;
         this.auditLogApplicationService = auditLogApplicationService;
+        this.systemRoles = systemRoles;
     }
 
     public CurrentUserResponse getCurrentUser(Long userId, Long currentProjectId) {
@@ -54,6 +57,7 @@ public class CurrentUserApplicationService {
             throw new BusinessException("CORE_AUTH_DISABLED", "当前账号已停用", HttpStatus.FORBIDDEN);
         }
         List<AccessibleProject> projects = projectAccessApplicationService.listAccessibleProjects(userId);
+        List<String> systemRoleCodes = systemRoles.listSystemRoleCodes(userId);
         if (projects.isEmpty()) {
             return new CurrentUserResponse(
                 user.id(),
@@ -65,7 +69,8 @@ public class CurrentUserApplicationService {
                 null,
                 List.of(),
                 List.of(),
-                List.of()
+                List.of(),
+                systemRoleCodes
             );
         }
         AccessibleProject currentProject = currentProjectId == null
@@ -76,7 +81,7 @@ public class CurrentUserApplicationService {
                 .orElse(projects.getFirst());
         List<String> permissions = normalizeManagementPermissions(
             permissionApplicationService.listPermissionCodes(userId, currentProject.id()),
-            isSuperAdmin(user.username())
+            systemRoleCodes.contains("SUPER_ADMIN")
         );
         List<ProjectSummaryResponse> responses = projects.stream()
             .map(projectAccessApplicationService::toResponse)
@@ -91,7 +96,8 @@ public class CurrentUserApplicationService {
             projectAccessApplicationService.toResponse(currentProject),
             responses,
             permissions,
-            buildMenus(permissions)
+            buildMenus(permissions),
+            systemRoleCodes
         );
     }
 
@@ -147,10 +153,6 @@ public class CurrentUserApplicationService {
             throw new BusinessException("CORE_REQUEST_INVALID", message, HttpStatus.BAD_REQUEST);
         }
         return value.trim();
-    }
-
-    private boolean isSuperAdmin(String username) {
-        return SUPER_ADMIN_USERNAME.equalsIgnoreCase(username);
     }
 
     private List<String> normalizeManagementPermissions(List<String> permissions, boolean superAdmin) {

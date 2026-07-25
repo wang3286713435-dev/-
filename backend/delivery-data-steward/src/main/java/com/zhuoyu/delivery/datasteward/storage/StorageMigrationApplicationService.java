@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.NasScanCompletedEvent;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
@@ -111,7 +112,6 @@ public class StorageMigrationApplicationService {
     private static final Logger LOGGER =
         LoggerFactory.getLogger(StorageMigrationApplicationService.class);
     private static final String MODULE_CODE = "data-steward";
-    private static final String SUPER_ADMIN_USERNAME = "admin";
     private static final int DEFAULT_MAX_FILES = 10;
     private static final long DEFAULT_MAX_FILE_SIZE_BYTES = 10L * 1024L * 1024L;
     private static final long LARGE_FILE_RISK_BYTES = 500L * 1024L * 1024L;
@@ -182,6 +182,7 @@ public class StorageMigrationApplicationService {
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final SystemRoleApplicationService systemRoles;
     private final TransactionTemplate transactionTemplate;
     private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
     private final StorageObjectificationQueueCapacityPolicy queueCapacityPolicy =
@@ -205,13 +206,15 @@ public class StorageMigrationApplicationService {
         AssetApplicationService assetApplicationService,
         StorageService storageService,
         AuditLogApplicationService auditLogApplicationService,
-        PlatformTransactionManager transactionManager
+        PlatformTransactionManager transactionManager,
+        SystemRoleApplicationService systemRoles
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.assetApplicationService = assetApplicationService;
         this.storageService = storageService;
         this.auditLogApplicationService = auditLogApplicationService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.systemRoles = systemRoles;
     }
 
     public StorageMigrationTaskDetailResponse createTask(
@@ -7028,21 +7031,7 @@ public class StorageMigrationApplicationService {
     }
 
     private void requireSuperAdminForQueue(Long userId) {
-        if (userId == null) {
-            throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_FORBIDDEN",
-                "仅超级管理员可以管理全平台对象化后台任务。", HttpStatus.FORBIDDEN);
-        }
-        List<String> rows = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("userId", userId),
-            (rs, rowNum) -> rs.getString("username"));
-        String username = rows.isEmpty() ? null : rows.getFirst();
-        if (!SUPER_ADMIN_USERNAME.equalsIgnoreCase(username)) {
+        if (!systemRoles.isSuperAdmin(userId)) {
             throw new BusinessException("STORAGE_OBJECTIFICATION_QUEUE_FORBIDDEN",
                 "仅超级管理员可以管理全平台对象化后台任务。", HttpStatus.FORBIDDEN);
         }

@@ -2,8 +2,10 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.core.project.event.CoreProjectCreatedEvent;
 import com.zhuoyu.delivery.core.project.application.ProjectContextApplicationService;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AccessTicketCreateRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AccessTicketResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveRequest;
@@ -143,6 +145,7 @@ public class AssetApplicationService {
     private final DynamicNasSourceBindingService dynamicNasSourceBindingService;
     private final Environment environment;
     private final ApplicationEventPublisher applicationEventPublisher;
+    private final SystemRoleApplicationService systemRoles;
 
     @Value("${delivery.remote-download.enabled:false}")
     private boolean remoteDownloadEnabled;
@@ -184,7 +187,8 @@ public class AssetApplicationService {
         LogicalDirectoryRepository logicalDirectoryRepository,
         DynamicNasSourceBindingService dynamicNasSourceBindingService,
         Environment environment,
-        ApplicationEventPublisher applicationEventPublisher
+        ApplicationEventPublisher applicationEventPublisher,
+        SystemRoleApplicationService systemRoles
     ) {
         this.bimAssetRepository = bimAssetRepository;
         this.pathMappingRepository = pathMappingRepository;
@@ -208,6 +212,7 @@ public class AssetApplicationService {
         this.dynamicNasSourceBindingService = dynamicNasSourceBindingService;
         this.environment = environment;
         this.applicationEventPublisher = applicationEventPublisher;
+        this.systemRoles = systemRoles;
     }
 
     // ===== disciplines =====
@@ -239,6 +244,7 @@ public class AssetApplicationService {
             blankToNull(request.projectManagerName()), blankToNull(request.ownerOrgName()),
             defaultString(request.assetSource(), "MANUAL"), userId);
         bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
+        applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
         SectionRootInitializationResult sectionRoot = ensureSectionRoot(projectId, name, userId);
         initializeProjectStorageWorkspace(projectId, name, userId);
         auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.create",
@@ -362,16 +368,7 @@ public class AssetApplicationService {
     }
 
     private void requireSuperAdmin(Long userId) {
-        List<String> rows = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = ?
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, (rs, rowNum) -> rs.getString("username"), userId);
-        String username = rows.isEmpty() ? null : rows.getFirst();
-        if (!"admin".equalsIgnoreCase(username)) {
+        if (!systemRoles.isSuperAdmin(userId)) {
             throw new BusinessException("ASSET_PROJECT_LIFECYCLE_FORBIDDEN",
                 "仅超级管理员可以创建或归档项目", HttpStatus.FORBIDDEN);
         }
@@ -656,6 +653,7 @@ public class AssetApplicationService {
                     parts.length > 6 ? blankToNull(parts[6]) : null,
                     userId);
                 bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
+                applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                 importRowRepository.insert(jobId, i + 1, line, true, "PROJECT", projectId, null, null);
                 successCount++;
                 auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.import",
@@ -2868,6 +2866,7 @@ public class AssetApplicationService {
                 Long projectId = bimAssetRepository.upsertProject(projectCode, projectName,
                     null, null, null, null, null, userId);
                 bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
+                applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                 requireProjectAccess(userId, projectId);
                 Long mappingId = pathMappingRepository.insert(projectId, "NAS", nasPath, "PREFIX", 0, null, userId);
                 importRowRepository.insert(jobId, i + 1, line, true, "PATH_MAPPING", mappingId, null, null);
@@ -3055,6 +3054,7 @@ public class AssetApplicationService {
                     projectId = bimAssetRepository.upsertProject(projectCode, directoryName,
                         industryType, projectStage, null, null, assetSource, userId);
                     bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
+                    applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                     projectCreated = existingProjectId.isEmpty();
                     if (projectCreated) {
                         createdProjects++;

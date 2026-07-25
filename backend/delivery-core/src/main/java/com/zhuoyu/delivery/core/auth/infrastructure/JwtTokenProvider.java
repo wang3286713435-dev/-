@@ -17,6 +17,7 @@ public class JwtTokenProvider {
 
     private static final String CLAIM_USERNAME = "username";
     private static final String CLAIM_PROJECT_ID = "projectId";
+    private static final String CLAIM_AUTH_VERSION = "authVersion";
     private static final String CLAIM_TOKEN_TYPE = "tokenType";
     private static final String ACCESS = "ACCESS";
     private static final String REFRESH = "REFRESH";
@@ -30,13 +31,22 @@ public class JwtTokenProvider {
     }
 
     public SessionTokenResponse issueTokens(Long userId, String username, Long currentProjectId) {
+        return issueTokens(userId, username, currentProjectId, 1L);
+    }
+
+    public SessionTokenResponse issueTokens(
+        Long userId,
+        String username,
+        Long currentProjectId,
+        Long authVersion
+    ) {
         Instant accessExpiresAt = Instant.now().plus(properties.getAccessTokenTtl());
         Instant refreshExpiresAt = Instant.now().plus(properties.getRefreshTokenTtl());
         return new SessionTokenResponse(
             "Bearer",
-            buildToken(userId, username, currentProjectId, ACCESS, accessExpiresAt),
+            buildToken(userId, username, currentProjectId, authVersion, ACCESS, accessExpiresAt),
             accessExpiresAt,
-            buildToken(userId, username, currentProjectId, REFRESH, refreshExpiresAt),
+            buildToken(userId, username, currentProjectId, authVersion, REFRESH, refreshExpiresAt),
             refreshExpiresAt,
             currentProjectId
         );
@@ -50,12 +60,20 @@ public class JwtTokenProvider {
         return parseToken(token, REFRESH);
     }
 
-    private String buildToken(Long userId, String username, Long currentProjectId, String tokenType, Instant expiresAt) {
+    private String buildToken(
+        Long userId,
+        String username,
+        Long currentProjectId,
+        Long authVersion,
+        String tokenType,
+        Instant expiresAt
+    ) {
         return Jwts.builder()
             .issuer(properties.getIssuer())
             .subject(String.valueOf(userId))
             .claim(CLAIM_USERNAME, username)
             .claim(CLAIM_PROJECT_ID, currentProjectId)
+            .claim(CLAIM_AUTH_VERSION, authVersion)
             .claim(CLAIM_TOKEN_TYPE, tokenType)
             .issuedAt(Date.from(Instant.now()))
             .expiration(Date.from(expiresAt))
@@ -74,10 +92,15 @@ public class JwtTokenProvider {
             throw new IllegalArgumentException("invalid token type");
         }
         Number projectId = claims.get(CLAIM_PROJECT_ID, Number.class);
+        Number authVersion = claims.get(CLAIM_AUTH_VERSION, Number.class);
+        if (authVersion == null) {
+            throw new IllegalArgumentException("missing auth version");
+        }
         return new TokenClaims(
             Long.parseLong(claims.getSubject()),
             claims.get(CLAIM_USERNAME, String.class),
             projectId == null ? null : projectId.longValue(),
+            authVersion.longValue(),
             tokenType
         );
     }

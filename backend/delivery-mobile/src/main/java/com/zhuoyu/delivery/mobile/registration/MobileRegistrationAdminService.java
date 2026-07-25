@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.mobile.registration;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.ApproveEmployeeRegistrationRequest;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.CursorPage;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.EmployeeRegistrationApprovalOptionsDto;
@@ -23,19 +24,21 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class MobileRegistrationAdminService {
 
-    private static final String SUPER_ADMIN_USERNAME = "admin";
     private final MobileRegistrationAdminStore store;
     private final AuditLogApplicationService audit;
     private final Clock clock;
+    private final SystemRoleApplicationService systemRoles;
 
     public MobileRegistrationAdminService(
         MobileRegistrationAdminStore store,
         AuditLogApplicationService audit,
-        Clock clock
+        Clock clock,
+        SystemRoleApplicationService systemRoles
     ) {
         this.store = store;
         this.audit = audit;
         this.clock = clock;
+        this.systemRoles = systemRoles;
     }
 
     @Transactional
@@ -201,9 +204,7 @@ public class MobileRegistrationAdminService {
     }
 
     private void requireAdmin(Long operatorId) {
-        var operator = store.findOperator(operatorId)
-            .orElseThrow(() -> new BusinessException("CORE_AUTH_UNAUTHORIZED", "当前用户不存在", HttpStatus.UNAUTHORIZED));
-        if (!SUPER_ADMIN_USERNAME.equalsIgnoreCase(operator.username())) {
+        if (!systemRoles.isSuperAdmin(operatorId)) {
             throw new BusinessException(
                 "CORE_USER_MANAGE_FORBIDDEN",
                 "仅超级管理员可审批员工注册",

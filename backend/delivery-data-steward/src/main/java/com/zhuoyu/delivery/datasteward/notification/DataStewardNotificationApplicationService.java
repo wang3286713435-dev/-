@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.notification;
 
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.notification.dto.DataStewardNotificationDtos.DataStewardNotificationRefreshResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageRelocationAmbiguityApplicationService;
@@ -36,6 +37,7 @@ public class DataStewardNotificationApplicationService {
     private final NotificationApplicationService notificationApplicationService;
     private final StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService;
     private final StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService;
+    private final SystemRoleApplicationService systemRoles;
     private final boolean enabled;
 
     public DataStewardNotificationApplicationService(
@@ -43,12 +45,14 @@ public class DataStewardNotificationApplicationService {
         NotificationApplicationService notificationApplicationService,
         StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService,
         StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService,
+        SystemRoleApplicationService systemRoles,
         @Value("${delivery.notification.data-steward.enabled:true}") boolean enabled
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationApplicationService = notificationApplicationService;
         this.relocationAmbiguityApplicationService = relocationAmbiguityApplicationService;
         this.fileSourceGovernanceApplicationService = fileSourceGovernanceApplicationService;
+        this.systemRoles = systemRoles;
         this.enabled = enabled;
     }
 
@@ -238,30 +242,23 @@ public class DataStewardNotificationApplicationService {
 
     private int superAdminCount() {
         Integer count = jdbcTemplate.queryForObject("""
-            SELECT COUNT(1)
-            FROM core_users
-            WHERE deleted = 0
-              AND status = 'ACTIVE'
-              AND LOWER(username) IN ('admin', 'platform.admin')
+            SELECT COUNT(DISTINCT employee.id)
+            FROM core_users employee
+            JOIN core_user_system_roles assignment
+              ON assignment.user_id = employee.id
+             AND assignment.deleted = 0
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.code = 'SUPER_ADMIN'
+             AND role.deleted = 0
+            WHERE employee.deleted = 0
+              AND employee.status = 'ACTIVE'
             """, new MapSqlParameterSource(), Integer.class);
         return count == null ? 0 : count;
     }
 
     private void requireSuperAdmin(Long userId) {
-        if (userId == null) {
-            throw new BusinessException("DATA_STEWARD_NOTIFICATION_FORBIDDEN",
-                "只有超级管理员可以刷新系统提醒。", HttpStatus.FORBIDDEN);
-        }
-        List<String> rows = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("userId", userId), (rs, rowNum) -> rs.getString("username"));
-        String username = rows.isEmpty() ? null : rows.getFirst();
-        if (!"admin".equalsIgnoreCase(username)) {
+        if (!systemRoles.isSuperAdmin(userId)) {
             throw new BusinessException("DATA_STEWARD_NOTIFICATION_FORBIDDEN",
                 "只有超级管理员可以刷新系统提醒。", HttpStatus.FORBIDDEN);
         }

@@ -49,7 +49,8 @@ public class MobileAccessTokenFilter extends OncePerRequestFilter {
                     var principal = new AuthenticatedPrincipal(
                         session.userId(),
                         session.username(),
-                        session.currentProjectId()
+                        session.currentProjectId(),
+                        session.userAuthVersion()
                     );
                     var authentication = new UsernamePasswordAuthenticationToken(
                         principal,

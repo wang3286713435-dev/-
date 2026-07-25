@@ -446,7 +446,19 @@ public class StorageRelocationAmbiguityApplicationService {
             WHERE user.id = :userId
               AND user.deleted = 0
               AND user.status = 'ACTIVE'
-              AND (LOWER(user.username) IN ('admin', 'platform.admin') OR role.code = 'PROJECT_ADMIN')
+              AND (
+                  role.code = 'PROJECT_ADMIN'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM core_user_system_roles system_assignment
+                      JOIN core_system_roles system_role
+                        ON system_role.id = system_assignment.system_role_id
+                       AND system_role.code = 'SUPER_ADMIN'
+                       AND system_role.deleted = 0
+                      WHERE system_assignment.user_id = user.id
+                        AND system_assignment.deleted = 0
+                  )
+              )
             """, new MapSqlParameterSource().addValue("userId", userId).addValue("projectId", projectId),
             Integer.class);
         if (count == null || count == 0) {

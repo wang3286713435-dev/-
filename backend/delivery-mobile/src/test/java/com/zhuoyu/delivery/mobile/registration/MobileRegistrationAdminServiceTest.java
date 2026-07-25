@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.ApproveEmployeeRegistrationRequest;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.ProjectRoleAssignmentRequest;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.RegistrationOptionDto;
@@ -42,7 +43,8 @@ class MobileRegistrationAdminServiceTest {
         var service = new MobileRegistrationAdminService(
             store,
             audit,
-            Clock.fixed(now, ZoneOffset.UTC)
+            Clock.fixed(now, ZoneOffset.UTC),
+            superAdminRoles()
         );
 
         var result = service.approve(
@@ -78,7 +80,8 @@ class MobileRegistrationAdminServiceTest {
         var service = new MobileRegistrationAdminService(
             store,
             mock(AuditLogApplicationService.class),
-            Clock.fixed(now, ZoneOffset.UTC)
+            Clock.fixed(now, ZoneOffset.UTC),
+            superAdminRoles()
         );
 
         var page = service.list(1L, "PENDING", "100", 2);
@@ -111,7 +114,8 @@ class MobileRegistrationAdminServiceTest {
         var service = new MobileRegistrationAdminService(
             store,
             mock(AuditLogApplicationService.class),
-            Clock.systemUTC()
+            Clock.systemUTC(),
+            superAdminRoles()
         );
 
         var options = service.options(1L);
@@ -133,7 +137,8 @@ class MobileRegistrationAdminServiceTest {
         var service = new MobileRegistrationAdminService(
             store,
             audit,
-            Clock.fixed(now, ZoneOffset.UTC)
+            Clock.fixed(now, ZoneOffset.UTC),
+            superAdminRoles()
         );
 
         var result = service.reject(1L, 88L, "请补充组织信息");
@@ -143,5 +148,11 @@ class MobileRegistrationAdminServiceTest {
         verify(store).markRejected(88L, "请补充组织信息", 1L, now);
         verify(audit).record(eq(null), eq("mobile"), eq("mobile.registration.reject"),
             eq("EMPLOYEE_REGISTRATION"), eq("88"), eq(1L), any());
+    }
+
+    private SystemRoleApplicationService superAdminRoles() {
+        SystemRoleApplicationService systemRoles = mock(SystemRoleApplicationService.class);
+        when(systemRoles.isSuperAdmin(1L)).thenReturn(true);
+        return systemRoles;
     }
 }

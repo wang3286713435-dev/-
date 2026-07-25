@@ -6,6 +6,7 @@ import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.media.IntegerSchema;
 import io.swagger.v3.oas.models.media.ObjectSchema;
+import io.swagger.v3.oas.models.media.ArraySchema;
 import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.media.StringSchema;
 import java.util.List;
@@ -24,7 +25,10 @@ class PlatformContractOpenApiConfigurationTest {
                 .addProperty("currentProjectId", new IntegerSchema()))
             .addSchemas("MobileViewerLaunchDto", new ObjectSchema()
                 .addProperty("launchId", new StringSchema())
-                .addProperty("entryPath", new StringSchema()));
+                .addProperty("entryPath", new StringSchema()))
+            .addSchemas("EmployeeProfileDto", new ObjectSchema()
+                .addProperty("userId", new IntegerSchema())
+                .addProperty("systemRoleCodes", new ArraySchema().items(new StringSchema())));
         OpenAPI openApi = new OpenAPI().components(components);
 
         PlatformContractOpenApiConfiguration.customize(openApi);
@@ -54,5 +58,7 @@ class PlatformContractOpenApiConfigurationTest {
             .isTrue();
         assertThat(((Schema<?>) components.getSchemas().get("MobileViewerLaunchDto").getProperties().get("entryPath")).getEnum())
             .isEqualTo(List.of("/mobile-viewer"));
+        assertThat(components.getSchemas().get("EmployeeProfileDto").getRequired())
+            .contains("systemRoleCodes");
     }
 }

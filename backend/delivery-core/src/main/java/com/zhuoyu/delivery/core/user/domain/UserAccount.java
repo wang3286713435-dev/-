@@ -9,8 +9,34 @@ public record UserAccount(
     UserAccountType accountType,
     String phoneNumber,
     String departmentName,
-    java.time.Instant lastLoginAt
+    java.time.Instant lastLoginAt,
+    Long authVersion
 ) {
+    public UserAccount(
+        Long id,
+        String username,
+        String passwordHash,
+        String displayName,
+        String status,
+        UserAccountType accountType,
+        String phoneNumber,
+        String departmentName,
+        java.time.Instant lastLoginAt
+    ) {
+        this(
+            id,
+            username,
+            passwordHash,
+            displayName,
+            status,
+            accountType,
+            phoneNumber,
+            departmentName,
+            lastLoginAt,
+            1L
+        );
+    }
+
     public UserAccount(
         Long id,
         String username,
@@ -30,7 +56,8 @@ public record UserAccount(
             UserAccountType.COMPANY,
             phoneNumber,
             departmentName,
-            lastLoginAt
+            lastLoginAt,
+            1L
         );
     }
 }

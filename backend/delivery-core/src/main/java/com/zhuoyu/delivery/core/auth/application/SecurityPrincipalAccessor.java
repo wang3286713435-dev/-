@@ -54,6 +54,13 @@ public class SecurityPrincipalAccessor {
         if (!"ACTIVE".equalsIgnoreCase(user.status())) {
             throw new BusinessException("CORE_AUTH_DISABLED", "当前账号已停用", HttpStatus.FORBIDDEN);
         }
+        if (!user.authVersion().equals(principal.authVersion())) {
+            throw new BusinessException(
+                "CORE_AUTH_SESSION_EXPIRED",
+                "登录状态已失效，请重新登录",
+                HttpStatus.UNAUTHORIZED
+            );
+        }
         return new CurrentIdentity(principal, user);
     }
 

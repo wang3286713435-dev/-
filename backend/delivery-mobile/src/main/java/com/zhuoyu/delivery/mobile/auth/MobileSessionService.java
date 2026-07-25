@@ -85,6 +85,13 @@ public class MobileSessionService {
                 HttpStatus.FORBIDDEN
             );
         }
+        if (!current.sessionUserAuthVersion().equals(current.currentUserAuthVersion())) {
+            throw new BusinessException(
+                "MOBILE_AUTH_SESSION_EXPIRED",
+                "移动会话已失效，请重新登录",
+                HttpStatus.UNAUTHORIZED
+            );
+        }
         if (deviceId == null || !current.deviceId().equals(deviceId.trim())) {
             throw new BusinessException(
                 "MOBILE_AUTH_DEVICE_MISMATCH",

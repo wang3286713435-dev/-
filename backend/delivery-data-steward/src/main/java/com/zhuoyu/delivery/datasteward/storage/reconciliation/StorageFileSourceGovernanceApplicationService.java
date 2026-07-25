@@ -854,12 +854,20 @@ public class StorageFileSourceGovernanceApplicationService {
             throw forbidden();
         }
         List<Boolean> rows = jdbcTemplate.query("""
-            SELECT LOWER(username) IN ('admin', 'platform.admin') AS super_admin
-            FROM core_users
-            WHERE id = :userId
-              AND deleted = 0
-              AND status = 'ACTIVE'
-            LIMIT 1
+            SELECT EXISTS (
+                SELECT 1
+                FROM core_user_system_roles assignment
+                JOIN core_system_roles role
+                  ON role.id = assignment.system_role_id
+                 AND role.code = 'SUPER_ADMIN'
+                 AND role.deleted = 0
+                WHERE assignment.user_id = employee.id
+                  AND assignment.deleted = 0
+            ) AS super_admin
+            FROM core_users employee
+            WHERE employee.id = :userId
+              AND employee.deleted = 0
+              AND employee.status = 'ACTIVE'
             """, new MapSqlParameterSource("userId", userId),
             (rs, rowNum) -> rs.getBoolean("super_admin"));
         if (rows.isEmpty()) {
@@ -886,8 +894,17 @@ public class StorageFileSourceGovernanceApplicationService {
               AND user.deleted = 0
               AND user.status = 'ACTIVE'
               AND (
-                  LOWER(user.username) IN ('admin', 'platform.admin')
-                  OR role.code = 'PROJECT_ADMIN'
+                  role.code = 'PROJECT_ADMIN'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM core_user_system_roles system_assignment
+                      JOIN core_system_roles system_role
+                        ON system_role.id = system_assignment.system_role_id
+                       AND system_role.code = 'SUPER_ADMIN'
+                       AND system_role.deleted = 0
+                      WHERE system_assignment.user_id = user.id
+                        AND system_assignment.deleted = 0
+                  )
               )
             """, new MapSqlParameterSource()
             .addValue("userId", userId)

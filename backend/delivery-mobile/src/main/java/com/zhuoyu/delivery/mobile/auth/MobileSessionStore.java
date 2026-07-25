@@ -57,8 +57,39 @@ public interface MobileSessionStore {
         String status,
         String userStatus,
         Instant refreshExpiresAt,
-        Instant lastSeenAt
+        Instant lastSeenAt,
+        Long sessionUserAuthVersion,
+        Long currentUserAuthVersion
     ) {
+        public SessionRecord(
+            Long id,
+            Long userId,
+            String deviceId,
+            String deviceName,
+            String platform,
+            String systemInfo,
+            Long currentProjectId,
+            String status,
+            String userStatus,
+            Instant refreshExpiresAt,
+            Instant lastSeenAt
+        ) {
+            this(
+                id,
+                userId,
+                deviceId,
+                deviceName,
+                platform,
+                systemInfo,
+                currentProjectId,
+                status,
+                userStatus,
+                refreshExpiresAt,
+                lastSeenAt,
+                1L,
+                1L
+            );
+        }
     }
 
     record AccessSessionRecord(
@@ -69,8 +100,31 @@ public interface MobileSessionStore {
         Long currentProjectId,
         Instant accessExpiresAt,
         String userStatus,
-        String accountType
+        String accountType,
+        Long userAuthVersion
     ) {
+        public AccessSessionRecord(
+            Long id,
+            Long userId,
+            String username,
+            String deviceId,
+            Long currentProjectId,
+            Instant accessExpiresAt,
+            String userStatus,
+            String accountType
+        ) {
+            this(
+                id,
+                userId,
+                username,
+                deviceId,
+                currentProjectId,
+                accessExpiresAt,
+                userStatus,
+                accountType,
+                1L
+            );
+        }
     }
 
     record DeviceSessionRecord(

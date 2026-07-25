@@ -35,7 +35,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String token = authorization.substring(7);
             try {
                 var claims = jwtTokenProvider.parseAccessToken(token);
-                var principal = new AuthenticatedPrincipal(claims.userId(), claims.username(), claims.currentProjectId());
+                var principal = new AuthenticatedPrincipal(
+                    claims.userId(),
+                    claims.username(),
+                    claims.currentProjectId(),
+                    claims.authVersion()
+                );
                 var authentication = new UsernamePasswordAuthenticationToken(
                     principal,
                     token,

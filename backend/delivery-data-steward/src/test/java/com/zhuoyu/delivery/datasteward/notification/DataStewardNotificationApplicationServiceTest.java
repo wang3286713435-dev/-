@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.notification.dto.DataStewardNotificationDtos.DataStewardNotificationRefreshResponse;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageRelocationAmbiguityApplicationService;
@@ -41,6 +42,7 @@ class DataStewardNotificationApplicationServiceTest {
                 notificationApplicationService,
                 relocationService,
                 governanceService,
+                mock(SystemRoleApplicationService.class),
                 true);
 
         DataStewardNotificationRefreshResponse response = service.refreshSystemNotifications();

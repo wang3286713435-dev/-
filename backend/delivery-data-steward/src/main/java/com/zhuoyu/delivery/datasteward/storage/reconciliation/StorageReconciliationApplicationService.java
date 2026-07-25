@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.datasteward.storage.reconciliation;
 
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageReconciliationDtos.MappingScanStatus;
@@ -37,7 +38,6 @@ public class StorageReconciliationApplicationService {
 
     private static final String REPORT_CODE = "M3Y-1";
     private static final String SOURCE_STATE_GATE_VERSION = "M3Y1_F1";
-    private static final String SUPER_ADMIN_USERNAME = "admin";
     private static final int CANDIDATE_SAMPLE_LIMIT = 100;
     private static final List<String> SOURCE_STATES = List.of(
         "SOURCE_ACTIVE",
@@ -50,13 +50,16 @@ public class StorageReconciliationApplicationService {
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AssetPathMappingRepository pathMappingRepository;
+    private final SystemRoleApplicationService systemRoles;
 
     public StorageReconciliationApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
-        AssetPathMappingRepository pathMappingRepository
+        AssetPathMappingRepository pathMappingRepository,
+        SystemRoleApplicationService systemRoles
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.pathMappingRepository = pathMappingRepository;
+        this.systemRoles = systemRoles;
     }
 
     public OverviewResponse overview(Long userId) {
@@ -700,16 +703,7 @@ public class StorageReconciliationApplicationService {
     }
 
     void requireSuperAdmin(Long userId) {
-        List<String> usernames = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("userId", userId),
-            (rs, rowNum) -> rs.getString("username"));
-        if (usernames.isEmpty() || !SUPER_ADMIN_USERNAME.equalsIgnoreCase(usernames.getFirst())) {
+        if (!systemRoles.isSuperAdmin(userId)) {
             throw new BusinessException(
                 "STORAGE_RECONCILIATION_FORBIDDEN",
                 "仅超级管理员可以查看 NAS 台账对账结果。",

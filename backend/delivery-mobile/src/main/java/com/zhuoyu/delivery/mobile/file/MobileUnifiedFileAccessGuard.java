@@ -12,6 +12,7 @@ import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationServ
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.mobile.security.MobilePrincipalAccessor.CurrentMobileSession;
+import com.zhuoyu.delivery.mobile.security.MobileAuthorizationErrorCodes;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Objects;
@@ -55,26 +56,35 @@ public class MobileUnifiedFileAccessGuard {
             || current.principal() == null
             || requestedProjectId == null
             || !Objects.equals(current.principal().currentProjectId(), requestedProjectId)) {
-            throw invalidContext();
+            throw projectAccessRevoked();
         }
         Long userId = current.principal().userId();
         var account = userAccounts.findById(userId)
             .filter(user -> "ACTIVE".equalsIgnoreCase(user.status()))
             .filter(user -> user.accountType() == UserAccountType.COMPANY)
-            .orElseThrow(MobileUnifiedFileAccessGuard::invalidContext);
-        projectAccess.requireAccessibleProject(account.id(), requestedProjectId);
+            .orElseThrow(MobileUnifiedFileAccessGuard::accountDisabled);
+        try {
+            projectAccess.requireAccessibleProject(account.id(), requestedProjectId);
+        } catch (BusinessException exception) {
+            throw projectAccessRevoked();
+        }
         ProjectSpace space = projectSpaces.findByProjectId(requestedProjectId)
             .filter(candidate -> candidate.status() == ProjectSpace.Status.ACTIVE)
-            .orElseThrow(MobileUnifiedFileAccessGuard::resourceNotFound);
+            .orElseThrow(MobileUnifiedFileAccessGuard::projectInactive);
         if (!Objects.equals(space.projectId(), requestedProjectId)) {
-            throw resourceNotFound();
+            throw projectAccessRevoked();
         }
         teamReconciliation.reconcileMemberCommitted(requestedProjectId, account.id());
-        ProjectMembership member = membershipGuard.requireActive(requestedProjectId, account.id());
+        ProjectMembership member;
+        try {
+            member = membershipGuard.requireActive(requestedProjectId, account.id());
+        } catch (BusinessException exception) {
+            throw projectAccessRevoked();
+        }
         if (!Objects.equals(member.projectId(), requestedProjectId)
             || !Objects.equals(member.userId(), account.id())
             || member.memberType() != ProjectMembership.MemberType.INTERNAL) {
-            throw resourceNotFound();
+            throw projectAccessRevoked();
         }
         ProjectPermission required = new ProjectPermission(
             "FILE",
@@ -88,6 +98,13 @@ public class MobileUnifiedFileAccessGuard {
             .stream()
             .anyMatch(permission -> permission.covers(required));
         if (!allowed) {
+            if (action == FileAction.UPLOAD || action == FileAction.UPLOAD_VERSION) {
+                throw new BusinessException(
+                    MobileAuthorizationErrorCodes.UPLOAD_PERMISSION_REVOKED,
+                    "当前项目上传权限已撤销",
+                    HttpStatus.FORBIDDEN
+                );
+            }
             throw new BusinessException(
                 "FILE_ACTION_FORBIDDEN",
                 "当前项目角色无权执行此文件操作",
@@ -103,12 +120,10 @@ public class MobileUnifiedFileAccessGuard {
     }
 
     private static String actionCode(FileAction action) {
-        if (action == FileAction.VIEW
-            || action == FileAction.PREVIEW
-            || action == FileAction.DOWNLOAD) {
-            return action.name();
+        if (action == null) {
+            throw invalidContext();
         }
-        throw invalidContext();
+        return action.name();
     }
 
     private static BusinessException invalidContext() {
@@ -119,11 +134,27 @@ public class MobileUnifiedFileAccessGuard {
         );
     }
 
-    private static BusinessException resourceNotFound() {
+    private static BusinessException accountDisabled() {
         return new BusinessException(
-            "FILE_RESOURCE_NOT_FOUND",
-            "目标资源不存在或已无权访问",
-            HttpStatus.NOT_FOUND
+            MobileAuthorizationErrorCodes.ACCOUNT_DISABLED,
+            "当前员工账号不可用",
+            HttpStatus.FORBIDDEN
+        );
+    }
+
+    private static BusinessException projectAccessRevoked() {
+        return new BusinessException(
+            MobileAuthorizationErrorCodes.PROJECT_ACCESS_REVOKED,
+            "当前项目授权已撤销，请重新选择项目",
+            HttpStatus.FORBIDDEN
+        );
+    }
+
+    private static BusinessException projectInactive() {
+        return new BusinessException(
+            MobileAuthorizationErrorCodes.PROJECT_INACTIVE,
+            "当前项目已停用",
+            HttpStatus.CONFLICT
         );
     }
 

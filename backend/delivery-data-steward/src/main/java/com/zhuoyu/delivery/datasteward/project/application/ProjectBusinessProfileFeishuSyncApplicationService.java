@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.datasteward.project.application;
 
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileFeishuSyncHealthResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileFeishuSyncRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileFeishuSyncResponse;
@@ -44,17 +45,20 @@ public class ProjectBusinessProfileFeishuSyncApplicationService {
     private final FeishuBitableProperties properties;
     private final FeishuBitableClient feishuBitableClient;
     private final ProjectBusinessProfileApplicationService importService;
+    private final SystemRoleApplicationService systemRoles;
 
     public ProjectBusinessProfileFeishuSyncApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
         FeishuBitableProperties properties,
         FeishuBitableClient feishuBitableClient,
-        ProjectBusinessProfileApplicationService importService
+        ProjectBusinessProfileApplicationService importService,
+        SystemRoleApplicationService systemRoles
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.properties = properties;
         this.feishuBitableClient = feishuBitableClient;
         this.importService = importService;
+        this.systemRoles = systemRoles;
     }
 
     public ProjectBusinessProfileFeishuSyncHealthResponse health(Long userId) {
@@ -858,19 +862,7 @@ public class ProjectBusinessProfileFeishuSyncApplicationService {
     }
 
     private boolean isSuperAdmin(Long userId) {
-        if (userId == null) {
-            return false;
-        }
-        List<String> rows = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("userId", userId), (rs, rowNum) -> rs.getString("username"));
-        String username = rows.isEmpty() ? null : rows.get(0);
-        return "admin".equalsIgnoreCase(username);
+        return systemRoles.isSuperAdmin(userId);
     }
 
     private String unavailableReason(boolean appCredentialConfigured, boolean bitableAppConfigured, boolean tableIdConfigured) {

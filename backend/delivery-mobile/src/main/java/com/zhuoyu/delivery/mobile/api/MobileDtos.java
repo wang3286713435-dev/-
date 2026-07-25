@@ -85,6 +85,28 @@ public final class MobileDtos {
     public record LogoutMobileSessionRequest(String refreshToken, String deviceId) {
     }
 
+    public record EmployeeProfileDto(
+        Long userId,
+        String username,
+        String displayName,
+        String realName,
+        String nickname,
+        String avatarUrl,
+        String phoneNumber,
+        boolean phoneVerified,
+        Long organizationUnitId,
+        String departmentName,
+        Long positionId,
+        String positionName,
+        Instant lastLoginAt,
+        com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse currentProject,
+        List<com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse> projects,
+        List<String> permissions,
+        List<com.zhuoyu.delivery.core.user.dto.MenuItemResponse> menus,
+        List<String> systemRoleCodes
+    ) {
+    }
+
     public record DeviceSessionDto(
         String deviceId,
         String deviceName,

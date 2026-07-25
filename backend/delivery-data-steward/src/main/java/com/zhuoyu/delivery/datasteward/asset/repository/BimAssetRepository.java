@@ -816,8 +816,7 @@ public class BimAssetRepository {
 
     private static boolean isFinancialVisible(ResultSet rs) throws SQLException {
         String roleCode = rs.getString("current_role_code");
-        String username = rs.getString("current_username");
-        return "PROJECT_ADMIN".equals(roleCode) || "admin".equalsIgnoreCase(username);
+        return "PROJECT_ADMIN".equals(roleCode);
     }
 
     private static LocalDate localDate(ResultSet rs, String column) throws SQLException {

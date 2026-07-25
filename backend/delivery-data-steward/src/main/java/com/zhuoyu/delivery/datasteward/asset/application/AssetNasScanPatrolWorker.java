@@ -144,16 +144,18 @@ public class AssetNasScanPatrolWorker {
 
     private Optional<Long> findSystemUserId() {
         List<Long> ids = jdbcTemplate.query("""
-            SELECT id
-            FROM core_users
-            WHERE deleted = 0
-              AND status = 'ACTIVE'
-              AND LOWER(username) IN ('admin', 'platform.admin')
-            ORDER BY CASE LOWER(username)
-                WHEN 'admin' THEN 0
-                WHEN 'platform.admin' THEN 1
-                ELSE 2
-            END
+            SELECT DISTINCT employee.id
+            FROM core_users employee
+            JOIN core_user_system_roles assignment
+              ON assignment.user_id = employee.id
+             AND assignment.deleted = 0
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.code = 'SUPER_ADMIN'
+             AND role.deleted = 0
+            WHERE employee.deleted = 0
+              AND employee.status = 'ACTIVE'
+            ORDER BY employee.id
             LIMIT 1
             """, new MapSqlParameterSource(), (rs, rowNum) -> rs.getLong("id"));
         return ids.stream().findFirst();

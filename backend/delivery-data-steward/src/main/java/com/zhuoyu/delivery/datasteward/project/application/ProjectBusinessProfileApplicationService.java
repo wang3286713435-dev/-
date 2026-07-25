@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.project.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportRowPreview;
@@ -40,13 +41,16 @@ public class ProjectBusinessProfileApplicationService {
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final SystemRoleApplicationService systemRoles;
 
     public ProjectBusinessProfileApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
-        AuditLogApplicationService auditLogApplicationService
+        AuditLogApplicationService auditLogApplicationService,
+        SystemRoleApplicationService systemRoles
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.auditLogApplicationService = auditLogApplicationService;
+        this.systemRoles = systemRoles;
     }
 
     public ProjectBusinessProfileView getBusinessProfile(Long userId, Long projectId) {
@@ -975,19 +979,7 @@ public class ProjectBusinessProfileApplicationService {
     }
 
     private boolean isSuperAdmin(Long userId) {
-        if (userId == null) {
-            return false;
-        }
-        List<String> rows = jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("userId", userId), (rs, rowNum) -> rs.getString("username"));
-        String username = rows.isEmpty() ? null : rows.getFirst();
-        return "admin".equalsIgnoreCase(username);
+        return systemRoles.isSuperAdmin(userId);
     }
 
     private NormalizedProfile normalize(ProjectBusinessProfileUpdateRequest request) {

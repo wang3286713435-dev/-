@@ -84,7 +84,9 @@ public class EmployeeManagementRepository {
                 AND p.status = 'ACTIVE'
                 AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
             JOIN core_roles r ON r.id = upr.role_id AND r.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE upr.user_id = :userId
+              AND upr.deleted = 0
+              AND upr.grant_source = 'MANUAL'
             ORDER BY p.id
             """;
         return jdbcTemplate.query(
@@ -150,7 +152,9 @@ public class EmployeeManagementRepository {
             UPDATE core_user_project_roles
             SET deleted = 1,
                 updated_by = :operatorId
-            WHERE user_id = :userId AND deleted = 0
+            WHERE user_id = :userId
+              AND grant_source = 'MANUAL'
+              AND deleted = 0
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("operatorId", operatorId));
@@ -221,15 +225,23 @@ public class EmployeeManagementRepository {
             UPDATE core_user_project_roles
             SET deleted = 1,
                 updated_by = :operatorId
-            WHERE user_id = :userId AND deleted = 0
+            WHERE user_id = :userId
+              AND grant_source = 'MANUAL'
+              AND deleted = 0
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("operatorId", operatorId));
 
         for (EmployeeProjectRoleItem item : assignments) {
             jdbcTemplate.update("""
-                INSERT INTO core_user_project_roles (user_id, project_id, role_id, created_by, updated_by, deleted)
-                VALUES (:userId, :projectId, :roleId, :operatorId, :operatorId, 0)
+                INSERT INTO core_user_project_roles (
+                    user_id, project_id, role_id, grant_source,
+                    created_by, updated_by, deleted
+                )
+                VALUES (
+                    :userId, :projectId, :roleId, 'MANUAL',
+                    :operatorId, :operatorId, 0
+                )
                 ON DUPLICATE KEY UPDATE
                     deleted = 0,
                     updated_by = :operatorId

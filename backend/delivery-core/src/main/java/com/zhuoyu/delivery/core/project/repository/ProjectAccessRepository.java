@@ -23,7 +23,7 @@ public class ProjectAccessRepository {
 
     public List<AccessibleProject> findAccessibleProjects(Long userId) {
         String sql = """
-            SELECT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
+            SELECT DISTINCT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
                    r.code AS role_code, r.name AS role_name
             FROM core_user_project_roles upr
             JOIN core_projects p ON p.id = upr.project_id
@@ -32,6 +32,29 @@ public class ProjectAccessRepository {
                 AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
             JOIN core_roles r ON r.id = upr.role_id AND r.deleted = 0
             WHERE upr.user_id = :userId AND upr.deleted = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles stronger
+                  JOIN core_roles stronger_role
+                    ON stronger_role.id = stronger.role_id
+                   AND stronger_role.deleted = 0
+                  WHERE stronger.user_id = upr.user_id
+                    AND stronger.project_id = upr.project_id
+                    AND stronger.deleted = 0
+                    AND (
+                        CASE stronger_role.code
+                            WHEN 'PROJECT_ADMIN' THEN 1
+                            WHEN 'DELIVERY_ENGINEER' THEN 2
+                            ELSE 3
+                        END
+                    ) < (
+                        CASE r.code
+                            WHEN 'PROJECT_ADMIN' THEN 1
+                            WHEN 'DELIVERY_ENGINEER' THEN 2
+                            ELSE 3
+                        END
+                    )
+              )
             ORDER BY p.id
             """;
         return jdbcTemplate.query(sql, new MapSqlParameterSource("userId", userId), PROJECT_ROW_MAPPER);
@@ -39,7 +62,7 @@ public class ProjectAccessRepository {
 
     public Optional<AccessibleProject> findAccessibleProject(Long userId, Long projectId) {
         String sql = """
-            SELECT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
+            SELECT DISTINCT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
                    r.code AS role_code, r.name AS role_name
             FROM core_user_project_roles upr
             JOIN core_projects p ON p.id = upr.project_id
@@ -48,6 +71,34 @@ public class ProjectAccessRepository {
                 AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
             JOIN core_roles r ON r.id = upr.role_id AND r.deleted = 0
             WHERE upr.user_id = :userId AND upr.project_id = :projectId AND upr.deleted = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles stronger
+                  JOIN core_roles stronger_role
+                    ON stronger_role.id = stronger.role_id
+                   AND stronger_role.deleted = 0
+                  WHERE stronger.user_id = upr.user_id
+                    AND stronger.project_id = upr.project_id
+                    AND stronger.deleted = 0
+                    AND (
+                        CASE stronger_role.code
+                            WHEN 'PROJECT_ADMIN' THEN 1
+                            WHEN 'DELIVERY_ENGINEER' THEN 2
+                            ELSE 3
+                        END
+                    ) < (
+                        CASE r.code
+                            WHEN 'PROJECT_ADMIN' THEN 1
+                            WHEN 'DELIVERY_ENGINEER' THEN 2
+                            ELSE 3
+                        END
+                    )
+              )
+            ORDER BY CASE r.code
+                WHEN 'PROJECT_ADMIN' THEN 1
+                WHEN 'DELIVERY_ENGINEER' THEN 2
+                ELSE 3
+            END
             """;
         MapSqlParameterSource parameters = new MapSqlParameterSource()
             .addValue("userId", userId)

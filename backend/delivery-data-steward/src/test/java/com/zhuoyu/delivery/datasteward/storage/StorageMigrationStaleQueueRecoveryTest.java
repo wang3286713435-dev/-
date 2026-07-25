@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
 import java.sql.ResultSet;
 import java.util.ArrayList;
@@ -32,7 +33,8 @@ class StorageMigrationStaleQueueRecoveryTest {
             mock(AssetApplicationService.class),
             mock(StorageService.class),
             mock(AuditLogApplicationService.class),
-            mock(PlatformTransactionManager.class)
+            mock(PlatformTransactionManager.class),
+            mock(SystemRoleApplicationService.class)
         );
         when(jdbcTemplate.update(any(String.class), any(MapSqlParameterSource.class))).thenReturn(1);
     }

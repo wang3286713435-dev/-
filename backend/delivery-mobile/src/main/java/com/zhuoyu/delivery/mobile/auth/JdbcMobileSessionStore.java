@@ -26,6 +26,9 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
         int updated = jdbcTemplate.update("""
             UPDATE mobile_device_sessions
             SET device_name = :deviceName,
+                user_auth_version = (
+                    SELECT auth_version FROM core_users WHERE id = :userId
+                ),
                 platform = :platform,
                 system_info = :systemInfo,
                 access_token_hash = :accessTokenHash,
@@ -46,12 +49,14 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
         try {
             jdbcTemplate.update("""
                 INSERT INTO mobile_device_sessions (
-                    user_id, device_id, device_name, platform, system_info,
+                    user_id, user_auth_version, device_id, device_name, platform, system_info,
                     access_token_hash, refresh_token_hash,
                     access_expires_at, refresh_expires_at, current_project_id,
                     status, rotation_counter, last_seen_at
                 ) VALUES (
-                    :userId, :deviceId, :deviceName, :platform, :systemInfo,
+                    :userId, (
+                        SELECT auth_version FROM core_users WHERE id = :userId
+                    ), :deviceId, :deviceName, :platform, :systemInfo,
                     :accessTokenHash, :refreshTokenHash,
                     :accessExpiresAt, :refreshExpiresAt, :currentProjectId,
                     'ACTIVE', 0, :now
@@ -61,6 +66,9 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
             int racedUpdate = jdbcTemplate.update("""
                 UPDATE mobile_device_sessions
                 SET device_name = :deviceName,
+                    user_auth_version = (
+                        SELECT auth_version FROM core_users WHERE id = :userId
+                    ),
                     platform = :platform,
                     system_info = :systemInfo,
                     access_token_hash = :accessTokenHash,
@@ -86,7 +94,9 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
         List<SessionRecord> rows = jdbcTemplate.query("""
             SELECT s.id, s.user_id, s.device_id, s.device_name, s.platform, s.system_info,
                    s.current_project_id, s.status, u.status AS user_status,
-                   s.refresh_expires_at, s.last_seen_at
+                   s.refresh_expires_at, s.last_seen_at,
+                   s.user_auth_version AS session_user_auth_version,
+                   u.auth_version AS current_user_auth_version
             FROM mobile_device_sessions s
             JOIN core_users u ON u.id = s.user_id
                 AND u.deleted = 0
@@ -128,13 +138,13 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
     public Optional<AccessSessionRecord> findByAccessHash(String accessTokenHash, Instant now) {
         List<AccessSessionRecord> rows = jdbcTemplate.query("""
             SELECT s.id, s.user_id, u.username, s.device_id, s.current_project_id,
-                   s.access_expires_at, u.status AS user_status, u.account_type
+                   s.access_expires_at, u.status AS user_status, u.account_type,
+                   s.user_auth_version AS user_auth_version
             FROM mobile_device_sessions s
             JOIN core_users u ON u.id = s.user_id AND u.deleted = 0
             WHERE s.access_token_hash = :accessTokenHash
               AND s.status = 'ACTIVE'
               AND s.access_expires_at > :now
-              AND u.status = 'ACTIVE'
               AND u.account_type = 'COMPANY'
             """, new MapSqlParameterSource()
             .addValue("accessTokenHash", accessTokenHash)
@@ -213,7 +223,9 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
             resultSet.getString("status"),
             resultSet.getString("user_status"),
             resultSet.getTimestamp("refresh_expires_at").toInstant(),
-            nullableInstant(resultSet.getTimestamp("last_seen_at"))
+            nullableInstant(resultSet.getTimestamp("last_seen_at")),
+            resultSet.getLong("session_user_auth_version"),
+            resultSet.getLong("current_user_auth_version")
         );
     }
 
@@ -226,7 +238,8 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
             nullableLong(resultSet, "current_project_id"),
             resultSet.getTimestamp("access_expires_at").toInstant(),
             resultSet.getString("user_status"),
-            resultSet.getString("account_type")
+            resultSet.getString("account_type"),
+            resultSet.getLong("user_auth_version")
         );
     }
 

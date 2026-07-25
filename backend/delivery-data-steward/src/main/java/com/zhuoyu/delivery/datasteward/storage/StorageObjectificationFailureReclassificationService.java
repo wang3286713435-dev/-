@@ -685,17 +685,22 @@ public class StorageObjectificationFailureReclassificationService {
     }
 
     private void requireSuperAdmin(Long userId) {
-        List<String> usernames = userId == null ? List.of() : jdbcTemplate.query("""
-            SELECT username
-            FROM core_users
-            WHERE id = :userId
-              AND status = 'ACTIVE'
-              AND deleted = 0
-              AND LOWER(username) IN ('admin', 'platform.admin')
-            LIMIT 1
+        List<Long> administrators = userId == null ? List.of() : jdbcTemplate.query("""
+            SELECT employee.id
+            FROM core_users employee
+            JOIN core_user_system_roles assignment
+              ON assignment.user_id = employee.id
+             AND assignment.deleted = 0
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.code = 'SUPER_ADMIN'
+             AND role.deleted = 0
+            WHERE employee.id = :userId
+              AND employee.status = 'ACTIVE'
+              AND employee.deleted = 0
             """, new MapSqlParameterSource("userId", userId),
-            (rs, rowNum) -> rs.getString("username"));
-        if (usernames.isEmpty()) {
+            (rs, rowNum) -> rs.getLong("id"));
+        if (administrators.isEmpty()) {
             throw new BusinessException(
                 "STORAGE_FAILURE_RECLASSIFICATION_FORBIDDEN",
                 "仅超级管理员可以重分类对象化失败池。",

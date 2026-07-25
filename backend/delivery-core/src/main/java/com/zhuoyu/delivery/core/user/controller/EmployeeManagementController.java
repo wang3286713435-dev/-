@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.core.user.dto.EmployeeDetailResponse;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeStatusUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeSummaryResponse;
+import com.zhuoyu.delivery.core.user.dto.EmployeeSystemRoleUpdateRequest;
 import com.zhuoyu.delivery.core.user.dto.ProjectRoleOptionResponse;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import jakarta.validation.Valid;
@@ -82,6 +83,17 @@ public class EmployeeManagementController {
     ) {
         var principal = securityPrincipalAccessor.requireCurrentPrincipal();
         return ApiResponse.success(employeeManagementApplicationService.updateProjectRoles(principal.userId(), userId, request));
+    }
+
+    @PutMapping("/users/{userId}/system-roles")
+    public ApiResponse<EmployeeDetailResponse> updateSystemRoles(
+        @PathVariable Long userId,
+        @Valid @RequestBody EmployeeSystemRoleUpdateRequest request
+    ) {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        return ApiResponse.success(
+            employeeManagementApplicationService.updateSystemRoles(principal.userId(), userId, request)
+        );
     }
 
     @GetMapping("/projects/assignable")

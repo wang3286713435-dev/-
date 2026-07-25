@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileUpdateRequest;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
@@ -36,15 +37,18 @@ class ProjectBusinessProfileApplicationServiceTest {
 
     private NamedParameterJdbcTemplate jdbcTemplate;
     private AuditLogApplicationService auditLogApplicationService;
+    private SystemRoleApplicationService systemRoles;
     private ProjectBusinessProfileApplicationService service;
 
     @BeforeEach
     void setUp() {
         jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         auditLogApplicationService = mock(AuditLogApplicationService.class);
+        systemRoles = mock(SystemRoleApplicationService.class);
         service = new ProjectBusinessProfileApplicationService(
             jdbcTemplate,
-            auditLogApplicationService
+            auditLogApplicationService,
+            systemRoles
         );
     }
 
@@ -92,6 +96,7 @@ class ProjectBusinessProfileApplicationServiceTest {
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void sameExpectedVersionAllowsOneUpdateAndConflictCarriesLatestProfile() throws Exception {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(true);
         AtomicReference<StoredProfile> stored = new AtomicReference<>(
             new StoredProfile(8L, new BigDecimal("400000.00"))
         );
@@ -191,6 +196,7 @@ class ProjectBusinessProfileApplicationServiceTest {
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void concurrentFirstCreateUsesProjectUniqueKeyAndReturnsLatestConflict() throws Exception {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(true);
         AtomicReference<StoredProfile> stored = new AtomicReference<>();
         CyclicBarrier initialReadBarrier = new CyclicBarrier(2);
         doAnswer(invocation -> {

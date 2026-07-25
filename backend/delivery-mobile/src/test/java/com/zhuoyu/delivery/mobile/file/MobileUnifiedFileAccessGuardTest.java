@@ -47,7 +47,7 @@ class MobileUnifiedFileAccessGuardTest {
         assertThatThrownBy(() -> guard.require(current, 504L, FileAction.VIEW))
             .isInstanceOfSatisfying(BusinessException.class, exception ->
                 org.assertj.core.api.Assertions.assertThat(exception.getCode())
-                    .isEqualTo("FILE_ACCESS_CONTEXT_INVALID"));
+                    .isEqualTo("MOBILE_PROJECT_ACCESS_REVOKED"));
     }
 
     @Test
@@ -145,6 +145,66 @@ class MobileUnifiedFileAccessGuardTest {
             .isInstanceOfSatisfying(BusinessException.class, exception ->
                 org.assertj.core.api.Assertions.assertThat(exception.getCode())
                     .isEqualTo("FILE_ACTION_FORBIDDEN"));
+    }
+
+    @Test
+    void distinguishesProjectRevocationProjectInactiveAndUploadPermissionRevocation() {
+        UserAccountRepository userAccounts = mock(UserAccountRepository.class);
+        ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+        ProjectTeamReconciliationService teamReconciliation =
+            mock(ProjectTeamReconciliationService.class);
+        ProjectMembershipGuard membershipGuard = mock(ProjectMembershipGuard.class);
+        ProjectRoleRepository projectRoles = mock(ProjectRoleRepository.class);
+        var guard = new MobileUnifiedFileAccessGuard(
+            userAccounts,
+            projectAccess,
+            projectSpaces,
+            teamReconciliation,
+            membershipGuard,
+            projectRoles
+        );
+
+        assertThatThrownBy(() -> guard.require(current(503L), 504L, FileAction.VIEW))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("MOBILE_PROJECT_ACCESS_REVOKED");
+
+        when(userAccounts.findById(42L)).thenReturn(Optional.of(new UserAccount(
+            42L,
+            "employee",
+            "hash",
+            "员工",
+            "ACTIVE",
+            UserAccountType.COMPANY,
+            null,
+            null,
+            null
+        )));
+        when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> guard.require(current(503L), 503L, FileAction.VIEW))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("MOBILE_PROJECT_INACTIVE");
+
+        when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.of(new ProjectSpace(
+            7L,
+            503L,
+            ProjectSpace.Status.ACTIVE,
+            1L,
+            Instant.parse("2026-07-24T00:00:00Z")
+        )));
+        var member = ProjectMembership.activeInternal(88L, 503L, 42L, 1L);
+        when(membershipGuard.requireActive(503L, 42L)).thenReturn(member);
+        when(projectRoles.findEffectivePermissions(503L, 88L)).thenReturn(List.of(
+            new ProjectPermission("FILE", "VIEW", DataScope.PROJECT)
+        ));
+
+        assertThatThrownBy(() -> guard.require(current(503L), 503L, FileAction.UPLOAD))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("MOBILE_UPLOAD_PERMISSION_REVOKED");
     }
 
     private CurrentMobileSession current(Long projectId) {

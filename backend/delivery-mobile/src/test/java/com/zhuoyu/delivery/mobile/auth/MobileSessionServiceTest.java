@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.mobile.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -8,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.mobile.api.MobileDtos.MobileDeviceDto;
 import com.zhuoyu.delivery.mobile.api.DevicePlatform;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -123,5 +125,41 @@ class MobileSessionServiceTest {
             assertThat(device.deviceId()).isEqualTo("wx-device-1");
             assertThat(device.current()).isTrue();
         });
+    }
+
+    @Test
+    void rejectsRefreshWhenTheAuthorizationVersionChanged() {
+        MobileSessionStore store = mock(MobileSessionStore.class);
+        MobileTokenCodec codec = new MobileTokenCodec();
+        Instant now = Instant.parse("2026-07-20T04:00:00Z");
+        String refresh = codec.issue();
+        when(store.findByRefreshHashForUpdate(codec.digest(refresh))).thenReturn(Optional.of(
+            new MobileSessionStore.SessionRecord(
+                9L,
+                42L,
+                "wx-device-1",
+                "iPhone",
+                "WECHAT_MINIPROGRAM",
+                "iOS 18",
+                7L,
+                "ACTIVE",
+                "ACTIVE",
+                now.plus(Duration.ofDays(2)),
+                now.minusSeconds(60),
+                1L,
+                2L
+            )
+        ));
+        MobileSessionService service = new MobileSessionService(
+            store,
+            codec,
+            new MobileSessionProperties(),
+            Clock.fixed(now, ZoneOffset.UTC)
+        );
+
+        assertThatThrownBy(() -> service.refresh(refresh, "wx-device-1"))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("MOBILE_AUTH_SESSION_EXPIRED");
     }
 }
