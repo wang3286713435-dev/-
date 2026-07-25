@@ -41,18 +41,23 @@ visualization candidate
 本次仅只读抽检 2 个 RVT 与 2 个 IFC，未读取 NAS_ONLY，未修改正式数据库或
 正式 MinIO。
 
-| projectId | fileId | modelId | revisionId | sourceObjectVersionId | format | sizeBytes | SHA-256 |
-| --- | --- | --- | --- | --- | --- | ---: | --- |
-| 503 | 3846 | 46 | 缺失 | 3026 | RVT | 87,003,136 | `422d0da9224a1dd5a327e3e4cdb80640e5437025ce039df80cfbc646aa362971` |
-| 503 | 1237 | 缺失 | 缺失 | 5720 | RVT | 15,101,952 | `39c84fb2254ae659fd5d2c2c6b5e31b0b2aada97b90c258fda991b7cd61a6702` |
-| 505 | 18497 | 缺失 | 缺失 | 11458 | IFC | 34,639,036 | `77d1872ecc1def057afc3c73e873d65eb8429d8b64b272fa96094cbb3dc3acf1` |
-| 505 | 18498 | 缺失 | 缺失 | 11459 | IFC | 35,589,609 | `c6a4ead6127e60df880434907865dda11441e03565645f0f9c9d3e99d1e25de9` |
+| projectId | fileId | modelId | revisionId | sourceObjectVersionId | format | source MIME | sizeBytes | SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- | ---: | --- |
+| 503 | 3846 | 46 | 缺失 | 3026 | RVT | `application/octet-stream` | 87,003,136 | `422d0da9224a1dd5a327e3e4cdb80640e5437025ce039df80cfbc646aa362971` |
+| 503 | 1237 | 缺失 | 缺失 | 5720 | RVT | `application/octet-stream` | 15,101,952 | `39c84fb2254ae659fd5d2c2c6b5e31b0b2aada97b90c258fda991b7cd61a6702` |
+| 505 | 18497 | 缺失 | 缺失 | 11458 | IFC | `application/octet-stream` | 34,639,036 | `77d1872ecc1def057afc3c73e873d65eb8429d8b64b272fa96094cbb3dc3acf1` |
+| 505 | 18498 | 缺失 | 缺失 | 11459 | IFC | `application/octet-stream` | 35,589,609 | `c6a4ead6127e60df880434907865dda11441e03565645f0f9c9d3e99d1e25de9` |
 
 四个对象均通过：
 
 - active object version 与台账 SHA-256、大小核对。
 - MinIO 头部 1 KiB 的真实 Range 读取。
 - IFC `ISO-10303-21` 文件头验证。
+
+这批历史对象的 MIME 都是通用二进制类型。候选 Worker 可接受固定源格式为
+`RVT / IFC` 且 MIME 为 `application/octet-stream` 的记录，但必须继续绑定台账
+SHA-256、size，并在转换前做格式文件头复核；不能仅凭扩展名或通用 MIME 放行。
+未来新对象写入更精确 MIME 后可以扩展 allowlist，但不能改变本批固定身份。
 
 这些记录只是固定的真实源对象夹具，不是完整的正式模型身份。禁止用 `fileId`
 冒充 `modelId`，禁止用 `sourceObjectVersionId` 冒充 `revisionId`。BIM-LW 可以
