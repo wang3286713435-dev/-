@@ -150,9 +150,9 @@ set_employee_role() {
   local role_code="$1"
   local payload
   if [[ "${role_code}" == "NONE" ]]; then
-    payload='{"assignments":[]}'
+    payload='{"assignments":[],"confirmed":true}'
   else
-    payload="{\"assignments\":[{\"projectId\":${PROJECT_ID},\"roleCode\":\"${role_code}\"}]}"
+    payload="{\"assignments\":[{\"projectId\":${PROJECT_ID},\"roleCodes\":[\"${role_code}\"]}],\"confirmed\":true}"
   fi
   local response
   response="$(put_json "${ADMIN_TOKEN}" "/api/core/users/${EMPLOYEE_ID}/project-roles" "${payload}")"
@@ -182,11 +182,15 @@ import json
 import os
 rows = json.loads(os.environ["RESPONSE"])["data"]
 labels = {row["code"]: row["name"] for row in rows}
-assert labels["PROJECT_VIEWER"] == "只读", labels
-assert labels["DELIVERY_ENGINEER"] == "参与", labels
-assert labels["PROJECT_ADMIN"] == "管理", labels
+assert labels == {
+    "PROJECT_OWNER": "项目负责人",
+    "BIM_LEAD": "BIM 负责人",
+    "DELIVERY_MEMBER": "交付人员",
+    "PARTICIPANT": "参与者",
+    "OBSERVER": "观察者",
+}, labels
 PY
-  pass "项目权限级别已返回 只读 / 参与 / 管理"
+  pass "项目角色模板已返回五个默认角色包"
 else
   fail "项目权限级别返回异常"
 fi
@@ -223,7 +227,7 @@ fi
 
 echo ""
 echo "--- 3. Participant cannot see financial fields ---"
-set_employee_role "DELIVERY_ENGINEER"
+set_employee_role "DELIVERY_MEMBER"
 login_employee
 participant_profile="$(get_json "${EMPLOYEE_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/business-profile")"
 participant_projects="$(get_json "${EMPLOYEE_TOKEN}" "/api/data-steward/assets/projects")"
@@ -236,11 +240,12 @@ if assert_ok "${participant_profile}" \
 import json
 import os
 row = json.loads(os.environ["RESPONSE"])["data"]
-assert row["financialVisible"] is False, row
-assert row["editable"] is False, row
-assert row["contractAmount"] is None, row
-assert row["receivedAmount"] is None, row
-assert row["paymentProgressPercent"] is None, row
+assert set(row) == {"projectId", "projectCode", "projectName", "membersSummary"}, row
+for forbidden in (
+    "financialVisible", "editable", "budgetAmount", "contractAmount",
+    "receivedAmount", "paymentProgressPercent", "businessRemark",
+):
+    assert forbidden not in row, row
 PY
 import json
 import os
@@ -260,7 +265,7 @@ fi
 
 echo ""
 echo "--- 4. Project manager can see financial fields ---"
-set_employee_role "PROJECT_ADMIN"
+set_employee_role "PROJECT_OWNER"
 login_employee
 manager_profile="$(get_json "${EMPLOYEE_TOKEN}" "/api/data-steward/projects/${PROJECT_ID}/business-profile")"
 if assert_ok "${manager_profile}" && RESPONSE="${manager_profile}" python3 - <<'PY'; then

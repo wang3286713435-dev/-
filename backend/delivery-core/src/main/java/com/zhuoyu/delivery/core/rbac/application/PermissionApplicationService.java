@@ -8,13 +8,18 @@ import org.springframework.stereotype.Service;
 public class PermissionApplicationService {
 
     private final PermissionRepository permissionRepository;
+    private final ProjectAuthorizationApplicationService projectAuthorization;
 
-    public PermissionApplicationService(PermissionRepository permissionRepository) {
+    public PermissionApplicationService(
+        PermissionRepository permissionRepository,
+        ProjectAuthorizationApplicationService projectAuthorization
+    ) {
         this.permissionRepository = permissionRepository;
+        this.projectAuthorization = projectAuthorization;
     }
 
     public List<String> listPermissionCodes(Long userId, Long projectId) {
-        return permissionRepository.findByUserAndProject(userId, projectId).stream()
+        return projectAuthorization.listEffectivePermissions(userId, projectId).stream()
             .map(permission -> permission.code())
             .toList();
     }

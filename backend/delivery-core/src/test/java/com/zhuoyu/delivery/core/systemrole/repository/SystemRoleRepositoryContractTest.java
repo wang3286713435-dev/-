@@ -23,4 +23,17 @@ class SystemRoleRepositoryContractTest {
         assertThat(source.substring(methodStart, methodEnd))
             .contains("FOR UPDATE");
     }
+
+    @Test
+    void projectRoleChangesAlsoInvalidateCollaborationMemberVersion() throws Exception {
+        String source = Files.readString(SOURCE);
+        int methodStart = source.indexOf("public void bumpUserAuthVersionAndRevokeMobileSessions");
+        int methodEnd = source.indexOf("private void grantProjectAdminToUserForAllActiveProjects", methodStart);
+
+        assertThat(methodStart).isGreaterThanOrEqualTo(0);
+        assertThat(methodEnd).isGreaterThan(methodStart);
+        assertThat(source.substring(methodStart, methodEnd))
+            .contains("UPDATE collab_project_members")
+            .contains("auth_version = auth_version + 1");
+    }
 }

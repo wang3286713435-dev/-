@@ -14,8 +14,10 @@ import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationServ
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository.EmployeeBaseRecord;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
@@ -27,7 +29,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class EmployeeManagementApplicationService {
 
-    private static final Set<String> ALLOWED_PROJECT_ROLES = Set.of("PROJECT_VIEWER", "DELIVERY_ENGINEER", "PROJECT_ADMIN");
     private static final Set<String> ALLOWED_USER_STATUS = Set.of("ACTIVE", "DISABLED");
 
     private final EmployeeManagementRepository employeeManagementRepository;
@@ -138,21 +139,25 @@ public class EmployeeManagementApplicationService {
     ) {
         requireManagementPermission(operatorId);
         EmployeeBaseRecord user = requireEmployee(userId);
-        List<EmployeeProjectRoleItem> assignments = request.assignments() == null
-            ? List.of()
-            : request.assignments().stream()
-                .map(item -> new EmployeeProjectRoleItem(
-                    item.projectId(),
-                    normalizeRequired(item.roleCode(), "请选择项目角色")
-                ))
-                .toList();
+        if (!request.confirmed()) {
+            throw new BusinessException(
+                "CORE_PROJECT_ROLE_CONFIRMATION_REQUIRED",
+                "修改项目角色需要明确确认",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        List<EmployeeProjectRoleItem> assignments = normalizeAssignments(request.assignments());
         if (operatorId.equals(userId) && assignments.isEmpty()) {
             throw new BusinessException("CORE_PROJECT_ROLE_SELF_CLEAR_FORBIDDEN", "不能清空自己的全部项目权限", HttpStatus.FORBIDDEN);
         }
-        validateAssignments(operatorId, assignments);
-        Map<String, Long> roleIds = employeeManagementRepository.findRoleIds(ALLOWED_PROJECT_ROLES);
-        if (!roleIds.keySet().containsAll(ALLOWED_PROJECT_ROLES)) {
-            throw new BusinessException("CORE_PROJECT_ROLE_CONFIG_INVALID", "项目角色配置不完整", HttpStatus.INTERNAL_SERVER_ERROR);
+        validateAssignments(assignments);
+        List<String> requestedRoleCodes = assignments.stream()
+            .map(EmployeeProjectRoleItem::roleCode)
+            .distinct()
+            .toList();
+        Map<String, Long> roleIds = employeeManagementRepository.resolveActiveTemplateRoleIds(requestedRoleCodes);
+        if (!roleIds.keySet().containsAll(requestedRoleCodes)) {
+            throw new BusinessException("CORE_PROJECT_ROLE_INVALID", "项目角色不存在或已停用", HttpStatus.BAD_REQUEST);
         }
         employeeManagementRepository.replaceProjectRoles(userId, assignments, roleIds, operatorId);
         systemRoles.invalidateAuthorizationSessions(userId, operatorId);
@@ -165,7 +170,9 @@ public class EmployeeManagementApplicationService {
             Map.of(
                 "username", user.username(),
                 "assignmentCount", assignments.size(),
-                "projectIds", assignments.stream().map(EmployeeProjectRoleItem::projectId).toList()
+                "projectCount", assignments.stream().map(EmployeeProjectRoleItem::projectId).distinct().count(),
+                "projectIds", assignments.stream().map(EmployeeProjectRoleItem::projectId).distinct().toList(),
+                "roleCodes", requestedRoleCodes
             )
         );
         return getEmployeeDetail(userId);
@@ -205,11 +212,7 @@ public class EmployeeManagementApplicationService {
 
     public List<ProjectRoleOptionResponse> listProjectRoleOptions(Long operatorId) {
         requireManagementPermission(operatorId);
-        return List.of(
-            new ProjectRoleOptionResponse("PROJECT_VIEWER", "只读", "可查看项目、文件、交付状态和公开项目数据"),
-            new ProjectRoleOptionResponse("DELIVERY_ENGINEER", "参与", "可参与交付协作和文件治理，不能查看或修改经营金额"),
-            new ProjectRoleOptionResponse("PROJECT_ADMIN", "管理", "可管理项目主数据、文件治理和项目经营属性")
-        );
+        return employeeManagementRepository.findActiveTemplateRoleOptions();
     }
 
     private void requireManagementPermission(Long operatorId) {
@@ -239,22 +242,38 @@ public class EmployeeManagementApplicationService {
             .orElseThrow(() -> new BusinessException("CORE_USER_NOT_FOUND", "员工账号不存在", HttpStatus.NOT_FOUND));
     }
 
-    private void validateAssignments(Long operatorId, List<EmployeeProjectRoleItem> assignments) {
-        Set<Long> assignableProjectIds = new LinkedHashSet<>(employeeManagementRepository.findAllActiveProjectIds());
+    private List<EmployeeProjectRoleItem> normalizeAssignments(List<EmployeeProjectRoleItem> requestedAssignments) {
+        if (requestedAssignments == null) {
+            return List.of();
+        }
+        List<EmployeeProjectRoleItem> normalized = new ArrayList<>();
         Set<Long> seenProjectIds = new LinkedHashSet<>();
-        for (EmployeeProjectRoleItem item : assignments) {
-            if (item.projectId() == null) {
+        for (EmployeeProjectRoleItem requested : requestedAssignments) {
+            if (requested.projectId() == null) {
                 throw new BusinessException("CORE_PROJECT_ROLE_PROJECT_REQUIRED", "请选择授权项目", HttpStatus.BAD_REQUEST);
             }
-            String roleCode = normalizeRequired(item.roleCode(), "请选择项目角色");
-            if (!ALLOWED_PROJECT_ROLES.contains(roleCode)) {
-                throw new BusinessException("CORE_PROJECT_ROLE_INVALID", "项目角色不允许授权", HttpStatus.BAD_REQUEST);
+            if (!seenProjectIds.add(requested.projectId())) {
+                throw new BusinessException("CORE_PROJECT_ROLE_DUPLICATED", "同一项目请在一个角色组中配置", HttpStatus.BAD_REQUEST);
             }
+            List<String> roleCodes = requested.requestedRoleCodes().stream()
+                .map(roleCode -> normalizeRequired(roleCode, "请选择项目角色"))
+                .toList();
+            if (roleCodes.isEmpty()) {
+                throw new BusinessException("CORE_REQUEST_INVALID", "请选择项目角色", HttpStatus.BAD_REQUEST);
+            }
+            if (new LinkedHashSet<>(roleCodes).size() != roleCodes.size()) {
+                throw new BusinessException("CORE_PROJECT_ROLE_DUPLICATED", "同一项目不能重复选择相同角色", HttpStatus.BAD_REQUEST);
+            }
+            roleCodes.forEach(roleCode -> normalized.add(new EmployeeProjectRoleItem(requested.projectId(), roleCode)));
+        }
+        return List.copyOf(normalized);
+    }
+
+    private void validateAssignments(List<EmployeeProjectRoleItem> assignments) {
+        Set<Long> assignableProjectIds = new LinkedHashSet<>(employeeManagementRepository.findAllActiveProjectIds());
+        for (EmployeeProjectRoleItem item : assignments) {
             if (!assignableProjectIds.contains(item.projectId())) {
                 throw new BusinessException("CORE_PROJECT_ROLE_ASSIGN_FORBIDDEN", "只能授权当前可用项目", HttpStatus.FORBIDDEN);
-            }
-            if (!seenProjectIds.add(item.projectId())) {
-                throw new BusinessException("CORE_PROJECT_ROLE_DUPLICATED", "同一项目只能选择一个角色", HttpStatus.BAD_REQUEST);
             }
         }
     }
@@ -274,7 +293,7 @@ public class EmployeeManagementApplicationService {
         if (value == null || value.isBlank()) {
             throw new BusinessException("CORE_REQUEST_INVALID", message, HttpStatus.BAD_REQUEST);
         }
-        return value.trim().toUpperCase();
+        return value.trim().toUpperCase(Locale.ROOT);
     }
 
     private String normalizePhoneNumber(String value) {

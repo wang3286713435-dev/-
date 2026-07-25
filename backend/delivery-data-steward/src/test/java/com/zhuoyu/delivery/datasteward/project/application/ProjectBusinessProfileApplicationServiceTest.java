@@ -95,6 +95,45 @@ class ProjectBusinessProfileApplicationServiceTest {
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
+    void canonicalProjectOwnerCanReadFinancialProfile() throws Exception {
+        doAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            RowMapper mapper = invocation.getArgument(2);
+            if (sql.contains("FROM core_projects")) {
+                return List.of(mapper.mapRow(projectResult(), 0));
+            }
+            if (sql.contains("AS member_count")) {
+                return List.of(mapper.mapRow(membersResult(), 0));
+            }
+            if (sql.contains("FROM core_project_business_profiles")) {
+                return List.of(mapper.mapRow(profileResult(), 0));
+            }
+            throw new AssertionError("Unexpected query: " + sql);
+        }).when(jdbcTemplate).query(
+            anyString(),
+            any(MapSqlParameterSource.class),
+            any(RowMapper.class)
+        );
+        when(jdbcTemplate.queryForObject(
+            anyString(),
+            any(MapSqlParameterSource.class),
+            eq(Integer.class)
+        )).thenAnswer(invocation -> {
+            MapSqlParameterSource params = invocation.getArgument(1);
+            Object roleCode = params.getValue("roleCode");
+            return roleCode == null || "PROJECT_OWNER".equals(roleCode) ? 1 : 0;
+        });
+
+        JsonNode json = new ObjectMapper().findAndRegisterModules()
+            .valueToTree(service.getBusinessProfile(7L, 503L));
+
+        assertThat(json.path("financialVisible").booleanValue()).isTrue();
+        assertThat(json.path("editable").booleanValue()).isTrue();
+        assertThat(json.path("contractAmount").decimalValue()).isEqualByComparingTo("1000000.00");
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
     void sameExpectedVersionAllowsOneUpdateAndConflictCarriesLatestProfile() throws Exception {
         when(systemRoles.isSuperAdmin(7L)).thenReturn(true);
         AtomicReference<StoredProfile> stored = new AtomicReference<>(

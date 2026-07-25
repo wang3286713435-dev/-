@@ -74,9 +74,12 @@ public class ProjectBusinessProfileApplicationService {
         requireProjectReadable(userId, projectId);
         return jdbcTemplate.query("""
             SELECT COUNT(DISTINCT upr.user_id) AS member_count,
-                   COUNT(DISTINCT CASE WHEN r.code = 'PROJECT_ADMIN' THEN upr.user_id END) AS project_admin_count,
-                   COUNT(DISTINCT CASE WHEN r.code = 'DELIVERY_ENGINEER' THEN upr.user_id END) AS delivery_engineer_count,
-                   COUNT(DISTINCT CASE WHEN r.code = 'PROJECT_VIEWER' THEN upr.user_id END) AS viewer_count
+                   COUNT(DISTINCT CASE WHEN r.code IN ('PROJECT_OWNER', 'PROJECT_ADMIN') THEN upr.user_id END)
+                       AS project_admin_count,
+                   COUNT(DISTINCT CASE WHEN r.code IN ('DELIVERY_MEMBER', 'DELIVERY_ENGINEER') THEN upr.user_id END)
+                       AS delivery_engineer_count,
+                   COUNT(DISTINCT CASE WHEN r.code IN ('OBSERVER', 'PROJECT_VIEWER') THEN upr.user_id END)
+                       AS viewer_count
             FROM core_user_project_roles upr
             JOIN core_users u ON u.id = upr.user_id
                 AND u.deleted = 0
@@ -955,7 +958,9 @@ public class ProjectBusinessProfileApplicationService {
     }
 
     private boolean canEditProject(Long userId, Long projectId) {
-        return isSuperAdmin(userId) || hasProjectRole(userId, projectId, "PROJECT_ADMIN");
+        return isSuperAdmin(userId)
+            || hasProjectRole(userId, projectId, "PROJECT_OWNER")
+            || hasProjectRole(userId, projectId, "PROJECT_ADMIN");
     }
 
     private boolean hasProjectRole(Long userId, Long projectId, String roleCode) {

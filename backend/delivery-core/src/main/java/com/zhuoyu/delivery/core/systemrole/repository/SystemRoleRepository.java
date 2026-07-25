@@ -165,6 +165,12 @@ public class SystemRoleRepository {
             WHERE id = :userId AND deleted = 0
             """, parameters(userId, operatorId));
         jdbc.update("""
+            UPDATE collab_project_members
+            SET auth_version = auth_version + 1
+            WHERE user_id = :userId
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource("userId", userId));
+        jdbc.update("""
             UPDATE mobile_device_sessions
             SET status = 'REVOKED',
                 revoked_at = :now,

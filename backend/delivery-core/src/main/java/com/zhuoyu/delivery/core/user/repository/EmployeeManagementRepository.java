@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.core.user.dto.AssignableProjectResponse;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleAssignment;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleItem;
 import com.zhuoyu.delivery.core.user.dto.EmployeeSummaryResponse;
+import com.zhuoyu.delivery.core.user.dto.ProjectRoleOptionResponse;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -87,7 +88,7 @@ public class EmployeeManagementRepository {
             WHERE upr.user_id = :userId
               AND upr.deleted = 0
               AND upr.grant_source = 'MANUAL'
-            ORDER BY p.id
+            ORDER BY p.id, r.sort_order, r.code
             """;
         return jdbcTemplate.query(
             sql,
@@ -218,6 +219,42 @@ public class EmployeeManagementRepository {
             )
             .stream()
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    public Map<String, Long> resolveActiveTemplateRoleIds(Collection<String> roleCodes) {
+        if (roleCodes == null || roleCodes.isEmpty()) {
+            return Map.of();
+        }
+        String sql = """
+            SELECT id, code
+            FROM core_roles
+            WHERE deleted = 0
+              AND template_status = 'ACTIVE'
+              AND template_type IN ('SYSTEM_DEFAULT', 'CUSTOM')
+              AND code IN (:roleCodes)
+            """;
+        return jdbcTemplate.query(
+                sql,
+                new MapSqlParameterSource("roleCodes", roleCodes),
+                (rs, rowNum) -> Map.entry(rs.getString("code"), rs.getLong("id"))
+            )
+            .stream()
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    public List<ProjectRoleOptionResponse> findActiveTemplateRoleOptions() {
+        return jdbcTemplate.query("""
+            SELECT code, name, description
+            FROM core_roles
+            WHERE deleted = 0
+              AND template_status = 'ACTIVE'
+              AND template_type IN ('SYSTEM_DEFAULT', 'CUSTOM')
+            ORDER BY sort_order, code
+            """, new MapSqlParameterSource(), (rs, rowNum) -> new ProjectRoleOptionResponse(
+            rs.getString("code"),
+            rs.getString("name"),
+            rs.getString("description")
+        ));
     }
 
     public void replaceProjectRoles(Long userId, List<EmployeeProjectRoleItem> assignments, Map<String, Long> roleIds, Long operatorId) {
