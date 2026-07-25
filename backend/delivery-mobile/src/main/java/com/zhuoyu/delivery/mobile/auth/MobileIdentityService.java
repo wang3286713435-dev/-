@@ -105,19 +105,10 @@ public class MobileIdentityService {
         );
         var matchedEmployee = identities.findByEquivalentPhone(normalizedPhone);
         if (matchedEmployee.isEmpty()) {
-            String registrationPhone = requireChineseEmployeePhone(normalizedPhone);
-            String registrationToken = registrations.issueIntent(
-                PROVIDER,
-                tenantKey,
-                subjectHash,
-                registrationPhone
-            );
-            return new WechatExchangeResponse(
-                AuthState.REGISTRATION_REQUIRED,
-                null,
-                registrationToken,
-                null,
-                null
+            throw new BusinessException(
+                "MOBILE_IDENTITY_PHONE_NOT_FOUND",
+                "微信手机号未匹配到公司员工账号，请联系管理员核对 DataHub 手机号",
+                HttpStatus.FORBIDDEN
             );
         }
         MobileIdentityStore.BoundEmployee employee = matchedEmployee.get();
@@ -162,17 +153,6 @@ public class MobileIdentityService {
         Long currentProjectId = accessibleProjects.isEmpty() ? null : accessibleProjects.getFirst().id();
         var session = sessions.issue(employee.userId(), request.device(), currentProjectId);
         return new WechatExchangeResponse(AuthState.AUTHENTICATED, session, null, null, null);
-    }
-
-    private String requireChineseEmployeePhone(String normalizedPhone) {
-        if (normalizedPhone != null && normalizedPhone.matches("\\+861[3-9]\\d{9}")) {
-            return normalizedPhone.substring(3);
-        }
-        throw new BusinessException(
-            "MOBILE_REGISTRATION_PHONE_UNSUPPORTED",
-            "V1 员工注册仅支持中国大陆手机号",
-            HttpStatus.BAD_REQUEST
-        );
     }
 
     private BusinessException bindingConflict() {

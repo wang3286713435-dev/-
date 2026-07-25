@@ -1,7 +1,10 @@
 package com.zhuoyu.delivery.mobile.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.config.CollaborationIdentityProperties;
@@ -13,9 +16,10 @@ import com.zhuoyu.delivery.mobile.api.AuthState;
 import com.zhuoyu.delivery.mobile.api.DevicePlatform;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.MobileSessionDto;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.WechatExchangeRequest;
+import com.zhuoyu.delivery.mobile.registration.MobileRegistrationService;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
 import java.util.List;
-import com.zhuoyu.delivery.mobile.registration.MobileRegistrationService;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -59,7 +63,7 @@ class MobileIdentityServiceTest {
     }
 
     @Test
-    void issuesOneTimeRegistrationTokenWhenVerifiedPhoneMatchesNoEmployee() {
+    void refusesWechatPhoneThatMatchesNoCompanyEmployeeWithoutCreatingRegistration() {
         MobileWechatGateway wechat = mock(MobileWechatGateway.class);
         MobileIdentityStore identities = mock(MobileIdentityStore.class);
         MobileRegistrationService registrations = mock(MobileRegistrationService.class);
@@ -77,12 +81,6 @@ class MobileIdentityServiceTest {
         when(identities.findByEquivalentPhone("+8613800138000")).thenReturn(Optional.empty());
         when(registrations.findByIdentity("WECHAT_MINIPROGRAM", "wx-app-1", subjectHash))
             .thenReturn(Optional.empty());
-        when(registrations.issueIntent(
-            "WECHAT_MINIPROGRAM",
-            "wx-app-1",
-            subjectHash,
-            "13800138000"
-        )).thenReturn("registration-token");
         MobileIdentityService service = new MobileIdentityService(
             wechat,
             identities,
@@ -94,15 +92,24 @@ class MobileIdentityServiceTest {
             new PhoneNumberNormalizer()
         );
 
-        var response = service.exchange(new WechatExchangeRequest(
+        var request = new WechatExchangeRequest(
             "one-use-code",
             "phone-code",
             new MobileDeviceDto("wx-device-1", "iPhone", DevicePlatform.WECHAT_MINIPROGRAM, "iOS 18")
-        ));
+        );
 
-        assertThat(response.authState()).isEqualTo(AuthState.REGISTRATION_REQUIRED);
-        assertThat(response.registrationToken()).isEqualTo("registration-token");
-        assertThat(response.session()).isNull();
+        assertThatThrownBy(() -> service.exchange(request))
+            .isInstanceOfSatisfying(BusinessException.class, exception -> {
+                assertThat(exception.getCode()).isEqualTo("MOBILE_IDENTITY_PHONE_NOT_FOUND");
+                assertThat(exception.getMessage())
+                    .isEqualTo("微信手机号未匹配到公司员工账号，请联系管理员核对 DataHub 手机号");
+            });
+        verify(registrations, never()).issueIntent(
+            "WECHAT_MINIPROGRAM",
+            "wx-app-1",
+            subjectHash,
+            "13800138000"
+        );
     }
 
     @Test
