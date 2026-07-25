@@ -21,6 +21,10 @@ spring:
   mvc:
     problemdetails:
       enabled: false
+  servlet:
+    multipart:
+      max-file-size: ${DELIVERY_HTTP_MAX_FILE_SIZE:100MB}
+      max-request-size: ${DELIVERY_HTTP_MAX_REQUEST_SIZE:105MB}
 
 management:
   endpoints:
@@ -33,6 +37,23 @@ springdoc:
     path: /swagger-ui.html
 
 delivery:
+  mobile:
+    enabled: ${DELIVERY_MOBILE_ENABLED:false}
+    development-password-login:
+      enabled: ${DELIVERY_MOBILE_DEV_PASSWORD_LOGIN_ENABLED:false}
+    registration:
+      enabled: ${DELIVERY_MOBILE_REGISTRATION_ENABLED:false}
+    upload:
+      enabled: ${DELIVERY_MOBILE_UPLOAD_ENABLED:false}
+      scanner-mode: ${DELIVERY_MOBILE_UPLOAD_SCANNER_MODE:STRUCTURAL}
+      require-external-scanner: ${DELIVERY_MOBILE_UPLOAD_REQUIRE_EXTERNAL_SCANNER:false}
+      clamav:
+        host: ${DELIVERY_CLAMAV_HOST:127.0.0.1}
+        port: ${DELIVERY_CLAMAV_PORT:3310}
+        connect-timeout-millis: ${DELIVERY_CLAMAV_CONNECT_TIMEOUT_MILLIS:5000}
+        read-timeout-millis: ${DELIVERY_CLAMAV_READ_TIMEOUT_MILLIS:120000}
+    viewer:
+      enabled: ${DELIVERY_MOBILE_VIEWER_ENABLED:false}
   security:
     jwt:
       issuer: delivery-platform

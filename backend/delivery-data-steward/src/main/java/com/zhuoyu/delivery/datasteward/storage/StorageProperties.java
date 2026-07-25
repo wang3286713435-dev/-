@@ -108,25 +108,50 @@ public class StorageProperties {
             return;
         }
         String enabled = values.get("DELIVERY_MINIO_ENABLED");
-        if (enabled != null) {
+        if (enabled != null && !hasExplicitProviderSetting(
+            "delivery.storage.minio.enabled",
+            "DELIVERY_MINIO_ENABLED"
+        )) {
             minio.setEnabled(Boolean.parseBoolean(enabled));
         }
         String endpoint = values.get("DELIVERY_MINIO_ENDPOINT");
-        if (endpoint != null) {
+        if (endpoint != null && !hasExplicitProviderSetting(
+            "delivery.storage.minio.endpoint",
+            "DELIVERY_MINIO_ENDPOINT"
+        )) {
             minio.setEndpoint(endpoint);
         }
         String accessKey = values.get("DELIVERY_MINIO_ACCESS_KEY");
-        if (accessKey != null) {
+        if (accessKey != null && !hasExplicitProviderSetting(
+            "delivery.storage.minio.access-key",
+            "DELIVERY_MINIO_ACCESS_KEY"
+        )) {
             minio.setAccessKey(accessKey);
         }
         String secretKey = values.get("DELIVERY_MINIO_SECRET_KEY");
-        if (secretKey != null) {
+        if (secretKey != null && !hasExplicitProviderSetting(
+            "delivery.storage.minio.secret-key",
+            "DELIVERY_MINIO_SECRET_KEY"
+        )) {
             minio.setSecretKey(secretKey);
         }
         String bucket = values.get("DELIVERY_MINIO_DEFAULT_BUCKET");
-        if (bucket != null) {
+        if (bucket != null && !hasExplicitProviderSetting(
+            "delivery.storage.minio.default-bucket",
+            "DELIVERY_MINIO_DEFAULT_BUCKET"
+        )) {
             minio.setDefaultBucket(bucket);
         }
+    }
+
+    private boolean hasExplicitProviderSetting(
+        String systemProperty,
+        String environmentVariable
+    ) {
+        return firstText(
+            System.getProperty(systemProperty),
+            System.getenv(environmentVariable)
+        ) != null;
     }
 
     private String unquote(String value) {

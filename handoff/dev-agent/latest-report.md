@@ -1,3 +1,77 @@
+# MINIAPP-V1统一登录与移动上传隔离候选报告
+
+更新时间：2026-07-26（Asia/Shanghai）
+
+## 结论
+
+- 已将微信已核验手机号收紧为“只匹配已有公司员工账号”；未匹配时返回
+  `MOBILE_IDENTITY_PHONE_NOT_FOUND`，不自动注册新账号。
+- 已将照片 / PDF 移动上传接入现有 DataHub 项目权限、文件台账、active object
+  version、MinIO、事件与审计链路，没有建第二套文件库。
+- `FIELD_UPLOAD_INBOX` 界面名统一为“移动端上传”：旧“现场上传”原地改名并保留
+  目录 ID / 文件；仅路径与显示名均精确匹配的唯一普通同名目录可安全绑定；
+  重名、多候选或名称不一致均失败关闭。
+- 保留 `field_upload.available` + `source=MOBILE` + `mobile.file.upload`
+  三项跨端可追溯语义。
+- 隔离候选已验证通过，但本报告不代表正式发布或微信真机验收完成。
+
+## 主线窄提交
+
+- `acb6d3cf`：已确认的小程序 V1.0 设计规格。
+- `d93f8a26`：已确认的小程序 V1.0 实施计划。
+- `4c5d9807`：正式登录与上传交接报告。
+- `a25d94d1`：微信手机号只绑定已有员工账号的后端收紧。
+- 候选 `f478d074` 已评审；由于 DataHub `main` 不承载 `miniapp/**`
+  产品树，未把整个小程序目录加入 DataHub，后端等价窄修正已落为 `a25d94d1`；
+  小程序消费侧仍应在其自身分支精确同步 `f478d074`。
+
+## 隔离真实验收
+
+统一 JAR 只运行于 `18187 + fresh MySQL + 一次性 MinIO + ClamAV`：
+
+- 统一 JAR SHA-256：
+  `373fc55c76b020c74ce76a049d0de1325a57c637f3ab79c7250039179536bece`。
+- fresh 隔离库迁移到当前源码最高 `V66`，共 `63` 条成功迁移。
+- 一张 PNG 和一份 PDF 均进入 `AVAILABLE`，并生成唯一“移动端上传”目录。
+- 重复同一 `Idempotency-Key` 复用原 `uploadId/fileId`，不重复创建文件或对象。
+- 普通员工跨项目上传被隐藏式拒绝，无跨项目写入。
+- 两个文件均有 active `OBJECT_STORED / COMPLETED` 对象版本，文件与对象的
+  size/checksum 一致，MinIO 实际字节和 offset Range 均可读。
+- EICAR 安全测试文件经 ClamAV 返回 `422`；只留拒绝状态，没有文件台账、
+  active 对象或可用隔离对象残留。
+- OpenAPI 已包含 multipart 移动上传路由，API / 响应不返回 NAS 路径、bucket、
+  object key、storage URI、密钥或 SQL。
+
+## 重要修复
+
+首次隔离运行暴露出 `StorageProperties` 会无条件用本机私密 MinIO 文件覆盖显式
+候选配置。两个隔离测试对象曾被误写到 NAS 侧 MinIO，已依候选台账定位并精确
+删除，未修改正式文件台账或 NAS 文件。现已改为“JVM 系统参数 / 环境变量优先，
+本机私密文件只提供缺省值”，并新增回归测试。修复后重建 fresh 候选，所有候选对象
+只存在于一次性 MinIO，正式 MinIO 中不存在候选对象。
+
+## 工程验证
+
+- 后端完整 Reactor：`805` 项，`0` 失败，`0` 错误，`13` 条件跳过。
+- 移动上传聚焦测试：`25/0`，另有目录与配置末轮安全门禁 `10/0`。
+- `StorageProperties` 显式配置优先级回归：`2/0`。
+- 正式 `8080` PID/JAR/SHA 和正式 Flyway 指纹在验收前后一致；对象化 Worker
+  未停止、未替换。
+- `18187`、fresh MySQL、一次性 MinIO / ClamAV、候选凭据和夹具均已清理。
+
+## 发布裁决
+
+当前是 **隔离候选 GO，正式发布 NO-GO**：
+
+1. `V62`、`V63`、`V64` 仍分别保留给 M3Y-5C、M3Y-6 和 FM shared ledger，源码未落地；
+   Flyway 技术上允许 fresh 候选跳号迁移，但正式发布不应带着预留缺口前进。
+2. 微信真实 AppID / 后端 AppSecret、`datahub.zhuoyusmart.top` 合法域名、正式 ClamAV
+   和真机体验版门禁仍未完成。
+3. V1.0 已确认范围为现场照片与 PDF；Office / CAD / 任意普通文件类型尚未经安全
+   白名单和真机验收，不在本候选中冒充可用。
+
+---
+
 # M3Y-5B-F2 超大历史文件自动对象化窄补丁
 
 更新时间：2026-07-24（Asia/Shanghai）

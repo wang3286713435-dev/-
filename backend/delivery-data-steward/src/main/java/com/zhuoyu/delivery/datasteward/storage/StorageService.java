@@ -7,6 +7,8 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageProviderReadin
 import com.zhuoyu.delivery.datasteward.storage.port.ObjectificationReadPort;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import io.minio.BucketExistsArgs;
+import io.minio.CopyObjectArgs;
+import io.minio.CopySource;
 import io.minio.GetObjectArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
@@ -30,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import okhttp3.OkHttpClient;
 import org.springframework.core.io.InputStreamResource;
@@ -41,6 +44,17 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class StorageService implements ObjectificationReadPort {
+
+    private static final String MOBILE_UPLOAD_ARTIFACT_DIGEST_DOMAIN =
+        "zhuoyu:mobile-upload-artifact:v1\u0000";
+    private static final long MOBILE_UPLOAD_MAX_BYTES = 100L * 1024 * 1024;
+    private static final Set<String> MOBILE_UPLOAD_CONTENT_TYPES = Set.of(
+        "image/jpeg",
+        "image/png",
+        "image/heic",
+        "image/heif",
+        "application/pdf"
+    );
 
     private final StorageProperties storageProperties;
     private final NamedParameterJdbcTemplate jdbcTemplate;
@@ -603,6 +617,353 @@ public class StorageService implements ObjectificationReadPort {
             throw new BusinessException("OBJECT_UPLOAD_FAILED",
                 "对象存储暂不可用，新增文件未写入", HttpStatus.PRECONDITION_FAILED);
         }
+    }
+
+    public MobileUploadObjectPlan planMobileUploadObjects() {
+        String provider = "MINIO";
+        providerFor(provider);
+        String bucket = defaultBucket(provider);
+        String quarantineId = UUID.randomUUID().toString().replace("-", "");
+        String quarantineKey = "quarantine/mobile/"
+            + quarantineId.substring(0, 2)
+            + "/"
+            + quarantineId;
+        String promotedKey = ObjectPrimaryObjectKey.create();
+        return new MobileUploadObjectPlan(
+            mobileUploadArtifact("QUARANTINE", provider, bucket, quarantineKey),
+            mobileUploadArtifact("PROMOTED", provider, bucket, promotedKey)
+        );
+    }
+
+    public ObjectWriteResult writeMobileUploadQuarantine(
+        MobileUploadObjectPlan plan,
+        String contentType,
+        Long sizeBytes,
+        InputStream inputStream
+    ) {
+        requireMobileUploadPlan(plan);
+        MobileUploadArtifactReference quarantine = plan.quarantine();
+        String canonicalContentType = requireMobileUploadContentType(contentType);
+        long expectedSize = requireMobileUploadSize(sizeBytes);
+        if (inputStream == null) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_CONTENT_REQUIRED",
+                "上传文件内容不能为空",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        ObjectStorageProvider provider = providerFor(quarantine.provider());
+        boolean uploaded = false;
+        try (InputStream uploadStream = inputStream) {
+            ensureBucket(provider.client(), quarantine.bucket());
+            provider.client().putObject(PutObjectArgs.builder()
+                .bucket(quarantine.bucket())
+                .object(quarantine.objectKey())
+                .contentType(canonicalContentType)
+                .stream(uploadStream, expectedSize, -1)
+                .build());
+            uploaded = true;
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                .bucket(quarantine.bucket())
+                .object(quarantine.objectKey())
+                .build());
+            if (stat.size() != expectedSize) {
+                throw new BusinessException(
+                    "FIELD_UPLOAD_QUARANTINE_VERIFY_FAILED",
+                    "隔离区写入校验失败：文件大小不一致",
+                    HttpStatus.PRECONDITION_FAILED
+                );
+            }
+            String checksum = sha256Object(
+                provider.client(),
+                quarantine.bucket(),
+                quarantine.objectKey()
+            );
+            return new ObjectWriteResult(
+                quarantine.provider(),
+                quarantine.bucket(),
+                quarantine.objectKey(),
+                stat.etag(),
+                checksum,
+                canonicalContentType,
+                stat.size(),
+                quarantine.objectKeyDigest(),
+                Instant.now()
+            );
+        } catch (BusinessException exception) {
+            if (uploaded) {
+                tryRemoveMobileUploadArtifact(quarantine);
+            }
+            throw exception;
+        } catch (Exception exception) {
+            if (uploaded) {
+                tryRemoveMobileUploadArtifact(quarantine);
+            }
+            throw new BusinessException(
+                "FIELD_UPLOAD_QUARANTINE_FAILED",
+                "文件未能写入安全隔离区",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    public InputStream openMobileUploadQuarantine(
+        MobileUploadArtifactReference quarantine
+    ) {
+        requireMobileUploadArtifact(quarantine, "QUARANTINE");
+        try {
+            ObjectStorageProvider provider = providerFor(quarantine.provider());
+            return provider.client().getObject(GetObjectArgs.builder()
+                .bucket(quarantine.bucket())
+                .object(quarantine.objectKey())
+                .build());
+        } catch (Exception exception) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_QUARANTINE_NOT_READABLE",
+                "隔离区文件不可读取，上传已安全中止",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    public ObjectWriteResult promoteMobileUploadQuarantine(
+        MobileUploadObjectPlan plan,
+        String checksum,
+        String contentType,
+        Long sizeBytes
+    ) {
+        requireMobileUploadPlan(plan);
+        MobileUploadArtifactReference quarantine = plan.quarantine();
+        MobileUploadArtifactReference promoted = plan.promoted();
+        String expectedChecksum = requireMobileUploadChecksum(checksum);
+        String canonicalContentType = requireMobileUploadContentType(contentType);
+        long expectedSize = requireMobileUploadSize(sizeBytes);
+        ObjectStorageProvider provider = providerFor(quarantine.provider());
+        boolean copied = false;
+        try {
+            StatObjectResponse quarantineStat = provider.client().statObject(
+                StatObjectArgs.builder()
+                    .bucket(quarantine.bucket())
+                    .object(quarantine.objectKey())
+                    .build()
+            );
+            if (quarantineStat.size() != expectedSize
+                || !expectedChecksum.equals(sha256Object(
+                    provider.client(),
+                    quarantine.bucket(),
+                    quarantine.objectKey()
+                ))) {
+                throw new BusinessException(
+                    "FIELD_UPLOAD_QUARANTINE_VERIFY_FAILED",
+                    "隔离区对象与已扫描内容不一致",
+                    HttpStatus.PRECONDITION_FAILED
+                );
+            }
+            provider.client().copyObject(CopyObjectArgs.builder()
+                .bucket(promoted.bucket())
+                .object(promoted.objectKey())
+                .source(CopySource.builder()
+                    .bucket(quarantine.bucket())
+                    .object(quarantine.objectKey())
+                    .build())
+                .build());
+            copied = true;
+            StatObjectResponse promotedStat = provider.client().statObject(
+                StatObjectArgs.builder()
+                    .bucket(promoted.bucket())
+                    .object(promoted.objectKey())
+                    .build()
+            );
+            String promotedChecksum = promotedStat.size() == expectedSize
+                ? sha256Object(provider.client(), promoted.bucket(), promoted.objectKey())
+                : null;
+            if (promotedStat.size() != expectedSize
+                || !expectedChecksum.equals(promotedChecksum)) {
+                throw new BusinessException(
+                    "FIELD_UPLOAD_PROMOTION_VERIFY_FAILED",
+                    "正式对象写入校验失败",
+                    HttpStatus.PRECONDITION_FAILED
+                );
+            }
+            return new ObjectWriteResult(
+                promoted.provider(),
+                promoted.bucket(),
+                promoted.objectKey(),
+                promotedStat.etag(),
+                promotedChecksum,
+                canonicalContentType,
+                promotedStat.size(),
+                promoted.objectKeyDigest(),
+                Instant.now()
+            );
+        } catch (BusinessException exception) {
+            if (copied) {
+                tryRemoveMobileUploadArtifact(promoted);
+            }
+            throw exception;
+        } catch (Exception exception) {
+            if (copied) {
+                tryRemoveMobileUploadArtifact(promoted);
+            }
+            throw new BusinessException(
+                "FIELD_UPLOAD_PROMOTION_FAILED",
+                "隔离文件转存失败，新增文件未登记",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    public boolean tryRemoveMobileUploadArtifact(
+        MobileUploadArtifactReference artifact
+    ) {
+        if (!validMobileUploadArtifact(artifact, artifact == null ? null : artifact.role())) {
+            return false;
+        }
+        try {
+            ObjectStorageProvider provider = providerFor(artifact.provider());
+            provider.client().removeObject(RemoveObjectArgs.builder()
+                .bucket(artifact.bucket())
+                .object(artifact.objectKey())
+                .build());
+            return true;
+        } catch (Exception exception) {
+            return false;
+        }
+    }
+
+    private MobileUploadArtifactReference mobileUploadArtifact(
+        String role,
+        String provider,
+        String bucket,
+        String objectKey
+    ) {
+        return new MobileUploadArtifactReference(
+            role,
+            provider,
+            bucket,
+            objectKey,
+            mobileUploadArtifactDigest(role, provider, bucket, objectKey)
+        );
+    }
+
+    private void requireMobileUploadPlan(MobileUploadObjectPlan plan) {
+        if (plan == null) {
+            throw invalidMobileUploadArtifact();
+        }
+        requireMobileUploadArtifact(plan.quarantine(), "QUARANTINE");
+        requireMobileUploadArtifact(plan.promoted(), "PROMOTED");
+        if (!plan.quarantine().provider().equals(plan.promoted().provider())
+            || !plan.quarantine().bucket().equals(plan.promoted().bucket())
+            || plan.quarantine().objectKey().equals(plan.promoted().objectKey())) {
+            throw invalidMobileUploadArtifact();
+        }
+    }
+
+    private void requireMobileUploadArtifact(
+        MobileUploadArtifactReference artifact,
+        String role
+    ) {
+        if (!validMobileUploadArtifact(artifact, role)) {
+            throw invalidMobileUploadArtifact();
+        }
+    }
+
+    private boolean validMobileUploadArtifact(
+        MobileUploadArtifactReference artifact,
+        String role
+    ) {
+        if (artifact == null
+            || role == null
+            || !role.equals(artifact.role())
+            || !"MINIO".equals(artifact.provider())
+            || !hasText(artifact.bucket())
+            || !hasText(artifact.objectKey())
+            || !hasText(artifact.objectKeyDigest())
+            || !artifact.objectKeyDigest().matches("[0-9a-f]{64}")) {
+            return false;
+        }
+        boolean keyMatches = switch (role) {
+            case "QUARANTINE" -> artifact.objectKey()
+                .matches("quarantine/mobile/[0-9a-f]{2}/[0-9a-f]{32}");
+            case "PROMOTED" -> artifact.objectKey()
+                .matches("objects/[0-9a-f]{2}/[0-9a-f]{32}");
+            default -> false;
+        };
+        if (!keyMatches) {
+            return false;
+        }
+        String expectedDigest = mobileUploadArtifactDigest(
+            role,
+            artifact.provider(),
+            artifact.bucket(),
+            artifact.objectKey()
+        );
+        return MessageDigest.isEqual(
+            expectedDigest.getBytes(StandardCharsets.US_ASCII),
+            artifact.objectKeyDigest().getBytes(StandardCharsets.US_ASCII)
+        );
+    }
+
+    private String mobileUploadArtifactDigest(
+        String role,
+        String provider,
+        String bucket,
+        String objectKey
+    ) {
+        return sha256Text(
+            MOBILE_UPLOAD_ARTIFACT_DIGEST_DOMAIN
+                + role
+                + "\u0000"
+                + provider
+                + "\u0000"
+                + bucket
+                + "\u0000"
+                + objectKey
+        );
+    }
+
+    private BusinessException invalidMobileUploadArtifact() {
+        return new BusinessException(
+            "FIELD_UPLOAD_ARTIFACT_REFERENCE_INVALID",
+            "上传对象引用无效",
+            HttpStatus.BAD_REQUEST
+        );
+    }
+
+    private String requireMobileUploadContentType(String contentType) {
+        String normalized = text(contentType);
+        normalized = normalized == null ? null : normalized.toLowerCase(Locale.ROOT);
+        if (normalized == null || !MOBILE_UPLOAD_CONTENT_TYPES.contains(normalized)) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_TYPE_NOT_ALLOWED",
+                "仅支持现场照片和 PDF",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalized;
+    }
+
+    private long requireMobileUploadSize(Long sizeBytes) {
+        if (sizeBytes == null || sizeBytes <= 0 || sizeBytes > MOBILE_UPLOAD_MAX_BYTES) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_SIZE_INVALID",
+                "上传文件大小无效",
+                HttpStatus.PAYLOAD_TOO_LARGE
+            );
+        }
+        return sizeBytes;
+    }
+
+    private String requireMobileUploadChecksum(String checksum) {
+        String normalized = normalizedChecksum(checksum);
+        if (normalized == null || !normalized.matches("[0-9a-f]{64}")) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_CHECKSUM_INVALID",
+                "上传文件校验值无效",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalized;
     }
 
     public ObjectWriteResult writeDerivedObject(
@@ -1949,6 +2310,21 @@ public class StorageService implements ObjectificationReadPort {
         Long sizeBytes,
         String sourceUriDigest,
         Instant verifiedAt
+    ) {
+    }
+
+    public record MobileUploadObjectPlan(
+        MobileUploadArtifactReference quarantine,
+        MobileUploadArtifactReference promoted
+    ) {
+    }
+
+    public record MobileUploadArtifactReference(
+        String role,
+        String provider,
+        String bucket,
+        String objectKey,
+        String objectKeyDigest
     ) {
     }
 
