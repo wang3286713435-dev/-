@@ -243,17 +243,21 @@ class StorageFileSourceGovernanceContractTest {
         int projectAdminCount = service.refreshProjectNotification(11L);
 
         assertThat(projectAdminCount).isZero();
+        ArgumentCaptor<String> projectNotificationCode = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> actionUrl = ArgumentCaptor.forClass(String.class);
         verify(notifications).notifyProjectRoleUsers(
-            any(), any(), anyString(), anyString(), anyString(), anyString(),
+            any(), any(), projectNotificationCode.capture(), anyString(), anyString(), anyString(),
             anyString(), anyString(), anyString(), anyString(), anyString(),
             actionUrl.capture());
+        assertThat(projectNotificationCode.getValue()).hasSizeLessThanOrEqualTo(96);
         assertThat(actionUrl.getValue())
             .isEqualTo("/data-steward/quality?projectId=11");
+        ArgumentCaptor<String> superAdminNotificationCode = ArgumentCaptor.forClass(String.class);
         verify(notifications).notifySuperAdmins(
-            anyString(), anyString(), anyString(), anyString(),
+            superAdminNotificationCode.capture(), anyString(), anyString(), anyString(),
             anyString(), anyString(), anyString(), anyString(),
             anyString(), anyString());
+        assertThat(superAdminNotificationCode.getValue()).hasSizeLessThanOrEqualTo(96);
     }
 
     private StorageFileSourceGovernanceApplicationService service() {

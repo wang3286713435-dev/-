@@ -846,7 +846,7 @@ public class StorageFileSourceGovernanceApplicationService {
                 rs.getString("evidence_kind"),
                 rs.getString("disposition"),
                 String.valueOf(rs.getLong("evidence_version"))));
-        return sha256(String.join("|", evidenceRows));
+        return sha256(String.join("|", evidenceRows)).substring(0, 24);
     }
 
     private AccessScope accessScope(Long userId) {
