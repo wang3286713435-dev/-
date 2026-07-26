@@ -265,6 +265,65 @@ class StorageObjectificationFailureReclassificationServiceTest {
             assertThat(key).isEqualTo(aggregationKeys.getFirst()));
     }
 
+    @Test
+    void automaticBatchReclassifiesUnreadableRetryExhaustedItemsAndSupersedesOldEvidence()
+        throws Exception {
+        Path missing = tempDir.resolve("moved-source.rvt");
+        ResultSet row = failureRow(
+            missing,
+            tempDir,
+            1024L,
+            200L,
+            null,
+            "2".repeat(64),
+            Instant.parse("2026-07-25T01:40:00Z"),
+            null);
+        when(row.getString("failure_code")).thenReturn("STORAGE_MIGRATION_UPLOAD_FAILED");
+        when(row.getString("failure_category")).thenReturn("RETRY_EXHAUSTED");
+        when(row.getString("retry_disposition")).thenReturn("GOVERNANCE_REQUIRED");
+        when(row.getInt("auto_retry_count")).thenReturn(4);
+
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        List<String> querySql = new ArrayList<>();
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            querySql.add(sql);
+            RowMapper<?> mapper = invocation.getArgument(2);
+            if (sql.contains("SELECT operator_user_id")) {
+                ResultSet operator = mock(ResultSet.class);
+                when(operator.getLong("operator_user_id")).thenReturn(7L);
+                return List.of(mapper.mapRow(operator, 0));
+            }
+            return List.of(mapper.mapRow(row, 0));
+        });
+        List<String> updateSql = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                updateSql.add(invocation.getArgument(0));
+                return 1;
+            });
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isEqualTo(1);
+        assertThat(result.scheduledRetryCount()).isZero();
+        assertThat(result.governanceItemCount()).isEqualTo(1);
+        assertThat(querySql).anyMatch(sql ->
+            sql.contains("i.failure_category = 'RETRY_EXHAUSTED'"));
+        assertThat(updateSql)
+            .anyMatch(sql -> sql.contains("INSERT INTO data_file_source_governance_items"))
+            .anyMatch(sql -> sql.contains("applied_action = 'SUPERSEDED'"));
+    }
+
     private NamedParameterJdbcTemplate jdbcFor(ResultSet row) {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         when(jdbcTemplate.query(

@@ -156,6 +156,10 @@ public class StorageObjectificationFailureReclassificationService {
         Set<Long> retryJobIds = new LinkedHashSet<>();
         Set<Long> affectedProjects = new LinkedHashSet<>();
         for (ClassifiedItem original : classified) {
+            if (isRetryExhaustedRevisit(original)
+                && !"SOURCE_UNREADABLE".equals(original.decision().failureCategory())) {
+                continue;
+            }
             ClassifiedItem item = enforceAutomaticRetryLimit(original);
             boolean schedule = item.decision().retryEligible();
             int changed = updateItem(item, schedule, schedule);
@@ -192,6 +196,11 @@ public class StorageObjectificationFailureReclassificationService {
             scheduled,
             governanceItems,
             List.copyOf(affectedProjects));
+    }
+
+    private boolean isRetryExhaustedRevisit(ClassifiedItem item) {
+        return "GOVERNANCE_REQUIRED".equals(item.row().retryDisposition())
+            && "RETRY_EXHAUSTED".equals(item.row().failureCategory());
     }
 
     private ClassifiedItem enforceAutomaticRetryLimit(ClassifiedItem item) {
@@ -242,7 +251,7 @@ public class StorageObjectificationFailureReclassificationService {
             item.decision().failureCategory(),
             item.decision().suggestedAction(),
             GOVERNANCE_RULE_VERSION));
-        return jdbcTemplate.update("""
+        int materialized = jdbcTemplate.update("""
             INSERT INTO data_file_source_governance_items (
                 project_id, mapping_id, binding_id, observed_path_digest,
                 candidate_identity_hash, evidence_kind,
@@ -276,6 +285,43 @@ public class StorageObjectificationFailureReclassificationService {
             .addValue("ruleVersion", GOVERNANCE_RULE_VERSION)
             .addValue("aggregationKey", aggregationKey)
             .addValue("operatorId", operatorId));
+        resolveSupersededGovernanceItems(row.sourceBindingId(), evidenceKind, operatorId);
+        return materialized;
+    }
+
+    private void resolveSupersededGovernanceItems(
+        Long bindingId,
+        String currentEvidenceKind,
+        Long operatorId
+    ) {
+        if (bindingId == null) {
+            return;
+        }
+        jdbcTemplate.update("""
+            UPDATE data_file_source_governance_items
+            SET governance_status = 'RESOLVED',
+                review_note = '已由更新的对象化失败证据替代。',
+                reviewed_by = :operatorId,
+                reviewed_at = CURRENT_TIMESTAMP,
+                applied_action = 'SUPERSEDED',
+                applied_by = :operatorId,
+                applied_at = CURRENT_TIMESTAMP,
+                updated_by = :operatorId,
+                row_version = row_version + 1
+            WHERE binding_id = :bindingId
+              AND deleted = 0
+              AND governance_status IN ('PENDING', 'DEFERRED', 'WAITING_RESCAN')
+              AND evidence_kind IN (
+                  'OBJECTIFICATION_SOURCE_UNREADABLE',
+                  'OBJECTIFICATION_CHECKSUM_CONFLICT',
+                  'OBJECTIFICATION_RETRY_EXHAUSTED',
+                  'OBJECTIFICATION_LEDGER_CONFLICT'
+              )
+              AND evidence_kind <> :currentEvidenceKind
+            """, new MapSqlParameterSource()
+            .addValue("bindingId", bindingId)
+            .addValue("currentEvidenceKind", currentEvidenceKind)
+            .addValue("operatorId", operatorId));
     }
 
     private long firstNonNull(Long preferred, Long fallback) {
@@ -299,6 +345,10 @@ public class StorageObjectificationFailureReclassificationService {
                       AND i.failure_category = 'CHECKSUM_CONFLICT'
                       AND COALESCE(i.checksum, '') = ''
                       AND COALESCE(binding.checksum, '') = ''
+                  )
+                  OR (
+                      i.retry_disposition = 'GOVERNANCE_REQUIRED'
+                      AND i.failure_category = 'RETRY_EXHAUSTED'
                   )
               )
             """ : "";
