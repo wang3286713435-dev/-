@@ -234,6 +234,9 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 when(operator.getLong("operator_user_id")).thenReturn(7L);
                 return List.of(mapper.mapRow(operator, 0));
             }
+            if (sql.contains("FROM data_file_source_bindings missing_binding")) {
+                return List.of();
+            }
             return List.of(mapper.mapRow(first, 0), mapper.mapRow(second, 1));
         });
         List<String> sqlUpdates = new ArrayList<>();
@@ -299,6 +302,9 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 ResultSet operator = mock(ResultSet.class);
                 when(operator.getLong("operator_user_id")).thenReturn(7L);
                 return List.of(mapper.mapRow(operator, 0));
+            }
+            if (sql.contains("FROM data_file_source_bindings missing_binding")) {
+                return List.of();
             }
             return List.of(mapper.mapRow(row, 0));
         });
@@ -495,6 +501,9 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 when(operator.getLong("operator_user_id")).thenReturn(7L);
                 return List.of(mapper.mapRow(operator, 0));
             }
+            if (sql.contains("FROM data_file_source_bindings missing_binding")) {
+                return List.of();
+            }
             return List.of(mapper.mapRow(row, 0));
         });
         when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
@@ -520,6 +529,59 @@ class StorageObjectificationFailureReclassificationServiceTest {
             any(RowMapper.class));
     }
 
+    @Test
+    void automaticBatchSurfacesMissingSourcesWithoutJobsOrReconciliationDrafts()
+        throws Exception {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        ResultSet missingBinding = mock(ResultSet.class);
+        when(missingBinding.getLong("binding_id")).thenReturn(601L);
+        when(missingBinding.getLong("file_id")).thenReturn(401L);
+        when(missingBinding.getLong("project_id")).thenReturn(301L);
+        when(missingBinding.getObject("mapping_id", Long.class)).thenReturn(21L);
+        when(missingBinding.getString("source_path_digest")).thenReturn("a".repeat(64));
+        when(missingBinding.getLong("size_bytes")).thenReturn(1024L);
+        when(missingBinding.getLong("source_mtime_millis")).thenReturn(1234L);
+        when(missingBinding.getString("checksum")).thenReturn(null);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            RowMapper<?> mapper = invocation.getArgument(2);
+            if (sql.contains("SELECT operator_user_id")) {
+                ResultSet operator = mock(ResultSet.class);
+                when(operator.getLong("operator_user_id")).thenReturn(7L);
+                return List.of(mapper.mapRow(operator, 0));
+            }
+            if (sql.contains("FROM data_file_source_bindings missing_binding")) {
+                return List.of(mapper.mapRow(missingBinding, 0));
+            }
+            return List.of();
+        });
+        List<SqlParameterSource> updateParameters = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                updateParameters.add(invocation.getArgument(1));
+                return 1;
+            });
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isZero();
+        assertThat(result.governanceItemCount()).isEqualTo(1);
+        assertThat(result.affectedProjectIds()).containsExactly(301L);
+        assertThat(updateParameters).anySatisfy(parameters -> {
+            assertThat(parameters.getValue("bindingId")).isEqualTo(601L);
+            assertThat(parameters.getValue("projectId")).isEqualTo(301L);
+        });
+    }
+
     private NamedParameterJdbcTemplate automaticJdbcFor(ResultSet row) throws Exception {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         when(jdbcTemplate.query(
@@ -533,6 +595,9 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 ResultSet operator = mock(ResultSet.class);
                 when(operator.getLong("operator_user_id")).thenReturn(7L);
                 return List.of(mapper.mapRow(operator, 0));
+            }
+            if (sql.contains("FROM data_file_source_bindings missing_binding")) {
+                return List.of();
             }
             return List.of(mapper.mapRow(row, 0));
         });

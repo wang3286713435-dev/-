@@ -183,8 +183,12 @@ public class StorageObjectificationFailureReclassificationService {
                 governanceItems += materializeGovernanceItem(item, operatorId);
             }
         }
+        MissingGovernanceResult missingGovernance =
+            materializeUntrackedMissingSources(operatorId);
+        governanceItems += missingGovernance.materializedCount();
+        affectedProjects.addAll(missingGovernance.affectedProjectIds());
         queueExistingJobs(retryJobIds, operatorId);
-        if (updated > 0) {
+        if (updated > 0 || missingGovernance.materializedCount() > 0) {
             auditLogApplicationService.record(
                 null,
                 MODULE_CODE,
@@ -196,13 +200,132 @@ public class StorageObjectificationFailureReclassificationService {
                     "classifiedCount", classified.size(),
                     "updatedCount", updated,
                     "scheduledRetryCount", scheduled,
-                    "governanceItemCount", governanceItems));
+                    "governanceItemCount", governanceItems,
+                    "missingSourceGovernanceCount",
+                    missingGovernance.materializedCount()));
         }
         return new AutomaticBatchResult(
             classified.size(),
             updated,
             scheduled,
             governanceItems,
+            List.copyOf(affectedProjects));
+    }
+
+    private MissingGovernanceResult materializeUntrackedMissingSources(Long operatorId) {
+        List<MissingSourceBindingRow> rows = jdbcTemplate.query("""
+            SELECT missing_binding.id AS binding_id,
+                   missing_binding.file_id,
+                   missing_binding.project_id,
+                   missing_binding.mapping_id,
+                   missing_binding.source_path_digest,
+                   missing_binding.size_bytes,
+                   missing_binding.source_mtime_millis,
+                   missing_binding.checksum
+            FROM data_file_source_bindings missing_binding
+            JOIN core_projects project
+              ON project.id = missing_binding.project_id
+             AND project.deleted = 0
+             AND project.status = 'ACTIVE'
+             AND COALESCE(project.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            WHERE missing_binding.deleted = 0
+              AND missing_binding.source_state = 'SOURCE_MISSING_CONFIRMED'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions version
+                  WHERE version.file_id = missing_binding.file_id
+                    AND version.active = 1
+                    AND version.deleted = 0
+                    AND version.storage_state = 'OBJECT_STORED'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_storage_reconciliation_items reconciliation
+                  WHERE reconciliation.project_id = missing_binding.project_id
+                    AND reconciliation.source_file_id = missing_binding.file_id
+                    AND reconciliation.deleted = 0
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_source_governance_items governance
+                  WHERE governance.binding_id = missing_binding.id
+                    AND governance.deleted = 0
+                    AND governance.governance_status IN (
+                        'PENDING', 'DEFERRED', 'WAITING_RESCAN'
+                    )
+              )
+            ORDER BY missing_binding.project_id, missing_binding.id
+            LIMIT :limit
+            """, new MapSqlParameterSource("limit", MAX_AUTOMATIC_ITEMS),
+            (rs, rowNum) -> new MissingSourceBindingRow(
+                rs.getLong("binding_id"),
+                rs.getLong("file_id"),
+                rs.getLong("project_id"),
+                rs.getObject("mapping_id", Long.class),
+                rs.getString("source_path_digest"),
+                rs.getLong("size_bytes"),
+                rs.getLong("source_mtime_millis"),
+                rs.getString("checksum")));
+        int materialized = 0;
+        Set<Long> affectedProjects = new LinkedHashSet<>();
+        for (MissingSourceBindingRow row : rows) {
+            String candidateIdentity = sha256Text(String.join("|",
+                String.valueOf(row.projectId()),
+                String.valueOf(row.bindingId()),
+                String.valueOf(row.sizeBytes()),
+                String.valueOf(row.sourceMtimeMillis()),
+                row.sourcePathDigest(),
+                Objects.toString(normalizeFullSha(row.checksum()), ""),
+                GOVERNANCE_RULE_VERSION));
+            String evidenceHash = sha256Text(String.join("|",
+                String.valueOf(row.projectId()),
+                String.valueOf(row.fileId()),
+                "SOURCE_MISSING",
+                candidateIdentity,
+                GOVERNANCE_RULE_VERSION));
+            String aggregationKey = sha256Text(String.join("|",
+                String.valueOf(row.projectId()),
+                "SOURCE_MISSING",
+                "GOVERNANCE_REQUIRED",
+                GOVERNANCE_RULE_VERSION));
+            int changed = jdbcTemplate.update("""
+                INSERT INTO data_file_source_governance_items (
+                    project_id, mapping_id, binding_id, observed_path_digest,
+                    candidate_identity_hash, evidence_kind,
+                    candidate_binding_ids_json, observed_size_bytes,
+                    observed_mtime_millis, observed_checksum,
+                    governance_status, evidence_hash, rule_version, aggregation_key,
+                    disposition, confidence, last_evidence_at, created_by, updated_by
+                ) VALUES (
+                    :projectId, :mappingId, :bindingId, :pathDigest,
+                    :candidateIdentity, 'SOURCE_MISSING',
+                    JSON_ARRAY(), :sizeBytes,
+                    :mtimeMillis, :checksum,
+                    'PENDING', :evidenceHash, :ruleVersion, :aggregationKey,
+                    'GOVERNANCE_REQUIRED', 'UNVERIFIED', CURRENT_TIMESTAMP,
+                    :operatorId, :operatorId
+                )
+                ON DUPLICATE KEY UPDATE id = id
+                """, new MapSqlParameterSource()
+                .addValue("projectId", row.projectId())
+                .addValue("mappingId", row.mappingId())
+                .addValue("bindingId", row.bindingId())
+                .addValue("pathDigest", row.sourcePathDigest())
+                .addValue("candidateIdentity", candidateIdentity)
+                .addValue("sizeBytes", row.sizeBytes())
+                .addValue("mtimeMillis", row.sourceMtimeMillis())
+                .addValue("checksum", normalizeFullSha(row.checksum()))
+                .addValue("evidenceHash", evidenceHash)
+                .addValue("ruleVersion", GOVERNANCE_RULE_VERSION)
+                .addValue("aggregationKey", aggregationKey)
+                .addValue("operatorId", operatorId));
+            if (changed > 0) {
+                materialized += changed;
+                affectedProjects.add(row.projectId());
+            }
+        }
+        return new MissingGovernanceResult(
+            materialized,
             List.copyOf(affectedProjects));
     }
 
@@ -933,6 +1056,24 @@ public class StorageObjectificationFailureReclassificationService {
     private record ClassifiedItem(
         FailureRow row,
         StorageObjectificationFailureReclassificationPolicy.Decision decision
+    ) {
+    }
+
+    private record MissingGovernanceResult(
+        int materializedCount,
+        List<Long> affectedProjectIds
+    ) {
+    }
+
+    private record MissingSourceBindingRow(
+        Long bindingId,
+        Long fileId,
+        Long projectId,
+        Long mappingId,
+        String sourcePathDigest,
+        long sizeBytes,
+        long sourceMtimeMillis,
+        String checksum
     ) {
     }
 
