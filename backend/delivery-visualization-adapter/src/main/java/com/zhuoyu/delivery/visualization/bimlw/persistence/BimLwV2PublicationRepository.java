@@ -42,6 +42,11 @@ public class BimLwV2PublicationRepository {
     }
 
     public long createOrFindJob(CreateJobCommand command) {
+        validateDesiredTarget(
+            command.desiredWorkerBuildId(),
+            command.desiredConverterVersion(),
+            command.desiredConfigHash()
+        );
         var parameters = new MapSqlParameterSource()
             .addValue("jobKey", command.jobKey())
             .addValue("projectId", command.projectId())
@@ -52,6 +57,9 @@ public class BimLwV2PublicationRepository {
             .addValue("sourceObjectVersionId", command.sourceObjectVersionId())
             .addValue("desiredProfile", command.desiredProfile())
             .addValue("packageSchemaVersion", command.packageSchemaVersion())
+            .addValue("desiredWorkerBuildId", command.desiredWorkerBuildId())
+            .addValue("desiredConverterVersion", command.desiredConverterVersion())
+            .addValue("desiredConfigHash", command.desiredConfigHash())
             .addValue("sourceChecksum", command.sourceChecksum())
             .addValue("sourceSizeBytes", command.sourceSizeBytes())
             .addValue("sourceMimeType", command.sourceMimeType());
@@ -61,11 +69,13 @@ public class BimLwV2PublicationRepository {
                 job_key, project_id, model_id, file_id, revision_id,
                 source_revision_object_id, source_object_version_id,
                 desired_profile, package_schema_version,
+                desired_worker_build_id, desired_converter_version, desired_config_hash,
                 source_checksum, source_size_bytes, source_mime_type
             ) VALUES (
                 :jobKey, :projectId, :modelId, :fileId, :revisionId,
                 :sourceRevisionObjectId, :sourceObjectVersionId,
                 :desiredProfile, :packageSchemaVersion,
+                :desiredWorkerBuildId, :desiredConverterVersion, :desiredConfigHash,
                 :sourceChecksum, :sourceSizeBytes, :sourceMimeType
             )
             ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
@@ -74,12 +84,15 @@ public class BimLwV2PublicationRepository {
         if (key == null) {
             throw new IllegalStateException("BIM-LW job ID was not returned");
         }
-        return key.longValue();
+        long jobId = key.longValue();
+        verifyJobIdentity(jobId, command);
+        return jobId;
     }
 
     public StartedAttempt startAttempt(StartAttemptCommand command) {
         return transactionTemplate.execute(status -> {
-            lockJob(command.jobId());
+            DesiredTargetState desiredTarget = lockJob(command.jobId());
+            verifyDesiredAttemptTarget(desiredTarget, command);
             Integer activeCount = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*)
                 FROM visualization_bim_lw_attempts
@@ -101,6 +114,7 @@ public class BimLwV2PublicationRepository {
                 .addValue("attemptNo", attemptNo)
                 .addValue("providerId", command.providerId())
                 .addValue("workerBuildId", command.workerBuildId())
+                .addValue("converterVersion", command.converterVersion())
                 .addValue("providerVersion", command.providerVersion())
                 .addValue("configDigest", command.configDigest())
                 .addValue("fencingToken", command.fencingToken())
@@ -110,11 +124,11 @@ public class BimLwV2PublicationRepository {
             jdbcTemplate.update("""
                 INSERT INTO visualization_bim_lw_attempts (
                     job_id, attempt_no, provider_id, worker_build_id,
-                    provider_version, config_digest, status, lease_epoch,
+                    converter_version, provider_version, config_digest, status, lease_epoch,
                     fencing_token, lease_owner, lease_expires_at, started_at
                 ) VALUES (
                     :jobId, :attemptNo, :providerId, :workerBuildId,
-                    :providerVersion, :configDigest, 'RUNNING', 1,
+                    :converterVersion, :providerVersion, :configDigest, 'RUNNING', 1,
                     :fencingToken, :leaseOwner,
                     DATE_ADD(NOW(), INTERVAL :leaseSeconds SECOND), NOW()
                 )
@@ -213,16 +227,108 @@ public class BimLwV2PublicationRepository {
         );
     }
 
-    private void lockJob(long jobId) {
+    private DesiredTargetState lockJob(long jobId) {
         try {
-            jdbcTemplate.queryForObject("""
-                SELECT id
+            return jdbcTemplate.queryForObject("""
+                SELECT id, desired_worker_build_id,
+                       desired_converter_version, desired_config_hash
                 FROM visualization_bim_lw_jobs
                 WHERE id = :jobId
                 FOR UPDATE
-                """, Map.of("jobId", jobId), Long.class);
+                """, Map.of("jobId", jobId), (resultSet, rowNumber) -> new DesiredTargetState(
+                    resultSet.getLong("id"),
+                    resultSet.getString("desired_worker_build_id"),
+                    resultSet.getString("desired_converter_version"),
+                    resultSet.getString("desired_config_hash")
+                ));
         } catch (EmptyResultDataAccessException exception) {
             throw new IllegalStateException("BIM-LW job does not exist", exception);
+        }
+    }
+
+    private void verifyJobIdentity(long jobId, CreateJobCommand command) {
+        try {
+            JobIdentityState persisted = jdbcTemplate.queryForObject("""
+                SELECT project_id, model_id, file_id, revision_id,
+                       source_revision_object_id, source_object_version_id,
+                       desired_profile, package_schema_version,
+                       desired_worker_build_id, desired_converter_version, desired_config_hash,
+                       source_checksum, source_size_bytes, source_mime_type
+                FROM visualization_bim_lw_jobs
+                WHERE id = :jobId
+                """, Map.of("jobId", jobId), (resultSet, rowNumber) -> new JobIdentityState(
+                    resultSet.getLong("project_id"),
+                    resultSet.getLong("model_id"),
+                    resultSet.getLong("file_id"),
+                    resultSet.getLong("revision_id"),
+                    resultSet.getLong("source_revision_object_id"),
+                    resultSet.getLong("source_object_version_id"),
+                    resultSet.getString("desired_profile"),
+                    resultSet.getString("package_schema_version"),
+                    resultSet.getString("desired_worker_build_id"),
+                    resultSet.getString("desired_converter_version"),
+                    resultSet.getString("desired_config_hash"),
+                    resultSet.getString("source_checksum"),
+                    resultSet.getLong("source_size_bytes"),
+                    resultSet.getString("source_mime_type")
+                ));
+            JobIdentityState requested = new JobIdentityState(
+                command.projectId(),
+                command.modelId(),
+                command.fileId(),
+                command.revisionId(),
+                command.sourceRevisionObjectId(),
+                command.sourceObjectVersionId(),
+                command.desiredProfile(),
+                command.packageSchemaVersion(),
+                command.desiredWorkerBuildId(),
+                command.desiredConverterVersion(),
+                command.desiredConfigHash(),
+                command.sourceChecksum(),
+                command.sourceSizeBytes(),
+                command.sourceMimeType()
+            );
+            if (!persisted.equals(requested)) {
+                throw new IllegalStateException(
+                    "BIM-LW job key or desired target is bound to another source"
+                );
+            }
+        } catch (EmptyResultDataAccessException exception) {
+            throw new IllegalStateException("BIM-LW job does not exist", exception);
+        }
+    }
+
+    private void verifyDesiredAttemptTarget(
+        DesiredTargetState desiredTarget,
+        StartAttemptCommand command
+    ) {
+        validateDesiredTarget(
+            command.workerBuildId(),
+            command.converterVersion(),
+            command.configDigest()
+        );
+        if (!Objects.equals(desiredTarget.workerBuildId(), command.workerBuildId())
+            || !Objects.equals(desiredTarget.converterVersion(), command.converterVersion())
+            || !Objects.equals(desiredTarget.configHash(), command.configDigest())) {
+            throw new IllegalStateException(
+                "BIM-LW attempt execution target differs from the desired job target"
+            );
+        }
+    }
+
+    private static void validateDesiredTarget(
+        String workerBuildId,
+        String converterVersion,
+        String configHash
+    ) {
+        if (workerBuildId == null || workerBuildId.isBlank()) {
+            throw new IllegalArgumentException("BIM-LW desired worker build must not be blank");
+        }
+        if (converterVersion == null || converterVersion.isBlank()) {
+            throw new IllegalArgumentException("BIM-LW desired converter version must not be blank");
+        }
+        if (configHash == null || !configHash.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("BIM-LW desired config hash must be lowercase SHA-256");
         }
     }
 
@@ -627,6 +733,9 @@ public class BimLwV2PublicationRepository {
         long sourceObjectVersionId,
         String desiredProfile,
         String packageSchemaVersion,
+        String desiredWorkerBuildId,
+        String desiredConverterVersion,
+        String desiredConfigHash,
         String sourceChecksum,
         long sourceSizeBytes,
         String sourceMimeType
@@ -637,6 +746,7 @@ public class BimLwV2PublicationRepository {
         long jobId,
         String providerId,
         String workerBuildId,
+        String converterVersion,
         String providerVersion,
         String configDigest,
         String fencingToken,
@@ -646,6 +756,32 @@ public class BimLwV2PublicationRepository {
     }
 
     public record StartedAttempt(long attemptId, int attemptNo, long leaseEpoch) {
+    }
+
+    private record DesiredTargetState(
+        long jobId,
+        String workerBuildId,
+        String converterVersion,
+        String configHash
+    ) {
+    }
+
+    private record JobIdentityState(
+        long projectId,
+        long modelId,
+        long fileId,
+        long revisionId,
+        long sourceRevisionObjectId,
+        long sourceObjectVersionId,
+        String desiredProfile,
+        String packageSchemaVersion,
+        String desiredWorkerBuildId,
+        String desiredConverterVersion,
+        String desiredConfigHash,
+        String sourceChecksum,
+        long sourceSizeBytes,
+        String sourceMimeType
+    ) {
     }
 
     public record PublishReadyCommand(

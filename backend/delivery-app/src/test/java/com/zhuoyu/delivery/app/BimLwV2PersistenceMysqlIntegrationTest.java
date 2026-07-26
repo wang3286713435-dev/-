@@ -36,10 +36,15 @@ class BimLwV2PersistenceMysqlIntegrationTest {
         "THUMBNAIL_IMAGE",
         "PREVIEW_IMAGE"
     );
+    private static final String PACKAGE_SCHEMA_VERSION = "bim-lw-artifact-set/2";
+    private static final String DESIRED_WORKER_BUILD_ID = "worker-build-test";
+    private static final String DESIRED_CONVERTER_VERSION = "converter-0.1-test";
+    private static final String DESIRED_CONFIG_HASH = digest("desired-config");
 
     @Test
     @EnabledIfEnvironmentVariable(named = "BIM_LW_V2_FRESH_URL", matches = ".+")
-    void freshV1ToV67EnforcesAtomicPublicationAndProviderNeutralIdentity() throws Exception {
+    void freshV1ToV68EnforcesScopedPublicationAndProviderNeutralDesiredTarget()
+        throws Exception {
         String url = requiredEnvironment("BIM_LW_V2_FRESH_URL");
         migrate(url, null);
 
@@ -47,7 +52,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
             assertThat(queryInt(connection, """
                 SELECT COUNT(*)
                 FROM flyway_schema_history
-                WHERE version = '67' AND success = 1
+                WHERE version = '68' AND success = 1
                 """)).isEqualTo(1);
             assertThat(queryInt(connection, """
                 SELECT COUNT(*)
@@ -86,6 +91,17 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                   AND table_name = 'visualization_bim_lw_attempts'
                   AND column_name = 'provider_id'
                 """)).isEqualTo(1);
+            assertThat(queryInt(connection, """
+                SELECT COUNT(*)
+                FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND table_name = 'visualization_bim_lw_jobs'
+                  AND column_name IN (
+                    'desired_worker_build_id',
+                    'desired_converter_version',
+                    'desired_config_hash'
+                  )
+                """)).isEqualTo(3);
         }
 
         CanonicalFixture canonical;
@@ -97,6 +113,69 @@ class BimLwV2PersistenceMysqlIntegrationTest {
         long jobId = repository.createOrFindJob(jobCommand(canonical, "fresh-job"));
         assertThat(repository.createOrFindJob(jobCommand(canonical, "fresh-job")))
             .isEqualTo(jobId);
+        assertThat(repository.createOrFindJob(jobCommand(canonical, "same-target-new-key")))
+            .isEqualTo(jobId);
+        assertThatThrownBy(() -> repository.createOrFindJob(jobCommand(
+            canonical,
+            "fresh-job",
+            PACKAGE_SCHEMA_VERSION,
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            digest("same-key-different-target")
+        )))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("desired target");
+        long schemaChangedJobId = repository.createOrFindJob(jobCommand(
+            canonical,
+            "schema-changed-job",
+            "bim-lw-artifact-set/3",
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH
+        ));
+        long workerChangedJobId = repository.createOrFindJob(jobCommand(
+            canonical,
+            "worker-changed-job",
+            PACKAGE_SCHEMA_VERSION,
+            "worker-build-next",
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH
+        ));
+        long configChangedJobId = repository.createOrFindJob(jobCommand(
+            canonical,
+            "config-changed-job",
+            PACKAGE_SCHEMA_VERSION,
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            digest("desired-config-next")
+        ));
+        long converterChangedJobId = repository.createOrFindJob(jobCommand(
+            canonical,
+            "converter-changed-job",
+            PACKAGE_SCHEMA_VERSION,
+            DESIRED_WORKER_BUILD_ID,
+            "converter-0.2-test",
+            DESIRED_CONFIG_HASH
+        ));
+        assertThat(List.of(
+            schemaChangedJobId,
+            workerChangedJobId,
+            configChangedJobId,
+            converterChangedJobId
+        ))
+            .doesNotContain(jobId)
+            .doesNotHaveDuplicates();
+
+        assertThatThrownBy(() -> repository.startAttempt(attemptCommand(
+            jobId,
+            "OPEN_IFC",
+            "mismatched-worker",
+            "worker-build-other",
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH
+        )))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("desired job target");
 
         var firstAttempt = repository.startAttempt(attemptCommand(jobId, "attempt-1"));
         assertThatThrownBy(() -> repository.startAttempt(attemptCommand(jobId, "parallel")))
@@ -114,11 +193,26 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                 digest("x"), 1
             ));
             assertSqlRejected(connection, projectionRowSql(
-                firstSet, "local-1", "IFC", "source-other"
+                firstSet, canonical, "local-1", "IFC", "source-other"
             ));
             assertSqlRejected(connection, projectionRowSql(
-                firstSet, "local-other", "IFC", "source-1"
+                firstSet, canonical, "local-other", "IFC", "source-1"
             ));
+            CanonicalFixture foreignScope = insertCanonicalFixture(connection, "foreign-scope");
+            assertSqlRejected(connection, projectionRowSql(
+                firstSet, foreignScope, "foreign-local", "IFC", "foreign-source"
+            ));
+            long foreignIdentityId = insertComponentIdentity(
+                connection, foreignScope, "foreign-identity"
+            );
+            assertSqlRejected(connection, mappedProjectionRowSql(
+                firstSet,
+                canonical,
+                foreignIdentityId,
+                "mapped-foreign-local",
+                "foreign-identity-source"
+            ));
+            assertSqlRejected(connection, collabPointerSql(firstSet, canonical));
             execute(connection, """
                 UPDATE visualization_bim_lw_attempts
                 SET status = 'PUBLISHING'
@@ -148,9 +242,16 @@ class BimLwV2PersistenceMysqlIntegrationTest {
         ));
         assertThat(duplicatePublication).isEqualTo(firstPublication);
 
-        var secondAttempt = repository.startAttempt(attemptCommand(jobId, "attempt-2"));
+        var secondAttempt = repository.startAttempt(attemptCommand(
+            jobId, "BLENDER_FALLBACK", "attempt-2"
+        ));
         long secondSet;
         try (Connection connection = connection(url)) {
+            assertThat(queryString(connection, """
+                SELECT provider_id
+                FROM visualization_bim_lw_attempts
+                WHERE id = %d
+                """.formatted(secondAttempt.attemptId()))).isEqualTo("BLENDER_FALLBACK");
             secondSet = insertArtifactSet(
                 connection, canonical, jobId, secondAttempt.attemptId(), "set-two", true
             );
@@ -303,13 +404,33 @@ class BimLwV2PersistenceMysqlIntegrationTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "BIM_LW_V2_UPGRADE_URL", matches = ".+")
-    void v66ToV67PreservesCanonicalModelRevisionAndSourceObjectBindings() throws Exception {
+    void v67ToV68PreservesCanonicalBindingsAndHistoricalAttemptFacts() throws Exception {
         String url = requiredEnvironment("BIM_LW_V2_UPGRADE_URL");
-        migrate(url, "66");
+        migrate(url, "67");
 
         CanonicalFixture fixture;
+        long legacyJobId;
         try (Connection connection = connection(url)) {
             fixture = insertCanonicalFixture(connection, "upgrade");
+            legacyJobId = insertLegacyV67Job(connection, fixture, "legacy-upgrade-job");
+            insertLegacyV67Attempt(
+                connection,
+                legacyJobId,
+                1,
+                "OPEN_IFC",
+                DESIRED_WORKER_BUILD_ID,
+                "open-ifc-legacy",
+                DESIRED_CONFIG_HASH
+            );
+            insertLegacyV67Attempt(
+                connection,
+                legacyJobId,
+                2,
+                "BLENDER_FALLBACK",
+                "historical-worker-other",
+                "blender-legacy",
+                digest("historical-config-other")
+            );
         }
         String before = canonicalSnapshot(url, fixture);
 
@@ -320,14 +441,98 @@ class BimLwV2PersistenceMysqlIntegrationTest {
             assertThat(queryInt(connection, """
                 SELECT COUNT(*)
                 FROM flyway_schema_history
-                WHERE version = '67' AND success = 1
+                WHERE version = '68' AND success = 1
                 """)).isEqualTo(1);
             assertThat(queryInt(connection, """
                 SELECT COUNT(*) FROM visualization_bim_lw_jobs
-                """)).isZero();
+                """)).isEqualTo(1);
             assertThat(queryInt(connection, """
                 SELECT COUNT(*) FROM visualization_bim_lw_ready_pointers
                 """)).isZero();
+            assertThat(queryString(connection, """
+                SELECT CONCAT(
+                    desired_worker_build_id, ':', desired_converter_version, ':',
+                    desired_config_hash, ':', status
+                )
+                FROM visualization_bim_lw_jobs
+                WHERE id = %d
+                """.formatted(legacyJobId))).isEqualTo(
+                    DESIRED_WORKER_BUILD_ID
+                        + ":legacy-v67-unbound:"
+                        + DESIRED_CONFIG_HASH
+                        + ":SUPERSEDED"
+                );
+            assertThat(queryInt(connection, """
+                SELECT COUNT(*)
+                FROM visualization_bim_lw_attempts
+                WHERE job_id = %d
+                  AND converter_version = 'legacy-v67-unbound'
+                """.formatted(legacyJobId))).isEqualTo(2);
+            assertThat(queryInt(connection, """
+                SELECT COUNT(DISTINCT CONCAT(worker_build_id, ':', config_digest))
+                FROM visualization_bim_lw_attempts
+                WHERE job_id = %d
+                """.formatted(legacyJobId))).isEqualTo(2);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "BIM_LW_V2_INVALID_UPGRADE_URL", matches = ".+")
+    void v67ToV68FailsClosedWhenProjectionIdentityBelongsToAnotherModel()
+        throws Exception {
+        String url = requiredEnvironment("BIM_LW_V2_INVALID_UPGRADE_URL");
+        migrate(url, "67");
+
+        try (Connection connection = connection(url)) {
+            CanonicalFixture artifactScope = insertCanonicalFixture(
+                connection, "invalid-artifact-scope"
+            );
+            CanonicalFixture identityScope = insertCanonicalFixture(
+                connection, "invalid-identity-scope"
+            );
+            long jobId = insertLegacyV67Job(
+                connection, artifactScope, "invalid-upgrade-job"
+            );
+            long attemptId = insertLegacyV67Attempt(
+                connection,
+                jobId,
+                1,
+                "OPEN_IFC",
+                DESIRED_WORKER_BUILD_ID,
+                "open-ifc-legacy",
+                DESIRED_CONFIG_HASH
+            );
+            long artifactSetId = insertLegacyV67ArtifactSet(
+                connection, artifactScope, jobId, attemptId, "invalid-upgrade-set"
+            );
+            long foreignIdentityId = insertComponentIdentity(
+                connection, identityScope, "invalid-upgrade-identity"
+            );
+            execute(connection, """
+                INSERT INTO visualization_bim_lw_component_projection_rows (
+                    artifact_set_id, component_local_id, source_system,
+                    source_stable_id, component_identity_id, mapping_status
+                ) VALUES (
+                    %d, 'cross-model-local', 'IFC',
+                    'cross-model-source', %d, 'MAPPED'
+                )
+                """.formatted(artifactSetId, foreignIdentityId));
+        }
+
+        assertThatThrownBy(() -> migrate(url, null))
+            .isInstanceOf(RuntimeException.class);
+
+        try (Connection connection = connection(url)) {
+            assertThat(queryInt(connection, """
+                SELECT COUNT(*)
+                FROM flyway_schema_history
+                WHERE version = '68' AND success = 1
+                """)).isZero();
+            assertThat(queryInt(connection, """
+                SELECT COUNT(*)
+                FROM visualization_bim_lw_component_projection_rows
+                WHERE component_local_id = 'cross-model-local'
+                """)).isEqualTo(1);
         }
     }
 
@@ -344,6 +549,24 @@ class BimLwV2PersistenceMysqlIntegrationTest {
     }
 
     private static CreateJobCommand jobCommand(CanonicalFixture fixture, String seed) {
+        return jobCommand(
+            fixture,
+            seed,
+            PACKAGE_SCHEMA_VERSION,
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH
+        );
+    }
+
+    private static CreateJobCommand jobCommand(
+        CanonicalFixture fixture,
+        String seed,
+        String packageSchemaVersion,
+        String desiredWorkerBuildId,
+        String desiredConverterVersion,
+        String desiredConfigHash
+    ) {
         return new CreateJobCommand(
             digest(seed),
             fixture.projectId(),
@@ -353,7 +576,10 @@ class BimLwV2PersistenceMysqlIntegrationTest {
             fixture.revisionObjectId(),
             fixture.sourceObjectVersionId(),
             "BIM_VIEW",
-            "bim-lw-artifact-set/2",
+            packageSchemaVersion,
+            desiredWorkerBuildId,
+            desiredConverterVersion,
+            desiredConfigHash,
             fixture.sourceChecksum(),
             fixture.sourceSize(),
             "application/x-step"
@@ -361,16 +587,138 @@ class BimLwV2PersistenceMysqlIntegrationTest {
     }
 
     private static StartAttemptCommand attemptCommand(long jobId, String seed) {
+        return attemptCommand(jobId, "OPEN_IFC", seed);
+    }
+
+    private static StartAttemptCommand attemptCommand(
+        long jobId,
+        String providerId,
+        String seed
+    ) {
+        return attemptCommand(
+            jobId,
+            providerId,
+            seed,
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH
+        );
+    }
+
+    private static StartAttemptCommand attemptCommand(
+        long jobId,
+        String providerId,
+        String seed,
+        String workerBuildId,
+        String converterVersion,
+        String configHash
+    ) {
         return new StartAttemptCommand(
             jobId,
-            "OPEN_IFC",
-            "worker-build-test",
-            "0.1-test",
-            digest(seed + "-config"),
+            providerId,
+            workerBuildId,
+            converterVersion,
+            "provider-0.1-test",
+            configHash,
             digest(seed + "-fence"),
             "isolated-worker",
             300
         );
+    }
+
+    private static long insertLegacyV67Job(
+        Connection connection,
+        CanonicalFixture fixture,
+        String seed
+    ) throws SQLException {
+        execute(connection, """
+            INSERT INTO visualization_bim_lw_jobs (
+                job_key, project_id, model_id, file_id, revision_id,
+                source_revision_object_id, source_object_version_id,
+                desired_profile, package_schema_version,
+                source_checksum, source_size_bytes, source_mime_type
+            ) VALUES (
+                '%s', %d, %d, %d, %d, %d, %d,
+                'BIM_VIEW', '%s', '%s', %d, 'application/x-step'
+            )
+            """.formatted(
+                digest(seed),
+                fixture.projectId(),
+                fixture.modelId(),
+                fixture.fileId(),
+                fixture.revisionId(),
+                fixture.revisionObjectId(),
+                fixture.sourceObjectVersionId(),
+                PACKAGE_SCHEMA_VERSION,
+                fixture.sourceChecksum(),
+                fixture.sourceSize()
+            ));
+        return queryLong(connection, "SELECT LAST_INSERT_ID()");
+    }
+
+    private static long insertLegacyV67Attempt(
+        Connection connection,
+        long jobId,
+        int attemptNo,
+        String providerId,
+        String workerBuildId,
+        String providerVersion,
+        String configDigest
+    ) throws SQLException {
+        execute(connection, """
+            INSERT INTO visualization_bim_lw_attempts (
+                job_id, attempt_no, provider_id, worker_build_id,
+                provider_version, config_digest, status,
+                lease_epoch, fencing_token, finished_at
+            ) VALUES (
+                %d, %d, '%s', '%s', '%s', '%s', 'FINAL_FAILED',
+                1, '%s', NOW()
+            )
+            """.formatted(
+                jobId,
+                attemptNo,
+                providerId,
+                workerBuildId,
+                providerVersion,
+                configDigest,
+                digest(jobId + ":" + attemptNo + ":legacy-fence")
+            ));
+        return queryLong(connection, "SELECT LAST_INSERT_ID()");
+    }
+
+    private static long insertLegacyV67ArtifactSet(
+        Connection connection,
+        CanonicalFixture fixture,
+        long jobId,
+        long attemptId,
+        String seed
+    ) throws SQLException {
+        String manifestChecksum = digest(seed + "-manifest");
+        long manifestObjectId = insertStorageObject(
+            connection, seed + "-manifest", manifestChecksum, 512
+        );
+        execute(connection, """
+            INSERT INTO visualization_bim_lw_artifact_sets (
+                job_id, attempt_id, project_id, model_id, file_id, revision_id,
+                source_object_version_id, desired_profile, artifact_set_digest,
+                manifest_storage_object_id, manifest_checksum, manifest_size_bytes
+            ) VALUES (
+                %d, %d, %d, %d, %d, %d,
+                %d, 'BIM_VIEW', '%s', %d, '%s', 512
+            )
+            """.formatted(
+                jobId,
+                attemptId,
+                fixture.projectId(),
+                fixture.modelId(),
+                fixture.fileId(),
+                fixture.revisionId(),
+                fixture.sourceObjectVersionId(),
+                digest(seed + "-set"),
+                manifestObjectId,
+                manifestChecksum
+            ));
+        return queryLong(connection, "SELECT LAST_INSERT_ID()");
     }
 
     private static CanonicalFixture insertCanonicalFixture(Connection connection, String seed)
@@ -451,8 +799,12 @@ class BimLwV2PersistenceMysqlIntegrationTest {
             );
             execute(connection, slotSql(artifactSetId, slotCode, objectId, checksum, size));
         }
-        execute(connection, projectionRowSql(artifactSetId, "local-1", "IFC", "source-1"));
-        execute(connection, projectionRowSql(artifactSetId, "local-2", "IFC", "source-2"));
+        execute(connection, projectionRowSql(
+            artifactSetId, canonical, "local-1", "IFC", "source-1"
+        ));
+        execute(connection, projectionRowSql(
+            artifactSetId, canonical, "local-2", "IFC", "source-2"
+        ));
         execute(connection, """
             INSERT INTO visualization_bim_lw_component_projection_headers (
                 artifact_set_id, projection_version, artifact_set_digest, row_count,
@@ -493,32 +845,118 @@ class BimLwV2PersistenceMysqlIntegrationTest {
 
     private static String projectionRowSql(
         long artifactSetId,
+        CanonicalFixture scope,
         String localId,
         String sourceSystem,
         String sourceStableId
     ) {
         return """
             INSERT INTO visualization_bim_lw_component_projection_rows (
-                artifact_set_id, component_local_id, source_system,
+                artifact_set_id, project_id, model_id, file_id,
+                component_local_id, source_system,
                 source_stable_id, mapping_status
-            ) VALUES (%d, '%s', '%s', '%s', 'UNMAPPED')
-            """.formatted(artifactSetId, localId, sourceSystem, sourceStableId);
+            ) VALUES (%d, %d, %d, %d, '%s', '%s', '%s', 'UNMAPPED')
+            """.formatted(
+                artifactSetId,
+                scope.projectId(),
+                scope.modelId(),
+                scope.fileId(),
+                localId,
+                sourceSystem,
+                sourceStableId
+            );
+    }
+
+    private static String mappedProjectionRowSql(
+        long artifactSetId,
+        CanonicalFixture scope,
+        long componentIdentityId,
+        String localId,
+        String sourceStableId
+    ) {
+        return """
+            INSERT INTO visualization_bim_lw_component_projection_rows (
+                artifact_set_id, project_id, model_id, file_id,
+                component_local_id, source_system, source_stable_id,
+                component_identity_id, mapping_status
+            ) VALUES (
+                %d, %d, %d, %d, '%s', 'IFC', '%s', %d, 'MAPPED'
+            )
+            """.formatted(
+                artifactSetId,
+                scope.projectId(),
+                scope.modelId(),
+                scope.fileId(),
+                localId,
+                sourceStableId,
+                componentIdentityId
+            );
     }
 
     private static String activeAttemptSql(long jobId, int attemptNo, String seed) {
         return """
             INSERT INTO visualization_bim_lw_attempts (
                 job_id, attempt_no, provider_id, worker_build_id,
-                config_digest, status, lease_epoch, fencing_token
+                converter_version, provider_version, config_digest,
+                status, lease_epoch, fencing_token
             ) VALUES (
-                %d, %d, 'OPEN_IFC', 'parallel-test',
+                %d, %d, 'OPEN_IFC', '%s', '%s', 'provider-0.1-test',
                 '%s', 'RUNNING', 1, '%s'
             )
             """.formatted(
                 jobId,
                 attemptNo,
-                digest(seed + "-config"),
+                DESIRED_WORKER_BUILD_ID,
+                DESIRED_CONVERTER_VERSION,
+                DESIRED_CONFIG_HASH,
                 digest(seed + "-fence")
+            );
+    }
+
+    private static long insertComponentIdentity(
+        Connection connection,
+        CanonicalFixture fixture,
+        String seed
+    ) throws SQLException {
+        execute(connection, """
+            INSERT INTO visualization_bim_lw_component_identities (
+                project_id, model_id, file_id, source_system, source_stable_id,
+                component_uuid, component_local_sequence, component_local_code,
+                first_seen_revision_id, last_seen_revision_id
+            ) VALUES (
+                %d, %d, %d, 'IFC', '%s', '%s', 1, 'C000001', %d, %d
+            )
+            """.formatted(
+                fixture.projectId(),
+                fixture.modelId(),
+                fixture.fileId(),
+                seed,
+                UUID.randomUUID(),
+                fixture.revisionId(),
+                fixture.revisionId()
+            ));
+        return queryLong(connection, "SELECT LAST_INSERT_ID()");
+    }
+
+    private static String collabPointerSql(
+        long artifactSetId,
+        CanonicalFixture fixture
+    ) {
+        return """
+            INSERT INTO visualization_bim_lw_ready_pointers (
+                project_id, model_id, file_id, revision_id,
+                source_object_version_id, desired_profile, readiness_level,
+                current_artifact_set_id
+            ) VALUES (
+                %d, %d, %d, %d, %d, 'BIM_VIEW', 'COLLAB', %d
+            )
+            """.formatted(
+                fixture.projectId(),
+                fixture.modelId(),
+                fixture.fileId(),
+                fixture.revisionId(),
+                fixture.sourceObjectVersionId(),
+                artifactSetId
             );
     }
 
