@@ -41,6 +41,7 @@ public class StorageObjectificationFailureReclassificationService {
 
     private static final String MODULE_CODE = "data-steward";
     private static final int MAX_ITEMS = 10;
+    private static final int MAX_AUTOMATIC_ITEMS = 100;
     private static final int MAX_AUTOMATIC_RETRIES = 3;
     private static final long MAX_SYNCHRONOUS_HASH_BYTES = 64L * 1024L * 1024L;
     private static final String FULL_SHA256 = "^[0-9a-fA-F]{64}$";
@@ -400,7 +401,7 @@ public class StorageObjectificationFailureReclassificationService {
               )
             """ : "";
         MapSqlParameterSource parameters = new MapSqlParameterSource()
-            .addValue("limit", MAX_ITEMS);
+            .addValue("limit", automaticOnly ? MAX_AUTOMATIC_ITEMS : MAX_ITEMS);
         if (!itemIds.isEmpty()) {
             parameters.addValue("itemIds", itemIds);
         }

@@ -3,6 +3,8 @@ package com.zhuoyu.delivery.datasteward.storage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -511,6 +513,11 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 .contains("i.failure_category = 'SOURCE_UNREADABLE'")
                 .contains("OBJECTIFICATION_SOURCE_UNREADABLE")
                 .contains("NOT EXISTS"));
+        verify(jdbcTemplate).query(
+            contains("FROM data_objectification_job_items i"),
+            argThat((SqlParameterSource parameters) -> Integer.valueOf(100).equals(
+                parameters.getValue("limit"))),
+            any(RowMapper.class));
     }
 
     private NamedParameterJdbcTemplate automaticJdbcFor(ResultSet row) throws Exception {
