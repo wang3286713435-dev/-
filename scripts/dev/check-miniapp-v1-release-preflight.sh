@@ -28,6 +28,9 @@ MINIO_ACCESS_KEY="miniapp${RANDOM}${RANDOM}"
 MINIO_SECRET_KEY="$(openssl rand -hex 24)"
 MINIO_BUCKET="miniapp-release-$(printf '%s' "${RUN_ID}" | tr '[:upper:]_' '[:lower:]-')"
 CANDIDATE_PID=""
+CANDIDATE_LABEL="com.zhuoyu.miniapp.release.${RUN_ID//[^A-Za-z0-9]/-}"
+CANDIDATE_PLIST="${RUNTIME_DIR}/${CANDIDATE_LABEL}.plist"
+JAVA_BIN="$(command -v java)"
 FORMAL_PID=""
 FORMAL_JAR=""
 FORMAL_JAR_SHA=""
@@ -129,6 +132,7 @@ stop_candidate() {
 }
 
 remove_isolated_resources() {
+  launchctl bootout "gui/$(id -u)/${CANDIDATE_LABEL}" >/dev/null 2>&1 || true
   stop_candidate "${CANDIDATE_PID}" || true
   docker rm -f "${MINIO_CONTAINER}" "${CLAMAV_CONTAINER}" >/dev/null 2>&1 || true
   if [[ "${DB_NAME}" =~ ^miniapp_release_[A-Za-z0-9_]+$ \
@@ -340,6 +344,10 @@ state_value() {
 }
 
 pid="$(state_value CANDIDATE_PID)"
+candidate_label="$(state_value CANDIDATE_LABEL)"
+if [[ "${candidate_label}" =~ ^com\.zhuoyu\.miniapp\.release\.[A-Za-z0-9-]+$ ]]; then
+  launchctl bootout "gui/$(id -u)/${candidate_label}" >/dev/null 2>&1 || true
+fi
 if [[ "${pid}" =~ ^[1-9][0-9]*$ ]] && kill -0 "${pid}" >/dev/null 2>&1; then
   command="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
   if [[ "${command}" == *"${RUNTIME_DIR}/delivery-app.jar"* ]]; then
@@ -506,13 +514,42 @@ delivery.feishu.bitable.enabled=false
 EOF
 chmod 600 "${RUNTIME_DIR}/candidate.properties"
 
-nohup java \
-  -Djava.io.tmpdir="${RUNTIME_DIR}/tmp" \
-  -Ddelivery.local-minio-env-file="${RUNTIME_DIR}/no-formal-minio.env" \
-  -jar "${RUNTIME_DIR}/delivery-app.jar" \
-  --spring.config.additional-location="file:${PRIVATE_CONFIG},file:${RUNTIME_DIR}/candidate.properties" \
-  >"${RUNTIME_DIR}/candidate.log" 2>&1 </dev/null &
-CANDIDATE_PID=$!
+PLIST_PATH_VALUE="${CANDIDATE_PLIST}" \
+LABEL_VALUE="${CANDIDATE_LABEL}" \
+JAVA_BIN_VALUE="${JAVA_BIN}" \
+RUNTIME_DIR_VALUE="${RUNTIME_DIR}" \
+PRIVATE_CONFIG_VALUE="${PRIVATE_CONFIG}" \
+ROOT_DIR_VALUE="${ROOT_DIR}" python3 - <<'PY'
+import os
+import plistlib
+
+runtime = os.environ["RUNTIME_DIR_VALUE"]
+payload = {
+    "Label": os.environ["LABEL_VALUE"],
+    "ProgramArguments": [
+        os.environ["JAVA_BIN_VALUE"],
+        f"-Djava.io.tmpdir={runtime}/tmp",
+        f"-Ddelivery.local-minio-env-file={runtime}/no-formal-minio.env",
+        "-jar",
+        f"{runtime}/delivery-app.jar",
+        "--spring.config.additional-location="
+        f"file:{os.environ['PRIVATE_CONFIG_VALUE']},"
+        f"file:{runtime}/candidate.properties",
+    ],
+    "WorkingDirectory": os.environ["ROOT_DIR_VALUE"],
+    "RunAtLoad": True,
+    "KeepAlive": False,
+    "ProcessType": "Background",
+    "StandardOutPath": f"{runtime}/candidate.log",
+    "StandardErrorPath": f"{runtime}/candidate.log",
+}
+with open(os.environ["PLIST_PATH_VALUE"], "wb") as handle:
+    plistlib.dump(payload, handle, sort_keys=False)
+PY
+chmod 600 "${CANDIDATE_PLIST}"
+launchctl bootstrap "gui/$(id -u)" "${CANDIDATE_PLIST}"
+CANDIDATE_PID="$(launchctl print "gui/$(id -u)/${CANDIDATE_LABEL}" \
+  | awk '/pid =/ {print $3; exit}')"
 printf '%s\n' "${CANDIDATE_PID}" >"${RUNTIME_DIR}/candidate.pid"
 chmod 600 "${RUNTIME_DIR}/candidate.pid"
 wait_for_http_health || {
@@ -785,6 +822,7 @@ MINIO_CONTAINER=${MINIO_CONTAINER}
 CLAMAV_CONTAINER=${CLAMAV_CONTAINER}
 RUNTIME_DIR=${RUNTIME_DIR}
 CANDIDATE_PID=${CANDIDATE_PID}
+CANDIDATE_LABEL=${CANDIDATE_LABEL}
 CANDIDATE_SHA=$(git -C "${ROOT_DIR}" rev-parse HEAD)
 JAR_SHA=${CANDIDATE_JAR_SHA}
 EOF
