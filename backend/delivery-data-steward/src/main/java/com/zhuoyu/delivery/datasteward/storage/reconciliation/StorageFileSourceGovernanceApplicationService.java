@@ -790,6 +790,8 @@ public class StorageFileSourceGovernanceApplicationService {
                 "历史重复台账来源已确认缺失且当前没有业务引用。";
             case "OBJECTIFICATION_SOURCE_UNREADABLE" ->
                 "对象化失败项的 NAS 来源当前缺失或不可读取。";
+            case "OBJECTIFICATION_SOURCE_CHANGED" ->
+                "对象化期间源文件持续变化，平台无法安全固化当前版本。";
             default -> "来源证据不足或存在业务冲突，需要项目管理员确认。";
         };
     }

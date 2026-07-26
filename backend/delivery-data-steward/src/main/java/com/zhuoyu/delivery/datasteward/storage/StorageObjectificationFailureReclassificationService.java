@@ -156,11 +156,18 @@ public class StorageObjectificationFailureReclassificationService {
         Set<Long> retryJobIds = new LinkedHashSet<>();
         Set<Long> affectedProjects = new LinkedHashSet<>();
         for (ClassifiedItem original : classified) {
-            if (isRetryExhaustedRevisit(original)
-                && !"SOURCE_UNREADABLE".equals(original.decision().failureCategory())) {
-                continue;
+            boolean evidenceRecovery = isOneTimeEvidenceRecovery(original);
+            if (isRetryExhaustedRevisit(original)) {
+                boolean sourceUnreadable = "SOURCE_UNREADABLE".equals(
+                    original.decision().failureCategory());
+                if (!sourceUnreadable && !evidenceRecovery) {
+                    continue;
+                }
             }
-            ClassifiedItem item = enforceAutomaticRetryLimit(original);
+            ClassifiedItem item = evidenceRecovery
+                ? original
+                : enforceAutomaticRetryLimit(original);
+            item = enforceAutomaticWaitingLimit(item);
             boolean schedule = item.decision().retryEligible();
             int changed = updateItem(item, schedule, schedule);
             if (changed != 1) {
@@ -203,6 +210,12 @@ public class StorageObjectificationFailureReclassificationService {
             && "RETRY_EXHAUSTED".equals(item.row().failureCategory());
     }
 
+    private boolean isOneTimeEvidenceRecovery(ClassifiedItem item) {
+        return isRetryExhaustedRevisit(item)
+            && item.decision().retryEligible()
+            && item.row().retryCount() == 0;
+    }
+
     private ClassifiedItem enforceAutomaticRetryLimit(ClassifiedItem item) {
         if (!item.decision().retryEligible()
             || (item.row().retryCount() < MAX_AUTOMATIC_RETRIES
@@ -219,6 +232,22 @@ public class StorageObjectificationFailureReclassificationService {
                 "由项目管理员核对来源和对象存储状态后再处理。"));
     }
 
+    private ClassifiedItem enforceAutomaticWaitingLimit(ClassifiedItem item) {
+        if (!"WAIT_SOURCE_STABILITY".equals(item.decision().disposition())
+            || (item.row().retryCount() < MAX_AUTOMATIC_RETRIES
+                && item.row().autoRetryCount() < MAX_AUTOMATIC_RETRIES)) {
+            return item;
+        }
+        return new ClassifiedItem(
+            item.row(),
+            new StorageObjectificationFailureReclassificationPolicy.Decision(
+                "SOURCE_CHANGED",
+                "GOVERNANCE_REQUIRED",
+                false,
+                "来源文件在多次处理期间持续变化。",
+                "由项目管理员确认文件已停止编辑后重新巡检。"));
+    }
+
     private int materializeGovernanceItem(ClassifiedItem item, Long operatorId) {
         FailureRow row = item.row();
         String pathDigest = row.sourcePathDigest() == null
@@ -226,6 +255,7 @@ public class StorageObjectificationFailureReclassificationService {
             : row.sourcePathDigest();
         String evidenceKind = switch (item.decision().failureCategory()) {
             case "SOURCE_UNREADABLE" -> "OBJECTIFICATION_SOURCE_UNREADABLE";
+            case "SOURCE_CHANGED" -> "OBJECTIFICATION_SOURCE_CHANGED";
             case "CHECKSUM_CONFLICT" -> "OBJECTIFICATION_CHECKSUM_CONFLICT";
             case "RETRY_EXHAUSTED" -> "OBJECTIFICATION_RETRY_EXHAUSTED";
             default -> "OBJECTIFICATION_LEDGER_CONFLICT";
@@ -313,6 +343,7 @@ public class StorageObjectificationFailureReclassificationService {
               AND governance_status IN ('PENDING', 'DEFERRED', 'WAITING_RESCAN')
               AND evidence_kind IN (
                   'OBJECTIFICATION_SOURCE_UNREADABLE',
+                  'OBJECTIFICATION_SOURCE_CHANGED',
                   'OBJECTIFICATION_CHECKSUM_CONFLICT',
                   'OBJECTIFICATION_RETRY_EXHAUSTED',
                   'OBJECTIFICATION_LEDGER_CONFLICT'

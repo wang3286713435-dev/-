@@ -324,6 +324,162 @@ class StorageObjectificationFailureReclassificationServiceTest {
             .anyMatch(sql -> sql.contains("applied_action = 'SUPERSEDED'"));
     }
 
+    @Test
+    void automaticBatchAllowsOneEvidenceRecoveryForStableRetryExhaustedItem()
+        throws Exception {
+        byte[] content = "stable-recovery-source".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path source = tempDir.resolve("stable-recovery.rvt");
+        Files.write(source, content);
+        long size = Files.size(source);
+        long mtime = Files.getLastModifiedTime(source).toMillis();
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            size,
+            mtime,
+            null,
+            "3".repeat(64),
+            Instant.parse("2026-07-25T01:50:00Z"),
+            null);
+        when(row.getString("failure_code")).thenReturn("STORAGE_MIGRATION_UPLOAD_FAILED");
+        when(row.getString("failure_category")).thenReturn("RETRY_EXHAUSTED");
+        when(row.getString("retry_disposition")).thenReturn("GOVERNANCE_REQUIRED");
+        when(row.getInt("retry_count")).thenReturn(0);
+        when(row.getInt("auto_retry_count")).thenReturn(4);
+
+        NamedParameterJdbcTemplate jdbcTemplate = automaticJdbcFor(row);
+        List<SqlParameterSource> updateParameters = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                updateParameters.add(invocation.getArgument(1));
+                return 1;
+            });
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isEqualTo(1);
+        assertThat(result.scheduledRetryCount()).isEqualTo(1);
+        assertThat(result.governanceItemCount()).isZero();
+        assertThat(updateParameters).anySatisfy(parameters -> {
+            assertThat(parameters.getValue("retryIncrement")).isEqualTo(1);
+            assertThat(parameters.getValue("autoRetryIncrement")).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void automaticBatchDoesNotRepeatEvidenceRecoveryForSameRetryExhaustedItem()
+        throws Exception {
+        byte[] content = "already-retried-source".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path source = tempDir.resolve("already-retried.rvt");
+        Files.write(source, content);
+        long size = Files.size(source);
+        long mtime = Files.getLastModifiedTime(source).toMillis();
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            size,
+            mtime,
+            null,
+            "4".repeat(64),
+            Instant.parse("2026-07-25T02:00:00Z"),
+            null);
+        when(row.getString("failure_code")).thenReturn("STORAGE_MIGRATION_UPLOAD_FAILED");
+        when(row.getString("failure_category")).thenReturn("RETRY_EXHAUSTED");
+        when(row.getString("retry_disposition")).thenReturn("GOVERNANCE_REQUIRED");
+        when(row.getInt("retry_count")).thenReturn(1);
+        when(row.getInt("auto_retry_count")).thenReturn(5);
+
+        NamedParameterJdbcTemplate jdbcTemplate = automaticJdbcFor(row);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isZero();
+        assertThat(result.scheduledRetryCount()).isZero();
+        assertThat(result.governanceItemCount()).isZero();
+    }
+
+    @Test
+    void automaticBatchEscalatesRepeatedSourceChangesToDataQualityGovernance()
+        throws Exception {
+        byte[] content = "changing-source".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path source = tempDir.resolve("changing-source.zip");
+        Files.write(source, content);
+        long size = Files.size(source);
+        long mtime = Files.getLastModifiedTime(source).toMillis();
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            size,
+            mtime,
+            null,
+            "5".repeat(64),
+            Instant.parse("2026-07-25T02:10:00Z"),
+            null);
+        when(row.getString("failure_code")).thenReturn("STORAGE_SOURCE_SNAPSHOT_CHANGED");
+        when(row.getString("failure_category")).thenReturn("SOURCE_CHANGED");
+        when(row.getString("retry_disposition")).thenReturn("WAIT_SOURCE_STABILITY");
+        when(row.getInt("retry_count")).thenReturn(3);
+        when(row.getInt("auto_retry_count")).thenReturn(3);
+        when(row.getObject("source_snapshot_mtime_millis", Long.class)).thenReturn(mtime - 1);
+
+        NamedParameterJdbcTemplate jdbcTemplate = automaticJdbcFor(row);
+        List<SqlParameterSource> updateParameters = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                updateParameters.add(invocation.getArgument(1));
+                return 1;
+            });
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.updatedCount()).isEqualTo(1);
+        assertThat(result.scheduledRetryCount()).isZero();
+        assertThat(result.governanceItemCount()).isEqualTo(1);
+        assertThat(updateParameters)
+            .filteredOn(parameters -> parameters.hasValue("evidenceKind"))
+            .singleElement()
+            .satisfies(parameters ->
+            assertThat(parameters.getValue("evidenceKind"))
+                .isEqualTo("OBJECTIFICATION_SOURCE_CHANGED"));
+    }
+
+    private NamedParameterJdbcTemplate automaticJdbcFor(ResultSet row) throws Exception {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            RowMapper<?> mapper = invocation.getArgument(2);
+            if (sql.contains("SELECT operator_user_id")) {
+                ResultSet operator = mock(ResultSet.class);
+                when(operator.getLong("operator_user_id")).thenReturn(7L);
+                return List.of(mapper.mapRow(operator, 0));
+            }
+            return List.of(mapper.mapRow(row, 0));
+        });
+        return jdbcTemplate;
+    }
+
     private NamedParameterJdbcTemplate jdbcFor(ResultSet row) {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         when(jdbcTemplate.query(

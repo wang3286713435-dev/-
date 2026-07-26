@@ -1906,13 +1906,18 @@ function fileGovernanceIssueLabel(value: string) {
     SOFT_RETIREMENT_CANDIDATE: '软退役候选',
     OBJECT_REPAIR_REQUIRED: '对象待修复',
     RETRYABLE_FAILURE: '可恢复失败',
-    UNCLASSIFIED_FAILURE: '失败待分类'
+    UNCLASSIFIED_FAILURE: '失败待分类',
+    OBJECTIFICATION_SOURCE_UNREADABLE: '源文件不可读',
+    OBJECTIFICATION_SOURCE_CHANGED: '源文件持续变化',
+    OBJECTIFICATION_CHECKSUM_CONFLICT: '文件指纹待核对',
+    OBJECTIFICATION_RETRY_EXHAUSTED: '自动重试已耗尽',
+    OBJECTIFICATION_LEDGER_CONFLICT: '文件台账冲突'
   }[value] ?? value) || '-';
 }
 
 function fileGovernanceIssueTag(value: string) {
-  if (['OBJECT_REPAIR_REQUIRED', 'SOURCE_MISSING'].includes(value)) return 'danger';
-  if (['RELOCATION_AMBIGUITY', 'SOURCE_RELOCATION_AMBIGUITY', 'SOURCE_UNSTABLE'].includes(value)) {
+  if (['OBJECT_REPAIR_REQUIRED', 'SOURCE_MISSING', 'OBJECTIFICATION_SOURCE_UNREADABLE'].includes(value)) return 'danger';
+  if (['RELOCATION_AMBIGUITY', 'SOURCE_RELOCATION_AMBIGUITY', 'SOURCE_UNSTABLE', 'OBJECTIFICATION_SOURCE_CHANGED'].includes(value)) {
     return 'warning';
   }
   return 'info';
