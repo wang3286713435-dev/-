@@ -108,6 +108,7 @@ class StorageObjectificationFailureReclassificationPolicyTest {
             mtimeMatches,
             stableObservation,
             snapshotMatches,
+            false,
             fullShaMatches);
     }
 }

@@ -111,4 +111,27 @@ class StorageObjectificationQueuePolicyTest {
             .contains("LOWER(binding.checksum) = LOWER(item.checksum)")
             .contains("LOWER(binding.checksum) = LOWER(:checksum)");
     }
+
+    @Test
+    void stableSourceWithoutPersistedChecksumUsesVerifiedUploadBootstrap() throws Exception {
+        String serviceSource = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/datasteward/storage/"
+                + "StorageMigrationApplicationService.java"));
+
+        assertThat(serviceSource)
+            .contains(":checksum IS NULL")
+            .contains("binding.checksum IS NULL OR binding.checksum = ''")
+            .contains("STORAGE_SOURCE_SNAPSHOT_CHECKSUM_INVALID");
+    }
+
+    @Test
+    void successfulObjectificationClosesItsGeneratedQualityItems() throws Exception {
+        String storageSource = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/datasteward/storage/StorageService.java"));
+
+        assertThat(storageSource)
+            .contains("UPDATE data_file_source_governance_items")
+            .contains("governance_status = 'RESOLVED'")
+            .contains("LEFT(evidence_kind, 16) = 'OBJECTIFICATION_'");
+    }
 }

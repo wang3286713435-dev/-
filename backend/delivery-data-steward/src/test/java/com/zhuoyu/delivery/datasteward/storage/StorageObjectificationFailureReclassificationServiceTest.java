@@ -162,6 +162,47 @@ class StorageObjectificationFailureReclassificationServiceTest {
     }
 
     @Test
+    void stableMissingChecksumIsScheduledForVerifiedUploadBootstrap() throws Exception {
+        byte[] content = "checksum-bootstrap-source".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8);
+        Path source = tempDir.resolve("bootstrap.bin");
+        Files.write(source, content);
+        long size = Files.size(source);
+        long mtime = Files.getLastModifiedTime(source).toMillis();
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            size,
+            mtime,
+            null,
+            "9".repeat(64),
+            Instant.parse("2026-07-25T01:25:00Z"),
+            null);
+        when(row.getString("failure_code"))
+            .thenReturn("STORAGE_SOURCE_SNAPSHOT_CHANGED");
+        when(row.getString("failure_category")).thenReturn("CHECKSUM_CONFLICT");
+        when(row.getString("retry_disposition")).thenReturn("GOVERNANCE_REQUIRED");
+        NamedParameterJdbcTemplate jdbcTemplate = jdbcFor(row);
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                false);
+
+        var response = service.dryRun(
+            1L,
+            new ReclassificationDryRunRequest(List.of(101L)));
+
+        assertThat(response.retryCandidateCount()).isEqualTo(1);
+        assertThat(response.items()).singleElement().satisfies(item -> {
+            assertThat(item.failureCategory()).isEqualTo("CHECKSUM_BOOTSTRAP");
+            assertThat(item.disposition()).isEqualTo("RECLASSIFY_AND_RETRY");
+            assertThat(item.retryEligible()).isTrue();
+        });
+    }
+
+    @Test
     void runningAutopilotGroupsSourceFailuresWithoutBindingIdsInAggregationKey()
         throws Exception {
         Path missingOne = tempDir.resolve("missing-one.bin");

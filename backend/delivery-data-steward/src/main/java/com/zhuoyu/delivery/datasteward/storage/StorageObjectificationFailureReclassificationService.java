@@ -294,6 +294,12 @@ public class StorageObjectificationFailureReclassificationService {
                       '', 'UNSET', 'MANUAL_RETRY', 'AUTO_RETRY',
                       'RECLASSIFY_AND_RETRY', 'WAIT_SOURCE_STABILITY'
                   )
+                  OR (
+                      i.retry_disposition = 'GOVERNANCE_REQUIRED'
+                      AND i.failure_category = 'CHECKSUM_CONFLICT'
+                      AND COALESCE(i.checksum, '') = ''
+                      AND COALESCE(binding.checksum, '') = ''
+                  )
               )
             """ : "";
         MapSqlParameterSource parameters = new MapSqlParameterSource()
@@ -449,6 +455,7 @@ public class StorageObjectificationFailureReclassificationService {
                         && "NAS_SOURCE".equals(row.authorityMode()),
                     row.sourcePathDigest() != null
                         && row.sourcePathDigest().equals(row.sourceSnapshotPathDigest()),
+                    source.checksumBootstrapEligible(),
                     source.fullShaMatches());
             classified.add(new ClassifiedItem(row, policy.classify(evidence)));
         }
@@ -479,6 +486,8 @@ public class StorageObjectificationFailureReclassificationService {
             String expectedChecksum = normalizeFullSha(row.bindingChecksum());
             String itemChecksum = normalizeFullSha(row.itemChecksum());
             String scanChecksum = normalizeFullSha(row.verifiedScanChecksum());
+            boolean checksumBootstrapEligible = expectedChecksum == null
+                && itemChecksum == null;
             boolean checksumCompatible = expectedChecksum != null
                 && (itemChecksum == null || expectedChecksum.equals(itemChecksum));
             boolean fullShaMatches = checksumCompatible
@@ -497,7 +506,12 @@ public class StorageObjectificationFailureReclassificationService {
                     && attributes.lastModifiedTime().equals(afterHash.lastModifiedTime())
                     && expectedChecksum.equals(observedChecksum);
             }
-            return new SourceEvidence(true, sizeMatches, mtimeMatches, fullShaMatches);
+            return new SourceEvidence(
+                true,
+                sizeMatches,
+                mtimeMatches,
+                checksumBootstrapEligible,
+                fullShaMatches);
         } catch (IOException | InvalidPathException exception) {
             return SourceEvidence.unreadable();
         }
@@ -586,7 +600,16 @@ public class StorageObjectificationFailureReclassificationService {
                    AND current_binding.size_bytes = :snapshotSizeBytes
                    AND current_binding.source_mtime_millis = :snapshotMtimeMillis
                    AND current_binding.source_path_digest = :snapshotPathDigest
-                   AND LOWER(current_binding.checksum) = LOWER(:snapshotChecksum)
+                   AND (
+                       (:snapshotChecksum IS NULL
+                           AND (current_binding.checksum IS NULL
+                               OR current_binding.checksum = ''))
+                       OR (
+                           :snapshotChecksum IS NOT NULL
+                           AND current_binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
+                           AND LOWER(current_binding.checksum) = LOWER(:snapshotChecksum)
+                       )
+                   )
                   WHERE job.id = data_objectification_job_items.job_id
                     AND job.deleted = 0
                     AND job.circuit_state = 'CLOSED'
@@ -784,10 +807,11 @@ public class StorageObjectificationFailureReclassificationService {
         boolean readable,
         boolean sizeMatches,
         boolean mtimeMatches,
+        boolean checksumBootstrapEligible,
         boolean fullShaMatches
     ) {
         static SourceEvidence unreadable() {
-            return new SourceEvidence(false, false, false, false);
+            return new SourceEvidence(false, false, false, false, false);
         }
     }
 

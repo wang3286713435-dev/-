@@ -56,11 +56,17 @@ final class StorageObjectificationFailureReclassificationPolicy {
                 "来源快照仍在变化或已过期。",
                 "等待完整递归巡检连续两次观察稳定。");
         }
-        if (!evidence.fullShaMatches()) {
+        if (!evidence.fullShaMatches() && !evidence.checksumBootstrapEligible()) {
             return governance(
                 "CHECKSUM_CONFLICT",
                 "来源缺少完整 SHA-256，或当前内容与证据不一致。",
                 "重新计算完整 SHA-256 并排除业务冲突。");
+        }
+        if (evidence.checksumBootstrapEligible()) {
+            return decision(
+                "CHECKSUM_BOOTSTRAP", "RECLASSIFY_AND_RETRY", true,
+                "来源快照稳定，但尚未持久化完整 SHA-256。",
+                "由对象化 Worker 在上传时计算并复核来源与对象 SHA-256。");
         }
 
         return switch (base.retryDisposition()) {
@@ -118,6 +124,7 @@ final class StorageObjectificationFailureReclassificationPolicy {
         boolean mtimeMatches,
         boolean stableObservation,
         boolean snapshotMatches,
+        boolean checksumBootstrapEligible,
         boolean fullShaMatches
     ) {
     }

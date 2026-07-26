@@ -554,6 +554,24 @@ public class StorageService implements ObjectificationReadPort {
         if (updated != 1) {
             throw sourceSnapshotChanged();
         }
+        jdbcTemplate.update("""
+            UPDATE data_file_source_governance_items
+            SET governance_status = 'RESOLVED',
+                disposition = 'OBJECTIFIED',
+                review_note = '对象化已完成，平台自动关闭该来源治理项。',
+                applied_action = 'OBJECTIFIED',
+                applied_by = :userId,
+                applied_at = CURRENT_TIMESTAMP,
+                row_version = row_version + 1,
+                updated_by = :userId,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE binding_id = :bindingId
+              AND deleted = 0
+              AND governance_status = 'PENDING'
+              AND LEFT(evidence_kind, 16) = 'OBJECTIFICATION_'
+            """, new MapSqlParameterSource()
+            .addValue("bindingId", mirror.sourceBindingId())
+            .addValue("userId", userId));
     }
 
     public ObjectWriteResult writeUploadToObject(

@@ -2964,11 +2964,19 @@ public class StorageMigrationApplicationService {
         if (item.sourceBindingId() == null
             || item.sourceSnapshotSizeBytes() == null
             || item.sourceSnapshotMtimeMillis() == null
-            || !hasText(item.sourceSnapshotPathDigest())
-            || !hasText(item.checksum())) {
+            || !hasText(item.sourceSnapshotPathDigest())) {
             throw new BusinessException(
                 "STORAGE_SOURCE_SNAPSHOT_CHANGED",
                 "对象化队列缺少有效的 NAS 来源快照。",
+                HttpStatus.CONFLICT);
+        }
+        String snapshotChecksum = hasText(item.checksum())
+            ? item.checksum().trim().toLowerCase(Locale.ROOT)
+            : null;
+        if (snapshotChecksum != null && !snapshotChecksum.matches("[0-9a-f]{64}")) {
+            throw new BusinessException(
+                "STORAGE_SOURCE_SNAPSHOT_CHECKSUM_INVALID",
+                "对象化队列中的来源校验值格式无效。",
                 HttpStatus.CONFLICT);
         }
         Integer count = jdbcTemplate.queryForObject("""
@@ -2989,8 +2997,15 @@ public class StorageMigrationApplicationService {
               AND binding.size_bytes = :sizeBytes
               AND binding.source_mtime_millis = :sourceMtimeMillis
               AND binding.source_path_digest = :pathDigest
-              AND binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
-              AND LOWER(binding.checksum) = LOWER(:checksum)
+              AND (
+                  (:checksum IS NULL
+                      AND (binding.checksum IS NULL OR binding.checksum = ''))
+                  OR (
+                      :checksum IS NOT NULL
+                      AND binding.checksum REGEXP '^[0-9a-fA-F]{64}$'
+                      AND LOWER(binding.checksum) = LOWER(:checksum)
+                  )
+              )
               AND (
                   binding.content_state IN ('NEW_CONTENT_READY', 'CONTENT_CHANGE_READY')
                   OR EXISTS (
@@ -3009,7 +3024,7 @@ public class StorageMigrationApplicationService {
             .addValue("sizeBytes", item.sourceSnapshotSizeBytes())
             .addValue("sourceMtimeMillis", item.sourceSnapshotMtimeMillis())
             .addValue("pathDigest", item.sourceSnapshotPathDigest())
-            .addValue("checksum", item.checksum()), Integer.class);
+            .addValue("checksum", snapshotChecksum), Integer.class);
         if (count == null || count != 1) {
             throw new BusinessException(
                 "STORAGE_SOURCE_SNAPSHOT_CHANGED",
