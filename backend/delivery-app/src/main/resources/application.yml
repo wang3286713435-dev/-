@@ -25,6 +25,10 @@ spring:
     multipart:
       max-file-size: ${DELIVERY_HTTP_MAX_FILE_SIZE:100MB}
       max-request-size: ${DELIVERY_HTTP_MAX_REQUEST_SIZE:105MB}
+  task:
+    scheduling:
+      pool:
+        size: ${DELIVERY_SCHEDULING_POOL_SIZE:4}
 
 management:
   endpoints:
