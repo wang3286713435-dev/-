@@ -7,7 +7,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
-import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.mobile.auth.MobileTokenCodec;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
@@ -15,7 +14,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
@@ -34,7 +32,7 @@ class MobileRequestGuardTest {
         var guard = new MobileRequestGuard(
             properties,
             new MobileTokenCodec(),
-            mock(AuditLogApplicationService.class),
+            mock(MobileSecurityAuditService.class),
             clock
         );
 
@@ -69,7 +67,7 @@ class MobileRequestGuardTest {
         var guard = new MobileRequestGuard(
             properties,
             new MobileTokenCodec(),
-            mock(AuditLogApplicationService.class),
+            mock(MobileSecurityAuditService.class),
             Clock.fixed(Instant.parse("2026-07-20T05:00:00Z"), ZoneOffset.UTC)
         );
         String deviceA = MobileRequestGuard.rateKey("10.0.0.5", "device-a");
@@ -101,7 +99,7 @@ class MobileRequestGuardTest {
         var guard = new MobileRequestGuard(
             properties,
             new MobileTokenCodec(),
-            mock(AuditLogApplicationService.class),
+            mock(MobileSecurityAuditService.class),
             Clock.fixed(Instant.parse("2026-07-20T05:00:00Z"), ZoneOffset.UTC)
         );
 
@@ -119,7 +117,7 @@ class MobileRequestGuardTest {
 
     @Test
     void locksRepeatedFailuresAndNeverWritesRawCredentialsToAudit() {
-        AuditLogApplicationService audit = mock(AuditLogApplicationService.class);
+        MobileSecurityAuditService audit = mock(MobileSecurityAuditService.class);
         MobileAbuseProtectionProperties properties = new MobileAbuseProtectionProperties();
         properties.setFailureThreshold(2);
         properties.setMaxRequests(10);
@@ -148,15 +146,14 @@ class MobileRequestGuardTest {
             () -> "unreachable"
         )).isInstanceOf(MobileRateLimitException.class)
             .satisfies(error -> assertThat(((MobileRateLimitException) error).retryAfterSeconds()).isPositive());
-        ArgumentCaptor<String> targetCaptor = ArgumentCaptor.forClass(String.class);
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> detailsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(audit, org.mockito.Mockito.atLeastOnce()).record(
-            eq(null), eq("mobile"), eq("mobile.security.refresh"),
-            eq("MOBILE_AUTH_ATTEMPT"), targetCaptor.capture(), eq(null), detailsCaptor.capture()
+        ArgumentCaptor<String> digestCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> failureCodeCaptor = ArgumentCaptor.forClass(String.class);
+        verify(audit, org.mockito.Mockito.atLeastOnce()).recordFailure(
+            eq(MobileRequestGuard.Operation.REFRESH), digestCaptor.capture(), eq(null),
+            any(String.class), failureCodeCaptor.capture()
         );
-        assertThat(targetCaptor.getAllValues()).allMatch(target -> !target.contains(raw));
-        assertThat(detailsCaptor.getAllValues()).allMatch(details -> !details.toString().contains(raw));
+        assertThat(digestCaptor.getAllValues()).allMatch(target -> !target.contains(raw));
+        assertThat(failureCodeCaptor.getAllValues()).allMatch(code -> !code.contains(raw));
         org.mockito.Mockito.verifyNoMoreInteractions(audit);
     }
 

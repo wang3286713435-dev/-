@@ -32,6 +32,7 @@ public class MobileSecurityConfiguration {
                 .requestMatchers(
                     HttpMethod.POST,
                     "/api/mobile/v1/auth/wechat/exchange",
+                    "/api/mobile/v1/auth/password-login",
                     "/api/mobile/v1/auth/refresh",
                     "/api/mobile/v1/registrations"
                 ).permitAll()

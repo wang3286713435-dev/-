@@ -48,6 +48,18 @@ class MobileSecurityConfigurationTest {
     }
 
     @Test
+    void letsOnlyTheExactUnauthenticatedPasswordLoginPostReachTheController() throws Exception {
+        mockMvc.perform(post("/api/mobile/v1/auth/password-login"))
+            .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/mobile/v1/auth/password-login"))
+            .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/mobile/v1/auth/password-login/other"))
+            .andExpect(status().isForbidden());
+    }
+
+    @Test
     void rejectsUnauthenticatedUnifiedFileQueries() throws Exception {
         mockMvc.perform(get("/api/mobile/v1/projects/503/files-v2/root"))
             .andExpect(status().isForbidden());
@@ -105,6 +117,21 @@ class MobileSecurityConfigurationTest {
 
         @PostMapping("/api/mobile/v1/auth/wechat/exchange")
         ResponseEntity<Void> exchange() {
+            return ResponseEntity.noContent().build();
+        }
+
+        @PostMapping("/api/mobile/v1/auth/password-login")
+        ResponseEntity<Void> passwordLogin() {
+            return ResponseEntity.noContent().build();
+        }
+
+        @GetMapping("/api/mobile/v1/auth/password-login")
+        ResponseEntity<Void> invalidPasswordLoginMethod() {
+            return ResponseEntity.noContent().build();
+        }
+
+        @PostMapping("/api/mobile/v1/auth/password-login/other")
+        ResponseEntity<Void> invalidPasswordLoginRoute() {
             return ResponseEntity.noContent().build();
         }
 

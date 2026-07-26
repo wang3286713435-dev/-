@@ -1,6 +1,5 @@
 package com.zhuoyu.delivery.mobile.security;
 
-import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.mobile.auth.MobileTokenCodec;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
@@ -9,6 +8,7 @@ import java.time.Instant;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
@@ -17,7 +17,7 @@ public class MobileRequestGuard {
 
     private final MobileAbuseProtectionProperties properties;
     private final MobileTokenCodec tokenCodec;
-    private final AuditLogApplicationService audit;
+    private final MobileSecurityAuditService audit;
     private final Clock clock;
     private final LinkedHashMap<String, AttemptState> attempts = new LinkedHashMap<>(16, 0.75f, true);
     private final Object attemptRegistryLock = new Object();
@@ -25,7 +25,7 @@ public class MobileRequestGuard {
     public MobileRequestGuard(
         MobileAbuseProtectionProperties properties,
         MobileTokenCodec tokenCodec,
-        AuditLogApplicationService audit,
+        MobileSecurityAuditService audit,
         Clock clock
     ) {
         this.properties = properties;
@@ -45,6 +45,24 @@ public class MobileRequestGuard {
         Long operatorId,
         Supplier<T> action
     ) {
+        return execute(
+            operation,
+            rateKey,
+            failureKey,
+            operatorId,
+            action,
+            ignored -> new AuditAttribution(operatorId, null)
+        );
+    }
+
+    public <T> T execute(
+        Operation operation,
+        String rateKey,
+        String failureKey,
+        Long operatorId,
+        Supplier<T> action,
+        Function<T, AuditAttribution> successAttribution
+    ) {
         String rateDigest = tokenCodec.digest("RATE:" + operation.name() + ":" + normalizeKey(rateKey));
         String failureDigest = tokenCodec.digest("FAILURE:" + operation.name() + ":" + normalizeKey(failureKey));
         Instant now = clock.instant();
@@ -58,7 +76,7 @@ public class MobileRequestGuard {
         try {
             beforeAttempt(rateState, failureState, now);
         } catch (MobileRateLimitException exception) {
-            audit(operation, failureDigest, operatorId, "RATE_LIMITED", exception.getCode());
+            recordFailureSafely(operation, failureDigest, operatorId, "RATE_LIMITED", exception);
             throw exception;
         }
         try {
@@ -67,14 +85,40 @@ public class MobileRequestGuard {
                 failureState.failures = 0;
                 failureState.lockedUntil = null;
             }
-            audit(operation, failureDigest, operatorId, "SUCCESS", null);
+            AuditAttribution attribution = successAttribution.apply(result);
+            audit.recordSuccess(
+                operation,
+                failureDigest,
+                attribution.operatorId(),
+                attribution.projectId()
+            );
             return result;
         } catch (BusinessException exception) {
             if (exception.getStatus().is4xxClientError()) {
                 recordFailure(failureState, now);
             }
-            audit(operation, failureDigest, operatorId, "FAILURE", exception.getCode());
+            recordFailureSafely(operation, failureDigest, operatorId, "FAILURE", exception);
             throw exception;
+        }
+    }
+
+    private void recordFailureSafely(
+        Operation operation,
+        String failureDigest,
+        Long operatorId,
+        String outcome,
+        BusinessException originalFailure
+    ) {
+        try {
+            audit.recordFailure(
+                operation,
+                failureDigest,
+                operatorId,
+                outcome,
+                originalFailure.getCode()
+            );
+        } catch (RuntimeException auditFailure) {
+            originalFailure.addSuppressed(auditFailure);
         }
     }
 
@@ -159,21 +203,6 @@ public class MobileRequestGuard {
         }
     }
 
-    private void audit(Operation operation, String digest, Long operatorId, String outcome, String failureCode) {
-        Map<String, Object> details = failureCode == null
-            ? Map.of("outcome", outcome)
-            : Map.of("outcome", outcome, "failureCode", failureCode);
-        audit.record(
-            null,
-            "mobile",
-            "mobile.security." + operation.name().toLowerCase(),
-            "MOBILE_AUTH_ATTEMPT",
-            digest.substring(0, Math.min(16, digest.length())),
-            operatorId,
-            details
-        );
-    }
-
     private static String normalizeKey(String rawKey) {
         return rawKey == null || rawKey.isBlank() ? "anonymous" : rawKey.trim();
     }
@@ -188,11 +217,15 @@ public class MobileRequestGuard {
 
     public enum Operation {
         WECHAT_EXCHANGE,
+        PASSWORD_LOGIN,
         DEVELOPMENT_PASSWORD_LOGIN,
         REFRESH,
         REGISTRATION,
         REGISTRATION_STATUS,
         PHONE_VERIFY
+    }
+
+    public record AuditAttribution(Long operatorId, Long projectId) {
     }
 
     private static final class AttemptState {

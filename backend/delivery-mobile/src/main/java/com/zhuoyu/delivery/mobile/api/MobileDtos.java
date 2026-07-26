@@ -30,6 +30,15 @@ public final class MobileDtos {
     ) {
     }
 
+    public record PasswordLoginRequest(
+        @NotBlank(message = "loginName 不能为空")
+        @Size(max = 128, message = "loginName 过长") String loginName,
+        @NotBlank(message = "password 不能为空")
+        @Size(max = 256, message = "password 过长") String password,
+        @NotNull(message = "device 不能为空") @jakarta.validation.Valid MobileDeviceDto device
+    ) {
+    }
+
     public record WechatExchangeResponse(
         AuthState authState,
         MobileSessionDto session,
