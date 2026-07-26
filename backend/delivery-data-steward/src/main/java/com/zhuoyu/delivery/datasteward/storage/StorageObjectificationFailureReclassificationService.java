@@ -381,6 +381,22 @@ public class StorageObjectificationFailureReclassificationService {
                       i.retry_disposition = 'GOVERNANCE_REQUIRED'
                       AND i.failure_category = 'RETRY_EXHAUSTED'
                   )
+                  OR (
+                      i.retry_disposition = 'GOVERNANCE_REQUIRED'
+                      AND i.failure_category = 'SOURCE_UNREADABLE'
+                      AND i.source_binding_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM data_file_source_governance_items existing_governance
+                          WHERE existing_governance.binding_id = i.source_binding_id
+                            AND existing_governance.deleted = 0
+                            AND existing_governance.governance_status IN (
+                                'PENDING', 'DEFERRED', 'WAITING_RESCAN'
+                            )
+                            AND existing_governance.evidence_kind =
+                                'OBJECTIFICATION_SOURCE_UNREADABLE'
+                      )
+                  )
               )
             """ : "";
         MapSqlParameterSource parameters = new MapSqlParameterSource()

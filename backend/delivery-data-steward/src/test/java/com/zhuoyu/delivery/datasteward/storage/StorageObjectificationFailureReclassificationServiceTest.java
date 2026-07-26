@@ -461,6 +461,58 @@ class StorageObjectificationFailureReclassificationServiceTest {
                 .isEqualTo("OBJECTIFICATION_SOURCE_CHANGED"));
     }
 
+    @Test
+    void automaticBatchIncludesLegacyUnreadableFailuresWithoutGovernanceEvidence()
+        throws Exception {
+        Path source = tempDir.resolve("missing-source.rvt");
+        ResultSet row = failureRow(
+            source,
+            tempDir,
+            128L,
+            1L,
+            null,
+            null,
+            Instant.parse("2026-07-25T02:20:00Z"),
+            null);
+        when(row.getString("failure_code")).thenReturn("STORAGE_SOURCE_UNREADABLE");
+        when(row.getString("failure_category")).thenReturn("SOURCE_UNREADABLE");
+        when(row.getString("retry_disposition")).thenReturn("GOVERNANCE_REQUIRED");
+
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        List<String> queriedSql = new ArrayList<>();
+        when(jdbcTemplate.query(
+            anyString(),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            queriedSql.add(sql);
+            RowMapper<?> mapper = invocation.getArgument(2);
+            if (sql.contains("SELECT operator_user_id")) {
+                ResultSet operator = mock(ResultSet.class);
+                when(operator.getLong("operator_user_id")).thenReturn(7L);
+                return List.of(mapper.mapRow(operator, 0));
+            }
+            return List.of(mapper.mapRow(row, 0));
+        });
+        when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class)))
+            .thenReturn(1);
+        StorageObjectificationFailureReclassificationService service =
+            new StorageObjectificationFailureReclassificationService(
+                jdbcTemplate,
+                mock(AuditLogApplicationService.class),
+                true);
+
+        var result = service.runAutomaticBatch();
+
+        assertThat(result.governanceItemCount()).isEqualTo(1);
+        assertThat(queriedSql)
+            .anySatisfy(sql -> assertThat(sql)
+                .contains("i.failure_category = 'SOURCE_UNREADABLE'")
+                .contains("OBJECTIFICATION_SOURCE_UNREADABLE")
+                .contains("NOT EXISTS"));
+    }
+
     private NamedParameterJdbcTemplate automaticJdbcFor(ResultSet row) throws Exception {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         when(jdbcTemplate.query(
