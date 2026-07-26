@@ -46,7 +46,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
     void freshV1ToV68EnforcesScopedPublicationAndProviderNeutralDesiredTarget()
         throws Exception {
         String url = requiredEnvironment("BIM_LW_V2_FRESH_URL");
-        migrate(url, null);
+        migrate(url, "68");
 
         try (Connection connection = connection(url)) {
             assertThat(queryInt(connection, """
@@ -434,7 +434,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
         }
         String before = canonicalSnapshot(url, fixture);
 
-        migrate(url, null);
+        migrate(url, "68");
 
         try (Connection connection = connection(url)) {
             assertThat(canonicalSnapshot(connection, fixture)).isEqualTo(before);
@@ -519,7 +519,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                 """.formatted(artifactSetId, foreignIdentityId));
         }
 
-        assertThatThrownBy(() -> migrate(url, null))
+        assertThatThrownBy(() -> migrate(url, "68"))
             .isInstanceOf(RuntimeException.class);
 
         try (Connection connection = connection(url)) {
