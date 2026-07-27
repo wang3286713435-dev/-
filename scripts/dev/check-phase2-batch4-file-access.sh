@@ -98,6 +98,20 @@ create_file_resource() {
   parse_json 'import json,sys; print(json.load(sys.stdin)["data"]["id"])' <<< "${response}"
 }
 
+upload_object_file() {
+  local token="$1"
+  local project_id="$2"
+  local source_file="$3"
+  local upload_name="$4"
+  local response
+  response="$(curl -sS -X POST "${BASE_URL}/api/data-steward/projects/${project_id}/nas/files:upload" \
+    -H "Authorization: Bearer ${token}" \
+    -F 'parentPath=' -F 'fileKind=DRAWING' -F 'versionNo=V1' \
+    -F "file=@${source_file};filename=${upload_name};type=application/pdf")"
+  assert_ok "${response}"
+  parse_json 'import json,sys; print(json.load(sys.stdin)["data"]["fileId"])' <<< "${response}"
+}
+
 create_ticket() {
   local token="$1"
   local file_id="$2"
@@ -141,10 +155,10 @@ regular_token="$(login "${REGULAR_USER}" "${REGULAR_PASSWORD}")"
 regular_token="$(switch_project "${regular_token}" "${PROJECT_ID}")"
 pass "管理员、查看者、普通用户登录成功"
 
-file_id="$(create_file_resource "${admin_token}" "${PROJECT_ID}" "批次四访问验证.pdf" "nas://${sample_file}")"
+file_id="$(upload_object_file "${admin_token}" "${PROJECT_ID}" "${sample_file}" "批次四访问验证.pdf")"
 missing_file_id="$(create_file_resource "${admin_token}" "${PROJECT_ID}" "批次四缺失文件.pdf" "nas://${missing_file}")"
 other_admin_token="$(switch_project "${admin_token}" "${OTHER_PROJECT_ID}")"
-other_file_id="$(create_file_resource "${other_admin_token}" "${OTHER_PROJECT_ID}" "批次四跨项目验证.pdf" "nas://${sample_file}")"
+other_file_id="$(upload_object_file "${other_admin_token}" "${OTHER_PROJECT_ID}" "${sample_file}" "批次四跨项目验证.pdf")"
 admin_token="$(switch_project "${other_admin_token}" "${PROJECT_ID}")"
 pass "测试文件资源已登记"
 
@@ -260,8 +274,8 @@ pass "查看者catalog列表不暴露NAS路径"
 
 missing_response="$(create_ticket "${admin_token}" "${missing_file_id}" "PREVIEW" || true)"
 missing_code="$(assert_not_ok "${missing_response}")"
-if [[ "${missing_code}" == "ASSET_FILE_NOT_READABLE" || "${missing_code}" == "ASSET_FILE_PATH_INVALID" ]]; then
-  pass "路径失效文件不能创建访问票据且错误清晰"
+if [[ "${missing_code}" == "FILE_NOT_OBJECTIFIED" || "${missing_code}" == "LEGACY_NAS_DOWNLOAD_NOT_ALLOWED" ]]; then
+  pass "未对象化文件不能伪装成对象预览且错误清晰"
 else
   fail "路径失效错误码不正确: ${missing_code}"
 fi

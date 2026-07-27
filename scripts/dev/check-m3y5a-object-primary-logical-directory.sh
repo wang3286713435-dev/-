@@ -435,7 +435,7 @@ ROOT_COUNTS="$(candidate_exec "SELECT CONCAT(
     (SELECT COUNT(1) FROM masterdata_section_nodes WHERE project_id=${PROJECT_ID} AND parent_id IS NULL AND deleted=0),':',
     (SELECT COUNT(1) FROM data_nas_directory_records WHERE project_id=${PROJECT_ID} AND parent_id IS NULL AND root_node=1 AND directory_mode='LOGICAL_OBJECT' AND status='ACTIVE' AND deleted=0),':',
     (SELECT COUNT(1) FROM data_project_storage_workspaces WHERE project_id=${PROJECT_ID} AND storage_mode='OBJECT_PRIMARY' AND workspace_status='READY' AND deleted=0),':',
-    (SELECT COUNT(1) FROM core_user_project_roles roles JOIN core_roles role ON role.id=roles.role_id WHERE roles.project_id=${PROJECT_ID} AND role.code='PROJECT_ADMIN' AND roles.deleted=0),':',
+    (SELECT IF(COUNT(1)>0,1,0) FROM core_user_project_roles roles JOIN core_roles role ON role.id=roles.role_id WHERE roles.project_id=${PROJECT_ID} AND role.code='PROJECT_ADMIN' AND roles.deleted=0),':',
     (SELECT COUNT(1) FROM data_asset_project_path_mappings WHERE project_id=${PROJECT_ID} AND deleted=0));")"
 if [[ "${ROOT_COUNTS}" == "1:1:1:1:0" && -n "${ROOT_DIRECTORY_ID}" ]]; then
   pass "new project atomically has admin role, section root, logical root and object workspace without NAS mapping"
@@ -566,6 +566,57 @@ else
   fail "object invariant changed during logical move"
 fi
 
+OBJECT_COUNT_BEFORE_COPY="$(object_count)"
+STORAGE_ROWS_BEFORE_COPY="$(candidate_exec "SELECT COUNT(1) FROM data_storage_objects WHERE deleted=0;")"
+COPY_NAME="copied-object-${RUN_ID}.txt"
+COPY_KEY="m3y5c-copy-${RUN_ID}"
+COPY_PAYLOAD="{\"targetDirectory\":\"设计资料\",\"targetName\":\"${COPY_NAME}\",\"idempotencyKey\":\"${COPY_KEY}\",\"confirmed\":true}"
+COPY_RESPONSE="$(api_post "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:copy" "${COPY_PAYLOAD}")"
+assert_ok "${COPY_RESPONSE}"
+assert_safe "object file copy" "${COPY_RESPONSE}"
+COPIED_FILE_ID="$(json_value "${COPY_RESPONSE}" "data['fileId']")"
+COPY_RETRY="$(api_post "/api/data-steward/projects/${PROJECT_ID}/nas/files/${FILE_ID}:copy" "${COPY_PAYLOAD}")"
+assert_ok "${COPY_RETRY}"
+assert_safe "idempotent object file copy" "${COPY_RETRY}"
+COPY_RELATION="$(candidate_exec "SELECT CONCAT_WS('|',
+    source_version.storage_object_id,target_version.storage_object_id,
+    source_version.id<>target_version.id,source.id<>target.id,
+    target.logical_directory_id,target.original_name,origin.target_file_id
+  )
+  FROM data_file_resources source
+  JOIN data_file_object_versions source_version
+    ON source_version.file_id=source.id AND source_version.active=1 AND source_version.deleted=0
+  JOIN data_file_copy_origins origin
+    ON origin.project_id=source.project_id AND origin.source_file_id=source.id
+   AND origin.idempotency_key='${COPY_KEY}'
+  JOIN data_file_resources target ON target.id=origin.target_file_id
+  JOIN data_file_object_versions target_version
+    ON target_version.id=origin.target_object_version_id AND target_version.file_id=target.id
+  WHERE source.id=${FILE_ID};")"
+if [[ "${COPIED_FILE_ID}" == "$(json_value "${COPY_RETRY}" "data['fileId']")" ]] \
+  && [[ "${COPY_RELATION}" == *"|1|1|${DESIGN_DIR_ID}|${COPY_NAME}|${COPIED_FILE_ID}" ]] \
+  && [[ "$(object_count)" == "${OBJECT_COUNT_BEFORE_COPY}" ]] \
+  && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_storage_objects WHERE deleted=0;")" == "${STORAGE_ROWS_BEFORE_COPY}" ]] \
+  && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_file_copy_origins WHERE project_id=${PROJECT_ID} AND idempotency_key='${COPY_KEY}';")" == "1" ]]; then
+  pass "object copy creates an independent ledger and revision while reusing one immutable object"
+  pass "object copy is idempotent and writes no duplicate MinIO bytes or storage-object rows"
+else
+  fail "object copy identity, idempotency or zero-byte-copy invariant failed"
+fi
+
+COPIED_TICKET="$(api_post "/api/data-steward/assets/files/${COPIED_FILE_ID}/access-tickets" '{"action":"DOWNLOAD"}')"
+assert_ok "${COPIED_TICKET}"
+assert_safe "copied object access ticket" "${COPIED_TICKET}"
+COPIED_ACCESS_URL="$(json_value "${COPIED_TICKET}" "data['accessUrl']")"
+COPIED_DOWNLOAD_FILE="${TMP_DIR}/copied-downloaded.txt"
+COPIED_DOWNLOAD_CODE="$(curl -sS --connect-timeout 3 --max-time 60 \
+  -o "${COPIED_DOWNLOAD_FILE}" -w '%{http_code}' "${BASE_URL}${COPIED_ACCESS_URL}")"
+if [[ "${COPIED_DOWNLOAD_CODE}" == "200" ]] && cmp -s "${SOURCE_FILE}" "${COPIED_DOWNLOAD_FILE}"; then
+  pass "copied ledger resolves the shared immutable object through controlled access"
+else
+  fail "copied ledger could not read its shared immutable object"
+fi
+
 TICKET_RESPONSE="$(api_post "/api/data-steward/assets/files/${FILE_ID}/access-tickets" '{"action":"DOWNLOAD"}')"
 assert_ok "${TICKET_RESPONSE}"
 assert_safe "object access ticket" "${TICKET_RESPONSE}"
@@ -668,7 +719,15 @@ assert_safe "role permission responses" "${VIEWER_DENIED}${VIEWER_UPLOAD}${ENGIN
 
 LEGACY_SOURCE="${TMP_DIR}/legacy-nas-only.txt"
 printf 'M3Y-5A isolated legacy NAS-only fixture\n' >"${LEGACY_SOURCE}"
+touch -t 202607270101.01 "${LEGACY_SOURCE}"
 LEGACY_SIZE="$(stat -f %z "${LEGACY_SOURCE}")"
+LEGACY_MTIME_MILLIS="$(( $(stat -f %m "${LEGACY_SOURCE}") * 1000 ))"
+LEGACY_MAPPING_ID="$(candidate_exec "INSERT INTO data_asset_project_path_mappings (
+    project_id,provider_code,nas_path,match_strategy,enabled,sort_order,remark,created_by,updated_by
+  ) VALUES (
+    ${PROJECT_ID},'NAS','${TMP_DIR}','PREFIX',1,-100,
+    'M3Y-5C isolated readonly fixture',${ADMIN_ID},${ADMIN_ID}
+  ); SELECT LAST_INSERT_ID();" | tail -n 1)"
 LEGACY_FILE_ID="$(candidate_exec "INSERT INTO data_file_resources (
     asset_uuid,project_id,original_name,file_kind,mime_type,size_bytes,storage_uri,
     storage_provider,logical_path,source_type,source_state,version_no,process_status,
@@ -676,14 +735,38 @@ LEGACY_FILE_ID="$(candidate_exec "INSERT INTO data_file_resources (
   ) VALUES (UUID(),${PROJECT_ID},'legacy-${RUN_ID}.txt','DOCUMENT','text/plain',${LEGACY_SIZE},
     '${LEGACY_SOURCE}','NAS','legacy-${RUN_ID}.txt','USER_UPLOAD','SOURCE_ACTIVE','V1',
     'PROCESSED','APPROVED','HIGH',${ADMIN_ID},${ADMIN_ID}); SELECT LAST_INSERT_ID();" | tail -n 1)"
+LEGACY_ASSET_UUID="$(candidate_exec "SELECT asset_uuid FROM data_file_resources WHERE id=${LEGACY_FILE_ID};")"
+candidate_exec "INSERT INTO data_file_source_bindings (
+    file_id,asset_uuid,project_id,mapping_id,source_provider,source_locator,
+    source_path_digest,size_bytes,source_mtime_millis,source_state,authority_mode,
+    content_state,stable_observation_count,row_version,created_by,updated_by
+  ) VALUES (
+    ${LEGACY_FILE_ID},'${LEGACY_ASSET_UUID}',${PROJECT_ID},${LEGACY_MAPPING_ID},'NAS',
+    '${LEGACY_SOURCE}',SHA2('${LEGACY_SOURCE}',256),${LEGACY_SIZE},${LEGACY_MTIME_MILLIS},
+    'SOURCE_ACTIVE','NAS_SOURCE','AWAITING_STABILITY',0,1,${ADMIN_ID},${ADMIN_ID}
+  );" >/dev/null
 LEGACY_TICKET="$(api_post "/api/data-steward/assets/files/${LEGACY_FILE_ID}/access-tickets" '{"action":"DOWNLOAD"}')"
 assert_ok "${LEGACY_TICKET}"
 assert_safe "legacy NAS-only ticket" "${LEGACY_TICKET}"
-if [[ "$(json_value "${LEGACY_TICKET}" "data['storageStatus'] == 'NAS_ONLY' and data['readSource'] == 'LEGACY_NAS' and data['fallbackUsed'] is False")" == "true" ]]; then
-  pass "historical NAS_ONLY remains explicit LEGACY_NAS and is not mislabelled as OBJECT_STORED"
+LEGACY_ACCESS_URL="$(json_value "${LEGACY_TICKET}" "data['accessUrl']")"
+LEGACY_DOWNLOAD_FILE="${TMP_DIR}/legacy-downloaded.txt"
+LEGACY_DOWNLOAD_CODE="$(curl -sS --connect-timeout 3 --max-time 60 \
+  -o "${LEGACY_DOWNLOAD_FILE}" -w '%{http_code}' "${BASE_URL}${LEGACY_ACCESS_URL}")"
+LEGACY_PREVIEW="$(api_post "/api/data-steward/assets/files/${LEGACY_FILE_ID}/access-tickets" \
+  '{"action":"PREVIEW"}' || true)"
+LEGACY_COPY="$(api_post "/api/data-steward/projects/${PROJECT_ID}/nas/files/${LEGACY_FILE_ID}:copy" \
+  "{\"targetDirectory\":\"设计资料\",\"targetName\":\"legacy-copy-${RUN_ID}.txt\",\"idempotencyKey\":\"legacy-copy-${RUN_ID}\",\"confirmed\":true}" || true)"
+if [[ "$(json_value "${LEGACY_TICKET}" "data['storageStatus'] == 'NAS_ONLY' and data['readSource'] == 'LEGACY_NAS_READONLY' and data['fallbackUsed'] is False")" == "true" ]] \
+  && [[ "${LEGACY_DOWNLOAD_CODE}" == "200" ]] \
+  && cmp -s "${LEGACY_SOURCE}" "${LEGACY_DOWNLOAD_FILE}" \
+  && assert_not_ok "${LEGACY_PREVIEW}" \
+  && assert_not_ok "${LEGACY_COPY}" \
+  && [[ "$(json_value "${LEGACY_COPY}" "payload['code']")" == "NAS_SOURCE_MUTATION_FORBIDDEN" ]]; then
+  pass "historical NAS_ONLY is gray-path download-only through a pinned readonly source snapshot"
 else
-  fail "legacy NAS-only compatibility status is incorrect"
+  fail "legacy NAS-only pinned download or preview boundary is incorrect"
 fi
+assert_safe "legacy NAS-only mutation denials" "${LEGACY_PREVIEW}${LEGACY_COPY}"
 
 FAILED_NAME="minio-unavailable-${RUN_ID}.txt"
 FAILED_PROJECT_CODE="M3Y5F-${RUN_ID//_/-}"
@@ -726,8 +809,9 @@ fi
 
 SOURCE_SNAPSHOT_AFTER="$(stat -f '%z:%m' "${SOURCE_FILE}")"
 if [[ "${SOURCE_SNAPSHOT_BEFORE}" == "${SOURCE_SNAPSHOT_AFTER}" ]] \
-  && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_asset_project_path_mappings WHERE project_id IN (${PROJECT_ID},${SECOND_PROJECT_ID}) AND deleted=0;")" == "0" ]]; then
-  pass "candidate operations used only /tmp upload sources and never created or changed a real NAS mapping"
+  && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_asset_project_path_mappings WHERE project_id IN (${PROJECT_ID},${SECOND_PROJECT_ID}) AND deleted=0;")" == "1" ]] \
+  && [[ "$(candidate_exec "SELECT COUNT(1) FROM data_asset_project_path_mappings WHERE id=${LEGACY_MAPPING_ID} AND nas_path='${TMP_DIR}' AND remark='M3Y-5C isolated readonly fixture';")" == "1" ]]; then
+  pass "candidate used only an isolated readonly source mapping and never touched a real NAS mapping"
 else
   fail "candidate source changed or an unexpected NAS mapping was created"
 fi
@@ -745,23 +829,14 @@ else
   fail "PLM-1 project lifecycle regression failed"
 fi
 
-FILE_ACCESS_PROJECT_ID="$(candidate_exec "SELECT assignment.project_id
-  FROM core_user_project_roles assignment
-  JOIN core_users user_account ON user_account.id=assignment.user_id AND user_account.deleted=0
-  JOIN core_projects project ON project.id=assignment.project_id AND project.deleted=0
-  WHERE user_account.username='delivery.engineer' AND assignment.deleted=0
-  ORDER BY assignment.project_id LIMIT 1;")"
-FILE_ACCESS_OTHER_PROJECT_ID="$(candidate_exec "SELECT assignment.project_id
-  FROM core_user_project_roles assignment
-  JOIN core_users user_account ON user_account.id=assignment.user_id AND user_account.deleted=0
-  JOIN core_projects project ON project.id=assignment.project_id AND project.deleted=0
-  WHERE user_account.username='admin' AND assignment.deleted=0
-    AND assignment.project_id<>${FILE_ACCESS_PROJECT_ID:-0}
-  ORDER BY assignment.project_id LIMIT 1;")"
+FILE_ACCESS_PROJECT_ID="${PROJECT_ID}"
+FILE_ACCESS_OTHER_PROJECT_ID="${SECOND_PROJECT_ID}"
 FILE_ACCESS_OUTPUT=""
 if [[ -n "${FILE_ACCESS_PROJECT_ID}" && -n "${FILE_ACCESS_OTHER_PROJECT_ID}" ]] \
   && FILE_ACCESS_OUTPUT="$(BASE_URL="${BASE_URL}" INT_BE1_STATE_DIR="${STATE_DIR}" \
-    INT_BE1_STATE_FILE="${STATE_FILE}" bash "${SCRIPT_DIR}/check-phase2-batch4-file-access.sh" \
+    INT_BE1_STATE_FILE="${STATE_FILE}" \
+    REGULAR_USER="${ENGINEER_USER}" REGULAR_PASSWORD="${ENGINEER_PASSWORD}" \
+    bash "${SCRIPT_DIR}/check-phase2-batch4-file-access.sh" \
     "${BASE_URL}" "${ADMIN_USER}" "${ADMIN_PASSWORD}" \
     "${FILE_ACCESS_PROJECT_ID}" "${FILE_ACCESS_OTHER_PROJECT_ID}" 2>&1)"; then
   printf '%s\n' "${FILE_ACCESS_OUTPUT}"

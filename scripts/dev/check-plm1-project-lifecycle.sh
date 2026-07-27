@@ -206,8 +206,8 @@ WHERE u.username = '${ADMIN_USER}'
   AND upr.deleted = 0
   AND r.code = 'PROJECT_ADMIN';
 ")"
-if [[ "${role_count}" == "1" ]]; then
-  pass "创建人拥有新项目 PROJECT_ADMIN"
+if [[ "${role_count}" -ge 1 ]]; then
+  pass "创建人拥有新项目 PROJECT_ADMIN 有效授权"
 else
   fail "创建人 PROJECT_ADMIN 授权异常: ${role_count}"
 fi

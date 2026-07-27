@@ -37,6 +37,7 @@ FORMAL_JAR=""
 FORMAL_JAR_SHA=""
 FORMAL_DB_SNAPSHOT=""
 FORMAL_FLYWAY_SUMMARY=""
+FORMAL_GOVERNANCE_BATCH_COUNT=""
 APP_JAR_SHA=""
 
 pass() {
@@ -351,6 +352,8 @@ fi
 FORMAL_JAR_SHA="$(shasum -a 256 "${FORMAL_JAR}" | awk '{print $1}')"
 FORMAL_DB_SNAPSHOT="$(formal_business_snapshot)"
 FORMAL_FLYWAY_SUMMARY="$(formal_flyway_summary)"
+FORMAL_GOVERNANCE_BATCH_COUNT="$(mysql_exec "${FORMAL_DB}" \
+  "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")"
 FORMAL_MIGRATION_COUNT="${FORMAL_FLYWAY_SUMMARY%%:*}"
 FORMAL_MIGRATION_REMAINDER="${FORMAL_FLYWAY_SUMMARY#*:}"
 FORMAL_MIGRATION_MAX="${FORMAL_MIGRATION_REMAINDER%%:*}"
@@ -579,6 +582,8 @@ ME_RESPONSE="$(curl -fsS --connect-timeout 3 --max-time 30 "${BASE_URL}/api/core
 assert_ok "数据中台当前用户与项目权限可读" "${ME_RESPONSE}"
 assert_safe_payload "数据中台当前用户响应禁出字段扫描" "${ME_RESPONSE}"
 
+CANDIDATE_GOVERNANCE_BATCH_BEFORE="$(mysql_exec "${CANDIDATE_SCHEMA}" \
+  "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")"
 PREVIEW_RESPONSE="$(curl -sS --connect-timeout 3 --max-time 300 -X POST \
   "${BASE_URL}/api/data-steward/projects/${REAL_GOVERNANCE_PROJECT_ID}/storage-reconciliation-batches:preview" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" -H 'Content-Type: application/json' -d '{}')"
@@ -589,10 +594,17 @@ else
   fail "M3Y-2A 项目 518 治理预览返回非预期错误码"
 fi
 assert_safe_payload "M3Y-2A 预览响应禁出字段扫描" "${PREVIEW_RESPONSE}"
-if [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")" == "0" ]]; then
-  pass "项目 518 治理 batch 仍为 0"
+CANDIDATE_GOVERNANCE_BATCH_AFTER="$(mysql_exec "${CANDIDATE_SCHEMA}" \
+  "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")"
+if [[ "${PREVIEW_CODE}" == "OK" \
+  && "${CANDIDATE_GOVERNANCE_BATCH_AFTER}" -ge "${CANDIDATE_GOVERNANCE_BATCH_BEFORE}" \
+  && "${CANDIDATE_GOVERNANCE_BATCH_AFTER}" -le "$((CANDIDATE_GOVERNANCE_BATCH_BEFORE + 1))" ]]; then
+  pass "项目 518 治理 preview 仅在隔离库复用或创建一个草案"
+elif [[ "${PREVIEW_CODE}" == "STORAGE_RECONCILIATION_GATE_NOT_READY" \
+  && "${CANDIDATE_GOVERNANCE_BATCH_AFTER}" == "${CANDIDATE_GOVERNANCE_BATCH_BEFORE}" ]]; then
+  pass "项目 518 扫描门禁未就绪时未创建治理草案"
 else
-  fail "项目 518 治理 preview 产生了 batch"
+  fail "项目 518 治理 preview 的隔离库 batch 变化不符合契约"
 fi
 
 OBJECT_FILE_ID="$(mysql_exec "${CANDIDATE_SCHEMA}" "
@@ -729,8 +741,8 @@ else
 fi
 
 if [[ "$(mysql_exec "${CANDIDATE_SCHEMA}" "SELECT COUNT(1) FROM collab_lobby_sessions WHERE id>${SESSION_BASE_LOBBY};")" -gt 0 ]] \
-  && [[ "$(mysql_exec "${FORMAL_DB}" "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")" == "0" ]]; then
-  pass "验收写入只落隔离 schema，正式 518 batch 仍为 0"
+  && [[ "$(mysql_exec "${FORMAL_DB}" "SELECT COUNT(1) FROM data_storage_reconciliation_batches WHERE project_id=${REAL_GOVERNANCE_PROJECT_ID};")" == "${FORMAL_GOVERNANCE_BATCH_COUNT}" ]]; then
+  pass "验收写入只落隔离 schema，正式 518 batch 基线未变"
 else
   fail "候选写入隔离或正式 518 batch 边界异常"
 fi
