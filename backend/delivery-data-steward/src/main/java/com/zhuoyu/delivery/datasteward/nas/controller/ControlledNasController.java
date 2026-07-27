@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.nas.controller;
 
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.datasteward.nas.application.ControlledNasApplicationService;
+import com.zhuoyu.delivery.datasteward.nas.application.ObjectPrimaryCutoverApplicationService;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryCreateRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryMoveRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryQuarantineRequest;
@@ -14,6 +15,8 @@ import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasOperationRes
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasQuarantineRecordResponse;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasWriteTrialConfigRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasWriteTrialStatusResponse;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.ObjectPrimaryCutoverRequest;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.ObjectPrimaryCutoverResponse;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -34,13 +37,34 @@ public class ControlledNasController {
 
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final ControlledNasApplicationService controlledNasApplicationService;
+    private final ObjectPrimaryCutoverApplicationService objectPrimaryCutoverApplicationService;
 
     public ControlledNasController(
         SecurityPrincipalAccessor securityPrincipalAccessor,
-        ControlledNasApplicationService controlledNasApplicationService
+        ControlledNasApplicationService controlledNasApplicationService,
+        ObjectPrimaryCutoverApplicationService objectPrimaryCutoverApplicationService
     ) {
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.controlledNasApplicationService = controlledNasApplicationService;
+        this.objectPrimaryCutoverApplicationService = objectPrimaryCutoverApplicationService;
+    }
+
+    @GetMapping("/object-primary-cutover")
+    public ApiResponse<ObjectPrimaryCutoverResponse> previewObjectPrimaryCutover(
+        @PathVariable Long projectId
+    ) {
+        var principal = requirePrincipal();
+        return ApiResponse.success(objectPrimaryCutoverApplicationService.preview(principal.userId(), projectId));
+    }
+
+    @PostMapping("/object-primary-cutover")
+    public ApiResponse<ObjectPrimaryCutoverResponse> executeObjectPrimaryCutover(
+        @PathVariable Long projectId,
+        @RequestBody(required = false) ObjectPrimaryCutoverRequest request
+    ) {
+        var principal = requirePrincipal();
+        return ApiResponse.success(objectPrimaryCutoverApplicationService.execute(
+            principal.userId(), projectId, request));
     }
 
     @GetMapping("/write-trial")

@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.asset.dto;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.api.PageResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -1251,7 +1252,14 @@ public final class AssetDtos {
         String ownershipConfidence,
         String ownershipSource,
         Boolean registered,
-        String registrationStatus
+        String registrationStatus,
+        FileCapabilityResponse capabilities
+    ) {
+    }
+
+    public record FileCapabilityResponse(
+        java.util.Set<FileAction> allowedActions,
+        String disabledReason
     ) {
     }
 
@@ -1293,7 +1301,8 @@ public final class AssetDtos {
         String ownershipConfidence,
         String ownershipSource,
         Boolean registered,
-        String registrationStatus
+        String registrationStatus,
+        FileCapabilityResponse capabilities
     ) {
     }
 

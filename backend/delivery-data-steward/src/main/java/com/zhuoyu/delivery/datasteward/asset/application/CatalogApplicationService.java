@@ -2,12 +2,15 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogDirectoryChildrenResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AuditContextResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogDirectoryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogEventSummary;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogFileDetailResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogFileResponse;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileCapabilityResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogSearchRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CatalogSearchResponse;
@@ -19,7 +22,9 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PermissionEvidence;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PermissionProofResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
+import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
 import com.zhuoyu.delivery.shared.api.PageResponse;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import java.io.File;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -31,6 +36,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,6 +73,7 @@ public class CatalogApplicationService {
                        WHEN COALESCE(mig.failed, 0) = 1 THEN 'HISTORICAL_NAS_RETRY_REQUIRED'
                        ELSE 'NONE'
                    END AS access_source,
+                   COALESCE(source_binding.source_state, 'SOURCE_UNKNOWN') AS source_state,
         """;
     private static final String CATALOG_STORAGE_STATE_JOINS = """
             LEFT JOIN (
@@ -85,6 +93,10 @@ public class CatalogApplicationService {
                 WHERE deleted = 0
                 GROUP BY file_id
             ) mig ON mig.file_id = f.id
+            LEFT JOIN data_file_source_bindings source_binding
+              ON source_binding.file_id = f.id
+             AND source_binding.deleted = 0
+             AND source_binding.delete_token = 0
         """;
 
     private final BimAssetRepository bimAssetRepository;
@@ -92,19 +104,31 @@ public class CatalogApplicationService {
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
     private final AuditLogApplicationService auditLogApplicationService;
+    private final ProjectAccessApplicationService projectAccessApplicationService;
+    private final ProjectAuthorizationApplicationService projectAuthorizationApplicationService;
+    private final FileCapabilityPolicy fileCapabilityPolicy;
+    private final LogicalDirectoryRepository logicalDirectoryRepository;
 
     public CatalogApplicationService(
         BimAssetRepository bimAssetRepository,
         AssetPathMappingRepository pathMappingRepository,
         NamedParameterJdbcTemplate jdbcTemplate,
         SecurityPrincipalAccessor securityPrincipalAccessor,
-        AuditLogApplicationService auditLogApplicationService
+        AuditLogApplicationService auditLogApplicationService,
+        ProjectAccessApplicationService projectAccessApplicationService,
+        ProjectAuthorizationApplicationService projectAuthorizationApplicationService,
+        FileCapabilityPolicy fileCapabilityPolicy,
+        LogicalDirectoryRepository logicalDirectoryRepository
     ) {
         this.bimAssetRepository = bimAssetRepository;
         this.pathMappingRepository = pathMappingRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.securityPrincipalAccessor = securityPrincipalAccessor;
         this.auditLogApplicationService = auditLogApplicationService;
+        this.projectAccessApplicationService = projectAccessApplicationService;
+        this.projectAuthorizationApplicationService = projectAuthorizationApplicationService;
+        this.fileCapabilityPolicy = fileCapabilityPolicy;
+        this.logicalDirectoryRepository = logicalDirectoryRepository;
     }
 
     // ===== catalog projects =====
@@ -237,7 +261,9 @@ public class CatalogApplicationService {
         Map<String, DirectoryAccumulator> directoriesByPath = new LinkedHashMap<>();
         List<PhysicalFileItem> physicalFiles = new ArrayList<>();
         mergeLogicalDirectChildren(project, safeDirectoryPath, directoriesByPath);
-        mergePhysicalDirectChildren(project, safeDirectoryPath, directoriesByPath, physicalFiles);
+        if (!objectPrimaryReady(projectId)) {
+            mergePhysicalDirectChildren(project, safeDirectoryPath, directoriesByPath, physicalFiles);
+        }
 
         List<CatalogFileResponse> registeredFiles = queryDirectCatalogFiles(
             userId, projectId, safeDirectoryPath, keyword, fileExt, fileKind,
@@ -269,6 +295,13 @@ public class CatalogApplicationService {
             directories,
             filesPage
         );
+    }
+
+    private boolean objectPrimaryReady(Long projectId) {
+        return logicalDirectoryRepository.findWorkspace(projectId)
+            .map(workspace -> "OBJECT_PRIMARY".equalsIgnoreCase(workspace.storageMode())
+                && "READY".equalsIgnoreCase(workspace.workspaceStatus()))
+            .orElse(false);
     }
 
     // ===== catalog files =====
@@ -527,6 +560,7 @@ public class CatalogApplicationService {
     }
 
     private RowMapper<CatalogFileResponse> catalogFileRowMapper(Long userId) {
+        Map<Long, Set<FileAction>> actionGrantsByProject = new HashMap<>();
         return (rs, rowNum) -> {
             Long fileId = rs.getLong("file_id");
             Long pId = rs.getLong("project_id");
@@ -538,6 +572,13 @@ public class CatalogApplicationService {
             String status = deriveStatus(rs.getString("process_status"), rs.getString("review_status"));
             String fileName = rs.getString("original_name");
             String ext = extensionOf(fileName);
+            FileCapabilityPolicy.Decision capability = fileCapabilityPolicy.decide(new FileCapabilityPolicy.Input(
+                true,
+                lifecycleState(rs.getString("process_status")),
+                rs.getString("storage_state"),
+                rs.getString("source_state"),
+                actionGrantsByProject.computeIfAbsent(pId, ignored -> grantedFileActions(userId, pId))
+            ));
             String safeLogicalPath = safeCatalogLogicalPath(
                 pId,
                 rs.getString("project_code"),
@@ -578,7 +619,8 @@ public class CatalogApplicationService {
                     rs.getString("ownership_confidence"),
                     rs.getString("ownership_source"),
                     true,
-                    "REGISTERED"
+                    "REGISTERED",
+                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason())
             );
         };
     }
@@ -612,6 +654,13 @@ public class CatalogApplicationService {
                 String status = deriveStatus(rs.getString("process_status"), rs.getString("review_status"));
                 String fileName = rs.getString("original_name");
                 String ext = extensionOf(fileName);
+                FileCapabilityPolicy.Decision capability = fileCapabilityPolicy.decide(new FileCapabilityPolicy.Input(
+                    true,
+                    lifecycleState(rs.getString("process_status")),
+                    rs.getString("storage_state"),
+                    rs.getString("source_state"),
+                    grantedFileActions(userId, pId)
+                ));
                 String safeLogicalPath = safeCatalogLogicalPath(
                     pId,
                     rs.getString("project_code"),
@@ -651,7 +700,8 @@ public class CatalogApplicationService {
                     rs.getString("ownership_confidence"),
                     rs.getString("ownership_source"),
                     true,
-                    "REGISTERED"
+                    "REGISTERED",
+                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason())
                 );
             });
         return rows.stream().findFirst().orElse(null);
@@ -1040,8 +1090,54 @@ public class CatalogApplicationService {
             null,
             null,
             false,
-            "UNREGISTERED"
+            "UNREGISTERED",
+            new FileCapabilityResponse(Set.of(FileAction.VIEW), "文件尚未登记，请等待扫描入库")
         );
+    }
+
+    private Set<FileAction> grantedFileActions(Long userId, Long projectId) {
+        var project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
+        Set<String> permissionCodes = projectAuthorizationApplicationService
+            .listEffectivePermissions(userId, projectId).stream()
+            .map(permission -> permission.code().toUpperCase(Locale.ROOT))
+            .collect(Collectors.toSet());
+        EnumSet<FileAction> actions = EnumSet.of(FileAction.VIEW);
+        addGranted(actions, permissionCodes, FileAction.PREVIEW, "DATA_STEWARD_FILE_PREVIEW");
+        addGranted(actions, permissionCodes, FileAction.DOWNLOAD, "DATA_STEWARD_FILE_DOWNLOAD");
+        for (FileAction action : FileAction.values()) {
+            if (permissionCodes.contains(action.permissionCode())) {
+                actions.add(action);
+            }
+        }
+        if (Set.of("PROJECT_ADMIN", "DELIVERY_ENGINEER").contains(project.roleCode())) {
+            actions.addAll(Set.of(
+                FileAction.UPLOAD_VERSION,
+                FileAction.COPY,
+                FileAction.MOVE,
+                FileAction.RENAME,
+                FileAction.ZIP
+            ));
+        }
+        if ("PROJECT_ADMIN".equals(project.roleCode())) {
+            actions.add(FileAction.TRASH);
+            actions.add(FileAction.RESTORE);
+        }
+        return Set.copyOf(actions);
+    }
+
+    private static void addGranted(
+        EnumSet<FileAction> actions,
+        Set<String> permissionCodes,
+        FileAction action,
+        String legacyPermissionCode
+    ) {
+        if (permissionCodes.contains(action.permissionCode()) || permissionCodes.contains(legacyPermissionCode)) {
+            actions.add(action);
+        }
+    }
+
+    private static String lifecycleState(String processStatus) {
+        return "QUARANTINED".equalsIgnoreCase(processStatus) ? "QUARANTINED" : "ACTIVE";
     }
 
     private boolean unregisteredFileMatches(

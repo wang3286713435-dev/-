@@ -125,6 +125,30 @@ public final class ControlledNasDtos {
     ) {
     }
 
+    public record ObjectPrimaryCutoverRequest(
+        Boolean confirmed,
+        Long expectedGeneration
+    ) {
+    }
+
+    public record ObjectPrimaryCutoverResponse(
+        Long projectId,
+        String storageMode,
+        String workspaceStatus,
+        Long cutoverGeneration,
+        Boolean legacyReadonlyEnabled,
+        Boolean eligible,
+        Boolean alreadyCutOver,
+        Long totalFileCount,
+        Long objectStoredCount,
+        Long nasOnlyCount,
+        Long repairRequiredCount,
+        Long directoryConflictCount,
+        Long unmappedFileCount,
+        List<String> blockerCodes
+    ) {
+    }
+
     public record NasOperationResponse(
         Long operationId,
         Long projectId,

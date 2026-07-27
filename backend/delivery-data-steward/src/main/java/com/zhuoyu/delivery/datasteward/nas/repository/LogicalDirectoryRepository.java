@@ -22,7 +22,8 @@ public class LogicalDirectoryRepository {
 
     public Optional<WorkspaceRecord> findWorkspace(Long projectId) {
         return jdbcTemplate.query("""
-            SELECT project_id, root_directory_id, storage_mode, workspace_status
+            SELECT project_id, root_directory_id, storage_mode, workspace_status,
+                   cutover_generation, legacy_readonly_enabled, row_version
             FROM data_project_storage_workspaces
             WHERE project_id = :projectId
               AND deleted = 0
@@ -31,8 +32,174 @@ public class LogicalDirectoryRepository {
             rs.getLong("project_id"),
             rs.getLong("root_directory_id"),
             rs.getString("storage_mode"),
-            rs.getString("workspace_status")
+            rs.getString("workspace_status"),
+            rs.getLong("cutover_generation"),
+            rs.getBoolean("legacy_readonly_enabled"),
+            rs.getLong("row_version")
         )).stream().findFirst();
+    }
+
+    public Optional<WorkspaceRecord> lockWorkspace(Long projectId) {
+        return jdbcTemplate.query("""
+            SELECT project_id, root_directory_id, storage_mode, workspace_status,
+                   cutover_generation, legacy_readonly_enabled, row_version
+            FROM data_project_storage_workspaces
+            WHERE project_id = :projectId
+              AND deleted = 0
+            LIMIT 1
+            FOR UPDATE
+            """, new MapSqlParameterSource("projectId", projectId), (rs, rowNum) -> new WorkspaceRecord(
+            rs.getLong("project_id"),
+            rs.getLong("root_directory_id"),
+            rs.getString("storage_mode"),
+            rs.getString("workspace_status"),
+            rs.getLong("cutover_generation"),
+            rs.getBoolean("legacy_readonly_enabled"),
+            rs.getLong("row_version")
+        )).stream().findFirst();
+    }
+
+    public CutoverInventory readCutoverInventory(Long projectId) {
+        FileStorageCounts counts = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1) AS total_count,
+                   COALESCE(SUM(CASE WHEN COALESCE(objects.object_stored, 0) = 1 THEN 1 ELSE 0 END), 0)
+                       AS object_stored_count,
+                   COALESCE(SUM(CASE WHEN COALESCE(objects.repair_required, 0) = 1 THEN 1 ELSE 0 END), 0)
+                       AS repair_required_count
+            FROM data_file_resources file
+            LEFT JOIN (
+                SELECT version.file_id,
+                       MAX(CASE
+                           WHEN version.active = 1
+                            AND version.storage_state = 'OBJECT_STORED'
+                            AND object.storage_state = 'OBJECT_STORED'
+                            AND object.deleted = 0
+                           THEN 1 ELSE 0 END) AS object_stored,
+                       MAX(CASE
+                           WHEN version.active = 1
+                            AND (version.storage_state IN ('OBJECT_REPAIR_REQUIRED', 'OBJECT_UNREADABLE')
+                                 OR object.storage_state IN ('OBJECT_REPAIR_REQUIRED', 'OBJECT_UNREADABLE'))
+                           THEN 1 ELSE 0 END) AS repair_required
+                FROM data_file_object_versions version
+                JOIN data_storage_objects object ON object.id = version.storage_object_id
+                WHERE version.deleted = 0
+                GROUP BY version.file_id
+            ) objects ON objects.file_id = file.id
+            WHERE file.project_id = :projectId
+              AND file.deleted = 0
+            """, new MapSqlParameterSource("projectId", projectId), (rs, rowNum) -> new FileStorageCounts(
+            rs.getLong("total_count"),
+            rs.getLong("object_stored_count"),
+            rs.getLong("repair_required_count")
+        ));
+        Long conflicts = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM (
+                SELECT COALESCE(NULLIF(file.logical_path, ''), file.original_name) AS logical_identity
+                FROM data_file_resources file
+                WHERE file.project_id = :projectId
+                  AND file.deleted = 0
+                GROUP BY COALESCE(NULLIF(file.logical_path, ''), file.original_name)
+                HAVING COUNT(1) > 1
+            ) duplicated
+            """, new MapSqlParameterSource("projectId", projectId), Long.class);
+        Long unmapped = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+            FROM data_file_resources file
+            LEFT JOIN data_nas_directory_records directory
+              ON directory.project_id = file.project_id
+             AND directory.relative_path = CASE
+                    WHEN file.logical_path IS NULL OR file.logical_path = ''
+                      OR LOCATE('/', file.logical_path) = 0 THEN ''
+                    ELSE LEFT(
+                        file.logical_path,
+                        CHAR_LENGTH(file.logical_path)
+                          - CHAR_LENGTH(SUBSTRING_INDEX(file.logical_path, '/', -1)) - 1
+                    )
+                 END
+             AND directory.status = 'ACTIVE'
+             AND directory.deleted = 0
+            WHERE file.project_id = :projectId
+              AND file.deleted = 0
+              AND directory.id IS NULL
+            """, new MapSqlParameterSource("projectId", projectId), Long.class);
+        long total = counts == null ? 0L : counts.totalCount();
+        long stored = counts == null ? 0L : counts.objectStoredCount();
+        long repair = counts == null ? 0L : counts.repairRequiredCount();
+        return new CutoverInventory(
+            total,
+            stored,
+            Math.max(0L, total - stored - repair),
+            repair,
+            conflicts == null ? 0L : conflicts,
+            unmapped == null ? 0L : unmapped
+        );
+    }
+
+    public int promoteDirectoriesToLogicalObject(Long projectId, Long operatorId) {
+        return jdbcTemplate.update("""
+            UPDATE data_nas_directory_records
+            SET directory_mode = 'LOGICAL_OBJECT',
+                updated_by = :operatorId
+            WHERE project_id = :projectId
+              AND deleted = 0
+              AND directory_mode <> 'LOGICAL_OBJECT'
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("operatorId", operatorId));
+    }
+
+    public int bindFilesToLogicalDirectories(Long projectId, Long operatorId) {
+        return jdbcTemplate.update("""
+            UPDATE data_file_resources file
+            JOIN data_nas_directory_records directory
+              ON directory.project_id = file.project_id
+             AND directory.relative_path = CASE
+                    WHEN file.logical_path IS NULL OR file.logical_path = ''
+                      OR LOCATE('/', file.logical_path) = 0 THEN ''
+                    ELSE LEFT(
+                        file.logical_path,
+                        CHAR_LENGTH(file.logical_path)
+                          - CHAR_LENGTH(SUBSTRING_INDEX(file.logical_path, '/', -1)) - 1
+                    )
+                 END
+             AND directory.status = 'ACTIVE'
+             AND directory.deleted = 0
+            SET file.logical_directory_id = directory.id,
+                file.row_version = file.row_version + 1,
+                file.updated_by = :operatorId
+            WHERE file.project_id = :projectId
+              AND file.deleted = 0
+              AND (file.logical_directory_id IS NULL OR file.logical_directory_id <> directory.id)
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("operatorId", operatorId));
+    }
+
+    public boolean promoteWorkspace(
+        Long projectId,
+        Long expectedGeneration,
+        Long nextGeneration,
+        Long operatorId
+    ) {
+        return jdbcTemplate.update("""
+            UPDATE data_project_storage_workspaces
+            SET storage_mode = 'OBJECT_PRIMARY',
+                workspace_status = 'READY',
+                failure_reason = NULL,
+                cutover_generation = :nextGeneration,
+                legacy_readonly_enabled = 1,
+                cutover_at = COALESCE(cutover_at, CURRENT_TIMESTAMP),
+                row_version = row_version + 1,
+                updated_by = :operatorId
+            WHERE project_id = :projectId
+              AND cutover_generation = :expectedGeneration
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("expectedGeneration", expectedGeneration)
+            .addValue("nextGeneration", nextGeneration)
+            .addValue("operatorId", operatorId)) == 1;
     }
 
     public List<LogicalDirectoryRecord> list(Long projectId) {
@@ -322,7 +489,27 @@ public class LogicalDirectoryRepository {
         Long projectId,
         Long rootDirectoryId,
         String storageMode,
-        String workspaceStatus
+        String workspaceStatus,
+        Long cutoverGeneration,
+        boolean legacyReadonlyEnabled,
+        Long rowVersion
+    ) {
+    }
+
+    public record CutoverInventory(
+        Long totalFileCount,
+        Long objectStoredCount,
+        Long nasOnlyCount,
+        Long repairRequiredCount,
+        Long directoryConflictCount,
+        Long unmappedFileCount
+    ) {
+    }
+
+    private record FileStorageCounts(
+        Long totalCount,
+        Long objectStoredCount,
+        Long repairRequiredCount
     ) {
     }
 
