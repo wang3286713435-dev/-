@@ -2899,10 +2899,12 @@ async function performRefresh() {
   try {
     const criticalRequests: Array<Promise<unknown>> = [
       loadReadiness(),
-      loadReadPolicy()
+      loadReadPolicy(),
+      loadCoverageReport()
     ];
     if (canManageObjectificationQueue.value) {
       criticalRequests.push(loadAutopilotStatus());
+      criticalRequests.push(loadNasLedgerHealth());
     } else {
       queueOverview.value = null;
       autopilotStatus.value = null;
@@ -2925,10 +2927,6 @@ async function performRefresh() {
       clearProjectScopedState();
     }
     await Promise.allSettled(criticalRequests);
-    await Promise.allSettled([
-      loadCoverageReport(),
-      ...(canManageObjectificationQueue.value ? [loadNasLedgerHealth()] : [])
-    ]);
   } finally {
     loading.value = false;
   }
