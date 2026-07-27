@@ -81,12 +81,59 @@ public class FileAccessTicketRepository {
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
 
+    public Long insertLegacyNas(
+        String ticket,
+        Long fileId,
+        Long projectId,
+        Long userId,
+        String traceId,
+        String downloadMode,
+        Long sourceBindingId,
+        Long sourceBindingRowVersion,
+        Long sourceSnapshotSizeBytes,
+        Long sourceSnapshotMtimeMillis,
+        Instant expiresAt
+    ) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update("""
+            INSERT INTO data_file_access_tickets (
+                ticket, file_id, project_id, user_id, action, trace_id,
+                download_mode, status, read_policy,
+                source_binding_id, source_binding_row_version,
+                source_snapshot_size_bytes, source_snapshot_mtime_millis,
+                expires_at
+            ) VALUES (
+                :ticket, :fileId, :projectId, :userId, 'DOWNLOAD', :traceId,
+                :downloadMode, 'ACTIVE', 'LEGACY_NAS_PINNED',
+                :sourceBindingId, :sourceBindingRowVersion,
+                :sourceSnapshotSizeBytes, :sourceSnapshotMtimeMillis,
+                :expiresAt
+            )
+            """, new MapSqlParameterSource()
+            .addValue("ticket", ticket)
+            .addValue("fileId", fileId)
+            .addValue("projectId", projectId)
+            .addValue("userId", userId)
+            .addValue("traceId", traceId)
+            .addValue("downloadMode", downloadMode)
+            .addValue("sourceBindingId", sourceBindingId)
+            .addValue("sourceBindingRowVersion", sourceBindingRowVersion)
+            .addValue("sourceSnapshotSizeBytes", sourceSnapshotSizeBytes)
+            .addValue("sourceSnapshotMtimeMillis", sourceSnapshotMtimeMillis)
+            .addValue("expiresAt", Timestamp.from(expiresAt)), keyHolder, new String[] {"id"});
+        return Objects.requireNonNull(keyHolder.getKey()).longValue();
+    }
+
     public Optional<AccessTicketRow> findByTicket(String ticket) {
         var rows = jdbcTemplate.query("""
             SELECT access_ticket.id, access_ticket.ticket, access_ticket.file_id,
                    access_ticket.project_id, access_ticket.user_id, access_ticket.action,
                    access_ticket.trace_id, access_ticket.download_mode, access_ticket.status,
                    access_ticket.read_policy, access_ticket.source_object_version_id,
+                   access_ticket.source_binding_id,
+                   access_ticket.source_binding_row_version,
+                   access_ticket.source_snapshot_size_bytes,
+                   access_ticket.source_snapshot_mtime_millis,
                    COALESCE(object_version.checksum, storage_object.checksum) AS source_object_checksum,
                    access_ticket.expires_at, access_ticket.used_at, access_ticket.created_at
             FROM data_file_access_tickets access_ticket
@@ -112,6 +159,10 @@ public class FileAccessTicketRepository {
                     rs.getString("status"),
                     rs.getString("read_policy"),
                     rs.getObject("source_object_version_id", Long.class),
+                    rs.getObject("source_binding_id", Long.class),
+                    rs.getObject("source_binding_row_version", Long.class),
+                    rs.getObject("source_snapshot_size_bytes", Long.class),
+                    rs.getObject("source_snapshot_mtime_millis", Long.class),
                     rs.getString("source_object_checksum"),
                     expiresAt == null ? null : expiresAt.toInstant(),
                     usedAt == null ? null : usedAt.toInstant(),
@@ -174,6 +225,10 @@ public class FileAccessTicketRepository {
         String status,
         String readPolicy,
         Long sourceObjectVersionId,
+        Long sourceBindingId,
+        Long sourceBindingRowVersion,
+        Long sourceSnapshotSizeBytes,
+        Long sourceSnapshotMtimeMillis,
         String sourceObjectChecksum,
         Instant expiresAt,
         Instant usedAt,

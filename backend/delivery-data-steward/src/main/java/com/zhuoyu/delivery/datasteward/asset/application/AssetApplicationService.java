@@ -1187,14 +1187,16 @@ public class AssetApplicationService {
             recordFileAccessAudit(file, "asset.file.download_strategy.denied", userId, "DOWNLOAD_FORBIDDEN");
             throw new BusinessException("ASSET_FILE_DOWNLOAD_FORBIDDEN", "当前账号没有下载该文件的权限", HttpStatus.FORBIDDEN);
         }
-        StorageService.ReadDecision readDecision;
+        PreparedAccessRead preparedRead;
         try {
-            readDecision = storageService.ensureReadable(file);
+            preparedRead = prepareAccessRead(file, "DOWNLOAD");
         } catch (BusinessException exception) {
             recordFileAccessAudit(file, "asset.file.download_strategy.failed", userId, exception.getCode());
             throw exception;
         }
-        boolean accelerated = isAcceleratedDownloadCandidate(file);
+        StorageService.ReadDecision readDecision = preparedRead.readDecision();
+        boolean accelerated = preparedRead.legacyNasSnapshot() == null
+            && isAcceleratedDownloadCandidate(file);
         CloudCacheLink cloudCacheLink = CloudCacheLink.miss();
         boolean cloudCacheHit = cloudCacheLink.hit();
         return new FileDownloadStrategyResponse(
@@ -1262,19 +1264,55 @@ public class AssetApplicationService {
                 "当前文件不属于大文件下载候选，请使用普通受控下载。", HttpStatus.PRECONDITION_FAILED);
         }
 
-        StorageService.ReadDecision readDecision;
+        PreparedAccessRead preparedRead;
         try {
-            readDecision = storageService.ensureReadable(file);
+            preparedRead = prepareAccessRead(file, action);
         } catch (BusinessException exception) {
             recordFileAccessAudit(file, "asset.file.access.failed", userId, exception.getCode());
             throw exception;
         }
+        if (requireAcceleratedCandidate && preparedRead.legacyNasSnapshot() != null) {
+            throw new BusinessException(
+                "ASSET_ACCELERATED_DOWNLOAD_OBJECT_REQUIRED",
+                "文件尚未对象化，仅支持普通受控下载。",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
+        acceleratedCandidate = preparedRead.legacyNasSnapshot() == null && acceleratedCandidate;
+        StorageService.ReadDecision readDecision = preparedRead.readDecision();
 
         Instant expiresAt = Instant.now().plus(5, ChronoUnit.MINUTES);
         String ticket = UUID.randomUUID().toString().replace("-", "");
         String traceId = currentTraceId();
-        Long ticketId = fileAccessTicketRepository.insert(ticket, file.fileId(), file.projectId(), userId, action,
-            traceId, downloadMode, readDecision.objectVersionId(), expiresAt);
+        Long ticketId;
+        if (preparedRead.legacyNasSnapshot() == null) {
+            ticketId = fileAccessTicketRepository.insert(
+                ticket,
+                file.fileId(),
+                file.projectId(),
+                userId,
+                action,
+                traceId,
+                downloadMode,
+                readDecision.objectVersionId(),
+                expiresAt
+            );
+        } else {
+            StorageService.LegacyNasDownloadSnapshot legacy = preparedRead.legacyNasSnapshot();
+            ticketId = fileAccessTicketRepository.insertLegacyNas(
+                ticket,
+                file.fileId(),
+                file.projectId(),
+                userId,
+                traceId,
+                downloadMode,
+                legacy.sourceBindingId(),
+                legacy.sourceBindingRowVersion(),
+                legacy.sizeBytes(),
+                legacy.sourceMtimeMillis(),
+                expiresAt
+            );
+        }
         recordFileAccessAudit(file,
             cloudCacheHit ? "asset.file.cloud_cache_download.ticket.create" : ticketActionCode(action, downloadMode),
             userId, "ticket=" + ticketId, readDecision);
@@ -1289,7 +1327,7 @@ public class AssetApplicationService {
             file.fileName(),
             safeSizeBytes(file),
             ACCELERATED_DOWNLOAD_THRESHOLD_BYTES,
-            previewable,
+            preparedRead.legacyNasSnapshot() == null && previewable,
             downloadable,
             acceleratedCandidate,
             cloudCacheHit ? DOWNLOAD_METHOD_CLOUD_CACHE : ("DOWNLOAD".equals(action) ? recommendedDownloadMethod(acceleratedCandidate) : DOWNLOAD_METHOD_STANDARD),
@@ -1320,6 +1358,13 @@ public class AssetApplicationService {
 
         FileAssetResponse file = getFileById(row.userId(), row.fileId());
         validateFileLifecycle(file);
+        if (!Objects.equals(file.projectId(), row.projectId())) {
+            throw new BusinessException(
+                "ASSET_FILE_ACCESS_FORBIDDEN",
+                "访问票据与文件项目不一致",
+                HttpStatus.FORBIDDEN
+            );
+        }
         if (!hasFilePermission(row.userId(), file.projectId(),
             "PREVIEW".equalsIgnoreCase(row.action()) ? PERMISSION_FILE_PREVIEW : PERMISSION_FILE_DOWNLOAD)) {
             recordFileAccessAudit(file, "asset.file.access.denied", row.userId(), row.action() + "_PERMISSION_REVOKED");
@@ -1332,14 +1377,33 @@ public class AssetApplicationService {
 
         StorageService.StoredResource storedResource;
         try {
-            storedResource = "OBJECT_VERSION_PINNED".equalsIgnoreCase(row.readPolicy())
-                ? storageService.openExactObjectVersion(
+            if ("OBJECT_VERSION_PINNED".equalsIgnoreCase(row.readPolicy())) {
+                storedResource = storageService.openExactObjectVersion(
                     file.fileId(),
                     row.sourceObjectVersionId(),
                     row.sourceObjectChecksum(),
                     null
-                )
-                : storageService.openReadable(file);
+                );
+            } else if ("LEGACY_NAS_PINNED".equalsIgnoreCase(row.readPolicy())) {
+                if (!"DOWNLOAD".equalsIgnoreCase(row.action())) {
+                    throw new BusinessException(
+                        "LEGACY_NAS_DOWNLOAD_NOT_ALLOWED",
+                        "遗留 NAS 来源仅允许受控下载。",
+                        HttpStatus.PRECONDITION_FAILED
+                    );
+                }
+                storedResource = storageService.openPinnedLegacyNas(
+                    row.projectId(),
+                    row.fileId(),
+                    row.sourceBindingId(),
+                    row.sourceBindingRowVersion(),
+                    row.sourceSnapshotSizeBytes(),
+                    row.sourceSnapshotMtimeMillis(),
+                    file.fileName()
+                );
+            } else {
+                storedResource = storageService.openReadable(file);
+            }
         } catch (BusinessException exception) {
             recordFileAccessAudit(file, "asset.file.access.failed", row.userId(), exception.getCode());
             throw exception;
@@ -1362,6 +1426,26 @@ public class AssetApplicationService {
             storedResource.storageHealth(),
             storedResource.objectReadable()
         );
+    }
+
+    private PreparedAccessRead prepareAccessRead(FileAssetResponse file, String action) {
+        try {
+            return new PreparedAccessRead(storageService.ensureReadable(file), null);
+        } catch (BusinessException exception) {
+            if (!"DOWNLOAD".equalsIgnoreCase(action)
+                || !"FILE_NOT_OBJECTIFIED".equals(exception.getCode())) {
+                throw exception;
+            }
+            StorageService.LegacyNasDownloadSnapshot legacy = storageService
+                .prepareLegacyNasDownload(file.projectId(), file.fileId());
+            return new PreparedAccessRead(legacy.readDecision(), legacy);
+        }
+    }
+
+    private record PreparedAccessRead(
+        StorageService.ReadDecision readDecision,
+        StorageService.LegacyNasDownloadSnapshot legacyNasSnapshot
+    ) {
     }
 
     public FileStorageStatusResponse getFileStorageStatus(Long userId, Long fileId) {

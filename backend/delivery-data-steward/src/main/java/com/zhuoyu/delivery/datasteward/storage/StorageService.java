@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import okhttp3.OkHttpClient;
@@ -158,6 +159,84 @@ public class StorageService implements ObjectificationReadPort {
         }
         return openObjectReadable(
             activeObjectReference, file, objectStatus.objectVersionId());
+    }
+
+    public LegacyNasDownloadSnapshot prepareLegacyNasDownload(
+        Long projectId,
+        Long fileId
+    ) {
+        NasSourceSnapshot binding = findPinnedLegacyNasSource(projectId, fileId)
+            .orElseThrow(StorageService::legacyNasDownloadNotAllowed);
+        Path path = resolveNasPath(new StorageReference("NAS", null, null, binding.sourceLocator()));
+        SourceFileSnapshot actual = sourceFileSnapshot(path);
+        if (binding.sizeBytes() != actual.sizeBytes()
+            || binding.sourceMtimeMillis() != actual.sourceMtimeMillis()) {
+            throw legacyNasSourceSnapshotChanged();
+        }
+        return new LegacyNasDownloadSnapshot(
+            binding.id(),
+            binding.rowVersion(),
+            binding.sizeBytes(),
+            binding.sourceMtimeMillis(),
+            new ReadDecision(
+                "NAS_ONLY",
+                "LEGACY_NAS_READONLY",
+                false,
+                "legacy_nas_only_download",
+                "SOURCE_READABLE",
+                false,
+                "文件尚未对象化，本次仅通过固定来源快照受控下载。",
+                null,
+                null
+            )
+        );
+    }
+
+    public StoredResource openPinnedLegacyNas(
+        Long projectId,
+        Long fileId,
+        Long sourceBindingId,
+        Long sourceBindingRowVersion,
+        Long expectedSizeBytes,
+        Long expectedSourceMtimeMillis,
+        String fileName
+    ) {
+        if (projectId == null || fileId == null || sourceBindingId == null
+            || sourceBindingRowVersion == null || expectedSizeBytes == null
+            || expectedSourceMtimeMillis == null) {
+            throw legacyNasDownloadNotAllowed();
+        }
+        NasSourceSnapshot binding = findPinnedLegacyNasSource(
+            projectId,
+            fileId,
+            sourceBindingId,
+            sourceBindingRowVersion,
+            expectedSizeBytes,
+            expectedSourceMtimeMillis
+        ).orElseThrow(StorageService::legacyNasSourceSnapshotChanged);
+        Path path = resolveNasPath(new StorageReference("NAS", null, null, binding.sourceLocator()));
+        SourceFileSnapshot actual = sourceFileSnapshot(path);
+        if (actual.sizeBytes() != expectedSizeBytes
+            || actual.sourceMtimeMillis() != expectedSourceMtimeMillis) {
+            throw legacyNasSourceSnapshotChanged();
+        }
+        try {
+            return new StoredResource(
+                new InputStreamResource(Files.newInputStream(path)),
+                detectLegacyNasContentType(path, fileName),
+                actual.sizeBytes(),
+                "NAS",
+                "NAS_ONLY",
+                "LEGACY_NAS_READONLY",
+                false,
+                "legacy_nas_only_download",
+                "SOURCE_READABLE",
+                false,
+                "文件通过固定 NAS 来源快照受控读取。"
+            );
+        } catch (IOException exception) {
+            throw legacyNasSourceSnapshotChanged();
+        }
     }
 
     public StoredResource openStoredObject(Long storageObjectId, String fallbackContentType) {
@@ -1579,6 +1658,114 @@ public class StorageService implements ObjectificationReadPort {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    private Optional<NasSourceSnapshot> findPinnedLegacyNasSource(Long projectId, Long fileId) {
+        List<NasSourceSnapshot> rows = jdbcTemplate.query("""
+            SELECT binding.id, binding.source_locator, '' AS source_path_digest,
+                   binding.size_bytes, binding.source_mtime_millis,
+                   binding.source_state, binding.authority_mode,
+                   '' AS content_state, 0 AS stable_observation_count,
+                   binding.row_version
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.enabled = 1
+             AND mapping.deleted = 0
+            JOIN data_project_storage_workspaces workspace
+              ON workspace.project_id = binding.project_id
+             AND workspace.legacy_readonly_enabled = 1
+             AND workspace.deleted = 0
+            WHERE binding.project_id = :projectId
+              AND binding.file_id = :fileId
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.deleted = 0
+              AND binding.delete_token = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions object_version
+                  WHERE object_version.file_id = binding.file_id
+                    AND object_version.active = 1
+                    AND object_version.deleted = 0
+              )
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId), StorageService::mapLegacyNasSourceSnapshot);
+        return rows.stream().findFirst();
+    }
+
+    private Optional<NasSourceSnapshot> findPinnedLegacyNasSource(
+        Long projectId,
+        Long fileId,
+        Long sourceBindingId,
+        Long sourceBindingRowVersion,
+        Long expectedSizeBytes,
+        Long expectedSourceMtimeMillis
+    ) {
+        List<NasSourceSnapshot> rows = jdbcTemplate.query("""
+            SELECT binding.id, binding.source_locator, '' AS source_path_digest,
+                   binding.size_bytes, binding.source_mtime_millis,
+                   binding.source_state, binding.authority_mode,
+                   '' AS content_state, 0 AS stable_observation_count,
+                   binding.row_version
+            FROM data_file_source_bindings binding
+            JOIN data_asset_project_path_mappings mapping
+              ON mapping.id = binding.mapping_id
+             AND mapping.project_id = binding.project_id
+             AND mapping.enabled = 1
+             AND mapping.deleted = 0
+            JOIN data_project_storage_workspaces workspace
+              ON workspace.project_id = binding.project_id
+             AND workspace.legacy_readonly_enabled = 1
+             AND workspace.deleted = 0
+            WHERE binding.id = :sourceBindingId
+              AND binding.project_id = :projectId
+              AND binding.file_id = :fileId
+              AND binding.row_version = :sourceBindingRowVersion
+              AND binding.size_bytes = :expectedSizeBytes
+              AND binding.source_mtime_millis = :expectedSourceMtimeMillis
+              AND binding.source_state = 'SOURCE_ACTIVE'
+              AND binding.authority_mode = 'NAS_SOURCE'
+              AND binding.deleted = 0
+              AND binding.delete_token = 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_file_object_versions object_version
+                  WHERE object_version.file_id = binding.file_id
+                    AND object_version.active = 1
+                    AND object_version.deleted = 0
+              )
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("sourceBindingId", sourceBindingId)
+            .addValue("projectId", projectId)
+            .addValue("fileId", fileId)
+            .addValue("sourceBindingRowVersion", sourceBindingRowVersion)
+            .addValue("expectedSizeBytes", expectedSizeBytes)
+            .addValue("expectedSourceMtimeMillis", expectedSourceMtimeMillis),
+            StorageService::mapLegacyNasSourceSnapshot);
+        return rows.stream().findFirst();
+    }
+
+    private static NasSourceSnapshot mapLegacyNasSourceSnapshot(
+        java.sql.ResultSet rs,
+        int rowNum
+    ) throws java.sql.SQLException {
+        return new NasSourceSnapshot(
+            rs.getLong("id"),
+            rs.getString("source_locator"),
+            rs.getString("source_path_digest"),
+            rs.getLong("size_bytes"),
+            rs.getLong("source_mtime_millis"),
+            rs.getString("source_state"),
+            rs.getString("authority_mode"),
+            rs.getString("content_state"),
+            rs.getInt("stable_observation_count"),
+            rs.getLong("row_version")
+        );
+    }
+
     private boolean activeObjectRepairRequired(Long fileId) {
         Integer count = jdbcTemplate.queryForObject("""
             SELECT COUNT(1)
@@ -1925,6 +2112,34 @@ public class StorageService implements ObjectificationReadPort {
             // Fall back by extension below.
         }
         return contentTypeFrom(null, file);
+    }
+
+    private String detectLegacyNasContentType(Path path, String fileName) {
+        try {
+            String probed = Files.probeContentType(path);
+            if (hasText(probed)) {
+                return probed;
+            }
+        } catch (IOException ignored) {
+            // Fall back to the ledger file name below.
+        }
+        return contentTypeFromFileName(fileName);
+    }
+
+    private static BusinessException legacyNasDownloadNotAllowed() {
+        return new BusinessException(
+            "LEGACY_NAS_DOWNLOAD_NOT_ALLOWED",
+            "当前文件不能通过遗留 NAS 来源下载。",
+            HttpStatus.PRECONDITION_FAILED
+        );
+    }
+
+    private static BusinessException legacyNasSourceSnapshotChanged() {
+        return new BusinessException(
+            "LEGACY_NAS_SOURCE_SNAPSHOT_CHANGED",
+            "NAS 来源已变化，请刷新文件状态后重试。",
+            HttpStatus.CONFLICT
+        );
     }
 
     private Long readableSize(Path path) {
@@ -2283,6 +2498,15 @@ public class StorageService implements ObjectificationReadPort {
         String storageHealth,
         Boolean objectReadable,
         String userMessage
+    ) {
+    }
+
+    public record LegacyNasDownloadSnapshot(
+        Long sourceBindingId,
+        Long sourceBindingRowVersion,
+        Long sizeBytes,
+        Long sourceMtimeMillis,
+        ReadDecision readDecision
     ) {
     }
 
