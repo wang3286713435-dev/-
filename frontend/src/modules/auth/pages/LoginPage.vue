@@ -95,9 +95,21 @@ async function handleSubmit() {
   try {
     authStore.reset();
     await authStore.signIn(form.username, form.password);
+    const profilePromise = authStore.beginProfileBootstrap();
     ElMessage.success('登录成功');
-    const target = authStore.currentUser?.projects.length === 0 ? 'access-pending' : 'data-steward-catalog';
-    router.push({ name: target });
+    await router.replace({ name: 'data-steward-catalog' });
+    void profilePromise
+      .then((user) => {
+        if (user?.projects.length === 0) {
+          return router.replace({ name: 'access-pending' });
+        }
+        return undefined;
+      })
+      .catch((error) => {
+        authStore.reset();
+        ElMessage.error(error instanceof Error ? error.message : '用户资料加载失败');
+        return router.replace({ name: 'login' });
+      });
   } catch (error) {
     const message = error instanceof Error ? error.message : '登录失败';
     ElMessage.error(message);

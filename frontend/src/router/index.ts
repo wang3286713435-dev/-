@@ -1,6 +1,26 @@
+import { ref } from 'vue';
 import { createRouter, createWebHistory } from 'vue-router';
 
 import { useAuthStore } from '@/stores/auth';
+
+const loadAppLayout = () => import('@/modules/core/layout/AppLayout.vue');
+const loadAssetCatalogPage = () => import('@/modules/data-steward/pages/AssetCatalogPage.vue');
+const loadDataQualityWorklistPage = () => import('@/modules/data-steward/pages/DataQualityWorklistPage.vue');
+const loadObjectStorageOverviewPage = () => import('@/modules/data-steward/pages/ObjectStorageOverviewPage.vue');
+const loadQualityDiagnosticsPage = () => import('@/modules/data-steward/pages/AssetQualityOverviewPage.vue');
+const loadStorageDiagnosticsPage = () => import('@/modules/data-steward/pages/DataStewardFileServicePage.vue');
+const loadBimCollaborationPage = () => import('@/modules/visualization/pages/DigitalTwinPortalPage.vue');
+
+export const navigationPending = ref(false);
+
+export async function prefetchPrimaryRouteComponents() {
+  await Promise.allSettled([
+    loadAssetCatalogPage(),
+    loadDataQualityWorklistPage(),
+    loadObjectStorageOverviewPage(),
+    loadBimCollaborationPage()
+  ]);
+}
 
 const legacyProjectRouteMap: Record<string, string> = {
   'data-steward-models': 'project-data-steward-models',
@@ -40,7 +60,7 @@ const router = createRouter({
     },
     {
       path: '/',
-      component: () => import('@/modules/core/layout/AppLayout.vue'),
+      component: loadAppLayout,
       meta: { requiresAuth: true },
       children: [
         {
@@ -110,8 +130,14 @@ const router = createRouter({
         {
           path: 'data-steward/quality',
           name: 'data-steward-quality',
-          component: () => import('@/modules/data-steward/pages/AssetQualityOverviewPage.vue'),
+          component: loadDataQualityWorklistPage,
           meta: { requiresAuth: true }
+        },
+        {
+          path: 'data-steward/quality-diagnostics',
+          name: 'data-steward-quality-diagnostics',
+          component: loadQualityDiagnosticsPage,
+          meta: { requiresAuth: true, adminOnly: true }
         },
         {
           path: 'data-steward/nonstandard-directories',
@@ -122,14 +148,20 @@ const router = createRouter({
         {
           path: 'data-steward/catalog',
           name: 'data-steward-catalog',
-          component: () => import('@/modules/data-steward/pages/AssetCatalogPage.vue'),
+          component: loadAssetCatalogPage,
           meta: { requiresAuth: true }
         },
         {
           path: 'data-steward/file-service',
           name: 'data-steward-file-service',
-          component: () => import('@/modules/data-steward/pages/DataStewardFileServicePage.vue'),
+          component: loadObjectStorageOverviewPage,
           meta: { requiresAuth: true }
+        },
+        {
+          path: 'data-steward/storage-diagnostics',
+          name: 'data-steward-storage-diagnostics',
+          component: loadStorageDiagnosticsPage,
+          meta: { requiresAuth: true, adminOnly: true }
         },
         {
           path: 'data-steward/agent-preview',
@@ -140,7 +172,7 @@ const router = createRouter({
         {
           path: 'bim-collaboration',
           name: 'bim-collaboration',
-          component: () => import('@/modules/visualization/pages/DigitalTwinPortalPage.vue'),
+          component: loadBimCollaborationPage,
           meta: { requiresAuth: true }
         },
         {
@@ -342,6 +374,7 @@ const router = createRouter({
 });
 
 router.beforeEach(async (to) => {
+  navigationPending.value = true;
   const authStore = useAuthStore();
   authStore.hydrate();
 
@@ -356,7 +389,11 @@ router.beforeEach(async (to) => {
     return { name: 'login' };
   }
 
-  if (authStore.isAuthenticated && !authStore.currentUser) {
+  if (
+    authStore.isAuthenticated
+    && !authStore.currentUser
+    && !authStore.profileBootstrapPending
+  ) {
     try {
       await authStore.loadCurrentUser();
     } catch {
@@ -416,6 +453,14 @@ router.beforeEach(async (to) => {
   }
 
   return true;
+});
+
+router.afterEach(() => {
+  navigationPending.value = false;
+});
+
+router.onError(() => {
+  navigationPending.value = false;
 });
 
 function hasEmployeeManagementPermission() {

@@ -208,11 +208,27 @@
       </header>
 
       <main class="app-layout__content">
-        <ProjectWorkspaceNav
-          v-if="projectWorkspaceNavProjectId && !assetProjectContext"
-          :project-id="projectWorkspaceNavProjectId"
-        />
-        <RouterView />
+        <section
+          v-if="authStore.profileBootstrapPending && !authStore.currentUser"
+          class="app-layout__bootstrap"
+          aria-live="polite"
+        >
+          <div class="app-layout__bootstrap-heading">
+            <span></span>
+            <div>
+              <i></i>
+              <i></i>
+            </div>
+          </div>
+          <el-skeleton :rows="7" animated />
+        </section>
+        <template v-else>
+          <ProjectWorkspaceNav
+            v-if="projectWorkspaceNavProjectId && !assetProjectContext"
+            :project-id="projectWorkspaceNavProjectId"
+          />
+          <RouterView />
+        </template>
       </main>
     </div>
 
@@ -315,6 +331,7 @@ import {
   type NotificationItem
 } from '@/modules/core/api/notifications';
 import { useAuthStore } from '@/stores/auth';
+import { prefetchPrimaryRouteComponents } from '@/router';
 
 const authStore = useAuthStore();
 const route = useRoute();
@@ -336,6 +353,7 @@ const notificationPopoverVisible = ref(false);
 let globalSearchTimer: ReturnType<typeof window.setTimeout> | null = null;
 let globalSearchRequestSeq = 0;
 let notificationTimer: ReturnType<typeof window.setInterval> | null = null;
+let routePrefetchTimer: ReturnType<typeof window.setTimeout> | null = null;
 
 type BreadcrumbItem = {
   label: string;
@@ -460,7 +478,9 @@ const platformRootRouteNames = new Set([
   'bim-collaboration',
   'data-steward-catalog',
   'data-steward-file-service',
+  'data-steward-storage-diagnostics',
   'data-steward-quality',
+  'data-steward-quality-diagnostics',
   'data-steward-scans',
   'data-steward-agent-preview',
   'admin-employees',
@@ -558,8 +578,10 @@ const shellTitle = computed(() => {
   const labels: Record<string, string> = {
     'data-steward-scans': '扫描任务',
     'data-steward-quality': '数据质量',
+    'data-steward-quality-diagnostics': '数据质量诊断',
     'data-steward-catalog': '项目管理',
     'data-steward-file-service': '对象存储',
+    'data-steward-storage-diagnostics': '对象存储诊断',
     'data-steward-nonstandard-directories': '非标准资料治理',
     'bim-collaboration': 'BIM协同管理',
     'admin-employees': '员工权限管理',
@@ -980,11 +1002,15 @@ onMounted(() => {
   notificationTimer = window.setInterval(() => {
     void loadNotificationUnreadCount();
   }, 60_000);
+  routePrefetchTimer = window.setTimeout(() => {
+    void prefetchPrimaryRouteComponents();
+  }, 300);
 });
 
 onBeforeUnmount(() => {
   if (globalSearchTimer) window.clearTimeout(globalSearchTimer);
   if (notificationTimer) window.clearInterval(notificationTimer);
+  if (routePrefetchTimer) window.clearTimeout(routePrefetchTimer);
   window.removeEventListener('keydown', handleGlobalSearchShortcut);
   window.removeEventListener('mousedown', handleGlobalSearchOutside);
   window.removeEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
@@ -1002,6 +1028,45 @@ function hasEmployeeManagementPermission() {
 </script>
 
 <style scoped>
+.app-layout__bootstrap {
+  display: grid;
+  gap: 22px;
+  min-height: min(620px, calc(100vh - 68px));
+  padding: 24px;
+  background: #f6f8fb;
+}
+
+.app-layout__bootstrap-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.app-layout__bootstrap-heading > span {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  background: #e2e8f0;
+}
+
+.app-layout__bootstrap-heading > div {
+  display: grid;
+  gap: 8px;
+}
+
+.app-layout__bootstrap-heading i {
+  display: block;
+  width: 180px;
+  height: 12px;
+  border-radius: 4px;
+  background: #e2e8f0;
+}
+
+.app-layout__bootstrap-heading i:last-child {
+  width: 118px;
+  height: 9px;
+}
+
 .global-search-shell {
   position: relative;
 }
