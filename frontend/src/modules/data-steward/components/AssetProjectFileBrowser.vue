@@ -385,17 +385,17 @@
             <template #default="{ row }">
               <div class="file-browser__row-actions">
                 <el-tooltip
-                  :content="row.kind === 'FILE' ? fileObjectAccessReason(row.file) : ''"
-                  :disabled="row.kind !== 'FILE' || !fileObjectAccessReason(row.file)"
+                  :content="row.kind === 'FILE' ? filePrimaryActionReason(row.file) : ''"
+                  :disabled="row.kind !== 'FILE' || !filePrimaryActionReason(row.file)"
                   placement="top"
                 >
                   <span>
                     <el-button
                       text
-                      :disabled="row.kind === 'FILE' && Boolean(fileObjectAccessReason(row.file))"
+                      :disabled="row.kind === 'FILE' && Boolean(filePrimaryActionReason(row.file))"
                       @click.stop="handleOpenEntryButtonClick(row)"
                     >
-                      打开
+                      {{ row.kind === 'FILE' ? filePrimaryActionLabel(row.file) : '打开' }}
                     </el-button>
                   </span>
                 </el-tooltip>
@@ -610,6 +610,7 @@ import { ArrowDown, Document, Folder, FolderAdd, MoreFilled, Refresh, Search, Up
 import { useRoute, useRouter } from 'vue-router';
 
 import {
+  copyNasFile,
   createAcceleratedDownloadTicket,
   createFileAccessTicket,
   createNasDirectory,
@@ -633,6 +634,7 @@ import {
   type CatalogDirectoryChildrenQuery,
   type CatalogDirectoryChildrenResult,
   type CatalogFile,
+  type CatalogFileAction,
   type AssetDiscipline,
   type FileAccessTicket,
   type FileDownloadStrategy,
@@ -697,7 +699,7 @@ const DIRECTORY_CHILDREN_CACHE_TTL_MS = 60_000;
 const MAX_DIRECTORY_CHILDREN_CACHE_SIZE = 80;
 const DIRECTORY_PREFETCH_LIMIT = 4;
 const PAGE_SIZE_OPTIONS = new Set([20, 50, 100, 200]);
-const NON_OBJECT_WRITE_MESSAGE = '未对象化文件仅可治理，不能修改';
+const NON_OBJECT_WRITE_MESSAGE = '未对象化文件仅可下载';
 const NON_LOGICAL_DIRECTORY_WRITE_MESSAGE = '物理目录仅可浏览，不能修改';
 const QUERY_KEYS = [
   'tab',
@@ -885,6 +887,7 @@ type ContextMenuCommand =
   | 'hermes-ownership'
   | 'checksum'
   | 'rename'
+  | 'copy'
   | 'move'
   | 'quarantine'
   | 'download'
@@ -1093,13 +1096,13 @@ const selectedRegisteredFileEntries = computed(() =>
 );
 const batchDownloadAllowed = computed(() =>
   selectedFileEntries.value.length > 0
-  && selectedFileEntries.value.every((entry) => !fileObjectAccessReason(entry.file))
+  && selectedFileEntries.value.every((entry) => !fileDownloadAccessReason(entry.file))
 );
 const selectedDirectoryEntries = computed(() =>
   selectedEntries.value.filter((entry): entry is DirectoryBrowserEntry => entry.kind === 'DIRECTORY')
 );
-const batchMoveDisabledReason = computed(() => batchWriteDisabledReason(selectedEntries.value, false));
-const batchQuarantineDisabledReason = computed(() => batchWriteDisabledReason(selectedEntries.value, true));
+const batchMoveDisabledReason = computed(() => batchActionDisabledReason(selectedEntries.value, 'MOVE', false));
+const batchQuarantineDisabledReason = computed(() => batchActionDisabledReason(selectedEntries.value, 'TRASH', true));
 
 const selectionSummary = computed(() => {
   if (!selectedEntries.value.length) {
@@ -1113,9 +1116,9 @@ const selectionSummary = computed(() => {
 });
 
 const batchDownloadActionTip = computed(() => {
-  const blockedEntry = selectedFileEntries.value.find((entry) => fileObjectAccessReason(entry.file));
+  const blockedEntry = selectedFileEntries.value.find((entry) => fileDownloadAccessReason(entry.file));
   if (blockedEntry) {
-    return `${blockedEntry.file.fileName}：${fileObjectAccessReason(blockedEntry.file)}，批量下载要求所有文件均已对象化。`;
+    return `${blockedEntry.file.fileName}：${fileDownloadAccessReason(blockedEntry.file)}`;
   }
   if (selectedRegisteredFileEntries.value.length) {
     if (selectedRegisteredFileEntries.value.some((entry) => isCloudCachedDownload(entry.file))) {
@@ -1566,6 +1569,9 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 function entryRowClassName({ row }: { row: BrowserEntry }) {
   const classes = ['file-browser__entry-row'];
   if (row.kind === 'DIRECTORY') classes.push('is-directory');
+  if (row.kind === 'FILE' && normalizeStorageState(row.file) === 'NAS_ONLY') {
+    classes.push('is-nas-only');
+  }
   if (isEntrySelected(row.key)) classes.push('is-selected');
   return classes.join(' ');
 }
@@ -1920,9 +1926,21 @@ function isObjectStoredLogicalFile(file: CatalogFile) {
     && (file.accessSource || '').toUpperCase() !== 'LEGACY_NAS';
 }
 
-function fileWriteDisabledReason(file: CatalogFile, requireAdmin: boolean) {
+function fileAllows(file: CatalogFile, action: CatalogFileAction) {
+  return file.capabilities?.allowedActions?.includes(action) === true;
+}
+
+function fileActionDisabledReason(file: CatalogFile, action: CatalogFileAction) {
+  if (!isRegisteredFile(file)) return '未登记文件需先扫描入库';
+  if (fileAllows(file, action)) return '';
+  if (!file.capabilities) return '文件能力状态尚未就绪，请刷新';
+  return file.capabilities.disabledReason || '当前文件或角色不允许该操作';
+}
+
+function fileWriteDisabledReason(file: CatalogFile, action: CatalogFileAction) {
+  if (nasBusy.value) return '操作正在执行中';
   if (!isObjectStoredLogicalFile(file)) return NON_OBJECT_WRITE_MESSAGE;
-  return writeDisabledReason(requireAdmin, true);
+  return fileActionDisabledReason(file, action);
 }
 
 function isLogicalDirectoryPath(path: string) {
@@ -1945,15 +1963,23 @@ function directoryWriteDisabledReason(path: string, requireAdmin: boolean) {
   return writeDisabledReason(requireAdmin);
 }
 
-function entryWriteDisabledReason(entry: BrowserEntry, requireAdmin: boolean) {
+function entryActionDisabledReason(
+  entry: BrowserEntry,
+  action: CatalogFileAction,
+  requireAdmin: boolean
+) {
   return entry.kind === 'FILE'
-    ? fileWriteDisabledReason(entry.file, requireAdmin)
+    ? fileWriteDisabledReason(entry.file, action)
     : directoryWriteDisabledReason(entry.path, requireAdmin);
 }
 
-function batchWriteDisabledReason(entries: BrowserEntry[], requireAdmin: boolean) {
+function batchActionDisabledReason(
+  entries: BrowserEntry[],
+  action: CatalogFileAction,
+  requireAdmin: boolean
+) {
   for (const entry of entries) {
-    const reason = entryWriteDisabledReason(entry, requireAdmin);
+    const reason = entryActionDisabledReason(entry, action, requireAdmin);
     if (reason) return reason;
   }
   return '';
@@ -1961,41 +1987,37 @@ function batchWriteDisabledReason(entries: BrowserEntry[], requireAdmin: boolean
 
 function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   if (!entries.length) return [];
-  const writeReason = entries.length > 1
-    ? batchWriteDisabledReason(entries, false)
-    : entryWriteDisabledReason(entries[0], false);
-  const adminReason = entries.length > 1
-    ? batchWriteDisabledReason(entries, true)
-    : entryWriteDisabledReason(entries[0], true);
   const fileCount = entries.filter((entry) => entry.kind === 'FILE').length;
-  const objectStoredFileCount = entries.filter(
-    (entry) => entry.kind === 'FILE' && !fileObjectAccessReason(entry.file)
+  const downloadableFileCount = entries.filter(
+    (entry) => entry.kind === 'FILE' && !fileDownloadAccessReason(entry.file)
   ).length;
   const directoryCount = entries.length - fileCount;
 
   if (entries.length > 1) {
+    const moveReason = batchActionDisabledReason(entries, 'MOVE', false);
+    const trashReason = batchActionDisabledReason(entries, 'TRASH', true);
     return [
       {
         command: 'move',
         label: `移动所选 ${entries.length} 项`,
-        disabled: Boolean(writeReason),
-        reason: writeReason || undefined
+        disabled: Boolean(moveReason),
+        reason: moveReason || undefined
       },
       {
         command: 'quarantine',
         label: `移入回收站 ${entries.length} 项`,
-        disabled: Boolean(adminReason),
-        reason: adminReason || undefined,
+        disabled: Boolean(trashReason),
+        reason: trashReason || undefined,
         danger: true
       },
       {
         command: 'batch-download',
         label: '批量下载入口清单',
-        disabled: fileCount === 0 || objectStoredFileCount !== fileCount,
+        disabled: fileCount === 0 || downloadableFileCount !== fileCount,
         reason: fileCount === 0
           ? '文件夹打包下载待交付包能力支持'
-          : objectStoredFileCount !== fileCount
-            ? '未对象化或待修复文件不能下载'
+          : downloadableFileCount !== fileCount
+            ? '所选文件中有当前不可下载的项'
           : directoryCount > 0
             ? '只处理文件，文件夹会跳过'
             : undefined,
@@ -2012,6 +2034,8 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
 
   const [entry] = entries;
   if (entry.kind === 'DIRECTORY') {
+    const writeReason = directoryWriteDisabledReason(entry.path, false);
+    const adminReason = directoryWriteDisabledReason(entry.path, true);
     return [
       { command: 'open', label: '打开' },
       {
@@ -2048,62 +2072,82 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   const isModel = preview.previewMode === 'BIM_LIGHTWEIGHT';
   const modelStatus = isModel ? glandarModelStatus(entry.file) : null;
   const unregisteredReason = isRegisteredFile(entry.file) ? '' : '未登记文件需先扫描入库后治理';
-  const objectAccessReason = fileObjectAccessReason(entry.file);
+  const previewReason = fileObjectAccessReason(entry.file);
+  const downloadReason = fileDownloadAccessReason(entry.file);
+  const detailReason = fileActionDisabledReason(entry.file, 'VIEW');
+  const renameReason = fileWriteDisabledReason(entry.file, 'RENAME');
+  const copyReason = fileWriteDisabledReason(entry.file, 'COPY');
+  const moveReason = fileWriteDisabledReason(entry.file, 'MOVE');
+  const trashReason = fileWriteDisabledReason(entry.file, 'TRASH');
   return [
     {
       command: 'open',
-      label: isModel
+      label: !previewReason && isModel
         ? modelStatus?.taskStatus === 'READY'
           ? '打开轻量化模型'
           : modelStatus?.supported
             ? '提交 / 查看轻量化'
             : '模型暂不支持轻量化'
-        : '打开 / 预览',
-      disabled: Boolean(objectAccessReason),
-      reason: objectAccessReason || (isModel && modelStatus && !modelStatus.supported ? modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化' : undefined)
+        : !previewReason
+          ? '打开 / 预览'
+          : !downloadReason
+            ? '下载'
+            : '打开',
+      disabled: Boolean(previewReason && downloadReason),
+      reason: previewReason && downloadReason
+        ? previewReason
+        : (!previewReason && isModel && modelStatus && !modelStatus.supported
+            ? modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化'
+            : undefined)
     },
-    { command: 'detail', label: '详情', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
+    { command: 'detail', label: '详情', disabled: Boolean(detailReason), reason: detailReason || undefined },
     ...(!isModel
       ? [{
           command: 'prepare-preview-artifact' as const,
           label: '准备预览产物状态',
-          disabled: Boolean(objectAccessReason),
-          reason: objectAccessReason || '仅登记对象化状态或转换占位，不读取文件正文'
+          disabled: Boolean(previewReason),
+          reason: previewReason || '仅登记对象化状态或转换占位，不读取文件正文'
         }]
       : []),
-    { command: 'metadata', label: '治理', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
-    { command: 'hermes-ownership', label: '询问 Hermes 归属建议', disabled: Boolean(unregisteredReason), reason: unregisteredReason || undefined },
+    { command: 'metadata', label: '治理', disabled: Boolean(detailReason), reason: detailReason || undefined },
+    { command: 'hermes-ownership', label: '询问 Hermes 归属建议', disabled: Boolean(previewReason), reason: previewReason || undefined },
     {
       command: 'checksum',
       label: '补 checksum',
-      disabled: Boolean(objectAccessReason),
-      reason: objectAccessReason || undefined
+      disabled: Boolean(previewReason),
+      reason: previewReason || undefined
     },
     {
       command: 'rename',
       label: '重命名',
-      disabled: Boolean(writeReason || unregisteredReason),
-      reason: writeReason || unregisteredReason || undefined,
+      disabled: Boolean(renameReason || unregisteredReason),
+      reason: renameReason || unregisteredReason || undefined,
       divided: true
+    },
+    {
+      command: 'copy',
+      label: '复制到…',
+      disabled: Boolean(copyReason || unregisteredReason),
+      reason: copyReason || unregisteredReason || undefined
     },
     {
       command: 'move',
       label: '移动',
-      disabled: Boolean(writeReason || unregisteredReason),
-      reason: writeReason || unregisteredReason || undefined
+      disabled: Boolean(moveReason || unregisteredReason),
+      reason: moveReason || unregisteredReason || undefined
     },
     {
       command: 'quarantine',
       label: '移入回收站',
-      disabled: Boolean(adminReason || unregisteredReason),
-      reason: adminReason || unregisteredReason || undefined,
+      disabled: Boolean(trashReason || unregisteredReason),
+      reason: trashReason || unregisteredReason || undefined,
       danger: true
     },
     {
       command: 'download',
       label: downloadActionLabel(entry.file),
-      disabled: Boolean(objectAccessReason),
-      reason: objectAccessReason || undefined,
+      disabled: Boolean(downloadReason),
+      reason: downloadReason || undefined,
       divided: true
     }
   ];
@@ -2116,6 +2160,11 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   if (!entries.length) return;
   if (item.command === 'batch-download') {
     await createBatchDownloadTickets();
+    return;
+  }
+  if (item.command === 'copy') {
+    const [entry] = entries;
+    if (entry?.kind === 'FILE') await copyFileAction(entry.file);
     return;
   }
   if (item.command === 'move') {
@@ -2170,7 +2219,12 @@ async function openEntry(entry: BrowserEntry) {
 async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
   const blockedReason = fileObjectAccessReason(entry.file);
   if (blockedReason) {
-    ElMessage.warning(blockedReason);
+    const downloadReason = fileDownloadAccessReason(entry.file);
+    if (!downloadReason) {
+      await openControlledFileAccess(entry.file, 'DOWNLOAD');
+      return;
+    }
+    ElMessage.warning(blockedReason || downloadReason);
     return;
   }
   rememberFile(entry.file);
@@ -2483,7 +2537,9 @@ async function preparePreviewArtifactForEntry(entry: FileBrowserEntry) {
 }
 
 async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'DOWNLOAD') {
-  const blockedReason = fileObjectAccessReason(row);
+  const blockedReason = action === 'DOWNLOAD'
+    ? fileDownloadAccessReason(row)
+    : fileObjectAccessReason(row);
   if (blockedReason || row.fileId == null) {
     ElMessage.warning(blockedReason || '未登记文件需先扫描入库后才能创建受控访问入口。');
     return;
@@ -2811,15 +2867,20 @@ function normalizeStorageState(file: CatalogFile) {
 }
 
 function fileObjectAccessReason(file: CatalogFile) {
-  if (!isRegisteredFile(file)) return '未登记文件需先扫描入库后治理';
-  const state = normalizeStorageState(file);
-  if (state === 'OBJECT_REPAIR_REQUIRED' || state === 'OBJECT_UNREADABLE') {
-    return '对象本体待修复';
-  }
-  if (state !== 'OBJECT_STORED' || (file.accessSource || '').toUpperCase() === 'LEGACY_NAS') {
-    return '文件尚未对象化';
-  }
-  return '';
+  return fileActionDisabledReason(file, 'PREVIEW');
+}
+
+function fileDownloadAccessReason(file: CatalogFile) {
+  return fileActionDisabledReason(file, 'DOWNLOAD');
+}
+
+function filePrimaryActionReason(file: CatalogFile) {
+  if (fileAllows(file, 'PREVIEW') || fileAllows(file, 'DOWNLOAD')) return '';
+  return fileObjectAccessReason(file) || fileDownloadAccessReason(file);
+}
+
+function filePrimaryActionLabel(file: CatalogFile) {
+  return fileAllows(file, 'PREVIEW') ? '打开' : '下载';
 }
 
 function storageStateLabel(file: CatalogFile) {
@@ -3077,7 +3138,7 @@ async function quarantineActiveDirectory() {
 }
 
 async function renameFileAction(row: CatalogFile) {
-  const reason = fileWriteDisabledReason(row, false);
+  const reason = fileWriteDisabledReason(row, 'RENAME');
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -3094,7 +3155,7 @@ async function renameFileAction(row: CatalogFile) {
 }
 
 async function moveFileAction(row: CatalogFile) {
-  const reason = fileWriteDisabledReason(row, false);
+  const reason = fileWriteDisabledReason(row, 'MOVE');
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -3104,8 +3165,33 @@ async function moveFileAction(row: CatalogFile) {
   await runNasOperation(() => moveNasFile(props.projectId, row.fileId, targetDirectory));
 }
 
+async function copyFileAction(row: CatalogFile) {
+  const reason = fileWriteDisabledReason(row, 'COPY');
+  if (reason) {
+    ElMessage.warning(reason);
+    return;
+  }
+  const targetDirectory = await promptTargetDirectory('复制文件');
+  const { value: targetName } = await ElMessageBox.prompt('请确认复制后的文件名', '复制文件', {
+    inputValue: row.fileName,
+    confirmButtonText: '继续',
+    cancelButtonText: '取消',
+    inputPattern: /^(?!\.{1,2}$)[^/\\:]+$/,
+    inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
+  });
+  await confirmNasOperation('复制文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}/${targetName}`, true);
+  const idempotencyKey = typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `copy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await runNasOperation(() => copyNasFile(props.projectId, row.fileId, {
+    targetDirectory,
+    targetName,
+    idempotencyKey
+  }));
+}
+
 async function quarantineFileAction(row: CatalogFile) {
-  const reason = fileWriteDisabledReason(row, true);
+  const reason = fileWriteDisabledReason(row, 'TRASH');
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -3124,9 +3210,9 @@ async function createBatchDownloadTickets() {
     ElMessage.warning('请先选择要下载的文件');
     return;
   }
-  const blockedEntry = selectedFileEntries.value.find((entry) => fileObjectAccessReason(entry.file));
+  const blockedEntry = selectedFileEntries.value.find((entry) => fileDownloadAccessReason(entry.file));
   if (blockedEntry) {
-    ElMessage.warning(`${blockedEntry.file.fileName}：${fileObjectAccessReason(blockedEntry.file)}，批量下载要求所有文件均已对象化。`);
+    ElMessage.warning(`${blockedEntry.file.fileName}：${fileDownloadAccessReason(blockedEntry.file)}`);
     return;
   }
   batchDownloadRows.value = selectedEntries.value
@@ -3188,7 +3274,7 @@ async function moveSelectedEntries() {
     ElMessage.warning('请先选择要移动的文件或文件夹');
     return;
   }
-  const reason = batchWriteDisabledReason(entries, false);
+  const reason = batchActionDisabledReason(entries, 'MOVE', false);
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -3220,7 +3306,7 @@ async function quarantineSelectedEntries() {
     ElMessage.warning('请先选择要移入回收站的文件或文件夹');
     return;
   }
-  const reason = batchWriteDisabledReason(entries, true);
+  const reason = batchActionDisabledReason(entries, 'TRASH', true);
   if (reason) {
     ElMessage.warning(reason);
     return;
@@ -4216,6 +4302,15 @@ function formatDate(value: string | null | undefined) {
 
 .file-browser__entry-table :deep(.file-browser__entry-row.is-directory .el-table__cell) {
   background: rgba(248, 250, 252, 0.72);
+}
+
+.file-browser__entry-table :deep(.file-browser__entry-row.is-nas-only .el-table__cell) {
+  background: rgba(248, 250, 252, 0.78);
+  color: var(--zy-muted);
+}
+
+.file-browser__entry-table :deep(.file-browser__entry-row.is-nas-only .file-browser__name-cell strong) {
+  color: var(--zy-muted);
 }
 
 .file-browser__entry-table :deep(.file-browser__entry-row.is-selected .el-table__cell) {

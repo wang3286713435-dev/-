@@ -3153,7 +3153,26 @@ export interface CatalogFile {
   ownershipSource?: string | null;
   registered?: boolean;
   registrationStatus?: string | null;
+  capabilities?: {
+    allowedActions: CatalogFileAction[];
+    disabledReason: string | null;
+  } | null;
 }
+
+export type CatalogFileAction =
+  | 'VIEW'
+  | 'PREVIEW'
+  | 'DOWNLOAD'
+  | 'CREATE_DIR'
+  | 'UPLOAD'
+  | 'UPLOAD_VERSION'
+  | 'COPY'
+  | 'MOVE'
+  | 'RENAME'
+  | 'SWITCH_CURRENT'
+  | 'TRASH'
+  | 'RESTORE'
+  | 'ZIP';
 
 export interface CatalogFileDetail extends CatalogFile {
   storagePath: string | null;
@@ -3919,6 +3938,23 @@ export async function moveNasFile(projectId: number, fileId: number, targetDirec
   const { data } = await http.post<ApiResponse<NasOperationResponse>>(
     `/api/data-steward/projects/${projectId}/nas/files/${fileId}:move`,
     { targetDirectory: targetDirectory || '', confirmed: true }
+  );
+  return data.data;
+}
+
+export async function copyNasFile(
+  projectId: number,
+  fileId: number,
+  payload: { targetDirectory?: string; targetName?: string; idempotencyKey: string }
+) {
+  const { data } = await http.post<ApiResponse<NasOperationResponse>>(
+    `/api/data-steward/projects/${projectId}/nas/files/${fileId}:copy`,
+    {
+      targetDirectory: payload.targetDirectory || '',
+      targetName: payload.targetName || '',
+      idempotencyKey: payload.idempotencyKey,
+      confirmed: true
+    }
   );
   return data.data;
 }
