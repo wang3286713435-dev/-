@@ -1137,23 +1137,30 @@ async function loadPage() {
   loading.value = true;
   try {
     const assetSource = sourceFilter.value === 'REAL_NAS' ? 'NAS_REAL*' : undefined;
-    overview.value = await fetchAssetQualityOverview(undefined, assetSource);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '数据质量体检加载失败');
+    const requests: Array<Promise<unknown>> = [loadQualityOverview(assetSource)];
+    if (isSuperAdmin.value) {
+      requests.push(loadGovernanceProjects());
+    }
+    if (ambiguityProjectId.value) {
+      requests.push(loadAmbiguities());
+    }
+    if (canViewFileGovernance.value) {
+      requests.push(loadFileSourceGovernanceGroups());
+    }
+    await Promise.allSettled(requests);
   } finally {
     loading.value = false;
   }
-  if (isSuperAdmin.value) {
-    await loadGovernanceProjects();
+  if (canViewFileGovernance.value && fileGovernanceRouteGroupId.value) {
+    await openFileGovernanceDetails(fileGovernanceRouteGroupId.value);
   }
-  if (ambiguityProjectId.value) {
-    await loadAmbiguities();
-  }
-  if (canViewFileGovernance.value) {
-    await loadFileSourceGovernanceGroups();
-    if (fileGovernanceRouteGroupId.value) {
-      await openFileGovernanceDetails(fileGovernanceRouteGroupId.value);
-    }
+}
+
+async function loadQualityOverview(assetSource?: string) {
+  try {
+    overview.value = await fetchAssetQualityOverview(undefined, assetSource);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '数据质量体检加载失败');
   }
 }
 

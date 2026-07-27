@@ -43,11 +43,11 @@
       </article>
       <article class="readiness-card readiness-card--wide">
         <span>M3G-9 全项目对象化报告</span>
-        <strong>{{ formatPercent(coverageReport?.summary?.overallObjectificationRate) }}%</strong>
+        <strong>{{ formatPercent(globalObjectificationPercent) }}%</strong>
         <p>
-          {{ formatCount(coverageReport?.summary?.totalProjects) }} 个项目，
-          {{ formatCount(coverageReport?.summary?.totalFiles) }} 个文件，
-          已对象化 {{ formatCount(coverageReport?.summary?.objectStoredFiles) }} 个。
+          {{ formatCount(globalProjectCount) }} 个项目，
+          {{ formatCount(globalTotalFiles) }} 个文件，
+          已对象化 {{ formatCount(globalObjectStoredFiles) }} 个。
         </p>
       </article>
     </section>
@@ -85,12 +85,12 @@
         <div class="queue-progress-grid">
           <article>
             <span>已对象化</span>
-            <strong>{{ formatCount(autopilotStatus?.objectStoredFiles ?? queueOverview?.objectStoredFiles) }}</strong>
+            <strong>{{ formatCount(globalObjectStoredFiles) }}</strong>
             <p>已具备对象优先读取副本。</p>
           </article>
           <article>
             <span>仍在 NAS</span>
-            <strong>{{ formatCount(autopilotStatus?.nasOnlyFiles ?? queueOverview?.nasOnlyFiles) }}</strong>
+            <strong>{{ formatCount(globalNasOnlyFiles) }}</strong>
             <p>未完成对象化时仍走受控 NAS 读取。</p>
           </article>
           <article>
@@ -2583,6 +2583,41 @@ const queueFailureCount = computed(() => Math.max(
   Number(queueOverview.value?.failedJobCount ?? 0),
   queueJobs.value.reduce((total, job) => total + Number(job.failedFiles ?? 0), 0)
 ));
+const globalObjectStoredFiles = computed(() => Number(
+  autopilotStatus.value?.objectStoredFiles
+    ?? queueOverview.value?.objectStoredFiles
+    ?? coverageReport.value?.summary?.objectStoredFiles
+    ?? 0
+));
+const globalNasOnlyFiles = computed(() => Number(
+  autopilotStatus.value?.nasOnlyFiles
+    ?? queueOverview.value?.nasOnlyFiles
+    ?? coverageReport.value?.summary?.nasOnlyFiles
+    ?? 0
+));
+const globalTotalFiles = computed(() => {
+  const classified = globalObjectStoredFiles.value + globalNasOnlyFiles.value;
+  if (classified > 0) return classified;
+  return Number(
+    autopilotStatus.value?.totalFiles
+      ?? queueOverview.value?.totalFiles
+      ?? coverageReport.value?.summary?.totalFiles
+      ?? 0
+  );
+});
+const globalProjectCount = computed(() => Number(
+  (autopilotStatus.value?.projects?.length || 0) > 0
+    ? autopilotStatus.value?.projects?.length
+    : coverageReport.value?.summary?.totalProjects
+    ?? 0
+));
+const globalObjectificationPercent = computed(() => {
+  const total = globalTotalFiles.value;
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.min(100, Math.max(0, Number(
+    ((globalObjectStoredFiles.value / total) * 100).toFixed(2)
+  )));
+});
 const queueTotalFiles = computed(() => Number(selectedQueueProjectProgress.value?.totalFiles ?? selectedQueueProject.value?.totalFiles ?? queueOverview.value?.totalFiles ?? coverageReport.value?.summary?.totalFiles ?? 0));
 const queueObjectStoredFiles = computed(() => Number(selectedQueueProjectProgress.value?.objectStoredFiles ?? selectedQueueProject.value?.objectStoredFiles ?? queueOverview.value?.objectStoredFiles ?? coverageReport.value?.summary?.objectStoredFiles ?? 0));
 const queueNasOnlyFiles = computed(() => Number(selectedQueueProjectProgress.value?.nasOnlyFiles ?? selectedQueueProject.value?.nasOnlyFiles ?? queueOverview.value?.nasOnlyFiles ?? coverageReport.value?.summary?.nasOnlyFiles ?? 0));
@@ -2687,9 +2722,7 @@ const queueFailureHint = computed(() => (
   queueFailureCount.value > 0 ? '可查看失败原因并重试。' : '暂无失败项。'
 ));
 const autopilotProgressPercent = computed(() => {
-  const value = Number(autopilotStatus.value?.objectificationCoverageRate ?? queueProgressPercent.value ?? 0);
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, Number(value.toFixed(2))));
+  return globalObjectificationPercent.value;
 });
 const autopilotHeadline = computed(() => {
   if (!canManageObjectificationQueue.value) return '全项目对象化进度可查看';
@@ -2778,6 +2811,8 @@ const disabledActions = [
 ];
 
 let queueRefreshTimer: number | undefined;
+let pageRefreshPromise: Promise<void> | null = null;
+let queueSnapshotPromise: Promise<void> | null = null;
 
 watch(
   () => route.name,
@@ -2815,6 +2850,18 @@ watch(queueFailuresVisible, (visible) => {
   }
 });
 
+watch(queueDiagnosticsSections, (sections) => {
+  if (sections.includes('diagnostics')) {
+    void loadQueueDiagnostics();
+  }
+});
+
+watch(legacyRunDiagnosticsSections, (sections) => {
+  if (sections.includes('legacy-run')) {
+    void loadLegacyDiagnostics();
+  }
+});
+
 onMounted(() => {
   void refresh();
   queueRefreshTimer = window.setInterval(() => {
@@ -2828,7 +2875,7 @@ onMounted(() => {
     if (shouldRefreshQueue) {
       void refreshQueueConsoleSnapshot();
     }
-  }, 15000);
+  }, 30000);
 });
 
 onUnmounted(() => {
@@ -2838,21 +2885,24 @@ onUnmounted(() => {
 });
 
 async function refresh() {
+  if (pageRefreshPromise) return pageRefreshPromise;
+  pageRefreshPromise = performRefresh();
+  try {
+    await pageRefreshPromise;
+  } finally {
+    pageRefreshPromise = null;
+  }
+}
+
+async function performRefresh() {
   loading.value = true;
   try {
-    const requests: Array<Promise<unknown>> = [
+    const criticalRequests: Array<Promise<unknown>> = [
       loadReadiness(),
-      loadReadPolicy(),
-      loadInventory(),
-      loadCoverageReport(),
-      loadNasLedgerHealth(),
-      loadWaveCandidates(),
-      loadWaveReports()
+      loadReadPolicy()
     ];
     if (canManageObjectificationQueue.value) {
-      requests.push(loadRunOverview());
-      requests.push(loadQueueOverview());
-      requests.push(loadAutopilotStatus());
+      criticalRequests.push(loadAutopilotStatus());
     } else {
       queueOverview.value = null;
       autopilotStatus.value = null;
@@ -2864,7 +2914,7 @@ async function refresh() {
       runExecutionResult.value = null;
     }
     if (projectScoped.value) {
-      requests.push(
+      criticalRequests.push(
         loadSummary(),
         loadFullPlan(),
         loadLongRunStatus(),
@@ -2874,10 +2924,32 @@ async function refresh() {
     } else {
       clearProjectScopedState();
     }
-    await Promise.all(requests);
+    await Promise.allSettled(criticalRequests);
+    await Promise.allSettled([
+      loadCoverageReport(),
+      ...(canManageObjectificationQueue.value ? [loadNasLedgerHealth()] : [])
+    ]);
   } finally {
     loading.value = false;
   }
+}
+
+async function loadQueueDiagnostics() {
+  if (!canManageObjectificationQueue.value) return;
+  await Promise.allSettled([
+    loadQueueOverview(),
+    loadInventory(),
+    loadNasLedgerHealth()
+  ]);
+}
+
+async function loadLegacyDiagnostics() {
+  if (!canManageObjectificationQueue.value) return;
+  await Promise.allSettled([
+    loadRunOverview(),
+    loadWaveCandidates(),
+    loadWaveReports()
+  ]);
 }
 
 function clearProjectScopedState() {
@@ -3047,14 +3119,19 @@ async function loadNasLedgerHealth() {
 }
 
 async function refreshQueueConsoleSnapshot() {
-  await Promise.allSettled([
-    loadQueueOverview(),
-    loadAutopilotStatus(),
-    loadNasLedgerHealth(),
-    loadCoverageReport(),
-    loadInventory(),
-    loadReadPolicy()
-  ]);
+  if (queueSnapshotPromise) return queueSnapshotPromise;
+  queueSnapshotPromise = (async () => {
+    const requests: Array<Promise<unknown>> = [loadAutopilotStatus()];
+    if (queueDiagnosticsSections.value.includes('diagnostics')) {
+      requests.push(loadQueueOverview());
+    }
+    await Promise.allSettled(requests);
+  })();
+  try {
+    await queueSnapshotPromise;
+  } finally {
+    queueSnapshotPromise = null;
+  }
 }
 
 async function loadTasks() {

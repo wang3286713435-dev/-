@@ -134,4 +134,23 @@ class StorageObjectificationQueuePolicyTest {
             .contains("governance_status = 'RESOLVED'")
             .contains("LEFT(evidence_kind, 16) = 'OBJECTIFICATION_'");
     }
+
+    @Test
+    void autopilotStatusShortCircuitsTheExpensiveCandidateJoin() throws Exception {
+        String serviceSource = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/datasteward/storage/"
+                + "StorageMigrationApplicationService.java"));
+
+        int guard = serviceSource.indexOf(
+            "if (!hasPotentialAutopilotCandidates(userId))");
+        int candidateQuery = serviceSource.indexOf(
+            "SELECT STRAIGHT_JOIN f.project_id", guard);
+
+        assertThat(guard).isGreaterThanOrEqualTo(0);
+        assertThat(candidateQuery).isGreaterThan(guard);
+        assertThat(serviceSource)
+            .contains("FORCE INDEX (idx_file_source_binding_stability)")
+            .contains("preflight intentionally broad")
+            .contains("return Boolean.TRUE.equals(present)");
+    }
 }

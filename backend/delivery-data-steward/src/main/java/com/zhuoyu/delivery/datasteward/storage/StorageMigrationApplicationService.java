@@ -4614,8 +4614,11 @@ public class StorageMigrationApplicationService {
 
     private Map<Long, AutopilotCandidateStats> autopilotCandidateStats(Long userId) {
         Map<Long, AutopilotCandidateStats> result = new HashMap<>();
+        if (!hasPotentialAutopilotCandidates(userId)) {
+            return result;
+        }
         List<Map.Entry<Long, AutopilotCandidateStats>> rows = jdbcTemplate.query("""
-            SELECT f.project_id,
+            SELECT STRAIGHT_JOIN f.project_id,
                    COUNT(1) AS row_count,
                    MIN(
                        CASE
@@ -4634,14 +4637,18 @@ public class StorageMigrationApplicationService {
                            ELSE 5
                        END
                    ) AS priority_rank
-            FROM data_file_resources f
-            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
-            JOIN core_user_project_roles upr
-              ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
-            JOIN data_file_source_bindings binding
-              ON binding.file_id = f.id
-             AND binding.project_id = f.project_id
-             AND binding.deleted = 0
+            FROM data_file_source_bindings binding FORCE INDEX (idx_file_source_binding_stability)
+            JOIN (
+                SELECT DISTINCT project_id
+                FROM core_user_project_roles
+                WHERE user_id = :userId
+                  AND deleted = 0
+            ) upr ON upr.project_id = binding.project_id
+            JOIN core_projects p ON p.id = binding.project_id AND p.deleted = 0
+            JOIN data_file_resources f
+              ON f.id = binding.file_id
+             AND f.project_id = binding.project_id
+             AND f.deleted = 0
             JOIN data_asset_project_path_mappings mapping
               ON mapping.id = binding.mapping_id
              AND mapping.project_id = binding.project_id
@@ -4669,7 +4676,7 @@ public class StorageMigrationApplicationService {
               ON object_version.file_id = f.id
              AND object_version.active = 1
              AND object_version.deleted = 0
-            WHERE f.deleted = 0
+            WHERE binding.deleted = 0
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND binding.source_state = 'SOURCE_ACTIVE'
@@ -4717,6 +4724,52 @@ public class StorageMigrationApplicationService {
             ));
         rows.forEach(row -> result.put(row.getKey(), row.getValue()));
         return result;
+    }
+
+    private boolean hasPotentialAutopilotCandidates(Long userId) {
+        // Keep this preflight intentionally broad; the full query below remains the safety authority.
+        Boolean present = jdbcTemplate.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM data_file_source_bindings binding
+                    FORCE INDEX (idx_file_source_binding_stability)
+                JOIN (
+                    SELECT DISTINCT project_id
+                    FROM core_user_project_roles
+                    WHERE user_id = :userId
+                      AND deleted = 0
+                ) upr ON upr.project_id = binding.project_id
+                JOIN core_projects project
+                  ON project.id = binding.project_id
+                 AND project.deleted = 0
+                LEFT JOIN data_file_object_versions object_version
+                  ON object_version.file_id = binding.file_id
+                 AND object_version.active = 1
+                 AND object_version.deleted = 0
+                WHERE binding.deleted = 0
+                  AND COALESCE(UPPER(project.status), 'ACTIVE')
+                      NOT IN ('ARCHIVED', 'DELETED')
+                  AND COALESCE(UPPER(project.asset_status), 'ACTIVE')
+                      NOT IN ('ARCHIVED', 'DELETED')
+                  AND binding.source_state = 'SOURCE_ACTIVE'
+                  AND binding.authority_mode = 'NAS_SOURCE'
+                  AND binding.source_provider = 'NAS'
+                  AND binding.source_locator <> ''
+                  AND binding.stable_observation_count >= 2
+                  AND (
+                      (object_version.file_id IS NULL
+                          AND binding.content_state = 'NEW_CONTENT_READY')
+                      OR binding.content_state = 'CONTENT_CHANGE_READY'
+                      OR object_version.storage_state = 'OBJECT_REPAIR_REQUIRED'
+                  )
+                  AND COALESCE(binding.size_bytes, 0)
+                      BETWEEN 0 AND :maxFileSizeBytes
+                LIMIT 1
+            )
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("maxFileSizeBytes", QUEUE_MAX_FILE_SIZE_BYTES), Boolean.class);
+        return Boolean.TRUE.equals(present);
     }
 
     private long executableAutopilotCandidateCount(List<StorageObjectificationAutopilotProject> projects) {
