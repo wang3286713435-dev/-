@@ -96,27 +96,23 @@ public class StorageReconciliationApplicationService {
                    SUM(CASE WHEN UPPER(COALESCE(f.storage_provider, '')) = 'NAS'
                        AND UPPER(COALESCE(f.source_type, '')) <> 'METADATA'
                        AND f.source_state = 'SOURCE_RETIRED' THEN 1 ELSE 0 END) AS source_retired,
-                   SUM(CASE WHEN f.id IS NOT NULL AND EXISTS (
-                       SELECT 1
-                       FROM data_file_object_versions version
-                       WHERE version.file_id = f.id
-                         AND version.active = 1
-                         AND version.deleted = 0
-                         AND version.storage_state = 'OBJECT_STORED'
-                   ) THEN 1 ELSE 0 END) AS objectified_count,
+                   SUM(CASE WHEN active_object_version.file_id IS NOT NULL
+                       THEN 1 ELSE 0 END) AS objectified_count,
                    SUM(CASE WHEN f.id IS NOT NULL
                        AND UPPER(COALESCE(f.storage_provider, '')) = 'NAS'
                        AND UPPER(COALESCE(f.source_type, '')) <> 'METADATA'
-                       AND EXISTS (
-                           SELECT 1
-                           FROM data_file_object_versions version
-                           WHERE version.file_id = f.id
-                             AND version.active = 1
-                             AND version.deleted = 0
-                             AND version.storage_state = 'OBJECT_STORED'
-                       ) THEN 1 ELSE 0 END) AS nas_objectified_count
+                       AND active_object_version.file_id IS NOT NULL
+                       THEN 1 ELSE 0 END) AS nas_objectified_count
             FROM core_projects p
             LEFT JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
+            LEFT JOIN (
+                SELECT file_id
+                FROM data_file_object_versions
+                WHERE active = 1
+                  AND deleted = 0
+                  AND storage_state = 'OBJECT_STORED'
+                GROUP BY file_id
+            ) active_object_version ON active_object_version.file_id = f.id
             WHERE p.deleted = 0
             GROUP BY p.id, p.code, p.name
             ORDER BY p.id
@@ -302,27 +298,23 @@ public class StorageReconciliationApplicationService {
                    SUM(CASE WHEN UPPER(COALESCE(f.storage_provider, '')) = 'NAS'
                        AND UPPER(COALESCE(f.source_type, '')) <> 'METADATA'
                        AND f.source_state = 'SOURCE_RETIRED' THEN 1 ELSE 0 END) AS source_retired,
-                   SUM(CASE WHEN f.id IS NOT NULL AND EXISTS (
-                       SELECT 1
-                       FROM data_file_object_versions version
-                       WHERE version.file_id = f.id
-                         AND version.active = 1
-                         AND version.deleted = 0
-                         AND version.storage_state = 'OBJECT_STORED'
-                   ) THEN 1 ELSE 0 END) AS objectified_count,
+                   SUM(CASE WHEN active_object_version.file_id IS NOT NULL
+                       THEN 1 ELSE 0 END) AS objectified_count,
                    SUM(CASE WHEN f.id IS NOT NULL
                        AND UPPER(COALESCE(f.storage_provider, '')) = 'NAS'
                        AND UPPER(COALESCE(f.source_type, '')) <> 'METADATA'
-                       AND EXISTS (
-                           SELECT 1
-                           FROM data_file_object_versions version
-                           WHERE version.file_id = f.id
-                             AND version.active = 1
-                             AND version.deleted = 0
-                             AND version.storage_state = 'OBJECT_STORED'
-                       ) THEN 1 ELSE 0 END) AS nas_objectified_count
+                       AND active_object_version.file_id IS NOT NULL
+                       THEN 1 ELSE 0 END) AS nas_objectified_count
             FROM core_projects p
             LEFT JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
+            LEFT JOIN (
+                SELECT file_id
+                FROM data_file_object_versions
+                WHERE active = 1
+                  AND deleted = 0
+                  AND storage_state = 'OBJECT_STORED'
+                GROUP BY file_id
+            ) active_object_version ON active_object_version.file_id = f.id
             WHERE p.id = :projectId AND p.deleted = 0
             GROUP BY p.id, p.code, p.name
             """, new MapSqlParameterSource("projectId", projectId),
