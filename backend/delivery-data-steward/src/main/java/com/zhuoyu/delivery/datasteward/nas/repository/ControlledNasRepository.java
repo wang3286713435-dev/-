@@ -205,6 +205,7 @@ public class ControlledNasRepository {
                    file.mime_type, file.size_bytes, file.storage_uri, file.storage_provider,
                    file.logical_path, file.logical_directory_id, file.checksum,
                    file.business_tag, file.discipline, file.version_no, file.process_status,
+                   file.current_revision_id,
                    version.id AS active_object_version_id,
                    version.storage_object_id,
                    version.checksum AS active_object_checksum,
@@ -445,6 +446,119 @@ public class ControlledNasRepository {
         return keyHolder.getKey().longValue();
     }
 
+    public Long insertCopiedObjectVersion(
+        Long fileId,
+        Long storageObjectId,
+        String versionNo,
+        String checksum,
+        String contentType,
+        Long sizeBytes,
+        Long operatorId
+    ) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update("""
+            INSERT INTO data_file_object_versions (
+                file_id, storage_object_id, version_no, active,
+                storage_state, migration_status, checksum, content_type, size_bytes,
+                last_verified_at, created_by, updated_by
+            ) VALUES (
+                :fileId, :storageObjectId, :versionNo, 1,
+                'OBJECT_STORED', 'COMPLETED', :checksum, :contentType, :sizeBytes,
+                CURRENT_TIMESTAMP, :operatorId, :operatorId
+            )
+            """, new MapSqlParameterSource()
+            .addValue("fileId", fileId)
+            .addValue("storageObjectId", storageObjectId)
+            .addValue("versionNo", versionNo)
+            .addValue("checksum", checksum)
+            .addValue("contentType", blankToNull(contentType))
+            .addValue("sizeBytes", sizeBytes)
+            .addValue("operatorId", operatorId), keyHolder);
+        return keyHolder.getKey().longValue();
+    }
+
+    public void lockCopyActor(Long userId) {
+        List<Long> rows = jdbcTemplate.query("""
+            SELECT id
+            FROM core_users
+            WHERE id = :userId
+              AND deleted = 0
+            FOR UPDATE
+            """, new MapSqlParameterSource("userId", userId), (rs, rowNum) -> rs.getLong("id"));
+        if (rows.size() != 1) {
+            throw new IllegalStateException("Copy actor is not active");
+        }
+    }
+
+    public Optional<FileCopyOrigin> findCopyOrigin(
+        Long projectId,
+        Long userId,
+        String idempotencyKey
+    ) {
+        List<FileCopyOrigin> rows = jdbcTemplate.query("""
+            SELECT origin.id, origin.project_id, origin.source_file_id,
+                   origin.source_revision_id, origin.source_object_version_id,
+                   origin.target_file_id, origin.target_revision_id,
+                   origin.target_object_version_id, origin.idempotency_key,
+                   origin.created_by
+            FROM data_file_copy_origins origin
+            WHERE origin.project_id = :projectId
+              AND origin.created_by = :userId
+              AND origin.idempotency_key = :idempotencyKey
+            LIMIT 1
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("userId", userId)
+            .addValue("idempotencyKey", idempotencyKey), (rs, rowNum) -> new FileCopyOrigin(
+                rs.getLong("id"),
+                rs.getLong("project_id"),
+                rs.getLong("source_file_id"),
+                rs.getObject("source_revision_id", Long.class),
+                rs.getLong("source_object_version_id"),
+                rs.getLong("target_file_id"),
+                rs.getLong("target_revision_id"),
+                rs.getLong("target_object_version_id"),
+                rs.getString("idempotency_key"),
+                rs.getLong("created_by")
+            ));
+        return rows.stream().findFirst();
+    }
+
+    public Long insertCopyOrigin(
+        Long projectId,
+        Long sourceFileId,
+        Long sourceRevisionId,
+        Long sourceObjectVersionId,
+        Long targetFileId,
+        Long targetRevisionId,
+        Long targetObjectVersionId,
+        String idempotencyKey,
+        Long userId
+    ) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update("""
+            INSERT INTO data_file_copy_origins (
+                project_id, source_file_id, source_revision_id, source_object_version_id,
+                target_file_id, target_revision_id, target_object_version_id,
+                idempotency_key, created_by
+            ) VALUES (
+                :projectId, :sourceFileId, :sourceRevisionId, :sourceObjectVersionId,
+                :targetFileId, :targetRevisionId, :targetObjectVersionId,
+                :idempotencyKey, :userId
+            )
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("sourceFileId", sourceFileId)
+            .addValue("sourceRevisionId", sourceRevisionId)
+            .addValue("sourceObjectVersionId", sourceObjectVersionId)
+            .addValue("targetFileId", targetFileId)
+            .addValue("targetRevisionId", targetRevisionId)
+            .addValue("targetObjectVersionId", targetObjectVersionId)
+            .addValue("idempotencyKey", idempotencyKey)
+            .addValue("userId", userId), keyHolder);
+        return keyHolder.getKey().longValue();
+    }
+
     public void updateObjectFileLogicalPosition(
         Long projectId,
         Long fileId,
@@ -461,6 +575,7 @@ public class ControlledNasRepository {
                 file.process_status = 'PROCESSED',
                 file.review_status = 'APPROVED',
                 file.confidence_level = 'HIGH',
+                file.row_version = file.row_version + 1,
                 file.updated_by = :operatorId
             WHERE file.project_id = :projectId
               AND file.id = :fileId
@@ -498,6 +613,7 @@ public class ControlledNasRepository {
             UPDATE data_file_resources file
             SET file.process_status = 'QUARANTINED',
                 file.logical_quarantine_record_id = :quarantineRecordId,
+                file.row_version = file.row_version + 1,
                 file.updated_by = :operatorId
             WHERE file.project_id = :projectId
               AND file.id = :fileId
@@ -528,6 +644,7 @@ public class ControlledNasRepository {
             SET file.process_status = 'PROCESSED',
                 file.review_status = 'APPROVED',
                 file.logical_quarantine_record_id = NULL,
+                file.row_version = file.row_version + 1,
                 file.updated_by = :operatorId
             WHERE file.project_id = :projectId
               AND file.id = :fileId
@@ -917,7 +1034,8 @@ public class ControlledNasRepository {
             storageObjectId,
             rs.getString("active_object_checksum"),
             activeObjectSizeBytes,
-            rs.getString("object_provider")
+            rs.getString("object_provider"),
+            rs.getObject("current_revision_id", Long.class)
         );
     }
 
@@ -1044,11 +1162,26 @@ public class ControlledNasRepository {
         Long storageObjectId,
         String activeObjectChecksum,
         Long activeObjectSizeBytes,
-        String objectProvider
+        String objectProvider,
+        Long currentRevisionId
     ) {
         public boolean objectStored() {
             return activeObjectVersionId != null && storageObjectId != null;
         }
+    }
+
+    public record FileCopyOrigin(
+        Long id,
+        Long projectId,
+        Long sourceFileId,
+        Long sourceRevisionId,
+        Long sourceObjectVersionId,
+        Long targetFileId,
+        Long targetRevisionId,
+        Long targetObjectVersionId,
+        String idempotencyKey,
+        Long createdBy
+    ) {
     }
 
     public record QuarantineRecord(

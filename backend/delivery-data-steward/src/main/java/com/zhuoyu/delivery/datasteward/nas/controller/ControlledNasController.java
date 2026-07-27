@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryMoveRe
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryQuarantineRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryRenameRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileMoveRequest;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileCopyRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileQuarantineRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileRenameRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.NasOperationRecordResponse;
@@ -155,6 +156,17 @@ public class ControlledNasController {
     ) {
         var principal = requirePrincipal();
         return ApiResponse.success(controlledNasApplicationService.moveFile(principal.userId(), projectId, fileId, request));
+    }
+
+    @PostMapping("/files/{fileId}:copy")
+    public ApiResponse<NasOperationResponse> copyFile(
+        @PathVariable Long projectId,
+        @PathVariable Long fileId,
+        @Valid @RequestBody FileCopyRequest request
+    ) {
+        var principal = requirePrincipal();
+        return ApiResponse.success(controlledNasApplicationService.copyFile(
+            principal.userId(), projectId, fileId, request));
     }
 
     @PostMapping("/files/{fileId}:quarantine")

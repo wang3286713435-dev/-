@@ -402,7 +402,8 @@ public class LogicalDirectoryRepository {
             JOIN data_nas_directory_records directory ON directory.id = file.logical_directory_id
             SET file.process_status = 'QUARANTINED',
                 file.logical_quarantine_record_id = :quarantineRecordId,
-                file.updated_by = :operatorId
+                file.updated_by = :operatorId,
+                file.row_version = file.row_version + 1
             WHERE file.project_id = :projectId
               AND file.deleted = 0
               AND file.process_status <> 'QUARANTINED'
@@ -431,7 +432,8 @@ public class LogicalDirectoryRepository {
             UPDATE data_file_resources file
             SET file.process_status = 'PROCESSED',
                 file.logical_quarantine_record_id = NULL,
-                file.updated_by = :operatorId
+                file.updated_by = :operatorId,
+                file.row_version = file.row_version + 1
             WHERE file.project_id = :projectId
               AND file.deleted = 0
               AND file.process_status = 'QUARANTINED'
@@ -450,7 +452,8 @@ public class LogicalDirectoryRepository {
                     WHEN directory.relative_path = '' THEN file.original_name
                     ELSE CONCAT(directory.relative_path, '/', file.original_name)
                 END,
-                file.updated_by = :operatorId
+                file.updated_by = :operatorId,
+                file.row_version = file.row_version + 1
             WHERE file.project_id = :projectId
               AND file.deleted = 0
               AND directory.project_id = :projectId

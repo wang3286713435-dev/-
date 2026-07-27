@@ -55,6 +55,15 @@ public final class ControlledNasDtos {
     ) {
     }
 
+    public record FileCopyRequest(
+        String targetDirectory,
+        String targetName,
+        @NotBlank(message = "复制幂等键不能为空")
+        String idempotencyKey,
+        Boolean confirmed
+    ) {
+    }
+
     public record FileQuarantineRequest(
         String reason,
         Boolean confirmed

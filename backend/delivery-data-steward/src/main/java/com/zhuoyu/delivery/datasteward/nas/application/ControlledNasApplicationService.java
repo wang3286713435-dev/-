@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
+import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryCreateRequest;
@@ -13,6 +14,7 @@ import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryMoveRe
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryQuarantineRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.DirectoryRenameRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileMoveRequest;
+import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileCopyRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileQuarantineRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.FileRenameRequest;
 import com.zhuoyu.delivery.datasteward.nas.dto.ControlledNasDtos.LogicalDirectoryCreateRequest;
@@ -31,8 +33,11 @@ import com.zhuoyu.delivery.datasteward.nas.repository.ControlledNasRepository.Tr
 import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
 import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository.LogicalDirectoryRecord;
 import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository.WorkspaceRecord;
+import com.zhuoyu.delivery.datasteward.revision.FileRevisionRepository;
+import com.zhuoyu.delivery.datasteward.revision.RevisionObjectBindingService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
 import java.io.IOException;
 import java.io.InputStream;
@@ -76,29 +81,38 @@ public class ControlledNasApplicationService {
     private static final String QUARANTINE_DIR = ".delivery-quarantine";
 
     private final ProjectAccessApplicationService projectAccessApplicationService;
+    private final ProjectAuthorizationApplicationService projectAuthorizationApplicationService;
     private final AssetPathMappingRepository pathMappingRepository;
     private final ControlledNasRepository repository;
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
     private final StorageService storageService;
     private final LogicalDirectoryRepository logicalDirectoryRepository;
+    private final FileRevisionRepository fileRevisionRepository;
+    private final RevisionObjectBindingService revisionObjectBindingService;
 
     public ControlledNasApplicationService(
         ProjectAccessApplicationService projectAccessApplicationService,
+        ProjectAuthorizationApplicationService projectAuthorizationApplicationService,
         AssetPathMappingRepository pathMappingRepository,
         ControlledNasRepository repository,
         AuditLogApplicationService auditLogApplicationService,
         ObjectMapper objectMapper,
         StorageService storageService,
-        LogicalDirectoryRepository logicalDirectoryRepository
+        LogicalDirectoryRepository logicalDirectoryRepository,
+        FileRevisionRepository fileRevisionRepository,
+        RevisionObjectBindingService revisionObjectBindingService
     ) {
         this.projectAccessApplicationService = projectAccessApplicationService;
+        this.projectAuthorizationApplicationService = projectAuthorizationApplicationService;
         this.pathMappingRepository = pathMappingRepository;
         this.repository = repository;
         this.auditLogApplicationService = auditLogApplicationService;
         this.objectMapper = objectMapper;
         this.storageService = storageService;
         this.logicalDirectoryRepository = logicalDirectoryRepository;
+        this.fileRevisionRepository = fileRevisionRepository;
+        this.revisionObjectBindingService = revisionObjectBindingService;
     }
 
     public NasWriteTrialStatusResponse getWriteTrialStatus(Long userId, Long projectId, String directoryPath) {
@@ -263,7 +277,7 @@ public class ControlledNasApplicationService {
         String normalizedParentPath = normalizeRelativePath(parentPath, true);
         String fileName = normalizeUploadName(file.getOriginalFilename());
         String targetRelativePath = joinRelative(normalizedParentPath, fileName);
-        requireWriteRoleWithoutTrial(userId, projectId);
+        requireFileAction(userId, projectId, FileAction.UPLOAD, WRITE_ROLES);
         LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, normalizedParentPath, userId);
         logicalDirectoryRepository.lockDirectory(projectId, directory.id());
         String checksum = checksum(file);
@@ -340,69 +354,196 @@ public class ControlledNasApplicationService {
     @Transactional
     public NasOperationResponse renameFile(Long userId, Long projectId, Long fileId, FileRenameRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_RENAME_CONFIRM_REQUIRED");
-        requireWriteRoleWithoutTrial(userId, projectId);
-        FileRecord file = requireFile(projectId, fileId);
+        requireFileAction(userId, projectId, FileAction.RENAME, WRITE_ROLES);
+        FileRecord file = requireActiveObjectFile(projectId, fileId, "重命名");
         String newName = normalizeName(request == null ? null : request.newName(), "NAS_FILE_NAME_REQUIRED", "文件名称不能为空");
-        if (file.objectStored()) {
-            LogicalDirectoryRecord directory = requireActiveDirectory(projectId, file.logicalDirectoryId());
-            Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(projectId, directory.id(), newName);
-            if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
-                throw new BusinessException("OBJECT_FILE_RENAME_EXISTS", "当前逻辑目录已有同名文件", HttpStatus.CONFLICT);
-            }
-            String targetRelativePath = logicalFilePath(directory.relativePath(), newName);
-            repository.updateObjectFileLogicalPosition(
-                projectId, fileId, directory.id(), newName, targetRelativePath, userId);
-            return recordSuccess(userId, projectId, "FILE_RENAME", "FILE", fileId, fileId,
-                null, null, null, null, newName, targetRelativePath,
-                "文件已逻辑重命名，活跃对象版本和 MinIO 对象保持不变");
+        LogicalDirectoryRecord directory = requireActiveDirectory(projectId, file.logicalDirectoryId());
+        Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(projectId, directory.id(), newName);
+        if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
+            throw new BusinessException("OBJECT_FILE_RENAME_EXISTS", "当前逻辑目录已有同名文件", HttpStatus.CONFLICT);
         }
-        throw nasSourceMutationForbidden();
+        String targetRelativePath = logicalFilePath(directory.relativePath(), newName);
+        repository.updateObjectFileLogicalPosition(
+            projectId, fileId, directory.id(), newName, targetRelativePath, userId);
+        return recordSuccess(userId, projectId, "FILE_RENAME", "FILE", fileId, fileId,
+            null, null, null, null, newName, targetRelativePath,
+            "文件已逻辑重命名，活跃对象版本和 MinIO 对象保持不变");
     }
 
     @Transactional
     public NasOperationResponse moveFile(Long userId, Long projectId, Long fileId, FileMoveRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_MOVE_CONFIRM_REQUIRED");
-        requireWriteRoleWithoutTrial(userId, projectId);
-        FileRecord file = requireFile(projectId, fileId);
+        requireFileAction(userId, projectId, FileAction.MOVE, WRITE_ROLES);
+        FileRecord file = requireActiveObjectFile(projectId, fileId, "移动");
         String targetDirectory = normalizeRelativePath(request == null ? null : request.targetDirectory(), true);
-        if (file.objectStored()) {
-            LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, targetDirectory, userId);
-            Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(
-                projectId, directory.id(), file.originalName());
-            if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
-                throw new BusinessException("OBJECT_FILE_MOVE_EXISTS", "目标逻辑目录已有同名文件", HttpStatus.CONFLICT);
-            }
-            String targetRelativePath = logicalFilePath(directory.relativePath(), file.originalName());
-            repository.updateObjectFileLogicalPosition(
-                projectId, fileId, directory.id(), file.originalName(), targetRelativePath, userId);
-            return recordSuccess(userId, projectId, "FILE_MOVE", "FILE", fileId, fileId,
-                directory.id(), null, null, null, file.originalName(), targetRelativePath,
-                "文件已移动到目标逻辑目录，未复制或改名 MinIO 对象");
+        LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, targetDirectory, userId);
+        Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(
+            projectId, directory.id(), file.originalName());
+        if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
+            throw new BusinessException("OBJECT_FILE_MOVE_EXISTS", "目标逻辑目录已有同名文件", HttpStatus.CONFLICT);
         }
-        throw nasSourceMutationForbidden();
+        String targetRelativePath = logicalFilePath(directory.relativePath(), file.originalName());
+        repository.updateObjectFileLogicalPosition(
+            projectId, fileId, directory.id(), file.originalName(), targetRelativePath, userId);
+        return recordSuccess(userId, projectId, "FILE_MOVE", "FILE", fileId, fileId,
+            directory.id(), null, null, null, file.originalName(), targetRelativePath,
+            "文件已移动到目标逻辑目录，未复制或改名 MinIO 对象");
+    }
+
+    @Transactional
+    public NasOperationResponse copyFile(Long userId, Long projectId, Long fileId, FileCopyRequest request) {
+        requireConfirmed(request == null ? null : request.confirmed(), "FILE_COPY_CONFIRM_REQUIRED");
+        requireFileAction(userId, projectId, FileAction.COPY, WRITE_ROLES);
+        FileRecord source = requireActiveObjectFile(projectId, fileId, "复制");
+        String checksum = firstText(source.activeObjectChecksum(), source.checksum());
+        if (checksum == null) {
+            throw new BusinessException(
+                "OBJECT_FILE_COPY_CHECKSUM_REQUIRED",
+                "源对象缺少内容校验值，不能安全复制。",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
+        verifyReadableCopySource(source, checksum);
+        String targetDirectory = normalizeRelativePath(
+            request == null ? null : request.targetDirectory(), true);
+        String targetName = request == null || request.targetName() == null
+            || request.targetName().isBlank()
+            ? source.originalName()
+            : normalizeName(request.targetName(), "FILE_COPY_NAME_REQUIRED", "复制文件名称不能为空");
+        String idempotencyKey = normalizeIdempotencyKey(
+            request == null ? null : request.idempotencyKey());
+        LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, targetDirectory, userId);
+        if (!directory.logicalObjectDirectory()) {
+            throw new BusinessException(
+                "OBJECT_FILE_COPY_TARGET_LEGACY",
+                "对象文件只能复制到逻辑目录。",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
+        logicalDirectoryRepository.lockDirectory(projectId, directory.id());
+        repository.lockCopyActor(userId);
+
+        Optional<ControlledNasRepository.FileCopyOrigin> existingOrigin = repository
+            .findCopyOrigin(projectId, userId, idempotencyKey);
+        if (existingOrigin.isPresent()) {
+            ControlledNasRepository.FileCopyOrigin origin = existingOrigin.get();
+            FileRecord existingTarget = requireActiveObjectFile(
+                projectId, origin.targetFileId(), "复用已完成的复制结果");
+            if (!Objects.equals(origin.sourceFileId(), source.id())
+                || !Objects.equals(existingTarget.logicalDirectoryId(), directory.id())
+                || !Objects.equals(existingTarget.originalName(), targetName)
+                || "QUARANTINED".equalsIgnoreCase(existingTarget.processStatus())) {
+                throw new BusinessException(
+                    "OBJECT_FILE_COPY_IDEMPOTENCY_CONFLICT",
+                    "复制请求标识已用于其他目标。",
+                    HttpStatus.CONFLICT
+                );
+            }
+            return recordSuccess(userId, projectId, "FILE_COPY_IDEMPOTENT", "FILE",
+                existingTarget.id(), existingTarget.id(), directory.id(), null,
+                null, null, existingTarget.originalName(), existingTarget.logicalPath(),
+                "复制已完成，本次未创建重复文件或对象版本");
+        }
+
+        Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(
+            projectId, directory.id(), targetName);
+        if (duplicate.isPresent()) {
+            throw new BusinessException(
+                "OBJECT_FILE_COPY_EXISTS",
+                "目标逻辑目录已有同名文件。",
+                HttpStatus.CONFLICT
+            );
+        }
+        Long sizeBytes = source.activeObjectSizeBytes() == null
+            ? source.sizeBytes() : source.activeObjectSizeBytes();
+        String versionLabel = defaultVersion(source.versionNo());
+        String targetPath = logicalFilePath(directory.relativePath(), targetName);
+        String targetAssetUuid = UUID.randomUUID().toString();
+        Long targetFileId = repository.insertObjectUploadedFile(
+            targetAssetUuid,
+            projectId,
+            directory.id(),
+            targetName,
+            source.fileKind(),
+            source.mimeType(),
+            sizeBytes,
+            objectStorageUri(targetAssetUuid),
+            targetPath,
+            checksum,
+            source.discipline(),
+            versionLabel,
+            userId
+        );
+        Long targetObjectVersionId = repository.insertCopiedObjectVersion(
+            targetFileId,
+            source.storageObjectId(),
+            versionLabel,
+            checksum,
+            source.mimeType(),
+            sizeBytes,
+            userId
+        );
+        Long targetRevisionId = fileRevisionRepository.insert(
+            new FileRevisionRepository.CreateRevision(
+                projectId,
+                targetFileId,
+                1,
+                versionLabel,
+                null,
+                "copy:" + UUID.randomUUID().toString().replace("-", ""),
+                targetName,
+                source.mimeType(),
+                sizeBytes,
+                checksum,
+                "由平台逻辑复制创建",
+                "READY",
+                userId,
+                Instant.now()
+            )
+        );
+        revisionObjectBindingService.bindCurrent(
+            projectId,
+            targetFileId,
+            targetRevisionId,
+            targetObjectVersionId,
+            checksum,
+            "COPY_REUSE",
+            userId
+        );
+        fileRevisionRepository.updateCurrentRevision(
+            projectId, targetFileId, targetRevisionId, userId);
+        repository.insertCopyOrigin(
+            projectId,
+            source.id(),
+            source.currentRevisionId(),
+            source.activeObjectVersionId(),
+            targetFileId,
+            targetRevisionId,
+            targetObjectVersionId,
+            idempotencyKey,
+            userId
+        );
+        return recordSuccess(userId, projectId, "FILE_COPY", "FILE",
+            targetFileId, targetFileId, directory.id(), null,
+            null, null, targetName, targetPath,
+            "文件已建立独立台账，复用不可变对象且未复制 MinIO 字节");
     }
 
     @Transactional
     public NasOperationResponse quarantineFile(Long userId, Long projectId, Long fileId, FileQuarantineRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_QUARANTINE_CONFIRM_REQUIRED");
-        requireAdminRoleWithoutTrial(userId, projectId);
-        FileRecord file = requireFile(projectId, fileId);
-        if ("QUARANTINED".equalsIgnoreCase(file.processStatus())) {
-            throw new BusinessException("NAS_FILE_ALREADY_QUARANTINED", "文件已在回收站", HttpStatus.BAD_REQUEST);
-        }
-        if (file.objectStored()) {
-            String originalRelativePath = file.logicalPath();
-            String quarantineReference = "logical-trash/" + UUID.randomUUID().toString().replace("-", "");
-            Long quarantineId = repository.insertQuarantineRecord(projectId, "FILE", fileId,
-                file.logicalDirectoryId(), originalRelativePath, quarantineReference, file.originalName(),
-                request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
-            repository.markObjectFileQuarantined(projectId, fileId, quarantineId, userId);
-            repository.markBindingsFileQuarantined(projectId, fileId, userId);
-            return recordSuccess(userId, projectId, "FILE_QUARANTINE", "FILE", fileId, fileId,
-                file.logicalDirectoryId(), quarantineId, null, null, file.originalName(), originalRelativePath,
-                "文件已逻辑移入回收站，MinIO 原始对象未删除");
-        }
-        throw nasSourceMutationForbidden();
+        requireFileAction(userId, projectId, FileAction.TRASH, ADMIN_ROLES);
+        FileRecord file = requireActiveObjectFile(projectId, fileId, "移入回收站");
+        String originalRelativePath = file.logicalPath();
+        String quarantineReference = "logical-trash/" + UUID.randomUUID().toString().replace("-", "");
+        Long quarantineId = repository.insertQuarantineRecord(projectId, "FILE", fileId,
+            file.logicalDirectoryId(), originalRelativePath, quarantineReference, file.originalName(),
+            request == null ? null : request.reason(), Instant.now().plus(30, ChronoUnit.DAYS), userId);
+        repository.markObjectFileQuarantined(projectId, fileId, quarantineId, userId);
+        repository.markBindingsFileQuarantined(projectId, fileId, userId);
+        return recordSuccess(userId, projectId, "FILE_QUARANTINE", "FILE", fileId, fileId,
+            file.logicalDirectoryId(), quarantineId, null, null, file.originalName(), originalRelativePath,
+            "文件已逻辑移入回收站，MinIO 原始对象未删除");
     }
 
     @Transactional
@@ -946,6 +1087,26 @@ public class ControlledNasApplicationService {
         return requireBaseRole(userId, projectId, ADMIN_ROLES);
     }
 
+    private AccessibleProject requireFileAction(
+        Long userId,
+        Long projectId,
+        FileAction action,
+        Set<String> legacyRoles
+    ) {
+        AccessibleProject project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
+        boolean explicitlyAllowed = projectAuthorizationApplicationService
+            .listEffectivePermissions(userId, projectId).stream()
+            .anyMatch(permission -> action.permissionCode().equalsIgnoreCase(permission.code()));
+        if (!explicitlyAllowed && !legacyRoles.contains(project.roleCode())) {
+            throw new BusinessException(
+                "FILE_ACTION_FORBIDDEN",
+                "当前项目角色没有执行该文件操作的权限",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        return project;
+    }
+
     private AccessibleProject requireBaseRole(Long userId, Long projectId, Set<String> allowedRoles) {
         AccessibleProject project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
         if (allowedRoles.equals(ADMIN_ROLES) && !ADMIN_ROLES.contains(project.roleCode())) {
@@ -978,6 +1139,59 @@ public class ControlledNasApplicationService {
     private FileRecord requireFile(Long projectId, Long fileId) {
         return repository.findFile(projectId, fileId)
             .orElseThrow(() -> new BusinessException("NAS_FILE_NOT_FOUND", "文件不存在或不属于当前项目", HttpStatus.NOT_FOUND));
+    }
+
+    private FileRecord requireActiveObjectFile(Long projectId, Long fileId, String operationName) {
+        FileRecord file = requireFile(projectId, fileId);
+        if ("QUARANTINED".equalsIgnoreCase(file.processStatus())) {
+            throw new BusinessException(
+                "OBJECT_FILE_QUARANTINED",
+                "文件已在回收站，不能" + operationName + "。",
+                HttpStatus.CONFLICT
+            );
+        }
+        if (!file.objectStored() || !"MINIO".equalsIgnoreCase(file.objectProvider())) {
+            throw nasSourceMutationForbidden();
+        }
+        return file;
+    }
+
+    private void verifyReadableCopySource(FileRecord source, String checksum) {
+        StorageService.StoredResource stored = storageService.openExactObjectVersion(
+            source.id(), source.activeObjectVersionId(), checksum, source.mimeType());
+        try (InputStream ignored = stored.resource().getInputStream()) {
+            // Opening and immediately closing the pinned stream proves that the object still exists.
+        } catch (IOException exception) {
+            throw sanitizedIo(
+                "OBJECT_FILE_COPY_SOURCE_NOT_READABLE",
+                "源对象当前不可读，请先完成对象修复。"
+            );
+        }
+    }
+
+    private String normalizeIdempotencyKey(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.isEmpty() || normalized.length() > 128
+            || !normalized.matches("[A-Za-z0-9._:-]+")) {
+            throw new BusinessException(
+                "FILE_COPY_IDEMPOTENCY_KEY_INVALID",
+                "复制请求标识格式不合法。",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalized;
+    }
+
+    private String firstText(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
     }
 
     private Path resolveExistingFileFromRecord(ProjectRoot root, FileRecord file) {

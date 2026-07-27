@@ -133,7 +133,8 @@ public class FileRevisionRepository {
             UPDATE data_file_resources
             SET current_revision_id = :revisionId,
                 version_no = (SELECT version_label FROM data_file_revisions WHERE id = :revisionId),
-                updated_by = :operatorId
+                updated_by = :operatorId,
+                row_version = row_version + 1
             WHERE project_id = :projectId AND id = :fileId AND deleted = 0
             """, revisionParams(projectId, fileId, revisionId).addValue("operatorId", operatorId));
     }
