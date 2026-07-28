@@ -66,7 +66,8 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/models/*",
                     "/api/collaboration/projects/*/models/*/versions",
                     "/api/collaboration/projects/*/model-uploads/*",
-                    "/api/collaboration/asset-content/*"
+                    "/api/collaboration/asset-content/*",
+                    "/api/public/model-share-assets/**"
                 ).permitAll()
                 .requestMatchers(HttpMethod.POST,
                     "/api/collaboration/projects/*/files/*/preview-tickets",
@@ -85,7 +86,9 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/models/*/versions/*/download-tickets",
                     "/api/collaboration/projects/*/models/*:archive",
                     "/api/collaboration/projects/*/models/*:restore",
-                    "/api/collaboration/projects/*/model-uploads/*:finalize"
+                    "/api/collaboration/projects/*/model-uploads/*:finalize",
+                    "/api/public/model-shares/*:exchange",
+                    "/api/public/model-share-sessions/*:refresh"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PUT,
                     "/api/collaboration/projects/*/business-profile",

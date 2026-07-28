@@ -53,6 +53,12 @@ const router = createRouter({
       meta: { guestOnly: true }
     },
     {
+      path: '/model-share/:publicId',
+      name: 'public-model-share',
+      component: () => import('@/modules/visualization/pages/PublicModelSharePage.vue'),
+      meta: { publicShare: true }
+    },
+    {
       path: '/visualization/glandar-viewer-embed',
       name: 'glandar-model-preview-embed',
       component: () => import('@/modules/visualization/pages/GlandarModelPreviewPage.vue'),
@@ -377,6 +383,10 @@ router.beforeEach(async (to) => {
   navigationPending.value = true;
   const authStore = useAuthStore();
   authStore.hydrate();
+
+  if (to.meta.publicShare) {
+    return true;
+  }
 
   if (to.name === 'glandar-model-preview' && (to.query.embedded === '1' || to.query.embedded === 'true')) {
     return {

@@ -347,6 +347,8 @@ type ViewerActionPayload = {
 const props = withDefaults(defineProps<{
   projectId: number;
   jobId: string;
+  publicMode?: boolean;
+  publicTicket?: LightweightViewerTicketResponse | null;
   fileName?: string;
   embedded?: boolean;
   autoRotate?: boolean;
@@ -361,7 +363,9 @@ const props = withDefaults(defineProps<{
   theme: 'dark',
   showInfo: true,
   containerId: '',
-  modelFileId: ''
+  modelFileId: '',
+  publicMode: false,
+  publicTicket: null
 });
 
 const emit = defineEmits<{
@@ -409,7 +413,7 @@ const selectedFeatureRevitId = computed(() => {
   const parts = featureId.split('^');
   return parts.length > 1 ? parts[parts.length - 1] : '';
 });
-const modelFileIdText = computed(() => String(props.modelFileId || '见平台模型清单'));
+const modelFileIdText = computed(() => props.publicMode ? '公开预览' : String(props.modelFileId || '见平台模型清单'));
 const componentInteractionAvailable = computed(() => {
   const currentTicket = ticket.value as (LightweightViewerTicketResponse & Record<string, unknown>) | null;
   return (viewerReady.value && engineComponentApiReady.value)
@@ -438,6 +442,7 @@ const blowButtonTitle = computed(() => {
 const lastMeasurementText = ref('');
 let viewerApi: GlendaleApi | null = null;
 let currentModelTag = '';
+let currentEngineWorkerBase = '';
 let modelTagAliases: string[] = [];
 let navigationDrag: NavigationDrag | null = null;
 const touchPointers = new Map<number, TouchPoint>();
@@ -479,7 +484,7 @@ onMounted(() => {
 });
 
 watch(
-  () => [props.projectId, props.jobId],
+  () => [props.projectId, props.jobId, props.publicTicket?.modelAccessAddress],
   () => {
     void loadViewer();
   }
@@ -507,7 +512,8 @@ defineExpose({
 });
 
 async function loadViewer() {
-  if (!Number.isFinite(props.projectId) || props.projectId <= 0 || !props.jobId) {
+  if ((!props.publicMode && (!Number.isFinite(props.projectId) || props.projectId <= 0 || !props.jobId))
+    || (props.publicMode && !props.publicTicket)) {
     errorMessage.value = '缺少项目或轻量化任务上下文，无法打开模型预览。';
     return;
   }
@@ -530,8 +536,12 @@ async function loadViewer() {
     modelVisible = true;
     setSelectedFeature(null);
     viewerRef.value && (viewerRef.value.innerHTML = '');
-    await ensureProjectContext(props.projectId);
-    const nextTicket = await issueLightweightViewerTicket(props.projectId, props.jobId);
+    if (!props.publicMode) {
+      await ensureProjectContext(props.projectId);
+    }
+    const nextTicket = props.publicMode
+      ? props.publicTicket as LightweightViewerTicketResponse
+      : await issueLightweightViewerTicket(props.projectId, props.jobId);
     const browserTicket = withPlatformModelOutput(nextTicket);
     ticket.value = browserTicket;
     emit('ticketChange', browserTicket);
@@ -705,7 +715,9 @@ async function assertModelAccessAddress(modelAccessAddress: string) {
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : '模型地址不可访问';
-    throw new Error(`葛兰岱尔模型输出服务暂不可用，无法加载 root.glt（${reason}）。请先恢复 Station 18086 模型输出服务。`);
+    throw new Error(props.publicMode
+      ? '模型资源暂不可用，请稍后重试。'
+      : `葛兰岱尔模型输出服务暂不可用，无法加载 root.glt（${reason}）。请先恢复 Station 18086 模型输出服务。`);
   } finally {
     window.clearTimeout(timer);
   }
@@ -746,6 +758,7 @@ async function mountModel(nextTicket: LightweightViewerTicketResponse) {
   const engineSitePath = resolveEngineSitePath(engineStaticBase);
   if (!viewerRef.value || !window.GlendaleEngine || !nextTicket.modelAccessAddress) return;
   installGlandarWorkerUrlBridge();
+  currentEngineWorkerBase = engineSitePath.replace(/\/$/, '');
   viewerRef.value.innerHTML = '';
   viewerApi = await window.GlendaleEngine({
     containerID: containerId.value,
@@ -1931,6 +1944,12 @@ async function loadSelectedFeatureProperties(feature: GlandarFeature) {
     featurePropertiesError.value = '';
     return;
   }
+  if (props.publicMode) {
+    selectedFeatureProperties.value = null;
+    featurePropertiesError.value = '';
+    featurePropertiesLoading.value = false;
+    return;
+  }
   const requestFeatureId = featureId;
   featurePropertiesLoading.value = true;
   featurePropertiesError.value = '';
@@ -2330,7 +2349,9 @@ function rewriteGlandarWorkerUrl(scriptURL: string | URL) {
   ].find((name) => urlText.includes(name));
   if (!workerName) return scriptURL;
   const workerFolder = urlText.includes('/third/worker/') ? 'third/worker' : 'worker';
-  return `${window.location.origin}/api/visualization-adapter/glandar/static/ThreeJsEngine/${workerFolder}/${workerName}`;
+  const base = currentEngineWorkerBase
+    || `${window.location.origin}/api/visualization-adapter/glandar/static/ThreeJsEngine`;
+  return `${base}/${workerFolder}/${workerName}`;
 }
 
 function viewerBackgroundColor() {

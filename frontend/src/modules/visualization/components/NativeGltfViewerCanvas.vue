@@ -35,7 +35,7 @@
 
     <div v-if="loading" class="native-viewer__state" role="status">
       <strong>准备预览</strong>
-      <span>正在通过平台短时票据读取{{ provider === 'BLENDER' ? '低精度快速模型' : '原生三维模型' }}。</span>
+      <span>{{ loadingDescription }}</span>
     </div>
     <div v-else-if="errorMessage" class="native-viewer__state is-error" role="alert">
       <strong>预览失败</strong>
@@ -43,7 +43,7 @@
       <el-button type="primary" @click="loadModel">重新加载</el-button>
     </div>
 
-    <footer class="native-viewer__caption">
+    <footer v-if="!publicMode" class="native-viewer__caption">
       <div>
         <strong>{{ fileName }}</strong>
         <span>QUICK_3D · {{ provider }}</span>
@@ -64,6 +64,7 @@ const props = defineProps<{
   accessUrl: string;
   fileName: string;
   provider: 'NATIVE_GLTF' | 'BLENDER';
+  publicMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -93,6 +94,9 @@ const providerLabel = computed(() => props.provider === 'BLENDER' ? '快速' : '
 const viewerBoundary = computed(() => props.provider === 'BLENDER'
   ? '快速预览 / 低精度，仅用于查看几何外形，不提供构件属性、构件树或 BIM 审查结论。'
   : '用于查看几何外形和空间关系，不提供构件属性、构件树或正式工程审查结论。');
+const loadingDescription = computed(() => props.publicMode
+  ? '正在读取模型资源。'
+  : `正在通过平台短时票据读取${props.provider === 'BLENDER' ? '低精度快速模型' : '原生三维模型'}。`);
 
 onMounted(async () => {
   await nextTick();
@@ -160,7 +164,7 @@ async function loadModel() {
   emit('ready-change', false);
   if (!renderer) initializeScene();
   if (!props.accessUrl || !scene) {
-    showError('预览入口无效，请返回文件管理重新准备。');
+    showError(props.publicMode ? '预览入口无效。' : '预览入口无效，请返回文件管理重新准备。');
     return;
   }
   try {
@@ -176,7 +180,9 @@ async function loadModel() {
     emit('ready-change', true);
   } catch {
     if (currentSequence !== loadSequence) return;
-    showError('模型读取失败或短时票据已过期，请返回文件管理重新打开。');
+    showError(props.publicMode
+      ? '模型读取失败或分享已失效。'
+      : '模型读取失败或短时票据已过期，请返回文件管理重新打开。');
   }
 }
 

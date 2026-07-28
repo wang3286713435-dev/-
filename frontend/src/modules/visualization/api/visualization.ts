@@ -415,6 +415,39 @@ export interface GlandarReadyModelProject {
   models: GlandarModelFile[];
 }
 
+export interface ModelShareStatus {
+  ready: boolean;
+  shareAllowed: boolean;
+  active: boolean;
+  shareId: string | null;
+  provider: 'NATIVE_GLTF' | 'BLENDER' | 'GLANDAR_LEGACY' | string | null;
+  expiresAt: string | null;
+  unavailableCode: string | null;
+}
+
+export interface ModelShareCreateResponse {
+  shareId: string;
+  publicUrl: string;
+  provider: string;
+  expiresAt: string;
+}
+
+export interface PublicModelViewerSession {
+  sessionId: string;
+  viewerType: 'GLANDAR' | 'NATIVE_GLTF';
+  provider: 'NATIVE_GLTF' | 'BLENDER' | 'GLANDAR_LEGACY' | string;
+  modelName: string;
+  versionLabel: string | null;
+  shareExpiresAt: string;
+  sessionExpiresAt: string;
+  assetUrl: string;
+  engineStaticBase: string | null;
+  canRotate: boolean;
+  canZoom: boolean;
+  canPick: boolean;
+  canExplode: boolean;
+}
+
 export async function fetchVisualizationContext(projectId: number) {
   const { data } = await http.get<ApiResponse<VisualizationContext>>(
     `/api/visualization-adapter/projects/${projectId}/context`
@@ -568,6 +601,45 @@ export async function fetchGlandarComponentProperties(
   const { data } = await http.get<ApiResponse<GlandarComponentPropertyResponse>>(
     `/api/visualization-adapter/projects/${projectId}/lightweight-jobs/${jobId}/features/${encodeURIComponent(featureId)}/properties`,
     { params: { revitId: revitId || undefined } }
+  );
+  return data.data;
+}
+
+export async function fetchModelShareStatus(projectId: number, fileId: number) {
+  const { data } = await http.get<ApiResponse<ModelShareStatus>>(
+    `/api/visualization-adapter/projects/${projectId}/files/${fileId}/share-status`
+  );
+  return data.data;
+}
+
+export async function createModelShare(projectId: number, fileId: number, expiresInDays = 7) {
+  const { data } = await http.post<ApiResponse<ModelShareCreateResponse>>(
+    `/api/visualization-adapter/projects/${projectId}/files/${fileId}/model-shares`,
+    { confirmed: true, expiresInDays }
+  );
+  return data.data;
+}
+
+export async function revokeModelShare(projectId: number, shareId: string) {
+  await http.delete(
+    `/api/visualization-adapter/projects/${projectId}/model-shares/${encodeURIComponent(shareId)}`
+  );
+}
+
+export async function exchangePublicModelShare(publicId: string, secret: string) {
+  const { data } = await http.post<ApiResponse<PublicModelViewerSession>>(
+    `/api/public/model-shares/${encodeURIComponent(publicId)}:exchange`,
+    { secret },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+  return data.data;
+}
+
+export async function refreshPublicModelShareSession(sessionId: string) {
+  const { data } = await http.post<ApiResponse<PublicModelViewerSession>>(
+    `/api/public/model-share-sessions/${encodeURIComponent(sessionId)}:refresh`,
+    {},
+    { headers: { 'Cache-Control': 'no-store' } }
   );
   return data.data;
 }

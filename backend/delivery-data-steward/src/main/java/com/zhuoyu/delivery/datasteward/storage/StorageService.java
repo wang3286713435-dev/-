@@ -271,6 +271,62 @@ public class StorageService implements ObjectificationReadPort {
         }
     }
 
+    public StoredRangeResource openStoredObjectRange(
+        Long storageObjectId,
+        String fallbackContentType,
+        Long expectedTotalLength,
+        Long requestedOffset,
+        Long requestedLength
+    ) {
+        StorageReference reference = jdbcTemplate.query("""
+            SELECT provider, bucket, object_key
+            FROM data_storage_objects
+            WHERE id = :storageObjectId
+              AND deleted = 0
+              AND storage_state = 'OBJECT_STORED'
+            """, new MapSqlParameterSource("storageObjectId", storageObjectId), (rs, rowNum) ->
+            new StorageReference(rs.getString("provider"), rs.getString("bucket"),
+                rs.getString("object_key"), null)).stream().findFirst()
+            .orElseThrow(() -> new BusinessException("ASSET_OBJECT_NOT_READABLE",
+                "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED));
+        ObjectStorageProvider provider = providerFor(reference.provider());
+        try {
+            StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
+                .bucket(reference.bucket()).object(reference.objectKey()).build());
+            requireExpectedTotalLength(expectedTotalLength, stat.size());
+            long offset = requestedOffset == null ? 0L : requestedOffset;
+            long length = requestedLength == null ? stat.size() : requestedLength;
+            if (offset < 0 || length <= 0 || offset >= stat.size() || length > stat.size() - offset) {
+                throw new BusinessException("ASSET_OBJECT_RANGE_NOT_SATISFIABLE",
+                    "预览产物分段范围无效。", HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE);
+            }
+            verifyMinimalRange(provider.client(), reference.bucket(), reference.objectKey(), stat.size());
+            String contentType = hasText(stat.contentType()) ? stat.contentType()
+                : hasText(fallbackContentType) ? fallbackContentType : "application/octet-stream";
+            return new StoredRangeResource(
+                new InputStreamResource(provider.client().getObject(GetObjectArgs.builder()
+                    .bucket(reference.bucket()).object(reference.objectKey())
+                    .offset(offset).length(length).build())),
+                contentType, stat.size(), offset, length
+            );
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
+                "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    static void requireExpectedTotalLength(Long expectedTotalLength, long actualTotalLength) {
+        if (actualTotalLength <= 0
+            || expectedTotalLength == null
+            || expectedTotalLength <= 0
+            || expectedTotalLength != actualTotalLength) {
+            throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
+                "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
     public StoredResource openExactObjectVersion(
         Long fileId,
         Long objectVersionId,
@@ -2498,6 +2554,15 @@ public class StorageService implements ObjectificationReadPort {
         String storageHealth,
         Boolean objectReadable,
         String userMessage
+    ) {
+    }
+
+    public record StoredRangeResource(
+        Resource resource,
+        String contentType,
+        long totalLength,
+        long offset,
+        long contentLength
     ) {
     }
 

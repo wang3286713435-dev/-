@@ -74,4 +74,17 @@ class SecurityConfigViewerBoundaryContractTest {
             )
             .doesNotContain("\"/api/collaboration/projects/*/files-v2/**\"");
     }
+
+    @Test
+    void publicModelShareAllowsOnlyExchangeRefreshAndOpaqueAssetReads() throws Exception {
+        String source = Files.readString(Path.of(
+            "src/main/java/com/zhuoyu/delivery/core/config/SecurityConfig.java"
+        ));
+
+        assertThat(source)
+            .contains("\"/api/public/model-shares/*:exchange\"")
+            .contains("\"/api/public/model-share-sessions/*:refresh\"")
+            .contains("\"/api/public/model-share-assets/**\"")
+            .doesNotContain("\"/api/public/**\"");
+    }
 }

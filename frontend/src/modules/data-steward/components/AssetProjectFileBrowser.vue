@@ -657,13 +657,17 @@ import {
   fetchNativePreviewJob,
   fetchPreviewProviderCapabilities,
   fetchGlandarModelFiles,
+  fetchModelShareStatus,
+  createModelShare,
+  revokeModelShare,
   issueArtifactViewerTicket,
   issueLightweightViewerTicket,
   retryNativePreviewJob,
   type GlandarModelFile,
   type LightweightJobCreateResponse,
   type NativePreviewJob,
-  type PreviewProviderCapability
+  type PreviewProviderCapability,
+  type ModelShareStatus
 } from '@/modules/visualization/api/visualization';
 import { useAuthStore } from '@/stores/auth';
 
@@ -731,6 +735,8 @@ const nativePreviewJobs = ref<Record<number, NativePreviewJob>>({});
 const blenderThumbnailUrls = ref<Record<number, string>>({});
 const previewProviderCapabilities = ref<PreviewProviderCapability[]>([]);
 const glandarModelFiles = ref<GlandarModelFile[]>([]);
+const modelShareStatuses = ref<Record<number, ModelShareStatus>>({});
+const modelShareStatusLoadingIds = ref<Set<number>>(new Set());
 const glandarModelFilesLoaded = ref(false);
 let glandarModelFilesPromise: Promise<void> | null = null;
 const activeDir = ref('');
@@ -886,7 +892,9 @@ type ContextMenuCommand =
   | 'move'
   | 'quarantine'
   | 'download'
-  | 'batch-download';
+  | 'batch-download'
+  | 'share-model'
+  | 'revoke-model-share';
 
 type ContextMenuItem = {
   command: ContextMenuCommand;
@@ -1580,6 +1588,11 @@ async function showContextMenu(x: number, y: number) {
   contextMenu.x = position.x;
   contextMenu.y = position.y;
   contextMenu.visible = true;
+  const [entry] = selectedEntries.value;
+  if (selectedEntries.value.length === 1 && entry?.kind === 'FILE'
+    && entry.file.fileId != null && previewForFileEntry(entry).previewMode === 'BIM_LIGHTWEIGHT') {
+    void loadModelShareStatus(entry.file.fileId);
+  }
   await nextTick();
   const rect = contextMenuRef.value?.getBoundingClientRect();
   if (!rect) return;
@@ -2066,6 +2079,9 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   const preview = previewForFileEntry(entry);
   const isModel = preview.previewMode === 'BIM_LIGHTWEIGHT';
   const modelStatus = isModel ? glandarModelStatus(entry.file) : null;
+  const shareStatus = entry.file.fileId == null ? null : modelShareStatuses.value[entry.file.fileId];
+  const shareStatusLoading = entry.file.fileId != null
+    && modelShareStatusLoadingIds.value.has(entry.file.fileId);
   const unregisteredReason = isRegisteredFile(entry.file) ? '' : '未登记文件需先扫描入库后治理';
   const previewReason = fileObjectAccessReason(entry.file);
   const downloadReason = fileDownloadAccessReason(entry.file);
@@ -2074,7 +2090,7 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
   const copyReason = fileWriteDisabledReason(entry.file, 'COPY');
   const moveReason = fileWriteDisabledReason(entry.file, 'MOVE');
   const trashReason = fileWriteDisabledReason(entry.file, 'TRASH');
-  return [
+  const items: ContextMenuItem[] = [
     {
       command: 'open',
       label: !previewReason && isModel
@@ -2131,6 +2147,32 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
       divided: true
     }
   ];
+  if (isModel && entry.file.fileId != null) {
+    const shareReason = shareStatusLoading
+      ? '正在读取分享状态'
+      : !shareStatus
+        ? '分享状态尚未就绪'
+        : !shareStatus.shareAllowed
+          ? '当前项目角色没有分享权限'
+          : !shareStatus.ready
+            ? '模型轻量化完成后可分享'
+            : '';
+    items.push({
+      command: 'share-model',
+      label: '复制分享链接',
+      disabled: Boolean(shareReason),
+      reason: shareReason || undefined,
+      divided: true
+    });
+    if (shareStatus?.active && shareStatus.shareId) {
+      items.push({
+        command: 'revoke-model-share',
+        label: '停止分享',
+        danger: true
+      });
+    }
+  }
+  return items;
 }
 
 async function runContextMenuCommand(item: ContextMenuItem) {
@@ -2145,6 +2187,20 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   if (item.command === 'copy') {
     const [entry] = entries;
     if (entry?.kind === 'FILE') await copyFileAction(entry.file);
+    return;
+  }
+  if (item.command === 'share-model') {
+    const [entry] = entries;
+    if (entry?.kind === 'FILE' && entry.file.fileId != null) {
+      await shareModel(entry.file.fileId);
+    }
+    return;
+  }
+  if (item.command === 'revoke-model-share') {
+    const [entry] = entries;
+    if (entry?.kind === 'FILE' && entry.file.fileId != null) {
+      await stopModelShare(entry.file.fileId);
+    }
     return;
   }
   if (item.command === 'move') {
@@ -2177,6 +2233,82 @@ async function runContextMenuCommand(item: ContextMenuItem) {
     await renameEntry(entry);
   } else if (item.command === 'download' && entry.kind === 'FILE') {
     await openControlledFileAccess(entry.file, 'DOWNLOAD');
+  }
+}
+
+async function loadModelShareStatus(fileId: number) {
+  if (modelShareStatusLoadingIds.value.has(fileId)) return;
+  modelShareStatusLoadingIds.value = new Set(modelShareStatusLoadingIds.value).add(fileId);
+  try {
+    const status = await fetchModelShareStatus(props.projectId, fileId);
+    modelShareStatuses.value = { ...modelShareStatuses.value, [fileId]: status };
+  } catch {
+    modelShareStatuses.value = { ...modelShareStatuses.value };
+  } finally {
+    const next = new Set(modelShareStatusLoadingIds.value);
+    next.delete(fileId);
+    modelShareStatusLoadingIds.value = next;
+  }
+}
+
+async function shareModel(fileId: number) {
+  const response = await createModelShare(props.projectId, fileId);
+  const copied = await copyShareLink(response.publicUrl);
+  modelShareStatuses.value = {
+    ...modelShareStatuses.value,
+    [fileId]: {
+      ready: true,
+      shareAllowed: true,
+      active: true,
+      shareId: response.shareId,
+      provider: response.provider,
+      expiresAt: response.expiresAt,
+      unavailableCode: null
+    }
+  };
+  if (copied) {
+    ElMessage.success('分享链接已复制到剪切板');
+  } else {
+    await ElMessageBox.prompt('请复制下方分享链接', '分享链接', {
+      inputValue: response.publicUrl,
+      confirmButtonText: '完成',
+      cancelButtonText: '关闭',
+      inputPattern: /^https:\/\//,
+      inputErrorMessage: '分享链接格式无效'
+    }).catch(() => undefined);
+  }
+}
+
+async function stopModelShare(fileId: number) {
+  const current = modelShareStatuses.value[fileId];
+  if (!current?.shareId) return;
+  await ElMessageBox.confirm('停止后，已发送的链接将立即失效。', '停止分享', {
+    confirmButtonText: '停止分享',
+    cancelButtonText: '取消',
+    type: 'warning'
+  });
+  await revokeModelShare(props.projectId, current.shareId);
+  modelShareStatuses.value = {
+    ...modelShareStatuses.value,
+    [fileId]: { ...current, active: false, shareId: null, expiresAt: null }
+  };
+  ElMessage.success('分享已停止');
+}
+
+async function copyShareLink(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = value;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    return copied;
   }
 }
 
