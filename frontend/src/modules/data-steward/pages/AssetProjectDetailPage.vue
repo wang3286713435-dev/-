@@ -312,9 +312,7 @@
               @select-file="showFileInspector"
               @blank-click="closeFileInspector"
               @open-metadata="openMetadataById"
-              @create-checksum="createChecksumById"
               @create-batch-checksum="createBatchChecksumForProject"
-              @ask-hermes-ownership="openHermesForFile"
               @open-ownership-node="openOwnershipNodeFromFile"
             />
             <section v-else-if="Number.isFinite(projectId)" class="project-quality-list">
@@ -1015,27 +1013,10 @@
             >
               下载文件
             </el-button>
-            <el-button :disabled="Boolean(selectedFile.checksum)" @click="createChecksum(selectedFile)">创建 checksum 任务</el-button>
-            <el-button :icon="ChatDotRound" @click="openHermesForFile(selectedFile.fileId)">问 Hermes 助手</el-button>
           </section>
         </div>
       </section>
     </Teleport>
-
-    <HermesWorkspaceDrawer v-model="hermesDrawerVisible">
-      <DataStewardPanel
-        v-if="Number.isFinite(projectId)"
-        :project-id="projectId"
-        page-type="project_detail"
-        source-view="FileAssetView"
-        :asset-id="hermesAssetId"
-        :current-route="route.fullPath"
-        :project-code="project?.code"
-        :project-name="project?.name"
-        page-title="项目工作台"
-      />
-      <el-empty v-else description="请先选择项目" :image-size="56" />
-    </HermesWorkspaceDrawer>
 
     <el-dialog v-model="previewDialogVisible" title="文件预览状态" width="640px">
       <div v-loading="previewLoading" class="preview-dialog-body">
@@ -1285,11 +1266,10 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ChatDotRound, Close, Refresh, Star, StarFilled, View } from '@element-plus/icons-vue';
+import { Close, Refresh, Star, StarFilled, View } from '@element-plus/icons-vue';
 
 import {
   createAcceleratedDownloadTicket,
-  createChecksumJob,
   createBatchChecksumJobs,
   fetchAssetDisciplines,
   fetchAssetPathMappings,
@@ -1330,9 +1310,7 @@ import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProj
 import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
-import DataStewardPanel from '@/modules/data-steward/components/DataStewardPanel.vue';
 import FileOwnershipTreePanel from '@/modules/data-steward/components/FileOwnershipTreePanel.vue';
-import HermesWorkspaceDrawer from '@/modules/data-steward/components/HermesWorkspaceDrawer.vue';
 import { useAuthStore } from '@/stores/auth';
 import {
   conversionStatusLabel,
@@ -1412,14 +1390,11 @@ const detailDrawerVisible = ref(false);
 const selectedFile = ref<FileAsset | null>(null);
 const metadataDialogVisible = ref(false);
 const metadataSaving = ref(false);
-const checksumCreating = ref(false);
 const batchChecksumCreating = ref(false);
 const previewDialogVisible = ref(false);
 const previewLoading = ref(false);
 const accessActionLoading = ref<'PREVIEW' | 'DOWNLOAD' | null>(null);
 const selectedPreview = ref<FilePreview | null>(null);
-const hermesDrawerVisible = ref(false);
-const hermesAssetId = ref<number | undefined>();
 const checksumJobDialogVisible = ref(false);
 const checksumJobLoading = ref(false);
 const checksumJobRetrying = ref(false);
@@ -2396,8 +2371,6 @@ function resetProjectData() {
   checksumJobFileMap.value = {};
   detailDrawerVisible.value = false;
   previewDialogVisible.value = false;
-  hermesDrawerVisible.value = false;
-  hermesAssetId.value = undefined;
   checksumJobDialogVisible.value = false;
   stopChecksumJobPolling();
 }
@@ -2805,24 +2778,6 @@ function openChecksumJob(job: AssetJob) {
   startChecksumJobPolling(job.id);
 }
 
-async function createChecksum(row: FileAsset) {
-  if (row.checksum || checksumCreating.value) return;
-  checksumCreating.value = true;
-  try {
-    const job = await createChecksumJob(row.fileId);
-    selectedChecksumJobFile.value = row;
-    selectedChecksumJob.value = job;
-    checksumJobDialogVisible.value = true;
-    ElMessage.success('checksum 任务已创建，正在后台执行');
-    void loadChecksumJobs(false);
-    startChecksumJobPolling(job.id);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '创建 checksum 任务失败');
-  } finally {
-    checksumCreating.value = false;
-  }
-}
-
 async function createBatchChecksumForProject() {
   if (!Number.isFinite(projectId.value) || batchChecksumCreating.value) return;
   try {
@@ -2956,15 +2911,6 @@ async function openMetadataById(fileId: number) {
   try {
     const file = await fetchFileAsset(fileId);
     openMetadataDialog(file);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '文件资产加载失败');
-  }
-}
-
-async function createChecksumById(fileId: number) {
-  try {
-    const file = await fetchFileAsset(fileId);
-    await createChecksum(file);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '文件资产加载失败');
   }
@@ -3172,11 +3118,6 @@ function openOwnershipNodeFromFile(nodePath: string) {
     params: { projectId: projectId.value },
     query: { ...nextQuery, tab: 'master-data', ownershipNode: nodePath }
   });
-}
-
-function openHermesForFile(fileId: number) {
-  hermesAssetId.value = fileId;
-  hermesDrawerVisible.value = true;
 }
 
 function handleOwnershipUpdated() {

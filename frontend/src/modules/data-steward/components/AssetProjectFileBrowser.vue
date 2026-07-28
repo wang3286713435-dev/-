@@ -682,9 +682,7 @@ const emit = defineEmits<{
   'select-file': [file: CatalogFile, origin: { clientX: number; clientY: number }];
   'blank-click': [];
   'open-metadata': [fileId: number];
-  'create-checksum': [fileId: number];
   'create-batch-checksum': [];
-  'ask-hermes-ownership': [fileId: number];
   'open-ownership-node': [nodePath: string];
 }>();
 
@@ -883,9 +881,6 @@ type ContextMenuCommand =
   | 'preview'
   | 'detail'
   | 'metadata'
-  | 'prepare-preview-artifact'
-  | 'hermes-ownership'
-  | 'checksum'
   | 'rename'
   | 'copy'
   | 'move'
@@ -2101,22 +2096,7 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
             : undefined)
     },
     { command: 'detail', label: '详情', disabled: Boolean(detailReason), reason: detailReason || undefined },
-    ...(!isModel
-      ? [{
-          command: 'prepare-preview-artifact' as const,
-          label: '准备预览产物状态',
-          disabled: Boolean(previewReason),
-          reason: previewReason || '仅登记对象化状态或转换占位，不读取文件正文'
-        }]
-      : []),
     { command: 'metadata', label: '治理', disabled: Boolean(detailReason), reason: detailReason || undefined },
-    { command: 'hermes-ownership', label: '询问 Hermes 归属建议', disabled: Boolean(previewReason), reason: previewReason || undefined },
-    {
-      command: 'checksum',
-      label: '补 checksum',
-      disabled: Boolean(previewReason),
-      reason: previewReason || undefined
-    },
     {
       command: 'rename',
       label: '重命名',
@@ -2187,20 +2167,12 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   const [entry] = entries;
   if (item.command === 'open' || item.command === 'preview') {
     await openEntry(entry);
-  } else if (item.command === 'prepare-preview-artifact' && entry.kind === 'FILE') {
-    handlePreparePreviewArtifact(entry);
   } else if (item.command === 'detail' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
     rememberFile(entry.file);
     emit('open-detail', entry.file.fileId);
   } else if (item.command === 'metadata' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
     rememberFile(entry.file);
     emit('open-metadata', entry.file.fileId);
-  } else if (item.command === 'hermes-ownership' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
-    rememberFile(entry.file);
-    emit('ask-hermes-ownership', entry.file.fileId);
-  } else if (item.command === 'checksum' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
-    rememberFile(entry.file);
-    emit('create-checksum', entry.file.fileId);
   } else if (item.command === 'rename') {
     await renameEntry(entry);
   } else if (item.command === 'download' && entry.kind === 'FILE') {
@@ -3730,14 +3702,6 @@ function handleRowCommand(command: string | number | object, row: CatalogFile) {
   } else if (action === 'metadata') {
     if (row.fileId == null) return;
     emit('open-metadata', row.fileId);
-  } else if (action === 'checksum') {
-    const blockedReason = fileObjectAccessReason(row);
-    if (blockedReason) {
-      ElMessage.warning(blockedReason);
-      return;
-    }
-    if (row.fileId == null) return;
-    emit('create-checksum', row.fileId);
   } else if (action === 'rename-file') {
     runAsyncAction(() => renameFileAction(row), '重命名文件失败');
   } else if (action === 'move-file') {
