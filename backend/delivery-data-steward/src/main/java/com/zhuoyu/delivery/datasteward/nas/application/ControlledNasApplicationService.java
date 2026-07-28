@@ -90,6 +90,7 @@ public class ControlledNasApplicationService {
     private final LogicalDirectoryRepository logicalDirectoryRepository;
     private final FileRevisionRepository fileRevisionRepository;
     private final RevisionObjectBindingService revisionObjectBindingService;
+    private final ObjectFileLogicalDirectoryPathResolver objectFileDirectoryPathResolver;
 
     public ControlledNasApplicationService(
         ProjectAccessApplicationService projectAccessApplicationService,
@@ -101,7 +102,8 @@ public class ControlledNasApplicationService {
         StorageService storageService,
         LogicalDirectoryRepository logicalDirectoryRepository,
         FileRevisionRepository fileRevisionRepository,
-        RevisionObjectBindingService revisionObjectBindingService
+        RevisionObjectBindingService revisionObjectBindingService,
+        ObjectFileLogicalDirectoryPathResolver objectFileDirectoryPathResolver
     ) {
         this.projectAccessApplicationService = projectAccessApplicationService;
         this.projectAuthorizationApplicationService = projectAuthorizationApplicationService;
@@ -113,6 +115,7 @@ public class ControlledNasApplicationService {
         this.logicalDirectoryRepository = logicalDirectoryRepository;
         this.fileRevisionRepository = fileRevisionRepository;
         this.revisionObjectBindingService = revisionObjectBindingService;
+        this.objectFileDirectoryPathResolver = objectFileDirectoryPathResolver;
     }
 
     public NasWriteTrialStatusResponse getWriteTrialStatus(Long userId, Long projectId, String directoryPath) {
@@ -357,7 +360,7 @@ public class ControlledNasApplicationService {
         requireFileAction(userId, projectId, FileAction.RENAME, WRITE_ROLES);
         FileRecord file = requireActiveObjectFile(projectId, fileId, "重命名");
         String newName = normalizeName(request == null ? null : request.newName(), "NAS_FILE_NAME_REQUIRED", "文件名称不能为空");
-        LogicalDirectoryRecord directory = requireActiveDirectory(projectId, file.logicalDirectoryId());
+        LogicalDirectoryRecord directory = resolveObjectFileDirectory(projectId, file, userId);
         Optional<FileRecord> duplicate = repository.findActiveFileByDirectoryAndName(projectId, directory.id(), newName);
         if (duplicate.isPresent() && !duplicate.get().id().equals(fileId)) {
             throw new BusinessException("OBJECT_FILE_RENAME_EXISTS", "当前逻辑目录已有同名文件", HttpStatus.CONFLICT);
@@ -929,6 +932,23 @@ public class ControlledNasApplicationService {
         return logicalDirectoryRepository.findWorkspace(projectId)
             .orElseThrow(() -> new BusinessException("OBJECT_PRIMARY_WORKSPACE_MISSING",
                 "当前项目尚未建立受控对象存储工作区", HttpStatus.PRECONDITION_FAILED));
+    }
+
+    private LogicalDirectoryRecord resolveObjectFileDirectory(Long projectId, FileRecord file, Long operatorId) {
+        if (file.logicalDirectoryId() != null) {
+            return requireActiveDirectory(projectId, file.logicalDirectoryId());
+        }
+        List<String> mappingRoots = pathMappingRepository.list(projectId, true).stream()
+            .map(PathMappingResponse::nasPath)
+            .filter(Objects::nonNull)
+            .toList();
+        String parentPath = objectFileDirectoryPathResolver.resolveParent(file.logicalPath(), mappingRoots)
+            .orElseThrow(() -> new BusinessException(
+                "OBJECT_FILE_LOGICAL_PATH_UNRESOLVED",
+                "历史文件目录无法安全识别，请在数据质量中处理",
+                HttpStatus.PRECONDITION_FAILED
+            ));
+        return ensureUploadDirectory(projectId, parentPath, operatorId);
     }
 
     private LogicalDirectoryRecord ensureUploadDirectory(Long projectId, String relativePath, Long operatorId) {

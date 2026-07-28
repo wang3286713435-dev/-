@@ -61,7 +61,8 @@ class ControlledNasObjectFileCopyTest {
             storageService,
             directories,
             revisions,
-            revisionObjects
+            revisionObjects,
+            new ObjectFileLogicalDirectoryPathResolver()
         );
         when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(new AccessibleProject(
             503L, "503", "project", "BUILDING", "ACTIVE", null,

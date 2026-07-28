@@ -2259,7 +2259,9 @@ public class AssetApplicationService {
 
     private void validateFileLifecycle(FileAssetResponse file) {
         String lifecycleStatus = file.lifecycleStatus() == null ? "" : file.lifecycleStatus().toUpperCase();
-        if (List.of("DELETED", "QUARANTINED").contains(lifecycleStatus)) {
+        String processStatus = file.processStatus() == null ? "" : file.processStatus().toUpperCase();
+        if (List.of("DELETED", "QUARANTINED", "DELETED_CANDIDATE").contains(lifecycleStatus)
+            || List.of("DELETE_REQUESTED", "DELETED", "PENDING_DELETE", "QUARANTINED").contains(processStatus)) {
             throw new BusinessException("ASSET_FILE_ACCESS_BLOCKED", "文件已停用或处于隔离状态，不能访问。", HttpStatus.PRECONDITION_FAILED);
         }
     }
