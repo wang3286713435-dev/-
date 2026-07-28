@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.core.auth.domain.AuthenticatedPrincipal;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
@@ -30,10 +31,50 @@ import org.junit.jupiter.api.Test;
 class MobileUnifiedFileAccessGuardTest {
 
     @Test
+    void allowsUnifiedFileReadForAnAccessibleDataHubProjectWithoutACollaborationSpace() {
+        UserAccountRepository userAccounts = mock(UserAccountRepository.class);
+        ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        PermissionApplicationService permissions = mock(PermissionApplicationService.class);
+        var guard = new MobileUnifiedFileAccessGuard(
+            userAccounts,
+            projectAccess,
+            permissions,
+            mock(ProjectSpaceRepository.class),
+            mock(ProjectTeamReconciliationService.class),
+            mock(ProjectMembershipGuard.class),
+            mock(ProjectRoleRepository.class)
+        );
+        when(userAccounts.findById(42L)).thenReturn(Optional.of(new UserAccount(
+            42L,
+            "employee",
+            "hash",
+            "员工",
+            "ACTIVE",
+            UserAccountType.COMPANY,
+            null,
+            null,
+            null
+        )));
+        when(permissions.listPermissionCodes(42L, 505L)).thenReturn(List.of(
+            "DATA_STEWARD_FILE_READ"
+        ));
+
+        org.assertj.core.api.Assertions.assertThat(
+            guard.require(current(505L), 505L, FileAction.VIEW)
+        ).extracting(
+            MobileUnifiedFileAccessGuard.AccessContext::userId,
+            MobileUnifiedFileAccessGuard.AccessContext::projectId
+        ).containsExactly(42L, 505L);
+
+        verify(projectAccess).requireAccessibleProject(42L, 505L);
+    }
+
+    @Test
     void rejectsAUrlProjectThatDoesNotMatchTheCurrentMobileSessionProject() {
         var guard = new MobileUnifiedFileAccessGuard(
             mock(UserAccountRepository.class),
             mock(ProjectAccessApplicationService.class),
+            mock(PermissionApplicationService.class),
             mock(ProjectSpaceRepository.class),
             mock(ProjectTeamReconciliationService.class),
             mock(ProjectMembershipGuard.class),
@@ -51,9 +92,10 @@ class MobileUnifiedFileAccessGuardTest {
     }
 
     @Test
-    void rechecksTheAccountProjectMembershipAndFilePermissionForEveryRequest() {
+    void rechecksTheAccountProjectAccessAndDataHubFileReadPermissionForEveryRequest() {
         UserAccountRepository userAccounts = mock(UserAccountRepository.class);
         ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        PermissionApplicationService permissions = mock(PermissionApplicationService.class);
         ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
         ProjectTeamReconciliationService teamReconciliation =
             mock(ProjectTeamReconciliationService.class);
@@ -62,13 +104,13 @@ class MobileUnifiedFileAccessGuardTest {
         var guard = new MobileUnifiedFileAccessGuard(
             userAccounts,
             projectAccess,
+            permissions,
             projectSpaces,
             teamReconciliation,
             membershipGuard,
             projectRoles
         );
         var current = current(503L);
-        var member = ProjectMembership.activeInternal(88L, 503L, 42L, 1L);
         when(userAccounts.findById(42L)).thenReturn(Optional.of(new UserAccount(
             42L,
             "employee",
@@ -80,30 +122,55 @@ class MobileUnifiedFileAccessGuardTest {
             null,
             null
         )));
-        when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.of(new ProjectSpace(
-            7L,
-            503L,
-            ProjectSpace.Status.ACTIVE,
-            1L,
-            Instant.parse("2026-07-24T00:00:00Z")
-        )));
-        when(membershipGuard.requireActive(503L, 42L)).thenReturn(member);
-        when(projectRoles.findEffectivePermissions(503L, 88L)).thenReturn(List.of(
-            new ProjectPermission("FILE", "VIEW", DataScope.PROJECT)
+        when(permissions.listPermissionCodes(42L, 503L)).thenReturn(List.of(
+            "DATA_STEWARD_FILE_READ"
         ));
 
         var context = guard.require(current, 503L, FileAction.VIEW);
 
         org.assertj.core.api.Assertions.assertThat(context)
-            .isEqualTo(new MobileUnifiedFileAccessGuard.AccessContext(42L, 503L, 88L, 1L));
+            .isEqualTo(new MobileUnifiedFileAccessGuard.AccessContext(42L, 503L, null, 0L));
         verify(projectAccess).requireAccessibleProject(42L, 503L);
-        verify(teamReconciliation).reconcileMemberCommitted(503L, 42L);
+        verify(permissions).listPermissionCodes(42L, 503L);
+    }
+
+    @Test
+    void rejectsUnifiedFileReadWhenTheDataHubFilePermissionHasBeenRevoked() {
+        UserAccountRepository userAccounts = mock(UserAccountRepository.class);
+        PermissionApplicationService permissions = mock(PermissionApplicationService.class);
+        var guard = new MobileUnifiedFileAccessGuard(
+            userAccounts,
+            mock(ProjectAccessApplicationService.class),
+            permissions,
+            mock(ProjectSpaceRepository.class),
+            mock(ProjectTeamReconciliationService.class),
+            mock(ProjectMembershipGuard.class),
+            mock(ProjectRoleRepository.class)
+        );
+        when(userAccounts.findById(42L)).thenReturn(Optional.of(new UserAccount(
+            42L,
+            "employee",
+            "hash",
+            "员工",
+            "ACTIVE",
+            UserAccountType.COMPANY,
+            null,
+            null,
+            null
+        )));
+        when(permissions.listPermissionCodes(42L, 505L)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> guard.require(current(505L), 505L, FileAction.VIEW))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_ACTION_FORBIDDEN");
     }
 
     @Test
     void requiresTheExactFileActionInsteadOfTreatingViewAsPreviewPermission() {
         UserAccountRepository userAccounts = mock(UserAccountRepository.class);
         ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        PermissionApplicationService permissions = mock(PermissionApplicationService.class);
         ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
         ProjectTeamReconciliationService teamReconciliation =
             mock(ProjectTeamReconciliationService.class);
@@ -112,6 +179,7 @@ class MobileUnifiedFileAccessGuardTest {
         var guard = new MobileUnifiedFileAccessGuard(
             userAccounts,
             projectAccess,
+            permissions,
             projectSpaces,
             teamReconciliation,
             membershipGuard,
@@ -151,6 +219,7 @@ class MobileUnifiedFileAccessGuardTest {
     void distinguishesProjectRevocationProjectInactiveAndUploadPermissionRevocation() {
         UserAccountRepository userAccounts = mock(UserAccountRepository.class);
         ProjectAccessApplicationService projectAccess = mock(ProjectAccessApplicationService.class);
+        PermissionApplicationService permissions = mock(PermissionApplicationService.class);
         ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
         ProjectTeamReconciliationService teamReconciliation =
             mock(ProjectTeamReconciliationService.class);
@@ -159,6 +228,7 @@ class MobileUnifiedFileAccessGuardTest {
         var guard = new MobileUnifiedFileAccessGuard(
             userAccounts,
             projectAccess,
+            permissions,
             projectSpaces,
             teamReconciliation,
             membershipGuard,
@@ -183,7 +253,7 @@ class MobileUnifiedFileAccessGuardTest {
         )));
         when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> guard.require(current(503L), 503L, FileAction.VIEW))
+        assertThatThrownBy(() -> guard.require(current(503L), 503L, FileAction.UPLOAD))
             .isInstanceOf(BusinessException.class)
             .extracting("code")
             .isEqualTo("MOBILE_PROJECT_INACTIVE");

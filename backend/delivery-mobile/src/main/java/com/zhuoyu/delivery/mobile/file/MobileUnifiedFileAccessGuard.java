@@ -9,6 +9,7 @@ import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleReposi
 import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.mobile.security.MobilePrincipalAccessor.CurrentMobileSession;
@@ -24,8 +25,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class MobileUnifiedFileAccessGuard {
 
+    private static final String DATAHUB_FILE_READ_PERMISSION = "DATA_STEWARD_FILE_READ";
+
     private final UserAccountRepository userAccounts;
     private final ProjectAccessApplicationService projectAccess;
+    private final PermissionApplicationService permissions;
     private final ProjectSpaceRepository projectSpaces;
     private final ProjectTeamReconciliationService teamReconciliation;
     private final ProjectMembershipGuard membershipGuard;
@@ -34,6 +38,7 @@ public class MobileUnifiedFileAccessGuard {
     public MobileUnifiedFileAccessGuard(
         UserAccountRepository userAccounts,
         ProjectAccessApplicationService projectAccess,
+        PermissionApplicationService permissions,
         ProjectSpaceRepository projectSpaces,
         ProjectTeamReconciliationService teamReconciliation,
         ProjectMembershipGuard membershipGuard,
@@ -41,6 +46,7 @@ public class MobileUnifiedFileAccessGuard {
     ) {
         this.userAccounts = userAccounts;
         this.projectAccess = projectAccess;
+        this.permissions = permissions;
         this.projectSpaces = projectSpaces;
         this.teamReconciliation = teamReconciliation;
         this.membershipGuard = membershipGuard;
@@ -67,6 +73,17 @@ public class MobileUnifiedFileAccessGuard {
             projectAccess.requireAccessibleProject(account.id(), requestedProjectId);
         } catch (BusinessException exception) {
             throw projectAccessRevoked();
+        }
+        if (action == FileAction.VIEW) {
+            boolean allowed = Optional.ofNullable(
+                    permissions.listPermissionCodes(account.id(), requestedProjectId)
+                )
+                .orElseGet(List::of)
+                .contains(DATAHUB_FILE_READ_PERMISSION);
+            if (!allowed) {
+                throw fileActionForbidden();
+            }
+            return new AccessContext(account.id(), requestedProjectId, null, 0L);
         }
         ProjectSpace space = projectSpaces.findByProjectId(requestedProjectId)
             .filter(candidate -> candidate.status() == ProjectSpace.Status.ACTIVE)
@@ -105,11 +122,7 @@ public class MobileUnifiedFileAccessGuard {
                     HttpStatus.FORBIDDEN
                 );
             }
-            throw new BusinessException(
-                "FILE_ACTION_FORBIDDEN",
-                "当前项目角色无权执行此文件操作",
-                HttpStatus.FORBIDDEN
-            );
+            throw fileActionForbidden();
         }
         return new AccessContext(
             account.id(),
@@ -155,6 +168,14 @@ public class MobileUnifiedFileAccessGuard {
             MobileAuthorizationErrorCodes.PROJECT_INACTIVE,
             "当前项目已停用",
             HttpStatus.CONFLICT
+        );
+    }
+
+    private static BusinessException fileActionForbidden() {
+        return new BusinessException(
+            "FILE_ACTION_FORBIDDEN",
+            "当前项目角色无权执行此文件操作",
+            HttpStatus.FORBIDDEN
         );
     }
 
