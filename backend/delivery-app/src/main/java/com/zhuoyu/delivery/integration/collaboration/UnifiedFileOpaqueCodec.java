@@ -37,6 +37,18 @@ public class UnifiedFileOpaqueCodec {
         return typedDigest(handle, directoryPrefix(mode));
     }
 
+    public String legacyPathDirectoryHandle(String namespace, String relativePath) {
+        requireNamespace(namespace);
+        String normalizedPath = requireText(relativePath).replace('\\', '/');
+        if (normalizedPath.startsWith("/")
+            || normalizedPath.endsWith("/")
+            || normalizedPath.contains("//")
+            || java.util.Arrays.asList(normalizedPath.split("/", -1)).contains("..")) {
+            throw invalid();
+        }
+        return LEGACY_DIRECTORY_PREFIX + sha256(namespace + ":P:" + normalizedPath);
+    }
+
     public String fileHandle(String assetUuid, FileDirectoryIdentityMode mode) {
         String normalized = requireUuid(assetUuid);
         return filePrefix(mode) + normalized;

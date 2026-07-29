@@ -158,10 +158,11 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
     @Override
     public UnifiedFileDtos.BrowserPage root(Long projectId, int limit, String cursor) {
         Workspace workspace = requireWorkspace(projectId);
-        Directory root = requireDirectory(projectId, workspace.rootDirectoryId());
+        DirectoryIndex directories = loadDirectories(workspace);
         return browse(
             workspace,
-            root,
+            directories,
+            directories.root(),
             null,
             null,
             limit,
@@ -177,9 +178,11 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         String cursor
     ) {
         Workspace workspace = requireWorkspace(projectId);
-        Directory directory = requireDirectory(workspace, directoryId);
+        DirectoryIndex directories = loadDirectories(workspace);
+        Directory directory = requireDirectory(workspace, directories, directoryId);
         return browse(
             workspace,
+            directories,
             directory,
             null,
             null,
@@ -198,11 +201,13 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         String cursor
     ) {
         Workspace workspace = requireWorkspace(projectId);
+        DirectoryIndex directories = loadDirectories(workspace);
         Directory directory = scope == FileSearchScope.PROJECT
-            ? requireDirectory(projectId, workspace.rootDirectoryId())
-            : requireDirectory(workspace, directoryId);
+            ? directories.root()
+            : requireDirectory(workspace, directories, directoryId);
         return browse(
             workspace,
+            directories,
             directory,
             query,
             scope == null ? FileSearchScope.PROJECT : scope,
@@ -237,6 +242,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
 
     private UnifiedFileDtos.BrowserPage browse(
         Workspace workspace,
+        DirectoryIndex directoryIndex,
         Directory directory,
         String query,
         FileSearchScope scope,
@@ -251,18 +257,18 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             : "entries:" + handle(workspace, directory) + ":" + safeLimit;
         int offset = decodeOffset(workspace, context, cursor);
         MapSqlParameterSource parameters = baseParameters(workspace, directory);
-        String directoryPredicate = directoryPredicate(directory, scope, search);
         String filePredicate = filePredicate(directory, scope, search);
         if (search) {
             parameters.addValue("searchPattern", likePattern(query));
         }
 
-        long directoryCount = count(
-            "SELECT COUNT(*) FROM data_nas_directory_records d WHERE "
-                + activeDirectoryPredicate()
-                + " AND " + directoryPredicate,
-            parameters
+        List<Directory> matchingDirectories = matchingDirectories(
+            directoryIndex,
+            directory,
+            query,
+            scope
         );
+        long directoryCount = matchingDirectories.size();
         long fileCount = count(
             "SELECT COUNT(*) FROM data_file_resources f WHERE "
                 + ACTIVE_FILE
@@ -274,18 +280,19 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             throw invalidContext();
         }
 
-        DirectoryIndex directoryIndex = loadDirectories(workspace);
         List<UnifiedFileDtos.BrowserEntry> items = new ArrayList<>(safeLimit);
         if (offset < directoryCount) {
             int directoryLimit = (int) Math.min(safeLimit, directoryCount - offset);
-            items.addAll(queryDirectories(
-                workspace,
-                directoryIndex,
-                directoryPredicate,
-                parameters,
-                directoryLimit,
-                offset
-            ));
+            matchingDirectories.stream()
+                .skip(offset)
+                .limit(directoryLimit)
+                .map(item -> toDirectoryEntry(
+                    workspace,
+                    directoryIndex,
+                    item,
+                    hasChildDirectory(directoryIndex, item)
+                ))
+                .forEach(items::add);
         }
         int remaining = safeLimit - items.size();
         if (remaining > 0) {
@@ -317,44 +324,43 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         );
     }
 
-    private List<UnifiedFileDtos.BrowserEntry> queryDirectories(
-        Workspace workspace,
-        DirectoryIndex directoryIndex,
-        String predicate,
-        MapSqlParameterSource baseParameters,
-        int limit,
-        long offset
+    private static List<Directory> matchingDirectories(
+        DirectoryIndex index,
+        Directory current,
+        String query,
+        FileSearchScope scope
     ) {
-        MapSqlParameterSource parameters = copy(baseParameters)
-            .addValue("limit", limit)
-            .addValue("offset", offset);
-        return jdbcTemplate.query("""
-            SELECT
-                d.id,
-                d.parent_id,
-                d.relative_path,
-                d.display_name,
-                d.root_node,
-                d.sort_order,
-                d.updated_at,
-                EXISTS (
-                    SELECT 1
-                    FROM data_nas_directory_records child
-                    WHERE child.project_id = d.project_id
-                      AND child.parent_id = d.id
-                      AND child.status = 'ACTIVE'
-                      AND child.deleted = 0
-                      AND child.delete_token = 0
-                ) AS has_children
-            FROM data_nas_directory_records d
-            WHERE %s
-              AND %s
-            ORDER BY d.display_name ASC, d.id ASC
-            LIMIT :limit OFFSET :offset
-            """.formatted(activeDirectoryPredicate(), predicate), parameters, (rs, rowNum) -> {
-            Directory row = mapDirectory(rs);
-            return toDirectoryEntry(workspace, directoryIndex, row, rs.getBoolean("has_children"));
-        });
+        String keyword = query == null ? null : query.trim().toLowerCase(Locale.ROOT);
+        return index.byId().values().stream()
+            .filter(item -> !item.root())
+            .filter(item -> matchesDirectoryScope(item, current, scope, query != null))
+            .filter(item -> keyword == null
+                || item.displayName().toLowerCase(Locale.ROOT).contains(keyword))
+            .sorted(Comparator
+                .comparing(Directory::displayName, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(Directory::relativePath)
+                .thenComparing(Directory::id))
+            .toList();
+    }
+
+    private static boolean matchesDirectoryScope(
+        Directory item,
+        Directory current,
+        FileSearchScope scope,
+        boolean search
+    ) {
+        if (!search || scope == FileSearchScope.CURRENT_DIRECTORY) {
+            return Objects.equals(item.parentId(), current.id());
+        }
+        if (scope == FileSearchScope.PROJECT || current.root()) {
+            return true;
+        }
+        return item.relativePath().startsWith(current.relativePath() + "/");
+    }
+
+    private static boolean hasChildDirectory(DirectoryIndex index, Directory directory) {
+        return index.byId().values().stream()
+            .anyMatch(item -> Objects.equals(item.parentId(), directory.id()));
     }
 
     private List<UnifiedFileDtos.BrowserEntry> queryFiles(
@@ -416,66 +422,20 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         return rows.getFirst();
     }
 
-    private Directory requireDirectory(Workspace workspace, String handle) {
-        String digest;
+    private Directory requireDirectory(
+        Workspace workspace,
+        DirectoryIndex directories,
+        String handle
+    ) {
         try {
-            digest = codec.directoryDigest(handle, workspace.identityMode());
+            codec.directoryDigest(handle, workspace.identityMode());
         } catch (IllegalArgumentException exception) {
             throw invalidContext();
         }
-        List<Directory> rows = jdbcTemplate.query("""
-            SELECT
-                d.id,
-                d.parent_id,
-                d.relative_path,
-                d.display_name,
-                d.root_node,
-                d.sort_order,
-                d.updated_at
-            FROM data_project_storage_workspaces workspace
-            JOIN data_nas_directory_records d
-              ON d.project_id = workspace.project_id
-             AND d.status = 'ACTIVE'
-             AND d.deleted = 0
-             AND d.delete_token = 0
-            WHERE workspace.project_id = :projectId
-              AND workspace.deleted = 0
-              AND workspace.delete_token = 0
-              AND SHA2(CONCAT(workspace.namespace_key, ':D:', d.id), 256) = :digest
-            LIMIT 2
-            """, new MapSqlParameterSource()
-            .addValue("projectId", workspace.projectId())
-            .addValue("digest", digest), (rs, rowNum) -> mapDirectory(rs));
-        if (rows.size() != 1) {
-            throw resourceNotFound();
-        }
-        return rows.getFirst();
-    }
-
-    private Directory requireDirectory(Long projectId, Long directoryId) {
-        List<Directory> rows = jdbcTemplate.query("""
-            SELECT
-                d.id,
-                d.parent_id,
-                d.relative_path,
-                d.display_name,
-                d.root_node,
-                d.sort_order,
-                d.updated_at
-            FROM data_nas_directory_records d
-            WHERE d.project_id = :projectId
-              AND d.id = :directoryId
-              AND d.status = 'ACTIVE'
-              AND d.deleted = 0
-              AND d.delete_token = 0
-            LIMIT 2
-            """, new MapSqlParameterSource()
-            .addValue("projectId", projectId)
-            .addValue("directoryId", directoryId), (rs, rowNum) -> mapDirectory(rs));
-        if (rows.size() != 1) {
-            throw resourceNotFound();
-        }
-        return rows.getFirst();
+        return directories.byId().values().stream()
+            .filter(directory -> handle(workspace, directory).equals(handle))
+            .findFirst()
+            .orElseThrow(DataHubUnifiedFileQueryGatewayAdapter::resourceNotFound);
     }
 
     private DirectoryIndex loadDirectories(Workspace workspace) {
@@ -502,7 +462,80 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         if (root == null) {
             throw resourceNotFound();
         }
+        if (workspace.identityMode() == FileDirectoryIdentityMode.LEGACY_HYBRID) {
+            mergeLegacyDirectories(workspace, root, byId);
+        }
         return new DirectoryIndex(root, Map.copyOf(byId));
+    }
+
+    private void mergeLegacyDirectories(
+        Workspace workspace,
+        Directory root,
+        Map<Long, Directory> byId
+    ) {
+        List<String> projectRoots = jdbcTemplate.queryForList(
+            """
+                SELECT mapping.nas_path
+                FROM data_asset_project_path_mappings mapping
+                WHERE mapping.project_id = :projectId
+                  AND mapping.enabled = 1
+                  AND mapping.deleted = 0
+                ORDER BY CHAR_LENGTH(mapping.nas_path) DESC, mapping.id ASC
+                """,
+            new MapSqlParameterSource("projectId", workspace.projectId()),
+            String.class
+        );
+        if (projectRoots.isEmpty()) {
+            return;
+        }
+        List<String> logicalPaths = jdbcTemplate.queryForList(
+            """
+                SELECT DISTINCT f.logical_path
+                FROM data_file_resources f
+                WHERE %s
+                  AND f.logical_directory_id IS NULL
+                  AND f.logical_path IS NOT NULL
+                  AND TRIM(f.logical_path) <> ''
+                """.formatted(ACTIVE_FILE),
+            new MapSqlParameterSource("projectId", workspace.projectId()),
+            String.class
+        );
+        if (logicalPaths.isEmpty()) {
+            return;
+        }
+
+        Map<String, Directory> byPath = new LinkedHashMap<>();
+        byPath.put("", root);
+        byId.values().stream()
+            .filter(directory -> !directory.root())
+            .forEach(directory -> byPath.put(directory.relativePath(), directory));
+        long nextVirtualId = -1L;
+        for (LegacyDirectoryProjection.DirectoryPath projected
+            : LegacyDirectoryProjection.project(projectRoots, logicalPaths)) {
+            if (byPath.containsKey(projected.relativePath())) {
+                continue;
+            }
+            Directory parent = byPath.get(projected.parentRelativePath());
+            if (parent == null) {
+                continue;
+            }
+            while (byId.containsKey(nextVirtualId)) {
+                nextVirtualId -= 1;
+            }
+            Directory virtual = new Directory(
+                nextVirtualId,
+                parent.id(),
+                projected.relativePath(),
+                projected.displayName(),
+                false,
+                0,
+                null,
+                true
+            );
+            byId.put(nextVirtualId, virtual);
+            byPath.put(projected.relativePath(), virtual);
+            nextVirtualId -= 1;
+        }
     }
 
     private List<UnifiedFileDtos.Breadcrumb> breadcrumbs(
@@ -681,28 +714,6 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             .orElse(index.root());
     }
 
-    private static String directoryPredicate(
-        Directory directory,
-        FileSearchScope scope,
-        boolean search
-    ) {
-        if (!search) {
-            return "d.parent_id = :directoryId";
-        }
-        String keyword = "d.display_name LIKE :searchPattern ESCAPE '!'";
-        if (scope == FileSearchScope.PROJECT) {
-            return "d.root_node = 0 AND " + keyword;
-        }
-        if (scope == FileSearchScope.CURRENT_DIRECTORY) {
-            return "d.parent_id = :directoryId AND " + keyword;
-        }
-        if (directory.root()) {
-            return "d.root_node = 0 AND " + keyword;
-        }
-        return "(d.relative_path = :directoryPath"
-            + " OR d.relative_path LIKE CONCAT(:directoryPath, '/%')) AND " + keyword;
-    }
-
     private static String filePredicate(
         Directory directory,
         FileSearchScope scope,
@@ -782,15 +793,6 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             + " OR (f.logical_directory_id IS NULL AND " + legacyMatch + "))";
     }
 
-    private static String activeDirectoryPredicate() {
-        return """
-            d.project_id = :projectId
-            AND d.status = 'ACTIVE'
-            AND d.deleted = 0
-            AND d.delete_token = 0
-            """;
-    }
-
     private static MapSqlParameterSource baseParameters(
         Workspace workspace,
         Directory directory
@@ -820,6 +822,12 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
     private String handle(Workspace workspace, Directory directory) {
         if (directory == null) {
             throw resourceNotFound();
+        }
+        if (directory.virtual()) {
+            return codec.legacyPathDirectoryHandle(
+                workspace.namespace(),
+                directory.relativePath()
+            );
         }
         return codec.directoryHandle(
             workspace.namespace(),
@@ -916,7 +924,8 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             rs.getString("display_name"),
             rs.getBoolean("root_node"),
             rs.getInt("sort_order"),
-            rs.getTimestamp("updated_at")
+            rs.getTimestamp("updated_at"),
+            false
         );
     }
 
@@ -1009,7 +1018,8 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         String displayName,
         boolean root,
         int sortOrder,
-        Timestamp updatedAt
+        Timestamp updatedAt,
+        boolean virtual
     ) {
     }
 

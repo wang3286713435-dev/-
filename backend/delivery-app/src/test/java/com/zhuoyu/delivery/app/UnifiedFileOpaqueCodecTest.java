@@ -35,6 +35,22 @@ class UnifiedFileOpaqueCodecTest {
     }
 
     @Test
+    void legacyPathDirectoryHandleIsOpaqueStableAndSeparateFromStoredDirectoryIds() {
+        String namespace = "0123456789abcdef0123456789abcdef";
+        String first = codec.legacyPathDirectoryHandle(namespace, "01_文件收发/图纸");
+        String second = codec.legacyPathDirectoryHandle(namespace, "01_文件收发/图纸");
+        String stored = codec.directoryHandle(
+            namespace,
+            73L,
+            FileDirectoryIdentityMode.LEGACY_HYBRID
+        );
+
+        assertThat(first).startsWith("ldh_").isEqualTo(second).isNotEqualTo(stored);
+        assertThat(codec.directoryDigest(first, FileDirectoryIdentityMode.LEGACY_HYBRID))
+            .hasSize(64);
+    }
+
+    @Test
     void fileHandlesPreserveStableAssetUuidWithoutAcceptingWrongTypes() {
         String uuid = "6f0d5363-5487-4dd7-bf95-6d0700d78bc4";
         String handle = codec.fileHandle(uuid, FileDirectoryIdentityMode.LEGACY_HYBRID);
