@@ -72,8 +72,12 @@ public class CollaborationPortalService {
         return repository.findProjectUnits(projectId);
     }
 
-    public CollaborationDtos.WorkspaceSessionResponse enterProject(String lobbyCookie, Long projectId) {
-        Long userId = webAuthService.requireLobbyUser(lobbyCookie).userId();
-        return collaborationService.enterProject(userId, projectId);
+    public CollaborationDtos.BoundWorkspaceResponse enterProject(
+        String lobbyCookie,
+        String rawCsrfToken,
+        Long projectId
+    ) {
+        var lobbyUser = webAuthService.requireLobbyUserAndCsrf(lobbyCookie, rawCsrfToken);
+        return collaborationService.enterBoundProject(lobbyUser, projectId);
     }
 }

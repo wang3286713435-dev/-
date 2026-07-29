@@ -29,7 +29,9 @@ class CollaborationControllerTest {
             java.util.List.of("TEAM:VIEW:PROJECT"),
             null,
             java.util.List.of(),
-            Instant.parse("2026-07-13T10:30:00Z")
+            Instant.parse("2026-07-13T10:30:00Z"),
+            false,
+            false
         ));
 
         var response = controller.context(503L, "workspace");
@@ -43,6 +45,7 @@ class CollaborationControllerTest {
     void viewerCookieIsHttpOnlySecureSameSiteAndScopedToOpaqueHandle() {
         CollaborationApplicationService service = mock(CollaborationApplicationService.class);
         CollaborationProperties properties = new CollaborationProperties();
+        properties.setViewerEnabled(true);
         CollaborationController controller = new CollaborationController(service, properties);
         String handle = "opaque-handle";
         ViewerBootstrapResponse bootstrap = new ViewerBootstrapResponse(

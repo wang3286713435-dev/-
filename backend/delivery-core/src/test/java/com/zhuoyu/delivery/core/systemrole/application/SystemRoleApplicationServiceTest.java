@@ -5,6 +5,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
@@ -19,12 +20,14 @@ class SystemRoleApplicationServiceTest {
 
     @Mock
     private SystemRoleRepository repository;
+    @Mock
+    private UnifiedSessionRevocationService sessionRevocations;
 
     private SystemRoleApplicationService service;
 
     @BeforeEach
     void setUp() {
-        service = new SystemRoleApplicationService(repository);
+        service = new SystemRoleApplicationService(repository, sessionRevocations);
     }
 
     @Test
@@ -38,7 +41,7 @@ class SystemRoleApplicationServiceTest {
     }
 
     @Test
-    void grantingSuperAdminCreatesSystemProjectGrantsAndBumpsAuthVersion() {
+    void grantingSuperAdminCreatesSystemProjectGrantsAndRevokesAllSessions() {
         when(repository.hasActiveRole(1L, "SUPER_ADMIN")).thenReturn(true);
         when(repository.isActiveCompanyUser(9L)).thenReturn(true);
         when(repository.grantSuperAdmin(9L, 1L)).thenReturn(true);
@@ -46,7 +49,11 @@ class SystemRoleApplicationServiceTest {
         service.updateSuperAdmin(1L, 9L, true, true);
 
         verify(repository).grantSuperAdmin(9L, 1L);
-        verify(repository).bumpUserAuthVersionAndRevokeMobileSessions(9L, 1L);
+        verify(sessionRevocations).revokeAllTerminals(
+            9L,
+            1L,
+            "SYSTEM_ROLE_CHANGED"
+        );
     }
 
     @Test
@@ -60,7 +67,11 @@ class SystemRoleApplicationServiceTest {
         service.updateSuperAdmin(1L, 9L, false, true);
 
         verify(repository).revokeSuperAdminAndSystemProjectGrants(9L, 1L);
-        verify(repository).bumpUserAuthVersionAndRevokeMobileSessions(9L, 1L);
+        verify(sessionRevocations).revokeAllTerminals(
+            9L,
+            1L,
+            "SYSTEM_ROLE_CHANGED"
+        );
     }
 
     @Test

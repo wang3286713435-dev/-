@@ -14,6 +14,8 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class UserAccountRepository {
@@ -65,6 +67,28 @@ public class UserAccountRepository {
             WHERE id = :id AND deleted = 0
             """;
         List<UserAccount> users = jdbcTemplate.query(sql, new MapSqlParameterSource("id", id), USER_ROW_MAPPER);
+        return users.stream().findFirst();
+    }
+
+    /**
+     * Locks the account row before any root or device session row is written.
+     * Callers must revalidate the previously authenticated account snapshot
+     * against the returned value while the surrounding transaction is active.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<UserAccount> findByIdForUpdate(Long id) {
+        String sql = """
+            SELECT id, username, password_hash, display_name, status,
+                   account_type, phone_number, department_name, last_login_at, auth_version
+            FROM core_users
+            WHERE id = :id AND deleted = 0
+            FOR UPDATE
+            """;
+        List<UserAccount> users = jdbcTemplate.query(
+            sql,
+            new MapSqlParameterSource("id", id),
+            USER_ROW_MAPPER
+        );
         return users.stream().findFirst();
     }
 

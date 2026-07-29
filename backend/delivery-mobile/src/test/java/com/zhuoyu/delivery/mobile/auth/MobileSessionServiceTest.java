@@ -3,7 +3,9 @@ package com.zhuoyu.delivery.mobile.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +30,9 @@ class MobileSessionServiceTest {
         MobileSessionProperties properties = new MobileSessionProperties();
         properties.setAccessTokenTtl(Duration.ofMinutes(15));
         properties.setRefreshTokenTtl(Duration.ofDays(30));
+        when(store.lockUserForSession(42L)).thenReturn(Optional.of(
+            new MobileSessionStore.UserSessionAccount("ACTIVE", "COMPANY", 3L)
+        ));
         MobileSessionService service = new MobileSessionService(
             store,
             codec,
@@ -55,6 +60,9 @@ class MobileSessionServiceTest {
                 && !command.accessTokenHash().equals(session.accessToken())
                 && !command.refreshTokenHash().equals(session.refreshToken())
         ));
+        var lockOrder = inOrder(store);
+        lockOrder.verify(store).lockUserForSession(42L);
+        lockOrder.verify(store).upsert(any());
     }
 
     @Test
@@ -73,6 +81,12 @@ class MobileSessionServiceTest {
         );
         String oldRefresh = codec.issue();
         String oldRefreshHash = codec.digest(oldRefresh);
+        when(store.findRefreshBinding(oldRefreshHash)).thenReturn(Optional.of(
+            new MobileSessionStore.RefreshBinding(42L)
+        ));
+        when(store.lockUserForSession(42L)).thenReturn(Optional.of(
+            new MobileSessionStore.UserSessionAccount("ACTIVE", "COMPANY", 1L)
+        ));
         when(store.findByRefreshHashForUpdate(oldRefreshHash)).thenReturn(Optional.of(
             new MobileSessionStore.SessionRecord(
                 9L,
@@ -100,6 +114,11 @@ class MobileSessionServiceTest {
                 && command.refreshTokenHash().equals(codec.digest(refreshed.refreshToken()))
                 && command.accessTokenHash().equals(codec.digest(refreshed.accessToken()))
         ));
+        var lockOrder = inOrder(store);
+        lockOrder.verify(store).findRefreshBinding(oldRefreshHash);
+        lockOrder.verify(store).lockUserForSession(42L);
+        lockOrder.verify(store).findByRefreshHashForUpdate(oldRefreshHash);
+        lockOrder.verify(store).rotate(any());
     }
 
     @Test
@@ -133,6 +152,12 @@ class MobileSessionServiceTest {
         MobileTokenCodec codec = new MobileTokenCodec();
         Instant now = Instant.parse("2026-07-20T04:00:00Z");
         String refresh = codec.issue();
+        when(store.findRefreshBinding(codec.digest(refresh))).thenReturn(Optional.of(
+            new MobileSessionStore.RefreshBinding(42L)
+        ));
+        when(store.lockUserForSession(42L)).thenReturn(Optional.of(
+            new MobileSessionStore.UserSessionAccount("ACTIVE", "COMPANY", 2L)
+        ));
         when(store.findByRefreshHashForUpdate(codec.digest(refresh))).thenReturn(Optional.of(
             new MobileSessionStore.SessionRecord(
                 9L,

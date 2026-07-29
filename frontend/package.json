@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "tsx --tsconfig tsconfig.app.json --test src/app/*.test.ts src/stores/*.test.ts src/modules/auth/api/*.test.ts src/modules/core/api/*.test.ts src/modules/core/layout/*.test.ts src/modules/core/utils/*.test.ts",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit"
@@ -32,6 +33,7 @@
     "@types/three": "0.181.0",
     "@vitejs/plugin-react": "4.3.4",
     "@vitejs/plugin-vue": "^5.2.4",
+    "tsx": "4.23.1",
     "typescript": "^5.8.3",
     "vite": "^5.4.19",
     "vue-tsc": "^2.2.10"

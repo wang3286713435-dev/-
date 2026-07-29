@@ -27,8 +27,9 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
     public ProjectMembership upsertActiveInternal(Long projectId, Long userId, Long invitedBy) {
         jdbcTemplate.update("""
             INSERT IGNORE INTO collab_project_members (
-                project_id, user_id, member_type, status, auth_version, invited_by
+                public_id, project_id, user_id, member_type, status, auth_version, invited_by
             ) VALUES (
+                CONCAT('mbr_', LOWER(HEX(RANDOM_BYTES(16)))),
                 :projectId, :userId, 'INTERNAL', 'ACTIVE', 1, :invitedBy
             )
             """, new MapSqlParameterSource()
@@ -152,7 +153,10 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
         int updated = jdbcTemplate.update("""
             UPDATE collab_project_members
             SET status = 'ACTIVE',
+                messaging_episode_auth_version = auth_version + 1,
                 auth_version = auth_version + 1,
+                messaging_episode = messaging_episode + 1,
+                messaging_episode_started_at = CURRENT_TIMESTAMP(6),
                 invited_by = :invitedBy,
                 disabled_at = NULL
             WHERE project_id = :projectId
@@ -170,7 +174,16 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
     public boolean incrementAuthVersion(Long projectId, Long memberId) {
         int updated = jdbcTemplate.update("""
             UPDATE collab_project_members
-            SET auth_version = auth_version + 1
+            SET messaging_episode_started_at = CASE
+                    WHEN messaging_episode_auth_version <> auth_version
+                    THEN CURRENT_TIMESTAMP(6)
+                    ELSE messaging_episode_started_at
+                END,
+                messaging_episode = messaging_episode + CASE
+                    WHEN messaging_episode_auth_version <> auth_version THEN 1 ELSE 0
+                END,
+                messaging_episode_auth_version = auth_version + 1,
+                auth_version = auth_version + 1
             WHERE project_id = :projectId
               AND id = :memberId
               AND status = 'ACTIVE'
@@ -186,6 +199,15 @@ public class JdbcProjectMembershipRepository implements ProjectMembershipReposit
         int updated = jdbcTemplate.update("""
             UPDATE collab_project_members
             SET unit_id = :unitId,
+                messaging_episode_started_at = CASE
+                    WHEN messaging_episode_auth_version <> auth_version
+                    THEN CURRENT_TIMESTAMP(6)
+                    ELSE messaging_episode_started_at
+                END,
+                messaging_episode = messaging_episode + CASE
+                    WHEN messaging_episode_auth_version <> auth_version THEN 1 ELSE 0
+                END,
+                messaging_episode_auth_version = auth_version + 1,
                 auth_version = auth_version + 1
             WHERE project_id = :projectId
               AND id = :memberId

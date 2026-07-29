@@ -1,7 +1,9 @@
 package com.zhuoyu.delivery.collaboration.project.application;
 
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService;
+import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.messaging.ProjectDiscussionInitializer;
 import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
@@ -17,17 +19,23 @@ public class ProjectSpaceInitializationService {
     private final CoreProjectMembershipSource coreProjectMembershipSource;
     private final ProjectRoleRepository projectRoleRepository;
     private final ProjectTeamReconciliationService reconciliationService;
+    private final ProjectMembershipRepository projectMembershipRepository;
+    private final ProjectDiscussionInitializer discussionInitializer;
 
     public ProjectSpaceInitializationService(
         ProjectSpaceRepository projectSpaceRepository,
         CoreProjectMembershipSource coreProjectMembershipSource,
         ProjectRoleRepository projectRoleRepository,
-        ProjectTeamReconciliationService reconciliationService
+        ProjectTeamReconciliationService reconciliationService,
+        ProjectMembershipRepository projectMembershipRepository,
+        ProjectDiscussionInitializer discussionInitializer
     ) {
         this.projectSpaceRepository = projectSpaceRepository;
         this.coreProjectMembershipSource = coreProjectMembershipSource;
         this.projectRoleRepository = projectRoleRepository;
         this.reconciliationService = reconciliationService;
+        this.projectMembershipRepository = projectMembershipRepository;
+        this.discussionInitializer = discussionInitializer;
     }
 
     @Transactional
@@ -41,6 +49,11 @@ public class ProjectSpaceInitializationService {
             projectRoleRepository.seedDefaults(projectId, projectSpace.initializedBy());
         }
         var reconciliation = reconciliationService.reconcileProject(projectId);
+        Long creatorMemberId = projectMembershipRepository
+            .findActiveByProjectAndUser(projectId, actorUserId)
+            .orElseThrow(() -> new IllegalStateException("项目讨论区初始化需要有效内部成员"))
+            .id();
+        discussionInitializer.ensure(projectId, creatorMemberId);
         return new ProjectSpaceInitializationResult(
             projectSpace,
             created,

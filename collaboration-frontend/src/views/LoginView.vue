@@ -15,7 +15,7 @@
       <div class="auth-panel__heading">
         <p class="eyebrow">协同账号</p>
         <h2 id="login-title">登录项目大厅</h2>
-        <p>内部员工使用公司账号，外部参建方使用已激活的邀请账号。</p>
+        <p>内部员工使用与项目管理平台相同的公司账号。</p>
       </div>
 
       <form class="form-stack" :aria-busy="submitting" @submit.prevent="submitLogin">
@@ -59,7 +59,7 @@
         </button>
       </form>
 
-      <p class="auth-footnote">尚未拿到账号？请联系当前项目负责人发起邀请。</p>
+      <p class="auth-footnote">无法登录？请联系公司管理员检查账号状态和项目权限。</p>
     </section>
   </main>
 </template>

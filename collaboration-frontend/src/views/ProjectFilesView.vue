@@ -5,7 +5,7 @@
     :project-name="context?.projectName || workspaceSession?.projectName"
     :role-name="context?.roleName || workspaceSession?.roleName"
     :permissions="context?.permissions"
-    :bim-ready="bimReady"
+    :bim-ready="false"
   >
     <section
       class="workspace-view project-files-view"
@@ -15,14 +15,13 @@
         <div>
           <p class="eyebrow">当前项目</p>
           <h1>项目文件</h1>
-          <p>查找、预览或下载你有权访问的项目文件。</p>
+          <p>查找并查看你有权访问的项目文件元数据。</p>
         </div>
         <div class="page-heading__actions">
           <button
             v-if="filesState === 'ready'"
             class="secondary-button"
             type="button"
-            :disabled="Boolean(actionKey)"
             @click="loadProjectFiles"
           >
             刷新文件
@@ -70,22 +69,10 @@
         <UnifiedProjectFilesCandidate
           v-if="unifiedFileManagerEnabled && workspaceSession"
           :workspace="workspaceSession"
-          @session-invalid="expireCurrentWorkspace(workspaceSession, $event)"
+          @session-invalid="expireCurrentWorkspace($event)"
         />
 
         <template v-else>
-        <p v-if="actionError" class="file-action-feedback file-action-feedback--error" role="alert">
-          {{ actionError }}
-        </p>
-        <p
-          v-else-if="actionMessage"
-          class="file-action-feedback file-action-feedback--success"
-          role="status"
-          aria-live="polite"
-        >
-          {{ actionMessage }}
-        </p>
-
         <FileFilters
           v-model:keyword="keyword"
           v-model:file-kind="selectedFileKind"
@@ -108,11 +95,9 @@
         <FileList
           v-else
           :files="filteredFiles"
-          :can-preview="canPreviewFiles"
-          :can-download="canDownloadFiles"
-          :action-key="actionKey"
-          @preview="openPreview"
-          @download="startDownload"
+          :can-preview="false"
+          :can-download="false"
+          :action-key="null"
         />
         </template>
       </template>
@@ -132,32 +117,21 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { friendlyCollaborationError } from '@/api/collaboration';
-import {
-  createFileDownloadTicket,
-  createFilePreviewTicket,
-  listProjectFiles
-} from '@/api/files';
+import { listProjectFiles } from '@/api/files';
 import FileFilters from '@/components/files/FileFilters.vue';
 import FileList from '@/components/files/FileList.vue';
 import UnifiedProjectFilesCandidate from '@/components/files/UnifiedProjectFilesCandidate.vue';
-import {
-  collaborationAssetContentUrl,
-  filterProjectFiles
-} from '@/components/files/file-list';
+import { filterProjectFiles } from '@/components/files/file-list';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
-import { ApiError } from '@/lib/api';
 import { hasProjectPermission } from '@/lib/project-roles';
 import {
-  activeProjectSessionWasReplaced,
   clearActiveProjectSession,
   isWorkspaceSessionInvalid
 } from '@/lib/session';
 import type { CollaborationFileSummary } from '@/types/assets';
-import type { CollaborationProjectSession } from '@/types/collaboration';
 
 type FilesPageState = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error';
-type FileAction = 'preview' | 'download';
 
 const {
   projectId,
@@ -172,27 +146,14 @@ const {
 const filesState = ref<FilesPageState>('idle');
 const files = ref<CollaborationFileSummary[]>([]);
 const filesError = ref('');
-const actionError = ref('');
-const actionMessage = ref('');
-const actionKey = ref<string | null>(null);
 const keyword = ref('');
 const selectedFileKind = ref('');
 let loadRequestId = 0;
-let actionRequestId = 0;
 const unifiedFileManagerEnabled = import.meta.env
   .VITE_COLLAB_UNIFIED_FILE_MANAGER === 'true';
 
-const bimReady = computed(() => Boolean(
-  context.value?.readyModels?.length || context.value?.defaultViewerJobId
-));
 const canViewFiles = computed(() =>
   hasProjectPermission(context.value?.permissions, 'FILE', 'VIEW')
-);
-const canPreviewFiles = computed(() =>
-  hasProjectPermission(context.value?.permissions, 'FILE', 'PREVIEW')
-);
-const canDownloadFiles = computed(() =>
-  hasProjectPermission(context.value?.permissions, 'FILE', 'DOWNLOAD')
 );
 const fileKinds = computed(() => Array.from(new Set(
   files.value.map((file) => file.fileKind.trim()).filter(Boolean)
@@ -203,7 +164,7 @@ const filteredFiles = computed(() => filterProjectFiles(files.value, {
 }));
 
 watch(
-  () => [pageState.value, workspaceSession.value?.token, context.value?.projectId] as const,
+  () => [pageState.value, projectId.value, context.value?.projectId] as const,
   () => {
     if (pageState.value === 'ready') {
       if (unifiedFileManagerEnabled) {
@@ -222,17 +183,14 @@ watch(
 
 onBeforeUnmount(() => {
   loadRequestId += 1;
-  actionRequestId += 1;
 });
 
 async function loadProjectFiles(): Promise<void> {
-  const session = workspaceSession.value;
+  const workspace = workspaceSession.value;
   const requestedProjectId = projectId.value;
   const requestId = ++loadRequestId;
   filesError.value = '';
-  actionError.value = '';
-  actionMessage.value = '';
-  if (!session || session.projectId !== requestedProjectId || !context.value) return;
+  if (!workspace || workspace.projectId !== requestedProjectId || !context.value) return;
 
   if (!canViewFiles.value) {
     files.value = [];
@@ -242,17 +200,13 @@ async function loadProjectFiles(): Promise<void> {
 
   filesState.value = 'loading';
   try {
-    const nextFiles = await listProjectFiles(session);
+    const nextFiles = await listProjectFiles(workspace);
     if (!isCurrentLoad(requestId, requestedProjectId)) return;
-    if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-      await loadWorkspace();
-      return;
-    }
     files.value = nextFiles;
     filesState.value = 'ready';
   } catch (error) {
     if (!isCurrentLoad(requestId, requestedProjectId)) return;
-    if (handleWorkspaceFailure(error, session)) return;
+    if (handleWorkspaceFailure(error)) return;
     filesError.value = friendlyCollaborationError(error);
     filesState.value = 'error';
   }
@@ -262,85 +216,13 @@ function isCurrentLoad(requestId: number, requestedProjectId: number): boolean {
   return requestId === loadRequestId && projectId.value === requestedProjectId;
 }
 
-function openPreview(file: CollaborationFileSummary): void {
-  void requestFileAccess(file, 'preview');
-}
-
-function startDownload(file: CollaborationFileSummary): void {
-  void requestFileAccess(file, 'download');
-}
-
-async function requestFileAccess(
-  file: CollaborationFileSummary,
-  action: FileAction
-): Promise<void> {
-  const session = workspaceSession.value;
-  const requestedProjectId = projectId.value;
-  if (!session || session.projectId !== requestedProjectId || actionKey.value) return;
-  if (action === 'preview' && !canPreviewFiles.value) return;
-  if (action === 'download' && !canDownloadFiles.value) return;
-
-  const requestId = ++actionRequestId;
-  actionKey.value = `${action}:${file.fileId}`;
-  actionError.value = '';
-  actionMessage.value = '';
-  try {
-    const ticket = action === 'preview'
-      ? await createFilePreviewTicket(session, file.fileId)
-      : await createFileDownloadTicket(session, file.fileId);
-    if (requestId !== actionRequestId || projectId.value !== requestedProjectId) return;
-    if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-      await loadWorkspace();
-      return;
-    }
-    if (!ticket.handle) {
-      throw new ApiError('COLLAB_RESPONSE_INVALID', '文件访问凭证无效');
-    }
-
-    const contentUrl = collaborationAssetContentUrl(ticket.handle);
-    if (action === 'preview') {
-      window.location.assign(contentUrl);
-      return;
-    }
-
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.href = contentUrl;
-    downloadAnchor.hidden = true;
-    downloadAnchor.rel = 'noopener';
-    document.body.append(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-    actionMessage.value = `已开始下载「${file.originalName}」。`;
-  } catch (error) {
-    if (requestId !== actionRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error, session)) return;
-    actionError.value = friendlyCollaborationError(error);
-  } finally {
-    if (requestId === actionRequestId) actionKey.value = null;
-  }
-}
-
-function handleWorkspaceFailure(
-  error: unknown,
-  session: CollaborationProjectSession
-): boolean {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return true;
-  }
+function handleWorkspaceFailure(error: unknown): boolean {
   if (!isWorkspaceSessionInvalid(error)) return false;
-  expireCurrentWorkspace(session, friendlyCollaborationError(error));
+  expireCurrentWorkspace(friendlyCollaborationError(error));
   return true;
 }
 
-function expireCurrentWorkspace(
-  session: CollaborationProjectSession,
-  message: string
-): void {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return;
-  }
+function expireCurrentWorkspace(message: string): void {
   clearActiveProjectSession(window.sessionStorage);
   workspaceSession.value = null;
   context.value = null;

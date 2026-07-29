@@ -1,24 +1,25 @@
 package com.zhuoyu.delivery.collaboration.identity;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
-import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService.IssuedLaunch;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchRequest;
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
 import com.zhuoyu.delivery.collaboration.config.CollaborationIdentityProperties;
 import com.zhuoyu.delivery.collaboration.identity.ProviderIdentityBindingApplicationService.VerifiedInvitation;
 import com.zhuoyu.delivery.collaboration.identity.provider.WeChatMiniProgramClient;
-import java.time.Instant;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 class CollaborationIdentityApplicationServiceTest {
 
     @Test
-    void realWechatIdentityConsumesInviteThenReusesNormalLaunchChain() {
+    void realWechatIdentityFailsClosedAfterVerifiedInviteBecauseSidLessLaunchIsDisabled() {
         WeChatMiniProgramClient wechat = mock(WeChatMiniProgramClient.class);
         ProviderIdentityBindingApplicationService bindings = mock(ProviderIdentityBindingApplicationService.class);
         CollaborationApplicationService collaboration = mock(CollaborationApplicationService.class);
@@ -36,19 +37,19 @@ class CollaborationIdentityApplicationServiceTest {
             tokenCodec.sha256("one-time-invite"),
             "+8613800138000"
         )).thenReturn(new VerifiedInvitation(9L, 503L, "BIM", 12L));
-        Instant expiresAt = Instant.parse("2026-07-13T06:02:00Z");
         when(collaboration.issueLaunchForVerifiedUser(9L, 503L, new LaunchRequest("BIM", 12L)))
-            .thenReturn(new IssuedLaunch("web-launch-id", expiresAt, "/p/503/bim?jobId=12"));
+            .thenThrow(new BusinessException("FEATURE_DISABLED", "当前功能未开放", HttpStatus.FORBIDDEN));
         var service = new CollaborationIdentityApplicationService(
             wechat, bindings, collaboration, properties, tokenCodec, new PhoneNumberNormalizer()
         );
 
-        var response = service.exchangeWechatCode(
+        assertThatThrownBy(() -> service.exchangeWechatCode(
             new IdentityDtos.WeChatCodeExchangeRequest("wx.login-code", "one-use-phone-code", "one-time-invite")
-        );
-
-        assertThat(response.webViewLaunchId()).isEqualTo("web-launch-id");
-        assertThat(response.expiresAt()).isEqualTo(expiresAt);
+        ))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getStatus()).isEqualTo(HttpStatus.FORBIDDEN))
+            .extracting("code")
+            .isEqualTo("FEATURE_DISABLED");
         verify(collaboration).issueLaunchForVerifiedUser(9L, 503L, new LaunchRequest("BIM", 12L));
     }
 }

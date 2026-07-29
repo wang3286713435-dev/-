@@ -12,7 +12,7 @@
         <div>
           <p class="eyebrow">当前项目</p>
           <h1>项目团队</h1>
-          <p>查看成员分工；项目负责人可维护本项目的单位、角色和外部邀请。</p>
+          <p>成员、单位和项目角色由项目管理平台统一维护，本页只读展示。</p>
         </div>
         <div class="page-heading__actions">
           <button
@@ -55,39 +55,28 @@
       </div>
 
       <div v-else-if="pageState === 'ready' && workspaceSession && context" class="team-workspace__content">
-        <TeamTabs v-model="activeTab" :show-invitations="canManageTeam" />
+        <TeamTabs v-model="activeTab" :show-invitations="false" />
 
         <div class="team-workspace__panels">
           <TeamMembersPanel
             v-show="activeTab === 'members'"
-            :key="`members-${panelRevision}-${catalogRevision}`"
+            :key="`members-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="canManageTeam"
-            @open-invitations="openInvitations"
+            :can-manage="false"
             @request-error="handlePanelError"
           />
           <TeamUnitsPanel
             v-show="activeTab === 'units'"
             :key="`units-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="canManageTeam"
-            @catalog-changed="refreshCatalogDependants"
+            :can-manage="false"
             @request-error="handlePanelError"
           />
           <TeamRolesPanel
             v-show="activeTab === 'roles'"
             :key="`roles-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="canManageTeam"
-            @catalog-changed="refreshCatalogDependants"
-            @request-error="handlePanelError"
-          />
-          <TeamInvitationsPanel
-            v-if="canManageTeam"
-            v-show="activeTab === 'invitations'"
-            :key="`invitations-${panelRevision}-${catalogRevision}`"
-            :workspace="workspaceSession"
-            :can-manage="canManageTeam"
+            :can-manage="false"
             @request-error="handlePanelError"
           />
         </div>
@@ -106,106 +95,47 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
 
-import { friendlyCollaborationError } from '@/api/collaboration';
-import { fetchCollaborationProjectContext } from '@/api/projects';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
-import TeamInvitationsPanel from '@/components/team/TeamInvitationsPanel.vue';
 import TeamMembersPanel from '@/components/team/TeamMembersPanel.vue';
 import TeamRolesPanel from '@/components/team/TeamRolesPanel.vue';
 import TeamTabs from '@/components/team/TeamTabs.vue';
 import TeamUnitsPanel from '@/components/team/TeamUnitsPanel.vue';
-import { ApiError } from '@/lib/api';
+import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
-import { isWorkspaceSessionInvalid, projectSessionKey, readProjectSession } from '@/lib/session';
-import type {
-  CollaborationProjectContext,
-  CollaborationProjectSession
-} from '@/types/collaboration';
+import { isWorkspaceSessionInvalid } from '@/lib/session';
 
-type TeamTabId = 'members' | 'units' | 'roles' | 'invitations';
+type TeamTabId = 'members' | 'units' | 'roles';
 
-const route = useRoute();
-const pageState = ref<'loading' | 'ready' | 'forbidden' | 'error' | 'expired'>('loading');
-const workspaceSession = ref<CollaborationProjectSession | null>(null);
-const context = ref<CollaborationProjectContext | null>(null);
-const errorMessage = ref('');
 const activeTab = ref<TeamTabId>('members');
 const panelRevision = ref(0);
-const catalogRevision = ref(0);
-let loadRequestId = 0;
-const projectId = computed(() => Number(route.params.projectId));
-const validProjectId = computed(() => Number.isSafeInteger(projectId.value) && projectId.value > 0);
-const canManageTeam = computed(() => hasProjectPermission(context.value?.permissions, 'TEAM', 'MANAGE'));
+const workspace = useProjectWorkspace();
+const {
+  projectId,
+  validProjectId,
+  pageState: workspacePageState,
+  workspaceSession,
+  context,
+  errorMessage,
+  loadWorkspace: loadTeam
+} = workspace;
+const pageState = computed(() => (
+  workspacePageState.value === 'ready'
+  && !hasProjectPermission(context.value?.permissions, 'TEAM', 'VIEW')
+    ? 'forbidden'
+    : workspacePageState.value
+));
 
-watch(projectId, () => {
-  void loadTeam();
-}, { immediate: true });
-
-async function loadTeam(): Promise<void> {
-  const requestedProjectId = projectId.value;
-  const requestId = ++loadRequestId;
-  pageState.value = 'loading';
-  errorMessage.value = '';
-  workspaceSession.value = null;
-  context.value = null;
-  if (!Number.isSafeInteger(requestedProjectId) || requestedProjectId <= 0) return;
-  const workspace = readProjectSession(window.sessionStorage, requestedProjectId);
-  if (!workspace) {
-    if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    expireWorkspace('当前标签页没有可用的项目会话，请从项目大厅重新进入。', requestedProjectId);
-    return;
+watch(
+  () => [workspacePageState.value, context.value?.projectId, context.value?.expiresAt],
+  ([state]) => {
+    if (state === 'ready') panelRevision.value += 1;
   }
-  workspaceSession.value = workspace;
-  try {
-    const nextContext = await fetchCollaborationProjectContext(workspace);
-    if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (nextContext.projectId !== requestedProjectId) {
-      throw new ApiError('COLLAB_PROJECT_CONTEXT_MISMATCH', '项目上下文不一致');
-    }
-    context.value = nextContext;
-    if (!hasProjectPermission(nextContext.permissions, 'TEAM', 'VIEW')) {
-      pageState.value = 'forbidden';
-      return;
-    }
-    if (!hasProjectPermission(nextContext.permissions, 'TEAM', 'MANAGE') && activeTab.value === 'invitations') {
-      activeTab.value = 'members';
-    }
-    panelRevision.value += 1;
-    pageState.value = 'ready';
-  } catch (error) {
-    if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    handlePageError(error, requestedProjectId);
-  }
-}
-
-function openInvitations(): void {
-  if (canManageTeam.value) activeTab.value = 'invitations';
-}
-
-function refreshCatalogDependants(): void {
-  catalogRevision.value += 1;
-}
+);
 
 function handlePanelError(error: unknown): void {
-  if (isWorkspaceSessionInvalid(error)) handlePageError(error);
-}
-
-function handlePageError(error: unknown, affectedProjectId = projectId.value): void {
-  errorMessage.value = friendlyCollaborationError(error);
   if (isWorkspaceSessionInvalid(error)) {
-    expireWorkspace(errorMessage.value, affectedProjectId);
-    return;
+    void loadTeam();
   }
-  pageState.value = 'error';
-}
-
-function expireWorkspace(message: string, affectedProjectId = projectId.value): void {
-  window.sessionStorage.removeItem(projectSessionKey(affectedProjectId));
-  workspaceSession.value = null;
-  context.value = null;
-  errorMessage.value = message;
-  pageState.value = 'expired';
 }
 </script>

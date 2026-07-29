@@ -38,6 +38,16 @@ public final class CollaborationDtos {
     ) {
     }
 
+    public record BoundWorkspaceResponse(
+        Long projectId,
+        String projectName,
+        String roleCode,
+        String roleName,
+        String targetPath,
+        Instant expiresAt
+    ) {
+    }
+
     public record ProjectContextResponse(
         Long projectId,
         String projectCode,
@@ -47,7 +57,9 @@ public final class CollaborationDtos {
         List<String> permissions,
         Long defaultViewerJobId,
         List<ProjectReadyModel> readyModels,
-        Instant expiresAt
+        Instant expiresAt,
+        boolean archived,
+        boolean readOnly
     ) {
     }
 

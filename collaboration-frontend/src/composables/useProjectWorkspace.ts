@@ -11,10 +11,10 @@ import { useRoute } from 'vue-router';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { fetchCollaborationProjectContext } from '@/api/projects';
 import {
-  activeProjectSessionWasReplaced,
   clearActiveProjectSession,
   isWorkspaceSessionInvalid,
-  readProjectSession
+  readProjectSession,
+  saveProjectSession
 } from '@/lib/session';
 import type {
   CollaborationProjectContext,
@@ -35,7 +35,7 @@ export type UseProjectWorkspaceOptions = {
   projectId?: MaybeRefOrGetter<ProjectIdSource>;
   storage?: WorkspaceStorage;
   fetchContext?: (
-    session: CollaborationProjectSession
+    projectId: number
   ) => Promise<CollaborationProjectContext>;
 };
 
@@ -75,33 +75,31 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     }
 
     pageState.value = 'loading';
-    const session = readProjectSession(storage, requestedProjectId);
-    if (!session) {
-      pageState.value = 'expired';
-      errorMessage.value = '当前标签页没有可用的项目会话，请从项目大厅重新进入。';
-      return;
-    }
-
-    workspaceSession.value = session;
+    const cachedSession = readProjectSession(storage, requestedProjectId);
+    workspaceSession.value = cachedSession;
     try {
-      const nextContext = await fetchContext(session);
+      const nextContext = await fetchContext(requestedProjectId);
       if (!isCurrentRequest(requestId, requestedProjectId)) return;
-      if (reloadIfSessionWasReplaced(session)) return;
       if (nextContext.projectId !== requestedProjectId) {
         clearAndExpireWorkspace(
-          '服务返回的项目与当前工作区不一致，请从项目大厅重新进入。',
-          session
+          '服务返回的项目与当前工作区不一致，请从项目大厅重新进入。'
         );
         return;
       }
+      const publicSession = publicSessionFromContext(nextContext, cachedSession);
+      if (!publicSession) {
+        clearAndExpireWorkspace('服务返回的项目会话信息不完整，请重新进入项目。');
+        return;
+      }
+      saveProjectSession(storage, publicSession);
+      workspaceSession.value = publicSession;
       context.value = nextContext;
       pageState.value = 'ready';
     } catch (error) {
       if (!isCurrentRequest(requestId, requestedProjectId)) return;
-      if (reloadIfSessionWasReplaced(session)) return;
       errorMessage.value = friendlyCollaborationError(error);
       if (isWorkspaceSessionInvalid(error)) {
-        clearAndExpireWorkspace(errorMessage.value, session);
+        clearAndExpireWorkspace(errorMessage.value);
         return;
       }
       pageState.value = 'error';
@@ -113,23 +111,13 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
   }
 
   function clearAndExpireWorkspace(
-    message: string,
-    rejectedSession: CollaborationProjectSession
+    message: string
   ): void {
-    if (reloadIfSessionWasReplaced(rejectedSession)) return;
     clearActiveProjectSession(storage);
     workspaceSession.value = null;
     context.value = null;
     errorMessage.value = message;
     pageState.value = 'expired';
-  }
-
-  function reloadIfSessionWasReplaced(
-    requestSession: CollaborationProjectSession
-  ): boolean {
-    if (!activeProjectSessionWasReplaced(storage, requestSession)) return false;
-    void loadWorkspace();
-    return true;
   }
 
   return {
@@ -140,6 +128,34 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     context,
     errorMessage,
     loadWorkspace
+  };
+}
+
+function publicSessionFromContext(
+  context: CollaborationProjectContext,
+  cached: CollaborationProjectSession | null
+): CollaborationProjectSession | null {
+  if (
+    !Number.isSafeInteger(context.projectId)
+    || context.projectId <= 0
+    || typeof context.projectName !== 'string'
+    || context.projectName.trim() === ''
+    || typeof context.roleCode !== 'string'
+    || context.roleCode.trim() === ''
+    || typeof context.roleName !== 'string'
+    || context.roleName.trim() === ''
+    || typeof context.expiresAt !== 'string'
+    || !Number.isFinite(Date.parse(context.expiresAt))
+  ) {
+    return null;
+  }
+  return {
+    projectId: context.projectId,
+    projectName: context.projectName,
+    roleCode: context.roleCode,
+    roleName: context.roleName,
+    targetPath: cached?.targetPath ?? `/p/${context.projectId}/overview`,
+    expiresAt: context.expiresAt
   };
 }
 

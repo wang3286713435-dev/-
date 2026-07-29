@@ -10,18 +10,22 @@ import {
 } from './files';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: 'C 塔项目',
   roleCode: 'PARTICIPANT',
   roleName: '项目员工',
   targetPath: '/p/503/files',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'legacy-alias-must-not-win'
-};
+  expiresAt: '2099-07-20T00:00:00Z'
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
-test('project file list derives both project path and session from the explicit workspace', async () => {
+test('project file list derives path from public workspace state and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -47,14 +51,15 @@ test('project file list derives both project path and session from the explicit 
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/files');
   assert.equal(capturedInit?.method ?? 'GET', 'GET');
+  assert.equal(capturedInit?.credentials, 'include');
   assert.equal(
     new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
-    'workspace-503'
+    null
   );
   assert.equal(files[0]?.currentRevisionId, 1001);
 });
 
-test('current file preview ticket stays on the project-scoped file resource', async () => {
+test('current file preview ticket stays project-scoped and uses Cookie plus client-managed CSRF', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -79,6 +84,11 @@ test('current file preview ticket stays on the project-scoped file resource', as
     '/api/collaboration/projects/503/files/81/preview-tickets'
   );
   assert.equal(capturedInit?.method, 'POST');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(
+    new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
+    null
+  );
   assert.equal(capturedInit?.body, undefined);
   assert.equal(ticket.handle, 'opaque-preview-handle');
 });

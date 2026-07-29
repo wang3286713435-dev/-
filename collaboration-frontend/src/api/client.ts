@@ -5,18 +5,26 @@ import {
   unwrapApiResponse
 } from '@/lib/api';
 import {
-  COLLABORATION_SESSION_HEADER,
+  clearCollaborationCsrf,
+  getCollaborationCsrf,
+  setCollaborationCsrf
+} from '@/lib/session';
+import {
+  COLLABORATION_CSRF_HEADER,
   COLLABORATION_UPLOAD_TICKET_HEADER
 } from '@/types/protocol';
+import type { CollaborationCsrfToken } from '@/types/collaboration';
+
+type CollaborationMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export type CollaborationRequestOptions = {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: CollaborationMethod;
   body?: unknown;
-  workspaceToken?: string;
+  csrf?: 'required' | 'omit';
+  signal?: AbortSignal;
 };
 
 export type CollaborationRawPutOptions = {
-  workspaceToken: string;
   uploadTicket: string;
   contentType?: string;
 };
@@ -26,14 +34,66 @@ export async function collaborationRequest<T>(
   options: CollaborationRequestOptions = {},
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<T> {
+  const method = options.method ?? 'GET';
+  const csrfToken = isUnsafeMethod(method)
+    && options.csrf !== 'omit'
+    ? getCollaborationCsrf()?.csrfToken
+    : undefined;
+  const serializedBody = options.body === undefined
+    ? undefined
+    : JSON.stringify(options.body);
   const response = await fetcher(path, {
-    method: options.method ?? 'GET',
-    headers: collaborationHeaders(options.workspaceToken),
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    credentials: 'same-origin',
+    method,
+    headers: collaborationHeaders({ csrfToken }),
+    body: serializedBody,
+    signal: options.signal,
+    credentials: 'include',
     cache: 'no-store'
   });
-  return readApiResponse<T>(response);
+  try {
+    return await readApiResponse<T>(response);
+  } catch (error) {
+    if (!shouldRetryAfterCsrfFailure(error, method, options.csrf)) {
+      throw error;
+    }
+  }
+
+  const refreshedCsrf = await bootstrapCollaborationCsrf(fetcher);
+  const retryResponse = await fetcher(path, {
+    method,
+    headers: collaborationHeaders({ csrfToken: refreshedCsrf.csrfToken }),
+    body: serializedBody,
+    signal: options.signal,
+    credentials: 'include',
+    cache: 'no-store'
+  });
+  return readApiResponse<T>(retryResponse);
+}
+
+export async function bootstrapCollaborationCsrf(
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<CollaborationCsrfToken> {
+  const response = await fetcher('/api/collaboration/auth/csrf:bootstrap', {
+    method: 'POST',
+    headers: collaborationHeaders(),
+    credentials: 'include',
+    cache: 'no-store'
+  });
+  const csrf = await readApiResponse<CollaborationCsrfToken>(response);
+  if (
+    typeof csrf?.csrfToken !== 'string'
+    || csrf.csrfToken.length === 0
+    || typeof csrf.expiresAt !== 'string'
+    || !Number.isFinite(Date.parse(csrf.expiresAt))
+  ) {
+    clearCollaborationCsrf();
+    throw new ApiError(
+      'COLLAB_RESPONSE_INVALID',
+      '协同服务未返回有效的 CSRF 凭据'
+    );
+  }
+  setCollaborationCsrf(csrf);
+  return csrf;
 }
 
 export async function collaborationRawPut<T>(
@@ -42,23 +102,32 @@ export async function collaborationRawPut<T>(
   options: CollaborationRawPutOptions,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<T> {
-  const headers = new Headers({
-    Accept: 'application/json',
-    'Content-Type': options.contentType
-      || (body instanceof Blob ? body.type : '')
-      || 'application/octet-stream',
-    [COLLABORATION_SESSION_HEADER]: options.workspaceToken,
-    [COLLABORATION_UPLOAD_TICKET_HEADER]: options.uploadTicket
-  });
+  const csrfToken = getCollaborationCsrf()?.csrfToken;
   const response = await fetcher(path, {
     method: 'PUT',
-    headers,
+    headers: rawPutHeaders(body, options, csrfToken),
     body,
-    credentials: 'same-origin',
+    credentials: 'include',
     cache: 'no-store'
   });
 
-  return readApiResponse<T>(response);
+  try {
+    return await readApiResponse<T>(response);
+  } catch (error) {
+    if (!shouldRetryAfterCsrfFailure(error, 'PUT', 'required')) {
+      throw error;
+    }
+  }
+
+  const refreshedCsrf = await bootstrapCollaborationCsrf(fetcher);
+  const retryResponse = await fetcher(path, {
+    method: 'PUT',
+    headers: rawPutHeaders(body, options, refreshedCsrf.csrfToken),
+    body,
+    credentials: 'include',
+    cache: 'no-store'
+  });
+  return readApiResponse<T>(retryResponse);
 }
 
 async function readApiResponse<T>(response: Response): Promise<T> {
@@ -75,5 +144,41 @@ async function readApiResponse<T>(response: Response): Promise<T> {
   if (!payload || typeof payload.code !== 'string') {
     throw new ApiError('COLLAB_RESPONSE_INVALID', '服务返回了无法识别的数据');
   }
-  return unwrapApiResponse(payload);
+  return unwrapApiResponse(payload, response.status);
+}
+
+function isUnsafeMethod(method: CollaborationMethod): boolean {
+  return method === 'POST'
+    || method === 'PUT'
+    || method === 'PATCH'
+    || method === 'DELETE';
+}
+
+function shouldRetryAfterCsrfFailure(
+  error: unknown,
+  method: CollaborationMethod,
+  csrfMode: CollaborationRequestOptions['csrf']
+): boolean {
+  return csrfMode !== 'omit'
+    && isUnsafeMethod(method)
+    && error instanceof ApiError
+    && error.code === 'COLLABORATION_CSRF_INVALID';
+}
+
+function rawPutHeaders(
+  body: BodyInit,
+  options: CollaborationRawPutOptions,
+  csrfToken?: string
+): Headers {
+  const headers = new Headers({
+    Accept: 'application/json',
+    'Content-Type': options.contentType
+      || (body instanceof Blob ? body.type : '')
+      || 'application/octet-stream',
+    [COLLABORATION_UPLOAD_TICKET_HEADER]: options.uploadTicket
+  });
+  if (csrfToken) {
+    headers.set(COLLABORATION_CSRF_HEADER, csrfToken);
+  }
+  return headers;
 }

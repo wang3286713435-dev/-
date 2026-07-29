@@ -7,9 +7,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleItem;
 import com.zhuoyu.delivery.core.user.dto.EmployeeProjectRoleUpdateRequest;
+import com.zhuoyu.delivery.core.user.dto.EmployeeStatusUpdateRequest;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository.EmployeeBaseRecord;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -35,6 +37,8 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     private PasswordEncoder passwordEncoder;
     @Mock
     private SystemRoleApplicationService systemRoles;
+    @Mock
+    private UnifiedSessionRevocationService sessionRevocations;
 
     private EmployeeManagementApplicationService service;
 
@@ -44,10 +48,43 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
             repository,
             audit,
             passwordEncoder,
-            systemRoles
+            systemRoles,
+            sessionRevocations
         );
         lenient().when(repository.findEmployeeBase(1L))
             .thenReturn(java.util.Optional.of(employee(1L)));
+    }
+
+    @Test
+    void disablingAnEmployeeRevokesEveryTerminalInTheSameLifecycleOperation() {
+        when(repository.findEmployeeBase(2L))
+            .thenReturn(java.util.Optional.of(employee(2L)));
+
+        service.updateStatus(1L, 2L, new EmployeeStatusUpdateRequest("DISABLED"));
+
+        var ordered = org.mockito.Mockito.inOrder(repository, sessionRevocations);
+        ordered.verify(repository).updateUserStatus(2L, "DISABLED", 1L);
+        ordered.verify(sessionRevocations).revokeAllTerminals(
+            2L,
+            1L,
+            "ACCOUNT_DISABLED"
+        );
+    }
+
+    @Test
+    void deletingAnEmployeeRevokesBeforeTheSoftDeleteHidesTheAccount() {
+        when(repository.findEmployeeBase(2L))
+            .thenReturn(java.util.Optional.of(employee(2L)));
+
+        service.deleteEmployee(1L, 2L);
+
+        var ordered = org.mockito.Mockito.inOrder(sessionRevocations, repository);
+        ordered.verify(sessionRevocations).revokeAllTerminals(
+            2L,
+            1L,
+            "ACCOUNT_DELETED"
+        );
+        ordered.verify(repository).softDeleteUser(2L, 1L);
     }
 
     @Test

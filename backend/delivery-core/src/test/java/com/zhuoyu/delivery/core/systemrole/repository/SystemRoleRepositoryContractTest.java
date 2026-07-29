@@ -25,15 +25,13 @@ class SystemRoleRepositoryContractTest {
     }
 
     @Test
-    void projectRoleChangesAlsoInvalidateCollaborationMemberVersion() throws Exception {
+    void systemRoleRepositoryDoesNotOwnCrossSystemSessionRevocation() throws Exception {
         String source = Files.readString(SOURCE);
-        int methodStart = source.indexOf("public void bumpUserAuthVersionAndRevokeMobileSessions");
-        int methodEnd = source.indexOf("private void grantProjectAdminToUserForAllActiveProjects", methodStart);
 
-        assertThat(methodStart).isGreaterThanOrEqualTo(0);
-        assertThat(methodEnd).isGreaterThan(methodStart);
-        assertThat(source.substring(methodStart, methodEnd))
-            .contains("UPDATE collab_project_members")
-            .contains("auth_version = auth_version + 1");
+        assertThat(source)
+            .doesNotContain("bumpUserAuthVersionAndRevokeMobileSessions")
+            .doesNotContain("UPDATE core_user_web_sessions")
+            .doesNotContain("UPDATE mobile_device_sessions")
+            .doesNotContain("UPDATE collab_workspace_sessions");
     }
 }

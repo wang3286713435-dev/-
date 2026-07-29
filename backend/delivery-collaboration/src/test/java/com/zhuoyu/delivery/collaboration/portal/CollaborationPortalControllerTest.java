@@ -10,6 +10,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.security.CollaborationOriginGuard;
+import com.zhuoyu.delivery.collaboration.webauth.CollaborationWebAuthController;
 import com.zhuoyu.delivery.shared.exception.GlobalExceptionHandler;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos;
 import jakarta.servlet.http.Cookie;
@@ -25,13 +28,19 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class CollaborationPortalControllerTest {
 
+    private static final String COLLAB_ORIGIN = "https://collab.zhuoyusmart.top";
+
     private CollaborationPortalService service;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         service = mock(CollaborationPortalService.class);
-        mockMvc = MockMvcBuilders.standaloneSetup(new CollaborationPortalController(service))
+        CollaborationProperties properties = new CollaborationProperties();
+        mockMvc = MockMvcBuilders.standaloneSetup(new CollaborationPortalController(
+                service,
+                new CollaborationOriginGuard(properties)
+            ))
             .setMessageConverters(new MappingJackson2HttpMessageConverter(
                 Jackson2ObjectMapperBuilder.json()
                     .featuresToDisable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
@@ -60,23 +69,68 @@ class CollaborationPortalControllerTest {
     }
 
     @Test
-    void enterProjectUsesTheLobbyCookieAndReturnsTheWorkspaceSessionWithoutCaching() throws Exception {
-        when(service.enterProject("lobby-cookie", 503L)).thenReturn(
-            new CollaborationDtos.WorkspaceSessionResponse(
-                "workspace-token", 503L, "甲项目", "PARTICIPANT", "参与人",
+    void enterProjectUsesTheBoundCookieAndCsrfWithoutReturningAWorkspaceSecret() throws Exception {
+        when(service.enterProject("lobby-cookie", "csrf-project-a", 503L)).thenReturn(
+            new CollaborationDtos.BoundWorkspaceResponse(
+                503L, "甲项目", "PARTICIPANT", "参与人",
                 "/p/503/overview", Instant.parse("2026-07-13T13:00:00Z")
             )
         );
 
         mockMvc.perform(post("/api/collaboration/projects/503:enter")
+                .header("Origin", COLLAB_ORIGIN)
+                .header(CollaborationWebAuthController.CSRF_HEADER, "csrf-project-a")
                 .cookie(new Cookie("ZHUOYU_COLLAB_LOBBY", "lobby-cookie")))
             .andExpect(status().isOk())
             .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
-            .andExpect(jsonPath("$.data.sessionToken").value("workspace-token"))
+            .andExpect(jsonPath("$.data.sessionToken").doesNotExist())
+            .andExpect(jsonPath("$.data.webSessionId").doesNotExist())
             .andExpect(jsonPath("$.data.projectId").value(503))
             .andExpect(jsonPath("$.data.targetPath").value("/p/503/overview"));
 
-        verify(service).enterProject("lobby-cookie", 503L);
+        verify(service).enterProject("lobby-cookie", "csrf-project-a", 503L);
+    }
+
+    @Test
+    void archivedEntryReturnsOnlyTheHistoricalMessagesTarget() throws Exception {
+        when(service.enterProject("lobby-cookie", "csrf-project-a", 503L)).thenReturn(
+            new CollaborationDtos.BoundWorkspaceResponse(
+                503L, "甲项目", "PARTICIPANT", "参与人",
+                "/p/503/messages", Instant.parse("2026-07-13T13:00:00Z")
+            )
+        );
+
+        mockMvc.perform(post("/api/collaboration/projects/503:enter")
+                .header("Origin", COLLAB_ORIGIN)
+                .header(CollaborationWebAuthController.CSRF_HEADER, "csrf-project-a")
+                .cookie(new Cookie("ZHUOYU_COLLAB_LOBBY", "lobby-cookie")))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+            .andExpect(jsonPath("$.data.targetPath").value("/p/503/messages"))
+            .andExpect(jsonPath("$.data.sessionToken").doesNotExist());
+
+        verify(service).enterProject("lobby-cookie", "csrf-project-a", 503L);
+    }
+
+    @Test
+    void enterProjectRejectsMissingOrWrongOriginBeforeCallingTheService() throws Exception {
+        mockMvc.perform(post("/api/collaboration/projects/503:enter")
+                .header(CollaborationWebAuthController.CSRF_HEADER, "csrf-project-a")
+                .cookie(new Cookie("ZHUOYU_COLLAB_LOBBY", "lobby-cookie")))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("COLLABORATION_ORIGIN_INVALID"));
+        mockMvc.perform(post("/api/collaboration/projects/503:enter")
+                .header("Origin", "https://collab.zhuoyusmart.top.evil.example")
+                .header(CollaborationWebAuthController.CSRF_HEADER, "csrf-project-a")
+                .cookie(new Cookie("ZHUOYU_COLLAB_LOBBY", "lobby-cookie")))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("COLLABORATION_ORIGIN_INVALID"));
+
+        verify(service, org.mockito.Mockito.never()).enterProject(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any()
+        );
     }
 
     @Test

@@ -56,6 +56,7 @@ class CollaborationCorsContractTest {
 
         assertThat(source)
             .contains("\"/api/collaboration/auth/password-login\"")
+            .contains("\"/api/collaboration/auth/csrf:bootstrap\"")
             .contains("\"/api/collaboration/auth/logout\"")
             .contains("\"/api/collaboration/auth/web-invitations/preview\"")
             .contains("\"/api/collaboration/auth/web-invitations/activate\"")

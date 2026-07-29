@@ -1,4 +1,4 @@
-export const COLLABORATION_SESSION_HEADER = 'X-Collaboration-Session';
+export const COLLABORATION_CSRF_HEADER = 'X-CSRF-Token';
 export const COLLABORATION_UPLOAD_TICKET_HEADER = 'X-Collaboration-Upload-Ticket';
 export const COLLABORATION_ASSET_CONTENT_PATH = '/api/collaboration/asset-content/{handle}';
 export const COLLABORATION_VIEWER_CONTENT_PATH = '/api/collaboration/viewer-assets/{handle}/...';

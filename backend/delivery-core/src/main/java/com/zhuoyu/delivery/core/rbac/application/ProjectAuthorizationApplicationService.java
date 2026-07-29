@@ -4,13 +4,23 @@ import com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ProjectAuthorizationApplicationService {
+
+    private static final Set<String> SUPPORTED_SCOPES = Set.of(
+        "SELF", "UNIT", "DISCIPLINE", "SHARED", "PROJECT"
+    );
 
     private final PermissionRepository repository;
     private final SystemRoleApplicationService systemRoles;
@@ -51,6 +61,54 @@ public class ProjectAuthorizationApplicationService {
                 HttpStatus.FORBIDDEN
             );
         }
+    }
+
+    public Set<Long> listAllowedProjectIds(
+        Long userId,
+        Collection<Long> projectIds,
+        String permissionCode,
+        String requestedScope
+    ) {
+        LinkedHashSet<Long> requestedProjectIds = new LinkedHashSet<>();
+        if (projectIds != null) {
+            projectIds.stream().filter(java.util.Objects::nonNull).forEach(requestedProjectIds::add);
+        }
+        if (requestedProjectIds.isEmpty()) {
+            return Set.of();
+        }
+        String normalizedPermission = normalize(permissionCode);
+        String normalizedScope = normalize(requestedScope);
+        if (normalizedPermission.isEmpty() || !SUPPORTED_SCOPES.contains(normalizedScope)) {
+            return Set.of();
+        }
+        if (systemRoles.isSuperAdmin(userId)) {
+            if (!repository.existsActivePermission(normalizedPermission)) {
+                return Set.of();
+            }
+            Set<Long> activeProjectIds = new HashSet<>(
+                repository.findActiveProjectIds(List.copyOf(requestedProjectIds))
+            );
+            LinkedHashSet<Long> allowedProjectIds = new LinkedHashSet<>();
+            requestedProjectIds.stream()
+                .filter(activeProjectIds::contains)
+                .forEach(allowedProjectIds::add);
+            return Collections.unmodifiableSet(allowedProjectIds);
+        }
+        Map<Long, List<String>> scopesByProject = repository.findEffectiveScopesByUserAndProjects(
+            userId,
+            List.copyOf(requestedProjectIds),
+            normalizedPermission
+        );
+        LinkedHashSet<Long> allowedProjectIds = new LinkedHashSet<>();
+        requestedProjectIds.forEach(projectId -> {
+            boolean allowed = scopesByProject.getOrDefault(projectId, List.of()).stream()
+                .map(ProjectAuthorizationApplicationService::normalize)
+                .anyMatch(grantedScope -> scopeAllows(grantedScope, normalizedScope));
+            if (allowed) {
+                allowedProjectIds.add(projectId);
+            }
+        });
+        return Collections.unmodifiableSet(allowedProjectIds);
     }
 
     private static boolean scopeAllows(String grantedScope, String requestedScope) {

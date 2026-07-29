@@ -20,7 +20,7 @@ export function listProjectModels(
 ): Promise<CollaborationModelSummary[]> {
   return collaborationRequest(
     projectModelsPath(workspace),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -32,7 +32,7 @@ export function getProjectModel(
 ): Promise<CollaborationModelSummary> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -46,7 +46,6 @@ export function prepareNewModelUpload(
     `${projectModelsPath(workspace)}:prepare-upload`,
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -63,7 +62,6 @@ export function prepareModelVersionUpload(
     `${projectModelsPath(workspace)}/${modelId}/versions:prepare-upload`,
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -77,7 +75,7 @@ export function getModelUpload(
 ): Promise<CollaborationModelUpload> {
   return collaborationRequest(
     modelUploadPath(workspace, uploadSessionId),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -94,7 +92,6 @@ export function uploadModelContent(
     `${modelUploadPath(workspace, uploadSessionId)}/content`,
     content,
     {
-      workspaceToken: workspace.token,
       uploadTicket,
       contentType
     },
@@ -109,7 +106,7 @@ export function finalizeModelUpload(
 ): Promise<FinalizedModelUpload> {
   return collaborationRequest(
     `${modelUploadPath(workspace, uploadSessionId)}:finalize`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }
@@ -121,7 +118,7 @@ export async function abortModelUpload(
 ): Promise<void> {
   await collaborationRequest(
     modelUploadPath(workspace, uploadSessionId),
-    { method: 'DELETE', workspaceToken: workspace.token },
+    { method: 'DELETE' },
     fetcher
   );
 }
@@ -133,7 +130,7 @@ export function listModelVersions(
 ): Promise<CollaborationModelRevision[]> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}/versions`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -146,7 +143,7 @@ export function retryModelVersionProcessing(
 ): Promise<CollaborationModelRevision> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}/versions/${revisionId}:retry-processing`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }
@@ -162,7 +159,6 @@ export async function addModelRevisionNote(
     `${projectModelsPath(workspace)}/${modelId}/versions/${revisionId}/notes`,
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -177,7 +173,7 @@ export function createModelViewerTicket(
 ): Promise<CollaborationViewerAccessTicket> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}/versions/${revisionId}/viewer-tickets`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }
@@ -190,7 +186,7 @@ export function createModelDownloadTicket(
 ): Promise<CollaborationAssetAccessTicket> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}/versions/${revisionId}/download-tickets`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }
@@ -205,7 +201,6 @@ export function updateModelEngineeringNode(
     `${projectModelsPath(workspace)}/${modelId}/engineering-node`,
     {
       method: 'PATCH',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -219,7 +214,7 @@ export function archiveProjectModel(
 ): Promise<CollaborationModelSummary> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}:archive`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }
@@ -231,7 +226,7 @@ export function restoreProjectModel(
 ): Promise<CollaborationModelSummary> {
   return collaborationRequest(
     `${projectModelsPath(workspace)}/${modelId}:restore`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }

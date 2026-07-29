@@ -201,6 +201,7 @@
               <el-dropdown-menu>
                 <el-dropdown-item command="profile">个人中心</el-dropdown-item>
                 <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+                <el-dropdown-item command="logout-all" divided>退出所有终端</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -313,8 +314,9 @@ import {
   Search,
   User
 } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 
+import { readSessionGeneration } from '@/app/session';
 import DataStewardPanel from '@/modules/data-steward/components/DataStewardPanel.vue';
 import HermesWorkspaceDrawer from '@/modules/data-steward/components/HermesWorkspaceDrawer.vue';
 import ProjectWorkspaceNav from '@/modules/core/components/ProjectWorkspaceNav.vue';
@@ -464,6 +466,15 @@ watch(
     void loadNotificationUnreadCount();
   },
   { immediate: true }
+);
+
+watch(
+  [
+    () => authStore.session?.accessToken,
+    () => authStore.session?.currentProjectId
+  ],
+  clearSessionBoundUiState,
+  { flush: 'sync' }
 );
 
 const routeQueryProjectId = computed(() => {
@@ -735,6 +746,25 @@ async function handleLogout() {
   router.replace({ name: 'login' });
 }
 
+async function handleLogoutAll() {
+  try {
+    await ElMessageBox.confirm(
+      '这会让当前账号在 DataHub、协同平台和移动端的所有设备退出，是否继续？',
+      '退出所有终端',
+      {
+        confirmButtonText: '全部退出',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    );
+  } catch {
+    return;
+  }
+  await authStore.revokeEverySession();
+  ElMessage.success('所有终端已退出');
+  await router.replace({ name: 'login' });
+}
+
 async function handleUserCommand(command: string) {
   if (command === 'profile') {
     router.push({ name: 'user-profile' });
@@ -742,6 +772,10 @@ async function handleUserCommand(command: string) {
   }
   if (command === 'logout') {
     await handleLogout();
+    return;
+  }
+  if (command === 'logout-all') {
+    await handleLogoutAll();
   }
 }
 
@@ -824,19 +858,29 @@ async function runGlobalSearch() {
     return;
   }
   const seq = ++globalSearchRequestSeq;
+  const requestGeneration = readSessionGeneration();
   globalSearchLoading.value = true;
   try {
     const result = await fetchGlobalSearch({ keyword, limit: 5 });
-    if (seq === globalSearchRequestSeq) {
+    if (
+      seq === globalSearchRequestSeq
+      && requestGeneration === readSessionGeneration()
+    ) {
       globalSearchResult.value = result;
     }
   } catch (error) {
-    if (seq === globalSearchRequestSeq) {
+    if (
+      seq === globalSearchRequestSeq
+      && requestGeneration === readSessionGeneration()
+    ) {
       globalSearchResult.value = null;
       globalSearchError.value = error instanceof Error ? error.message : '搜索失败，请稍后重试';
     }
   } finally {
-    if (seq === globalSearchRequestSeq) {
+    if (
+      seq === globalSearchRequestSeq
+      && requestGeneration === readSessionGeneration()
+    ) {
       globalSearchLoading.value = false;
     }
   }
@@ -909,11 +953,16 @@ async function loadFavoriteProjects() {
     favoriteProjects.value = [];
     return;
   }
+  const requestGeneration = readSessionGeneration();
   try {
     const rows = await fetchAssetProjects();
-    favoriteProjects.value = rows.filter((item) => item.favorite);
+    if (requestGeneration === readSessionGeneration()) {
+      favoriteProjects.value = rows.filter((item) => item.favorite);
+    }
   } catch {
-    favoriteProjects.value = [];
+    if (requestGeneration === readSessionGeneration()) {
+      favoriteProjects.value = [];
+    }
   }
 }
 
@@ -922,11 +971,16 @@ async function loadNotificationUnreadCount() {
     notificationUnreadCount.value = 0;
     return;
   }
+  const requestGeneration = readSessionGeneration();
   try {
     const result = await fetchNotificationUnreadCount();
-    notificationUnreadCount.value = result.unreadCount;
+    if (requestGeneration === readSessionGeneration()) {
+      notificationUnreadCount.value = result.unreadCount;
+    }
   } catch {
-    notificationUnreadCount.value = 0;
+    if (requestGeneration === readSessionGeneration()) {
+      notificationUnreadCount.value = 0;
+    }
   }
 }
 
@@ -936,16 +990,23 @@ async function loadNotifications() {
     notificationUnreadCount.value = 0;
     return;
   }
+  const requestGeneration = readSessionGeneration();
   notificationLoading.value = true;
   try {
     const result = await fetchNotifications({ limit: 20 });
-    notifications.value = result.items;
-    notificationUnreadCount.value = result.unreadCount;
+    if (requestGeneration === readSessionGeneration()) {
+      notifications.value = result.items;
+      notificationUnreadCount.value = result.unreadCount;
+    }
   } catch (error) {
-    notifications.value = [];
-    ElMessage.error(error instanceof Error ? error.message : '通知加载失败');
+    if (requestGeneration === readSessionGeneration()) {
+      notifications.value = [];
+      ElMessage.error(error instanceof Error ? error.message : '通知加载失败');
+    }
   } finally {
-    notificationLoading.value = false;
+    if (requestGeneration === readSessionGeneration()) {
+      notificationLoading.value = false;
+    }
   }
 }
 
@@ -991,6 +1052,24 @@ function formatNotificationTime(value: string | null) {
 
 function handleProjectFavoritesUpdated() {
   void loadFavoriteProjects();
+}
+
+function clearSessionBoundUiState() {
+  globalSearchRequestSeq += 1;
+  if (globalSearchTimer) {
+    window.clearTimeout(globalSearchTimer);
+    globalSearchTimer = null;
+  }
+  globalSearchVisible.value = false;
+  globalSearchKeyword.value = '';
+  globalSearchLoading.value = false;
+  globalSearchError.value = '';
+  globalSearchResult.value = null;
+  favoriteProjects.value = [];
+  notifications.value = [];
+  notificationUnreadCount.value = 0;
+  notificationLoading.value = false;
+  notificationPopoverVisible.value = false;
 }
 
 watch(globalSearchKeyword, scheduleGlobalSearch);

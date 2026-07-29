@@ -7,18 +7,22 @@ import {
 } from './business';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: 'C 塔项目',
   roleCode: 'PROJECT_OWNER',
   roleName: '项目负责人',
   targetPath: '/p/503/business',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'legacy-alias-must-not-win'
-};
+  expiresAt: '2099-07-20T00:00:00Z'
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
-test('business profile GET is scoped only by the explicit owner workspace', async () => {
+test('business profile GET uses only public workspace scope and the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -48,9 +52,10 @@ test('business profile GET is scoped only by the explicit owner workspace', asyn
     '/api/collaboration/projects/503/business-profile'
   );
   assert.equal(capturedInit?.method ?? 'GET', 'GET');
+  assert.equal(capturedInit?.credentials, 'include');
   assert.equal(
     new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
-    'workspace-503'
+    null
   );
   assert.equal(profile.rowVersion, 8);
 });
@@ -98,6 +103,11 @@ test('business profile PUT sends expectedVersion without repeating projectId or 
     '/api/collaboration/projects/503/business-profile'
   );
   assert.equal(capturedInit?.method, 'PUT');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(
+    new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
+    null
+  );
   assert.deepEqual(body, request);
   assert.equal('projectId' in body, false);
   assert.equal('outstandingAmount' in body, false);

@@ -7,8 +7,10 @@ import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService.AuthorizedViewerAsset;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient.ModelOutputAssetResult;
+import com.zhuoyu.delivery.visualization.engine.GlandarStationClient.StaticAssetResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -20,7 +22,9 @@ class ViewerAssetControllerTest {
     void modelProxyAuthorizesCookieThenReturnsCorrectByteRangeWithoutCaching() {
         CollaborationApplicationService service = mock(CollaborationApplicationService.class);
         GlandarStationClient station = mock(GlandarStationClient.class);
-        ViewerAssetController controller = new ViewerAssetController(service, station);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setViewerEnabled(true);
+        ViewerAssetController controller = new ViewerAssetController(service, station, properties);
         when(service.authorizeViewerAsset("opaque", "secret"))
             .thenReturn(new AuthorizedViewerAsset(503L, 12L, "ctower-ready"));
         when(station.fetchModelOutputAsset("ctower-ready", "chunks/1.bin"))
@@ -41,5 +45,30 @@ class ViewerAssetControllerTest {
         assertThat(response.getBody()).containsExactly(2, 3, 4);
         verify(service).authorizeViewerAsset("opaque", "secret");
         verify(station).fetchModelOutputAsset("ctower-ready", "chunks/1.bin");
+    }
+
+    @Test
+    void enabledStaticProxyAuthorizesCookieAndReturnsEngineAsset() {
+        CollaborationApplicationService service = mock(CollaborationApplicationService.class);
+        GlandarStationClient station = mock(GlandarStationClient.class);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setViewerEnabled(true);
+        ViewerAssetController controller = new ViewerAssetController(service, station, properties);
+        when(station.fetchStaticAsset("ThreeJsEngine/runtime.js"))
+            .thenReturn(new StaticAssetResult(
+                "ThreeJsEngine/runtime.js",
+                "application/javascript",
+                new byte[] {1, 2, 3}
+            ));
+        MockHttpServletRequest request = new MockHttpServletRequest(
+            "GET", "/api/collaboration/viewer-assets/opaque/static/ThreeJsEngine/runtime.js"
+        );
+
+        var response = controller.staticAsset("opaque", "secret", request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsExactly(1, 2, 3);
+        verify(service).authorizeViewerAsset("opaque", "secret");
+        verify(station).fetchStaticAsset("ThreeJsEngine/runtime.js");
     }
 }

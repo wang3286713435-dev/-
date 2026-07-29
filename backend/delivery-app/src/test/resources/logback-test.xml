@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{48} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Direct Flyway tests do not load application.yml. Keep JDBC targets out. -->
+    <logger name="org.flywaydb.core" level="WARN"/>
+    <!-- Spring's generated test-only password is also credential material. -->
+    <logger name="org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration" level="ERROR"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

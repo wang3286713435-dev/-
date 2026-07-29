@@ -1,11 +1,14 @@
 package com.zhuoyu.delivery.collaboration.modelupload.controller;
 
 import com.zhuoyu.delivery.collaboration.modelupload.application.CollaborationModelUploadService;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyModelUploadFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationProtocol;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -22,9 +25,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class CollaborationModelUploadController {
 
     private final CollaborationModelUploadService service;
+    private final CollaborationLegacyModelUploadFeatureGate featureGate;
+
+    @Autowired
+    public CollaborationModelUploadController(
+        CollaborationModelUploadService service,
+        @Value("${delivery.collaboration.model-upload.enabled:false}") boolean enabled
+    ) {
+        this.service = service;
+        this.featureGate = new CollaborationLegacyModelUploadFeatureGate(enabled);
+    }
 
     public CollaborationModelUploadController(CollaborationModelUploadService service) {
-        this.service = service;
+        this(service, false);
     }
 
     @PostMapping("/api/collaboration/projects/{projectId}/models:prepare-upload")
@@ -33,6 +46,7 @@ public class CollaborationModelUploadController {
         @RequestHeader(name = CollaborationProtocol.SESSION_HEADER, required = false) String workspaceToken,
         @RequestBody CollaborationBimDtos.PrepareModelUploadRequest request
     ) {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(service.prepareNewModel(projectId, workspaceToken, request)));
     }
 
@@ -43,6 +57,7 @@ public class CollaborationModelUploadController {
         @RequestHeader(name = CollaborationProtocol.SESSION_HEADER, required = false) String workspaceToken,
         @RequestBody CollaborationBimDtos.PrepareModelUploadRequest request
     ) {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(
             service.prepareVersion(projectId, modelId, workspaceToken, request)
         ));
@@ -54,6 +69,7 @@ public class CollaborationModelUploadController {
         @PathVariable String uploadSessionId,
         @RequestHeader(name = CollaborationProtocol.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(
             service.getStatus(projectId, uploadSessionId, workspaceToken)
         ));
@@ -69,6 +85,7 @@ public class CollaborationModelUploadController {
         @RequestHeader(name = HttpHeaders.CONTENT_LENGTH, defaultValue = "-1") long contentLength,
         HttpServletRequest request
     ) throws IOException {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(service.uploadContent(
             projectId,
             uploadSessionId,
@@ -86,6 +103,7 @@ public class CollaborationModelUploadController {
         @PathVariable String uploadSessionId,
         @RequestHeader(name = CollaborationProtocol.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(
             service.finalizeUpload(projectId, uploadSessionId, workspaceToken)
         ));
@@ -97,6 +115,7 @@ public class CollaborationModelUploadController {
         @PathVariable String uploadSessionId,
         @RequestHeader(name = CollaborationProtocol.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         service.abort(projectId, uploadSessionId, workspaceToken);
         return noStore(ApiResponse.success(null));
     }

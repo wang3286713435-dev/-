@@ -8,7 +8,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
-import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService.IssuedLaunch;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchRequest;
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
 import com.zhuoyu.delivery.collaboration.application.InMemoryCollaborationStore;
@@ -24,11 +23,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 class WeComIdentityApplicationServiceTest {
 
     @Test
-    void oauthStateLocksInvitationProjectTargetAndJobThenRedirectsThroughNormalLaunch() {
+    void oauthStateLocksInvitationThenFailsClosedBecauseSidLessLaunchIsDisabled() {
         Instant now = Instant.parse("2026-07-13T06:00:00Z");
         WeComApiClient wecom = mock(WeComApiClient.class);
         ProviderIdentityBindingApplicationService bindings = mock(ProviderIdentityBindingApplicationService.class);
@@ -58,7 +58,7 @@ class WeComIdentityApplicationServiceTest {
             "13800138000"
         )).thenReturn(new VerifiedInvitation(9L, 503L, "BIM", 12L));
         when(collaboration.issueLaunchForVerifiedUser(9L, 503L, new LaunchRequest("BIM", 12L)))
-            .thenReturn(new IssuedLaunch("normal-launch-id", now.plusSeconds(120), "/p/503/bim?jobId=12"));
+            .thenThrow(new BusinessException("FEATURE_DISABLED", "当前功能未开放", HttpStatus.FORBIDDEN));
         var service = new WeComIdentityApplicationService(
             wecom, bindings, collaboration, invitations, store, tokenCodec,
             identityProperties, collaborationProperties, Clock.fixed(now, ZoneOffset.UTC)
@@ -82,12 +82,13 @@ class WeComIdentityApplicationServiceTest {
 
         // Recreate the one-use state because the explicit assertion above consumed it.
         start = service.start(new IdentityDtos.WeComStartRequest(rawInvite, null, null, null));
-        var callback = service.callback("one-use-wecom-code", start.state(), start.state());
-
-        assertThat(callback.redirectUrl())
-            .isEqualTo("https://collab.zhuoyusmart.top/launch#launchId=normal-launch-id");
-        verify(collaboration).issueLaunchForVerifiedUser(9L, 503L, new LaunchRequest("BIM", 12L));
         String consumedState = start.state();
+        assertThatThrownBy(() -> service.callback("one-use-wecom-code", consumedState, consumedState))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(error -> assertThat(((BusinessException) error).getStatus()).isEqualTo(HttpStatus.FORBIDDEN))
+            .extracting("code")
+            .isEqualTo("FEATURE_DISABLED");
+        verify(collaboration).issueLaunchForVerifiedUser(9L, 503L, new LaunchRequest("BIM", 12L));
         assertThatThrownBy(() -> service.callback("another-code", consumedState, consumedState))
             .isInstanceOf(BusinessException.class)
             .extracting("code")

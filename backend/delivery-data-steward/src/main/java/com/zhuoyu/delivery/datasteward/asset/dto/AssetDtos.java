@@ -145,8 +145,43 @@ public final class AssetDtos {
         String indexEligibility,
         ProjectBusinessProfileSummaryResponse businessProfile,
         ProjectMembersSummaryResponse membersSummary,
-        Boolean favorite
+        Boolean favorite,
+        boolean canEnterCollaboration
     ) {
+        public AssetProjectResponse withCanEnterCollaboration(boolean allowed) {
+            return new AssetProjectResponse(
+                projectId,
+                code,
+                name,
+                industryType,
+                projectStage,
+                projectManagerName,
+                assetStatus,
+                assetSource,
+                modelCount,
+                totalSizeBytes,
+                lastModelUpdatedAt,
+                projectSource,
+                projectCategory,
+                onboardingStatus,
+                fileCount,
+                dominantFileKinds,
+                lastScanAt,
+                hasMasterData,
+                hasDeliveryStandard,
+                governanceReady,
+                permissionTags,
+                projectScope,
+                confidentialityLevel,
+                lastSeenAt,
+                lifecycleStatus,
+                indexEligibility,
+                businessProfile,
+                membersSummary,
+                favorite,
+                allowed
+            );
+        }
     }
 
     public record AssetProjectFavoriteRequest(

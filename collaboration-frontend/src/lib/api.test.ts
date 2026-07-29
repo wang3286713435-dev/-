@@ -16,9 +16,10 @@ test('unwrapApiResponse returns data only for an OK response', () => {
   );
 });
 
-test('collaborationHeaders uses only the project workspace session header', () => {
-  const headers = collaborationHeaders('project-session-503');
-  assert.equal(headers.get('X-Collaboration-Session'), 'project-session-503');
+test('collaborationHeaders exposes only the public CSRF nonce, never a workspace credential', () => {
+  const headers = collaborationHeaders({ csrfToken: 'csrf-tab-a' });
+  assert.equal(headers.get('X-Collaboration-Session'), null);
+  assert.equal(headers.get('X-CSRF-Token'), 'csrf-tab-a');
   assert.equal(headers.get('Authorization'), null);
   assert.equal(headers.get('Content-Type'), 'application/json');
 });
@@ -65,5 +66,21 @@ test('ApiError preserves optional response data for an atomic 409 conflict', () 
       );
       return true;
     }
+  );
+});
+
+test('ApiError preserves an explicit HTTP status for retry classification', () => {
+  assert.throws(
+    () =>
+      unwrapApiResponse({
+        code: 'COLLABORATION_MESSAGE_REJECTED',
+        message: '消息被拒绝',
+        data: null,
+        traceId: 'trace-message-rejected',
+        timestamp: '2026-07-28T00:00:00Z'
+      }, 422),
+    (error: unknown) =>
+      error instanceof ApiError
+      && error.status === 422
   );
 });

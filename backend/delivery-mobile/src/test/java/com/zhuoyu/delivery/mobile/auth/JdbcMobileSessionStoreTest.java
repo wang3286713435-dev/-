@@ -65,6 +65,7 @@ class JdbcMobileSessionStoreTest {
         Instant now = Instant.parse("2026-07-20T04:00:00Z");
         store.upsert(new MobileSessionStore.IssueSessionCommand(
             42L,
+            1L,
             "wx-device-1",
             "iPhone",
             "WECHAT_MINIPROGRAM",
@@ -103,6 +104,7 @@ class JdbcMobileSessionStoreTest {
         Instant now = Instant.parse("2026-07-20T04:00:00Z");
         store.upsert(new MobileSessionStore.IssueSessionCommand(
             42L,
+            1L,
             "wx-device-1",
             "iPhone",
             "WECHAT_MINIPROGRAM",

@@ -8,16 +8,21 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.auth.domain.AuthenticatedPrincipal;
 import com.zhuoyu.delivery.core.auth.domain.TokenClaims;
+import com.zhuoyu.delivery.core.auth.domain.WebSession;
 import com.zhuoyu.delivery.core.auth.dto.LoginRequest;
 import com.zhuoyu.delivery.core.auth.dto.RefreshTokenRequest;
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtTokenProvider;
+import com.zhuoyu.delivery.core.auth.infrastructure.WebSessionSecrets;
+import com.zhuoyu.delivery.core.auth.repository.WebSessionStore;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +35,7 @@ class AuthApplicationServiceTest {
     private ProjectAccessApplicationService projectAccess;
     private JwtTokenProvider jwtTokens;
     private PasswordEncoder passwords;
+    private WebSessionStore webSessions;
     private AuthApplicationService service;
 
     @BeforeEach
@@ -38,12 +44,14 @@ class AuthApplicationServiceTest {
         projectAccess = mock(ProjectAccessApplicationService.class);
         jwtTokens = mock(JwtTokenProvider.class);
         passwords = mock(PasswordEncoder.class);
+        webSessions = mock(WebSessionStore.class);
         service = new AuthApplicationService(
             userAccounts,
             projectAccess,
             jwtTokens,
             passwords,
-            mock(AuditLogApplicationService.class)
+            mock(AuditLogApplicationService.class),
+            webSessions
         );
     }
 
@@ -82,8 +90,24 @@ class AuthApplicationServiceTest {
     @Test
     void refreshRejectsOldTokenAfterAccountBecomesCollaborationExternal() {
         UserAccount external = externalAccount();
+        String sessionId = "external-account-session";
         when(jwtTokens.parseRefreshToken("old-refresh"))
-            .thenReturn(new TokenClaims(external.id(), external.username(), 21L, "REFRESH"));
+            .thenReturn(new TokenClaims(
+                external.id(),
+                external.username(),
+                21L,
+                external.authVersion(),
+                sessionId,
+                "REFRESH"
+            ));
+        when(webSessions.findActive(sessionId)).thenReturn(Optional.of(new WebSession(
+            sessionId,
+            external.id(),
+            external.authVersion(),
+            WebSessionSecrets.sha256Base64Url("old-refresh"),
+            WebSession.ACTIVE,
+            Instant.now().plusSeconds(60)
+        )));
         when(userAccounts.findById(external.id())).thenReturn(Optional.of(external));
 
         BusinessException exception = catchThrowableOfType(
@@ -105,7 +129,17 @@ class AuthApplicationServiceTest {
         );
 
         BusinessException exception = catchThrowableOfType(
-            () -> service.switchProject(external.id(), 21L),
+            () -> service.switchProject(
+                new AuthenticatedPrincipal(
+                    external.id(),
+                    external.username(),
+                    20L,
+                    external.authVersion(),
+                    "external-session"
+                ),
+                21L,
+                "external-refresh"
+            ),
             BusinessException.class
         );
 

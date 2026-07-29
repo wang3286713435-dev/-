@@ -8,7 +8,10 @@ import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamReconciliationService.ProjectReconciliationResult;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
+import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.messaging.ProjectDiscussionInitializer;
 import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
@@ -35,6 +38,12 @@ class ProjectSpaceInitializationServiceTest {
     @Mock
     private ProjectTeamReconciliationService reconciliationService;
 
+    @Mock
+    private ProjectMembershipRepository projectMembershipRepository;
+
+    @Mock
+    private ProjectDiscussionInitializer discussionInitializer;
+
     @Test
     void repeatedInitializationByViewerReconcilesAuthoritativeTeamWithoutReseedingRoles() {
         Long projectId = 503L;
@@ -46,6 +55,8 @@ class ProjectSpaceInitializationServiceTest {
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(existing));
         when(reconciliationService.reconcileProject(projectId))
             .thenReturn(summary(3));
+        when(projectMembershipRepository.findActiveByProjectAndUser(projectId, actorUserId))
+            .thenReturn(Optional.of(activeMember(projectId, actorUserId)));
         var service = service();
 
         ProjectSpaceInitializationResult result = service.initialize(projectId, actorUserId);
@@ -53,6 +64,7 @@ class ProjectSpaceInitializationServiceTest {
         assertThat(result).isEqualTo(new ProjectSpaceInitializationResult(existing, false, 3));
         verify(projectRoleRepository, never()).seedDefaults(projectId, existing.initializedBy());
         verify(reconciliationService).reconcileProject(projectId);
+        verify(discussionInitializer).ensure(projectId, 88L);
     }
 
     @Test
@@ -66,6 +78,8 @@ class ProjectSpaceInitializationServiceTest {
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(created));
         when(reconciliationService.reconcileProject(projectId))
             .thenReturn(summary(3));
+        when(projectMembershipRepository.findActiveByProjectAndUser(projectId, actorUserId))
+            .thenReturn(Optional.of(activeMember(projectId, actorUserId)));
         var service = service();
 
         ProjectSpaceInitializationResult result = service.initialize(projectId, actorUserId);
@@ -73,6 +87,7 @@ class ProjectSpaceInitializationServiceTest {
         assertThat(result).isEqualTo(new ProjectSpaceInitializationResult(created, true, 3));
         verify(projectRoleRepository).seedDefaults(projectId, created.initializedBy());
         verify(reconciliationService).reconcileProject(projectId);
+        verify(discussionInitializer).ensure(projectId, 88L);
     }
 
     @Test
@@ -99,7 +114,9 @@ class ProjectSpaceInitializationServiceTest {
             projectSpaceRepository,
             coreProjectMembershipSource,
             projectRoleRepository,
-            reconciliationService
+            reconciliationService,
+            projectMembershipRepository,
+            discussionInitializer
         );
     }
 
@@ -122,5 +139,9 @@ class ProjectSpaceInitializationServiceTest {
             0,
             false
         );
+    }
+
+    private static ProjectMembership activeMember(Long projectId, Long userId) {
+        return ProjectMembership.activeInternal(88L, projectId, userId, userId);
     }
 }

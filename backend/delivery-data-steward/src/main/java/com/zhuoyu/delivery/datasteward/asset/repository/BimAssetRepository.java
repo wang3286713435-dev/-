@@ -178,14 +178,26 @@ public class BimAssetRepository {
                    COALESCE(ms.viewer_count, 0) AS viewer_count,
                    CASE WHEN fav.id IS NULL THEN 0 ELSE 1 END AS favorite,
                    cu.username AS current_username,
-                   cr.code AS current_role_code,
+                   access.current_role_code,
                    p.updated_at AS project_updated_at
-            FROM core_user_project_roles upr
-            JOIN core_users cu ON cu.id = upr.user_id
+            FROM (
+                SELECT upr.user_id,
+                       upr.project_id,
+                       CASE
+                           WHEN MAX(CASE WHEN cr.code = 'PROJECT_ADMIN' THEN 1 ELSE 0 END) = 1
+                               THEN 'PROJECT_ADMIN'
+                           ELSE MIN(cr.code)
+                       END AS current_role_code
+                FROM core_user_project_roles upr
+                JOIN core_roles cr ON cr.id = upr.role_id AND cr.deleted = 0
+                WHERE upr.user_id = :userId
+                  AND upr.deleted = 0
+                GROUP BY upr.user_id, upr.project_id
+            ) access
+            JOIN core_users cu ON cu.id = access.user_id
                 AND cu.deleted = 0
                 AND cu.status = 'ACTIVE'
-            JOIN core_roles cr ON cr.id = upr.role_id AND cr.deleted = 0
-            JOIN core_projects p ON p.id = upr.project_id
+            JOIN core_projects p ON p.id = access.project_id
                 AND p.deleted = 0
                 AND p.status = 'ACTIVE'
                 AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
@@ -255,9 +267,7 @@ public class BimAssetRepository {
             LEFT JOIN core_user_project_favorites fav ON fav.project_id = p.id
                 AND fav.user_id = :userId
                 AND fav.deleted = 0
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
-              AND (
+            WHERE (
                   :keyword IS NULL
                   OR p.code LIKE :likeKeyword
                   OR p.name LIKE :likeKeyword
@@ -810,7 +820,8 @@ public class BimAssetRepository {
                 rs.getInt("delivery_engineer_count"),
                 rs.getInt("viewer_count")
             ),
-            rs.getInt("favorite") > 0
+            rs.getInt("favorite") > 0,
+            false
         );
     }
 

@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.audit;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -28,13 +29,7 @@ public class ProjectAuditService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void record(Long projectId, Long actorUserId, Action action, Target target, Long targetId) {
         requireUserActor(actorUserId);
-        repository.append(new ProjectAuditRepository.ProjectAuditEvent(
-            projectId,
-            actorUserId,
-            action.code,
-            target.name(),
-            targetId
-        ));
+        repository.append(event(projectId, actorUserId, action, target, targetId, null));
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -53,14 +48,120 @@ public class ProjectAuditService {
         if (actorUserId != null) {
             requireUserActor(actorUserId);
         }
-        repository.append(new ProjectAuditRepository.ProjectAuditEvent(
+        repository.append(event(
+            projectId,
+            actorUserId,
+            action,
+            target,
+            targetId,
+            serialize(details)
+        ));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordOpaque(
+        Long projectId,
+        Long actorUserId,
+        Action action,
+        Target target,
+        String targetId,
+        ChangeDetails details
+    ) {
+        details = Objects.requireNonNull(details, "details");
+        requireUserActor(actorUserId);
+        repository.append(event(
+            projectId,
+            actorUserId,
+            action,
+            target,
+            targetId,
+            serialize(details)
+        ));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordIndependent(
+        Long projectId,
+        Long actorUserId,
+        Action action,
+        Target target,
+        Long targetId,
+        ChangeDetails details
+    ) {
+        details = Objects.requireNonNull(details, "details");
+        requireUserActor(actorUserId);
+        repository.append(event(
+            projectId,
+            actorUserId,
+            action,
+            target,
+            targetId,
+            serialize(details)
+        ));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordIndependentOpaque(
+        Long projectId,
+        Long actorUserId,
+        Action action,
+        Target target,
+        String targetId,
+        ChangeDetails details
+    ) {
+        details = Objects.requireNonNull(details, "details");
+        requireUserActor(actorUserId);
+        repository.append(event(
+            projectId,
+            actorUserId,
+            action,
+            target,
+            targetId,
+            serialize(details)
+        ));
+    }
+
+    private static ProjectAuditRepository.ProjectAuditEvent event(
+        Long projectId,
+        Long actorUserId,
+        Action action,
+        Target target,
+        Long targetId,
+        String detailsJson
+    ) {
+        if (targetId == null || targetId <= 0) {
+            throw new IllegalArgumentException("targetId must be positive");
+        }
+        return event(
+            projectId,
+            actorUserId,
+            action,
+            target,
+            String.valueOf(targetId),
+            detailsJson
+        );
+    }
+
+    private static ProjectAuditRepository.ProjectAuditEvent event(
+        Long projectId,
+        Long actorUserId,
+        Action action,
+        Target target,
+        String targetId,
+        String detailsJson
+    ) {
+        Objects.requireNonNull(action, "action");
+        Objects.requireNonNull(target, "target");
+        Objects.requireNonNull(targetId, "targetId");
+        return new ProjectAuditRepository.ProjectAuditEvent(
             projectId,
             actorUserId,
             action.code,
             target.name(),
             targetId,
-            serialize(details)
-        ));
+            TraceIdHolder.getTraceId(),
+            detailsJson
+        );
     }
 
     private static void requireUserActor(Long actorUserId) {
@@ -88,12 +189,17 @@ public class ProjectAuditService {
             "password",
             "phone",
             "cookie",
+            "csrf",
             "ticket",
             "handle",
             "secret"
         );
         private static final Pattern FULL_PHONE_NUMBER = Pattern.compile(
             "(?<!\\d)(?:\\+?86[ -]?)?1[3-9](?:[ -]?\\d){9}(?!\\d)"
+        );
+        private static final Map<String, Pattern> PHONE_SAFE_OPAQUE_FIELDS = Map.of(
+            "conversationPublicId", Pattern.compile("cnv_[0-9a-f]{32}"),
+            "messagePublicId", Pattern.compile("msg_[0-9a-f]{32}")
         );
 
         public ChangeDetails {
@@ -148,7 +254,9 @@ public class ProjectAuditService {
                     if (SENSITIVE_FIELD_FRAGMENTS.stream().anyMatch(normalized::contains)) {
                         throw new IllegalArgumentException("sensitive audit field is forbidden: " + field);
                     }
-                    rejectSensitiveFields(nestedValue);
+                    if (!isPhoneSafeOpaqueValue(field, nestedValue)) {
+                        rejectSensitiveFields(nestedValue);
+                    }
                 });
                 return;
             }
@@ -159,6 +267,14 @@ public class ProjectAuditService {
             if (value instanceof String text && FULL_PHONE_NUMBER.matcher(text).find()) {
                 throw new IllegalArgumentException("full phone number is forbidden in audit details");
             }
+        }
+
+        private static boolean isPhoneSafeOpaqueValue(String field, Object value) {
+            if (!(value instanceof String text)) {
+                return false;
+            }
+            Pattern allowedFormat = PHONE_SAFE_OPAQUE_FIELDS.get(field);
+            return allowedFormat != null && allowedFormat.matcher(text).matches();
         }
 
         private static String normalizeOptional(String value) {
@@ -201,7 +317,8 @@ public class ProjectAuditService {
         MODEL_REVISION_RETRY("collaboration.model.revision.retry"),
         MODEL_NODE_MOVE("collaboration.model.node.move"),
         MODEL_ARCHIVE("collaboration.model.archive"),
-        MODEL_RESTORE("collaboration.model.restore");
+        MODEL_RESTORE("collaboration.model.restore"),
+        MESSAGE_SEND("collaboration.message.send");
 
         private final String code;
 
@@ -218,6 +335,8 @@ public class ProjectAuditService {
         FILE_RESOURCE,
         MODEL_JOB,
         MODEL_INTEGRATION,
-        FILE_REVISION
+        FILE_REVISION,
+        COLLABORATION_MESSAGE,
+        COLLABORATION_CONVERSATION
     }
 }

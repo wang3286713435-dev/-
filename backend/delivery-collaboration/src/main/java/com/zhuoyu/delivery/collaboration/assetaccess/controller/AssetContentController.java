@@ -2,12 +2,17 @@ package com.zhuoyu.delivery.collaboration.assetaccess.controller;
 
 import com.zhuoyu.delivery.collaboration.assetaccess.application.AssetAccessService;
 import com.zhuoyu.delivery.collaboration.assetaccess.domain.AssetAccessSession;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeatureGate;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyFileAccessFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
@@ -27,9 +32,35 @@ import org.springframework.web.bind.annotation.RestController;
 public class AssetContentController {
 
     private final AssetAccessService service;
+    private final CollaborationLegacyFileAccessFeatureGate legacyTicketGate;
+    private final CollaborationAssetShareFeatureGate contentAccessGate;
+
+    @Autowired
+    public AssetContentController(
+        AssetAccessService service,
+        @Value("${delivery.collaboration.legacy-file-access.enabled:false}") boolean enabled,
+        CollaborationProperties properties
+    ) {
+        this.service = service;
+        this.legacyTicketGate = new CollaborationLegacyFileAccessFeatureGate(enabled);
+        this.contentAccessGate = new CollaborationAssetShareFeatureGate(
+            enabled || properties.isAssetShareEnabled()
+        );
+    }
 
     public AssetContentController(AssetAccessService service) {
-        this.service = service;
+        this(service, false, new CollaborationProperties());
+    }
+
+    public AssetContentController(AssetAccessService service, boolean enabled) {
+        this(service, enabled, new CollaborationProperties());
+    }
+
+    public AssetContentController(
+        AssetAccessService service,
+        CollaborationProperties properties
+    ) {
+        this(service, false, properties);
     }
 
     @PostMapping("/api/collaboration/projects/{projectId}/files/{fileId}/preview-tickets")
@@ -38,6 +69,7 @@ public class AssetContentController {
         @PathVariable Long fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        legacyTicketGate.requireEnabled();
         return ticketResponse(service.issueCurrent(
             projectId, fileId, AssetAccessSession.Action.PREVIEW, workspaceToken
         ));
@@ -49,6 +81,7 @@ public class AssetContentController {
         @PathVariable Long fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        legacyTicketGate.requireEnabled();
         return ticketResponse(service.issueCurrent(
             projectId, fileId, AssetAccessSession.Action.DOWNLOAD, workspaceToken
         ));
@@ -63,6 +96,7 @@ public class AssetContentController {
         @PathVariable Long revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        legacyTicketGate.requireEnabled();
         return ticketResponse(service.issueRevision(
             projectId, fileId, revisionId, AssetAccessSession.Action.PREVIEW, workspaceToken
         ));
@@ -77,6 +111,7 @@ public class AssetContentController {
         @PathVariable Long revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        legacyTicketGate.requireEnabled();
         return ticketResponse(service.issueRevision(
             projectId, fileId, revisionId, AssetAccessSession.Action.DOWNLOAD, workspaceToken
         ));
@@ -87,6 +122,7 @@ public class AssetContentController {
         @PathVariable String handle,
         @RequestHeader(name = HttpHeaders.RANGE, required = false) String rangeHeader
     ) {
+        contentAccessGate.requireEnabled();
         AssetAccessService.AuthorizedContent content = service.open(handle);
         HttpHeaders headers = contentHeaders(content);
         if (rangeHeader == null || rangeHeader.isBlank()) {

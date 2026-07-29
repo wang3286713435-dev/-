@@ -1,6 +1,5 @@
 package com.zhuoyu.delivery.core.systemrole.repository;
 
-import java.time.Instant;
 import java.util.List;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -154,83 +153,6 @@ public class SystemRoleRepository {
             """, new MapSqlParameterSource()
             .addValue("projectId", projectId)
             .addValue("operatorId", operatorId));
-    }
-
-    public void bumpUserAuthVersionAndRevokeMobileSessions(Long userId, Long operatorId) {
-        var now = java.sql.Timestamp.from(Instant.now());
-        jdbc.update("""
-            UPDATE core_users
-            SET auth_version = auth_version + 1,
-                updated_by = :operatorId
-            WHERE id = :userId AND deleted = 0
-            """, parameters(userId, operatorId));
-        jdbc.update("""
-            UPDATE collab_project_members
-            SET auth_version = auth_version + 1
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource("userId", userId));
-        jdbc.update("""
-            UPDATE mobile_device_sessions
-            SET status = 'REVOKED',
-                revoked_at = :now,
-                updated_at = :now
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
-        jdbc.update("""
-            UPDATE collab_launch_tickets
-            SET status = 'REVOKED'
-            WHERE user_id = :userId
-              AND status = 'ISSUED'
-            """, new MapSqlParameterSource("userId", userId));
-        jdbc.update("""
-            UPDATE collab_lobby_sessions
-            SET status = 'REVOKED',
-                revoked_at = :now
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
-        jdbc.update("""
-            UPDATE collab_workspace_sessions
-            SET status = 'REVOKED',
-                revoked_at = :now
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
-        jdbc.update("""
-            UPDATE collab_viewer_sessions
-            SET status = 'REVOKED',
-                revoked_at = :now
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
-        jdbc.update("""
-            UPDATE collab_asset_access_sessions
-            SET status = 'REVOKED',
-                revoked_at = :now
-            WHERE user_id = :userId
-              AND status = 'ACTIVE'
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
-        jdbc.update("""
-            UPDATE collab_model_upload_sessions
-            SET status = 'ABORTED',
-                aborted_at = :now
-            WHERE user_id = :userId
-              AND status IN ('PREPARED', 'UPLOADED')
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("now", now));
     }
 
     private void grantProjectAdminToUserForAllActiveProjects(Long userId, Long operatorId) {

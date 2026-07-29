@@ -7,11 +7,17 @@ import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(
+    prefix = "delivery.collaboration.model-upload-cleanup",
+    name = "enabled",
+    havingValue = "true",
+    matchIfMissing = false
+)
 public class ExpiredModelUploadCleanupWorker {
 
     private static final Logger log = LoggerFactory.getLogger(ExpiredModelUploadCleanupWorker.class);
@@ -21,9 +27,6 @@ public class ExpiredModelUploadCleanupWorker {
     private final StagedUploadApplicationService stagedUploads;
     private final Clock clock;
     private final AtomicBoolean running = new AtomicBoolean(false);
-
-    @Value("${delivery.collaboration.model-upload-cleanup.enabled:true}")
-    private boolean enabled = true;
 
     public ExpiredModelUploadCleanupWorker(
         JdbcModelUploadSessionRepository repository,
@@ -40,7 +43,7 @@ public class ExpiredModelUploadCleanupWorker {
         fixedDelayString = "${delivery.collaboration.model-upload-cleanup.interval-ms:300000}"
     )
     public void cleanupExpiredUploads() {
-        if (!enabled || !running.compareAndSet(false, true)) {
+        if (!running.compareAndSet(false, true)) {
             return;
         }
         try {

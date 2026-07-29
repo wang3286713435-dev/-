@@ -34,6 +34,7 @@ public class MobileSessionService {
 
     @Transactional
     public MobileSessionDto issue(Long userId, MobileDeviceDto device, Long currentProjectId) {
+        var account = requireActiveCompanyAccount(userId);
         Instant now = clock.instant();
         Instant accessExpiresAt = now.plus(properties.getAccessTokenTtl());
         Instant refreshExpiresAt = now.plus(properties.getRefreshTokenTtl());
@@ -41,6 +42,7 @@ public class MobileSessionService {
         String refreshToken = tokenCodec.issue();
         store.upsert(new MobileSessionStore.IssueSessionCommand(
             userId,
+            account.authVersion(),
             device.deviceId(),
             trimToNull(device.deviceName()),
             device.platform().name(),
@@ -64,6 +66,30 @@ public class MobileSessionService {
         );
     }
 
+    private MobileSessionStore.UserSessionAccount requireActiveCompanyAccount(Long userId) {
+        var account = store.lockUserForSession(userId)
+            .orElseThrow(() -> new BusinessException(
+                "MOBILE_AUTH_ACCOUNT_DISABLED",
+                "当前账号已停用",
+                HttpStatus.FORBIDDEN
+            ));
+        if (!"ACTIVE".equalsIgnoreCase(account.status())) {
+            throw new BusinessException(
+                "MOBILE_AUTH_ACCOUNT_DISABLED",
+                "当前账号已停用",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        if (!"COMPANY".equals(account.accountType())) {
+            throw new BusinessException(
+                "MOBILE_AUTH_ACCOUNT_TYPE_FORBIDDEN",
+                "非公司员工账号不能使用员工小程序",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        return account;
+    }
+
     @Transactional
     public MobileSessionDto refresh(String rawRefreshToken, String deviceId) {
         String refreshTokenHash;
@@ -72,20 +98,29 @@ public class MobileSessionService {
         } catch (IllegalArgumentException exception) {
             throw invalidRefresh();
         }
+        var binding = store.findRefreshBinding(refreshTokenHash)
+            .orElseThrow(this::invalidRefresh);
+        var account = store.lockUserForSession(binding.userId())
+            .orElseThrow(this::invalidRefresh);
         var current = store.findByRefreshHashForUpdate(refreshTokenHash)
             .orElseThrow(this::invalidRefresh);
         Instant now = clock.instant();
-        if (!"ACTIVE".equals(current.status()) || !current.refreshExpiresAt().isAfter(now)) {
+        if (!current.userId().equals(binding.userId())
+            || !"ACTIVE".equals(current.status())
+            || !current.refreshExpiresAt().isAfter(now)) {
             throw invalidRefresh();
         }
-        if (!"ACTIVE".equalsIgnoreCase(current.userStatus())) {
+        if (!"ACTIVE".equalsIgnoreCase(account.status())) {
             throw new BusinessException(
                 "MOBILE_AUTH_ACCOUNT_DISABLED",
                 "当前账号已停用",
                 HttpStatus.FORBIDDEN
             );
         }
-        if (!current.sessionUserAuthVersion().equals(current.currentUserAuthVersion())) {
+        if (!"COMPANY".equals(account.accountType())) {
+            throw invalidRefresh();
+        }
+        if (!current.sessionUserAuthVersion().equals(account.authVersion())) {
             throw new BusinessException(
                 "MOBILE_AUTH_SESSION_EXPIRED",
                 "移动会话已失效，请重新登录",

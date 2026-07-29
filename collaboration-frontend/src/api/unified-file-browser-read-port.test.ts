@@ -9,16 +9,20 @@ import {
 import type { FileBrowserQuery } from '@/components/files/file-browser-state';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
-  token: 'workspace-token',
-  sessionToken: 'workspace-token',
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: '启航华居项目',
   roleCode: 'PROJECT_MEMBER',
   roleName: '项目成员',
   targetPath: '/projects/503/files',
   expiresAt: '2026-07-24T12:00:00Z'
-};
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
 const query: FileBrowserQuery = {
   projectId: 503,
@@ -30,12 +34,14 @@ const query: FileBrowserQuery = {
   fileKind: ''
 };
 
-test('reads the root through files-v2 and keeps opaque identities server-paged', async () => {
+test('reads the root through files-v2 with Cookie and keeps opaque identities server-paged', async () => {
   let requestedUrl = '';
-  let requestedSession = '';
+  let requestedSession: string | null = null;
+  let requestedCredentials: RequestCredentials | undefined;
   const fetcher: typeof fetch = async (input, init) => {
     requestedUrl = String(input);
-    requestedSession = new Headers(init?.headers).get('X-Collaboration-Session') ?? '';
+    requestedSession = new Headers(init?.headers).get('X-Collaboration-Session');
+    requestedCredentials = init?.credentials;
     return Response.json({
       code: 'OK',
       message: 'ok',
@@ -113,7 +119,8 @@ test('reads the root through files-v2 and keeps opaque identities server-paged',
     requestedUrl,
     '/api/collaboration/projects/503/files-v2/root?limit=25'
   );
-  assert.equal(requestedSession, 'workspace-token');
+  assert.equal(requestedCredentials, 'include');
+  assert.equal(requestedSession, null);
   assert.equal(page.location.directoryId, null);
   assert.deepEqual(page.location.breadcrumbs, [{
     directoryId: null,
@@ -190,6 +197,31 @@ test('maps project search to the root while preserving server search scope', asy
   );
   assert.equal(page.location.directoryId, null);
   assert.equal(page.files[0]?.access.identity.fileId, 'lfh_search');
+});
+
+test('resolves a current-directory search root through Cookie without reading a workspace secret', async () => {
+  const requestedUrls: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    requestedUrls.push(String(input));
+    return Response.json({
+      code: 'OK',
+      message: 'ok',
+      traceId: 'trace-current-search',
+      timestamp: '2026-07-24T00:00:00Z',
+      data: browserPage({ items: [], total: 0 })
+    });
+  };
+
+  await createUnifiedFileBrowserReadPort(fetcher).readPage(workspace, {
+    ...query,
+    keyword: '结构',
+    searchScope: 'CURRENT'
+  });
+
+  assert.deepEqual(requestedUrls, [
+    '/api/collaboration/projects/503/files-v2/root?limit=1',
+    '/api/collaboration/projects/503/files-v2/search?limit=25&q=%E7%BB%93%E6%9E%84&scope=CURRENT_DIRECTORY&directoryId=ldh_root'
+  ]);
 });
 
 test('walks server pages only until every directory child has been read', async () => {
@@ -282,15 +314,17 @@ test('reads file detail with the same workspace and opaque file identity', async
   assert.deepEqual(detail.access.allowedActions, ['VIEW', 'PREVIEW', 'DOWNLOAD']);
 });
 
-test('issues an opaque current preview ticket with the workspace session', async () => {
+test('issues an opaque current preview ticket through Cookie and client-managed CSRF', async () => {
   let requestedUrl = '';
   let requestedMethod = '';
-  let requestedSession = '';
+  let requestedSession: string | null = null;
+  let requestedCredentials: RequestCredentials | undefined;
   const fetcher: typeof fetch = async (input, init) => {
     requestedUrl = String(input);
     requestedMethod = init?.method ?? '';
     requestedSession = new Headers(init?.headers)
-      .get('X-Collaboration-Session') ?? '';
+      .get('X-Collaboration-Session');
+    requestedCredentials = init?.credentials;
     return Response.json({
       code: 'OK',
       message: 'ok',
@@ -320,7 +354,8 @@ test('issues an opaque current preview ticket with the workspace session', async
     '/api/collaboration/projects/503/files-v2/files/lfh_detail/preview-tickets'
   );
   assert.equal(requestedMethod, 'POST');
-  assert.equal(requestedSession, 'workspace-token');
+  assert.equal(requestedCredentials, 'include');
+  assert.equal(requestedSession, null);
   assert.equal(ticket.contentPath, '/api/collaboration/asset-content/opaque-ticket');
   assert.equal(ticket.revisionId, 'lrh_revision');
 });

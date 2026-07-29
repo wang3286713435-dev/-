@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.core.user.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse;
@@ -33,6 +34,7 @@ public class CurrentUserApplicationService {
     private final PasswordEncoder passwordEncoder;
     private final AuditLogApplicationService auditLogApplicationService;
     private final SystemRoleApplicationService systemRoles;
+    private final UnifiedSessionRevocationService sessionRevocations;
 
     public CurrentUserApplicationService(
         UserAccountRepository userAccountRepository,
@@ -40,7 +42,8 @@ public class CurrentUserApplicationService {
         PermissionApplicationService permissionApplicationService,
         PasswordEncoder passwordEncoder,
         AuditLogApplicationService auditLogApplicationService,
-        SystemRoleApplicationService systemRoles
+        SystemRoleApplicationService systemRoles,
+        UnifiedSessionRevocationService sessionRevocations
     ) {
         this.userAccountRepository = userAccountRepository;
         this.projectAccessApplicationService = projectAccessApplicationService;
@@ -48,6 +51,7 @@ public class CurrentUserApplicationService {
         this.passwordEncoder = passwordEncoder;
         this.auditLogApplicationService = auditLogApplicationService;
         this.systemRoles = systemRoles;
+        this.sessionRevocations = sessionRevocations;
     }
 
     public CurrentUserResponse getCurrentUser(Long userId, Long currentProjectId) {
@@ -129,6 +133,11 @@ public class CurrentUserApplicationService {
             throw new BusinessException("CORE_USER_PASSWORD_INVALID", "新密码长度应为 6-64 位", HttpStatus.BAD_REQUEST);
         }
         userAccountRepository.updatePasswordHash(user.id(), passwordEncoder.encode(newPassword));
+        sessionRevocations.revokeAllTerminals(
+            user.id(),
+            user.id(),
+            "PASSWORD_CHANGED"
+        );
         auditLogApplicationService.record(
             currentProjectId,
             "core.user.password.update",
@@ -136,6 +145,24 @@ public class CurrentUserApplicationService {
             String.valueOf(user.id()),
             user.id(),
             Map.of("username", user.username())
+        );
+    }
+
+    @Transactional
+    public void revokeAllSessions(Long userId, Long currentProjectId) {
+        var user = requireActiveUser(userId);
+        sessionRevocations.revokeAllTerminals(
+            user.id(),
+            user.id(),
+            "USER_REVOKE_ALL"
+        );
+        auditLogApplicationService.record(
+            currentProjectId,
+            "core.auth.sessions.revoke_all",
+            "USER",
+            String.valueOf(user.id()),
+            user.id(),
+            Map.of("reason", "USER_REVOKE_ALL")
         );
     }
 

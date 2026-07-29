@@ -5,7 +5,7 @@
     :project-name="context?.projectName || workspaceSession?.projectName"
     :role-name="context?.roleName || workspaceSession?.roleName"
     :permissions="context?.permissions"
-    :bim-ready="readyModels.length > 0"
+    :bim-ready="false"
   >
     <section class="workspace-view" :aria-busy="pageState === 'loading'">
       <header class="page-heading">
@@ -60,16 +60,16 @@
               <span><strong>项目团队</strong><small>查看成员、单位和项目角色</small></span>
               <span aria-hidden="true">进入</span>
             </RouterLink>
-            <RouterLink
-              v-if="readyModels.length > 0"
-              :to="{ name: 'project-bim', params: { projectId }, query: { jobId: readyModels[0].jobId } }"
-            >
-              <span><strong>BIM 协同</strong><small>打开当前项目已就绪的轻量化模型</small></span>
-              <span aria-hidden="true">进入</span>
-            </RouterLink>
-            <div v-else class="workspace-entry-list__empty">
-              <span><strong>BIM 协同</strong><small>暂无可用的 BIM 模型</small></span>
-              <span>未就绪</span>
+            <div class="workspace-entry-list__empty">
+              <span>
+                <strong>BIM 协同</strong>
+                <small>
+                  {{ readyModelCount > 0
+                    ? '已识别 ' + readyModelCount + ' 个就绪模型，预览尚未开放'
+                    : '尚无就绪模型，预览尚未开放' }}
+                </small>
+              </span>
+              <span>未开放</span>
             </div>
           </div>
         </section>
@@ -87,67 +87,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed } from 'vue';
 
-import { friendlyCollaborationError } from '@/api/collaboration';
-import { fetchCollaborationProjectContext } from '@/api/projects';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
-import { ApiError } from '@/lib/api';
+import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
-import { isWorkspaceSessionInvalid, projectSessionKey, readProjectSession } from '@/lib/session';
-import type {
-  CollaborationProjectContext,
-  CollaborationProjectSession,
-  ProjectReadyModel
-} from '@/types/collaboration';
 
-const route = useRoute();
-const pageState = ref<'loading' | 'ready' | 'error' | 'expired'>('loading');
-const context = ref<CollaborationProjectContext | null>(null);
-const workspaceSession = ref<CollaborationProjectSession | null>(null);
-const errorMessage = ref('');
-const projectId = computed(() => Number(route.params.projectId));
-const validProjectId = computed(() => Number.isSafeInteger(projectId.value) && projectId.value > 0);
+const {
+  projectId,
+  validProjectId,
+  pageState,
+  workspaceSession,
+  context,
+  errorMessage,
+  loadWorkspace: loadOverview
+} = useProjectWorkspace();
 const canViewTeam = computed(() => hasProjectPermission(context.value?.permissions, 'TEAM', 'VIEW'));
-const readyModels = computed<ProjectReadyModel[]>(() => {
-  if (context.value?.readyModels?.length) return context.value.readyModels;
-  return context.value?.defaultViewerJobId
-    ? [{ jobId: context.value.defaultViewerJobId }]
-    : [];
-});
-
-onMounted(loadOverview);
-
-async function loadOverview() {
-  if (!validProjectId.value) return;
-  pageState.value = 'loading';
-  context.value = null;
-  errorMessage.value = '';
-  const workspace = readProjectSession(window.sessionStorage, projectId.value);
-  if (!workspace) {
-    pageState.value = 'expired';
-    errorMessage.value = '当前标签页没有可用的项目会话，请从项目大厅重新进入。';
-    return;
-  }
-  workspaceSession.value = workspace;
-  try {
-    const nextContext = await fetchCollaborationProjectContext(workspace);
-    if (nextContext.projectId !== projectId.value) {
-      window.sessionStorage.removeItem(projectSessionKey(projectId.value));
-      throw new ApiError('COLLAB_PROJECT_CONTEXT_MISMATCH', '项目上下文不一致');
-    }
-    context.value = nextContext;
-    pageState.value = 'ready';
-  } catch (error) {
-    if (isWorkspaceSessionInvalid(error)) {
-      window.sessionStorage.removeItem(projectSessionKey(projectId.value));
-      pageState.value = 'expired';
-    } else {
-      pageState.value = 'error';
-    }
-    errorMessage.value = friendlyCollaborationError(error);
-  }
-}
+const readyModelCount = computed(() => context.value?.readyModels?.length
+  ?? (context.value?.defaultViewerJobId ? 1 : 0));
 
 </script>

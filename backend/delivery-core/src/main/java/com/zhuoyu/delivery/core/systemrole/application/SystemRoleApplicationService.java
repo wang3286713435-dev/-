@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.core.systemrole.application;
 
+import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
@@ -11,9 +12,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class SystemRoleApplicationService {
 
     private final SystemRoleRepository repository;
+    private final UnifiedSessionRevocationService sessionRevocations;
 
-    public SystemRoleApplicationService(SystemRoleRepository repository) {
+    public SystemRoleApplicationService(
+        SystemRoleRepository repository,
+        UnifiedSessionRevocationService sessionRevocations
+    ) {
         this.repository = repository;
+        this.sessionRevocations = sessionRevocations;
     }
 
     public boolean isSuperAdmin(Long userId) {
@@ -73,7 +79,11 @@ public class SystemRoleApplicationService {
             changed = repository.revokeSuperAdminAndSystemProjectGrants(userId, operatorId);
         }
         if (changed) {
-            repository.bumpUserAuthVersionAndRevokeMobileSessions(userId, operatorId);
+            sessionRevocations.revokeAllTerminals(
+                userId,
+                operatorId,
+                "SYSTEM_ROLE_CHANGED"
+            );
         }
         return listSystemRoleCodes(userId);
     }
@@ -85,6 +95,10 @@ public class SystemRoleApplicationService {
 
     @Transactional
     public void invalidateAuthorizationSessions(Long userId, Long operatorId) {
-        repository.bumpUserAuthVersionAndRevokeMobileSessions(userId, operatorId);
+        sessionRevocations.revokeAllTerminals(
+            userId,
+            operatorId,
+            "PROJECT_ROLE_CHANGED"
+        );
     }
 }

@@ -2,9 +2,15 @@ package com.zhuoyu.delivery.collaboration.model;
 
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeatureGate;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyFeatureGate;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyViewerFeatureGate;
+import com.zhuoyu.delivery.collaboration.security.CollaborationModelMutationsFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -22,13 +28,36 @@ public class CollaborationModelController {
 
     private final CollaborationModelService service;
     private final CollaborationProperties properties;
+    private final CollaborationLegacyFeatureGate legacyFeatureGate;
+    private final CollaborationLegacyViewerFeatureGate viewerFeatureGate;
+    private final CollaborationAssetShareFeatureGate assetShareFeatureGate;
+    private final CollaborationModelMutationsFeatureGate modelMutationsFeatureGate;
 
+    @Autowired
     public CollaborationModelController(
         CollaborationModelService service,
-        CollaborationProperties properties
+        CollaborationProperties properties,
+        @Value("${bim-lw.retry.enabled:false}") boolean bimLwRetryEnabled
     ) {
         this.service = service;
         this.properties = properties;
+        this.legacyFeatureGate = new CollaborationLegacyFeatureGate(bimLwRetryEnabled);
+        this.viewerFeatureGate = new CollaborationLegacyViewerFeatureGate(
+            properties.isViewerEnabled()
+        );
+        this.assetShareFeatureGate = new CollaborationAssetShareFeatureGate(
+            properties.isAssetShareEnabled()
+        );
+        this.modelMutationsFeatureGate = new CollaborationModelMutationsFeatureGate(
+            properties.isModelMutationsEnabled()
+        );
+    }
+
+    CollaborationModelController(
+        CollaborationModelService service,
+        CollaborationProperties properties
+    ) {
+        this(service, properties, true);
     }
 
     @GetMapping("/api/collaboration/projects/{projectId}/models")
@@ -67,6 +96,7 @@ public class CollaborationModelController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @RequestBody CollaborationBimDtos.AddModelRevisionNoteRequest request
     ) {
+        modelMutationsFeatureGate.requireEnabled();
         service.addRevisionNote(projectId, modelId, revisionId, workspaceToken, request);
         return noStore(ApiResponse.success());
     }
@@ -80,6 +110,7 @@ public class CollaborationModelController {
         @PathVariable Long revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        legacyFeatureGate.requireBimLwRetryEnabled();
         return noStore(ApiResponse.success(
             service.retryProcessing(projectId, modelId, revisionId, workspaceToken)
         ));
@@ -94,6 +125,7 @@ public class CollaborationModelController {
         @PathVariable Long revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        viewerFeatureGate.requireEnabled();
         CollaborationModelService.IssuedViewerTicket issued = service.createViewerTicket(
             projectId,
             modelId,
@@ -123,6 +155,7 @@ public class CollaborationModelController {
         @PathVariable Long revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        assetShareFeatureGate.requireEnabled();
         return noStore(ApiResponse.success(
             service.createDownloadTicket(projectId, modelId, revisionId, workspaceToken)
         ));
@@ -135,6 +168,7 @@ public class CollaborationModelController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @RequestBody CollaborationBimDtos.UpdateModelEngineeringNodeRequest request
     ) {
+        modelMutationsFeatureGate.requireEnabled();
         return noStore(ApiResponse.success(
             service.moveEngineeringNode(projectId, modelId, workspaceToken, request)
         ));
@@ -146,6 +180,7 @@ public class CollaborationModelController {
         @PathVariable Long modelId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        modelMutationsFeatureGate.requireEnabled();
         return noStore(ApiResponse.success(service.archive(projectId, modelId, workspaceToken)));
     }
 
@@ -155,6 +190,7 @@ public class CollaborationModelController {
         @PathVariable Long modelId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        modelMutationsFeatureGate.requireEnabled();
         return noStore(ApiResponse.success(service.restore(projectId, modelId, workspaceToken)));
     }
 

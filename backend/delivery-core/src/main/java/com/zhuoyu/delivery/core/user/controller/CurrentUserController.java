@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.core.user.controller;
 
 import com.zhuoyu.delivery.core.auth.application.AuthApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.core.auth.dto.RefreshTokenRequest;
 import com.zhuoyu.delivery.core.auth.dto.SessionTokenResponse;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse;
@@ -64,6 +65,16 @@ public class CurrentUserController {
         return ApiResponse.success();
     }
 
+    @PostMapping("/me/sessions:revoke-all")
+    public ApiResponse<Void> revokeAllSessions() {
+        var principal = securityPrincipalAccessor.requireCurrentPrincipal();
+        currentUserApplicationService.revokeAllSessions(
+            principal.userId(),
+            principal.currentProjectId()
+        );
+        return ApiResponse.success();
+    }
+
     @GetMapping("/projects")
     public ApiResponse<List<ProjectSummaryResponse>> projects() {
         var principal = securityPrincipalAccessor.requireCurrentPrincipal();
@@ -74,8 +85,15 @@ public class CurrentUserController {
     }
 
     @PostMapping("/projects/{projectId}:switch")
-    public ApiResponse<SessionTokenResponse> switchProject(@PathVariable Long projectId) {
+    public ApiResponse<SessionTokenResponse> switchProject(
+        @PathVariable Long projectId,
+        @RequestBody(required = false) RefreshTokenRequest request
+    ) {
         var principal = securityPrincipalAccessor.requireCurrentPrincipal();
-        return ApiResponse.success(authApplicationService.switchProject(principal.userId(), projectId));
+        return ApiResponse.success(authApplicationService.switchProject(
+            principal,
+            projectId,
+            request == null ? null : request.refreshToken()
+        ));
     }
 }

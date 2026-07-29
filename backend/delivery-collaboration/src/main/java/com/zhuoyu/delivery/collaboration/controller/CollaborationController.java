@@ -1,14 +1,13 @@
 package com.zhuoyu.delivery.collaboration.controller;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
-import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ExchangeRequest;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchRequest;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.LaunchResponse;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ProjectContextResponse;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerBootstrapResponse;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerSessionRequest;
-import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.WorkspaceSessionResponse;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyViewerFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -30,10 +29,12 @@ public class CollaborationController {
 
     private final CollaborationApplicationService service;
     private final CollaborationProperties properties;
+    private final CollaborationLegacyViewerFeatureGate viewerFeatureGate;
 
     public CollaborationController(CollaborationApplicationService service, CollaborationProperties properties) {
         this.service = service;
         this.properties = properties;
+        this.viewerFeatureGate = new CollaborationLegacyViewerFeatureGate(properties.isViewerEnabled());
     }
 
     @PostMapping("/api/core/projects/{projectId}/collaboration-launch-tickets")
@@ -42,11 +43,6 @@ public class CollaborationController {
         @Valid @RequestBody LaunchRequest request
     ) {
         return noStore(ApiResponse.success(service.createLaunchTicket(projectId, request)));
-    }
-
-    @PostMapping("/api/collaboration/auth/exchange")
-    public ResponseEntity<ApiResponse<WorkspaceSessionResponse>> exchange(@Valid @RequestBody ExchangeRequest request) {
-        return noStore(ApiResponse.success(service.exchange(request)));
     }
 
     @GetMapping("/api/collaboration/projects/{projectId}/context")
@@ -63,6 +59,7 @@ public class CollaborationController {
         @RequestHeader(name = SESSION_HEADER, required = false) String sessionToken,
         @Valid @RequestBody ViewerSessionRequest request
     ) {
+        viewerFeatureGate.requireEnabled();
         var grant = service.createViewerSession(projectId, sessionToken, request);
         ResponseCookie cookie = ResponseCookie.from(VIEWER_COOKIE, grant.cookieValue())
             .httpOnly(true)

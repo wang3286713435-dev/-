@@ -13,9 +13,19 @@ test('login uses the real cookie login API with labelled fields and no WeCom ent
   assert.match(source, /<label for="login-name">/);
   assert.match(source, /<label for="login-password">/);
   assert.match(source, /aria-describedby="login-error"/);
+  assert.match(source, /await passwordLogin\(/);
   assert.match(source, /clearActiveProjectSession\(window\.sessionStorage\)/);
   assert.match(source, /router\.replace\(['"]\/projects['"]\)/);
-  assert.doesNotMatch(source, /WeCom|企业微信|localStorage/);
+  assert.doesNotMatch(source, /setCollaborationCsrf|csrfToken|WeCom|企业微信|localStorage/);
+  assert.doesNotMatch(source, /外部参建方|邀请账号/);
+});
+
+test('launch exchange stores only public workspace metadata while the API owns csrf', () => {
+  const source = viewSource('LaunchView');
+
+  assert.match(source, /const session = await exchangeLaunchId\(/);
+  assert.match(source, /saveProjectSession\(window\.sessionStorage, session\)/);
+  assert.doesNotMatch(source, /setCollaborationCsrf|csrfToken|session\.sessionToken|workspaceToken|X-Collaboration-Session/);
 });
 
 test('activation consumes one fragment secret, clears the URL and submits only labelled identity fields', () => {
@@ -52,19 +62,19 @@ test('project lobby lists cookie-authorized projects and enters one real fixed w
   assert.match(source, /normalizeProjectTargetPath\(/);
   assert.match(source, /catch\s*\(error\)[\s\S]*friendlyCollaborationError\(error\)/);
   assert.match(source, /await logoutCollaboration\(\);[\s\S]*router\.replace\(['"]\/login['"]\);\s*\}\s*catch/);
+  assert.doesNotMatch(source, /clearCollaborationCsrf|csrfToken|workspaceToken|sessionToken/);
   assert.match(source, /aria-live="polite"/);
   assert.match(source, /暂无可访问项目/);
   assert.doesNotMatch(source, /const\s+projects\s*=\s*\[[^\]]/s);
 });
 
-test('overview loads real context from the one tab-scoped workspace and fails closed on mismatch', () => {
+test('overview restores real server context through the shared cookie workspace composable', () => {
   const source = viewSource('ProjectOverviewView');
 
   assert.match(source, /<WorkspaceShell/);
-  assert.match(source, /readProjectSession\(window\.sessionStorage, projectId\.value\)/);
-  assert.match(source, /fetchCollaborationProjectContext\(workspace\)/);
-  assert.match(source, /nextContext\.projectId !== projectId\.value/);
-  assert.match(source, /暂无可用的 BIM 模型/);
+  assert.match(source, /useProjectWorkspace\(\)/);
+  assert.doesNotMatch(source, /readProjectSession|fetchCollaborationProjectContext|workspace\.token/);
+  assert.match(source, /预览尚未开放/);
   assert.doesNotMatch(source, /今日待办|47\.2%|任务完成率/);
 });
 
@@ -75,39 +85,44 @@ test('overview hides the team entry unless the context grants project-wide team 
   assert.match(source, /<RouterLink\s+v-if="canViewTeam"\s+:to="\{ name: 'project-team'/);
 });
 
-test('team composes project-scoped panels and trusts only the exact server management permission', () => {
+test('gate A keeps viewer disabled and never exposes a viewer launch action', () => {
+  const overview = viewSource('ProjectOverviewView');
+  const bim = viewSource('ProjectBimView');
+
+  assert.match(overview, /预览尚未开放/);
+  assert.doesNotMatch(overview, /name: ['"]project-bim['"]/);
+  assert.match(bim, /useProjectWorkspace\(\)/);
+  assert.match(bim, /模型预览尚未开放/);
+  assert.doesNotMatch(bim, /createViewerSession|GlandarCollaborationViewer|viewerTicket|workspace\.token/);
+});
+
+test('team composes a read-only authoritative project directory', () => {
   const source = viewSource('ProjectTeamView');
 
   assert.match(source, /<TeamTabs/);
   assert.match(source, /<TeamMembersPanel/);
   assert.match(source, /<TeamUnitsPanel/);
   assert.match(source, /<TeamRolesPanel/);
-  assert.match(source, /<TeamInvitationsPanel/);
-  assert.match(source, /hasProjectPermission\(context\.value\?\.permissions,\s*['"]TEAM['"],\s*['"]MANAGE['"]\)/);
-  assert.match(source, /<TeamInvitationsPanel[\s\S]*v-if="canManageTeam"/);
-  assert.match(source, /readProjectSession\(window\.sessionStorage, requestedProjectId\)/);
-  assert.match(source, /fetchCollaborationProjectContext\(workspace\)/);
-  assert.match(source, /isWorkspaceSessionInvalid\(error\)/);
-  assert.match(source, /watch\(projectId/);
-  assert.match(source, /const requestId = \+\+loadRequestId/);
-  assert.match(source, /requestId !== loadRequestId \|\| projectId\.value !== requestedProjectId/);
-  assert.doesNotMatch(source, /roleCode\s*===\s*['"]PROJECT_(?:OWNER|ADMIN)['"]|createWebInvitation|localStorage|console\./);
+  assert.match(source, /useProjectWorkspace\(\)/);
+  assert.match(source, /:show-invitations="false"/);
+  assert.match(source, /:can-manage="false"/);
+  assert.match(source, /项目管理平台统一维护，本页只读展示/);
+  assert.doesNotMatch(source, /readProjectSession|fetchCollaborationProjectContext|workspace\.token/);
+  assert.doesNotMatch(source, /TeamInvitationsPanel|TEAM['"],\s*['"]MANAGE|roleCode\s*===\s*['"]PROJECT_(?:OWNER|ADMIN)['"]|createWebInvitation|localStorage|console\./);
 });
 
 test('direct team access checks project-wide directory permission before mounting any team panel', () => {
   const source = viewSource('ProjectTeamView');
 
-  assert.match(source, /if \(!hasProjectPermission\(nextContext\.permissions,\s*['"]TEAM['"],\s*['"]VIEW['"]\)\)\s*\{[\s\S]*pageState\.value = ['"]forbidden['"];[\s\S]*return;/);
+  assert.match(source, /workspacePageState\.value === ['"]ready['"][\s\S]*!hasProjectPermission\(context\.value\?\.permissions,\s*['"]TEAM['"],\s*['"]VIEW['"]\)[\s\S]*\? ['"]forbidden['"]/);
   assert.match(source, /v-else-if="pageState === 'forbidden'"[\s\S]*团队功能未开通[\s\S]*name: 'project-overview'/);
   assert.match(source, /v-else-if="pageState === 'ready' && workspaceSession && context"/);
 });
 
-test('team refreshes role and unit dependants without remounting the panel that reports success', () => {
+test('team passes one public workspace identity to all read-only panels', () => {
   const source = viewSource('ProjectTeamView');
 
-  assert.match(source, /:key="`members-\$\{panelRevision\}-\$\{catalogRevision\}`"/);
-  assert.match(source, /<TeamUnitsPanel[\s\S]*:key="`units-\$\{panelRevision\}`"[\s\S]*@catalog-changed="refreshCatalogDependants"/s);
-  assert.match(source, /<TeamRolesPanel[\s\S]*:key="`roles-\$\{panelRevision\}`"[\s\S]*@catalog-changed="refreshCatalogDependants"/s);
-  assert.match(source, /:key="`invitations-\$\{panelRevision\}-\$\{catalogRevision\}`"/);
-  assert.match(source, /function refreshCatalogDependants\(\): void \{\s*catalogRevision\.value \+= 1;\s*\}/s);
+  assert.match(source, /<TeamMembersPanel[\s\S]*:workspace="workspaceSession"[\s\S]*:can-manage="false"/s);
+  assert.match(source, /<TeamUnitsPanel[\s\S]*:workspace="workspaceSession"[\s\S]*:can-manage="false"/s);
+  assert.match(source, /<TeamRolesPanel[\s\S]*:workspace="workspaceSession"[\s\S]*:can-manage="false"/s);
 });

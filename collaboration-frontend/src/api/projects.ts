@@ -2,8 +2,7 @@ import { collaborationRequest } from './client';
 import type {
   ActiveCollaborationWorkspace,
   CollaborationProjectContext,
-  CollaborationProjectSummary,
-  WorkspaceSessionWire
+  CollaborationProjectSummary
 } from '@/types/collaboration';
 
 export function listMyCollaborationProjects(
@@ -16,24 +15,28 @@ export async function enterCollaborationProject(
   projectId: number,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<ActiveCollaborationWorkspace> {
-  const workspace = await collaborationRequest<WorkspaceSessionWire>(
+  const response = await collaborationRequest<ActiveCollaborationWorkspace>(
     `/api/collaboration/projects/${projectId}:enter`,
     { method: 'POST' },
     fetcher
   );
   return {
-    ...workspace,
-    token: workspace.sessionToken
+    projectId: response.projectId,
+    projectName: response.projectName,
+    roleCode: response.roleCode,
+    roleName: response.roleName,
+    targetPath: response.targetPath,
+    expiresAt: response.expiresAt
   };
 }
 
 export function fetchCollaborationProjectContext(
-  workspace: ActiveCollaborationWorkspace,
+  projectId: number,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<CollaborationProjectContext> {
   return collaborationRequest(
-    `/api/collaboration/projects/${workspace.projectId}/context`,
-    { workspaceToken: workspace.token },
+    `/api/collaboration/projects/${projectId}/context`,
+    {},
     fetcher
   );
 }

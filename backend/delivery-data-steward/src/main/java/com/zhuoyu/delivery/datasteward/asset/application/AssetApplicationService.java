@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.core.project.event.CoreProjectCreatedEvent;
 import com.zhuoyu.delivery.core.project.application.ProjectContextApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AccessTicketCreateRequest;
@@ -97,6 +98,7 @@ public class AssetApplicationService {
     private static final String MODULE_CODE = "data-steward";
     private static final String PERMISSION_FILE_PREVIEW = "DATA_STEWARD_FILE_PREVIEW";
     private static final String PERMISSION_FILE_DOWNLOAD = "DATA_STEWARD_FILE_DOWNLOAD";
+    private static final String PERMISSION_COLLAB_ENTER_PROJECT = "COLLAB:ENTER:PROJECT";
     private static final long ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50L * 1024L * 1024L;
     private static final String DOWNLOAD_METHOD_STANDARD = "STANDARD_FILE_ACCESS";
     private static final String DOWNLOAD_METHOD_ACCELERATED = "ACCELERATED_DOWNLOAD_CANDIDATE";
@@ -135,6 +137,7 @@ public class AssetApplicationService {
     private final StorageRootRepository storageRootRepository;
     private final FileAccessTicketRepository fileAccessTicketRepository;
     private final PermissionRepository permissionRepository;
+    private final ProjectAuthorizationApplicationService projectAuthorization;
     private final JdbcTemplate jdbcTemplate;
     private final AuditLogApplicationService auditLogApplicationService;
     private final SecurityPrincipalAccessor securityPrincipalAccessor;
@@ -178,6 +181,7 @@ public class AssetApplicationService {
         StorageRootRepository storageRootRepository,
         FileAccessTicketRepository fileAccessTicketRepository,
         PermissionRepository permissionRepository,
+        ProjectAuthorizationApplicationService projectAuthorization,
         JdbcTemplate jdbcTemplate,
         AuditLogApplicationService auditLogApplicationService,
         SecurityPrincipalAccessor securityPrincipalAccessor,
@@ -202,6 +206,7 @@ public class AssetApplicationService {
         this.storageRootRepository = storageRootRepository;
         this.fileAccessTicketRepository = fileAccessTicketRepository;
         this.permissionRepository = permissionRepository;
+        this.projectAuthorization = projectAuthorization;
         this.jdbcTemplate = jdbcTemplate;
         this.auditLogApplicationService = auditLogApplicationService;
         this.securityPrincipalAccessor = securityPrincipalAccessor;
@@ -257,8 +262,11 @@ public class AssetApplicationService {
             ));
         eventApplicationService.record("PROJECT", projectId, "PROJECT", String.valueOf(projectId),
             "project.create", userId, "API", "创建项目: " + code + " - " + name, null);
-        AssetProjectResponse project = bimAssetRepository.listProjects(userId, null).stream()
-            .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow();
+        AssetProjectResponse project = withCollaborationCapability(
+            userId,
+            bimAssetRepository.listProjects(userId, null).stream()
+                .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow()
+        );
         return new ProjectLifecycleCreateResponse(
             projectId,
             project.code(),
@@ -337,16 +345,53 @@ public class AssetApplicationService {
             "PROJECT", String.valueOf(projectId), userId, Map.of());
         eventApplicationService.record("PROJECT", projectId, "PROJECT", String.valueOf(projectId),
             "project.update", userId, "API", "更新项目: " + existing.code(), null);
-        return bimAssetRepository.listProjects(userId, null).stream()
-            .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow();
+        return withCollaborationCapability(
+            userId,
+            bimAssetRepository.listProjects(userId, null).stream()
+                .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow()
+        );
     }
 
     public List<AssetProjectResponse> listProjects(Long userId, String keyword) {
-        return bimAssetRepository.listProjects(userId, keyword);
+        return withCollaborationCapabilities(
+            userId,
+            bimAssetRepository.listProjects(userId, keyword)
+        );
     }
 
     public List<AssetProjectResponse> listProjects(Long userId, String keyword, String assetSource) {
-        return bimAssetRepository.listProjects(userId, keyword, assetSource);
+        return withCollaborationCapabilities(
+            userId,
+            bimAssetRepository.listProjects(userId, keyword, assetSource)
+        );
+    }
+
+    private List<AssetProjectResponse> withCollaborationCapabilities(
+        Long userId,
+        List<AssetProjectResponse> projects
+    ) {
+        if (projects.isEmpty()) {
+            return projects;
+        }
+        List<Long> projectIds = projects.stream().map(AssetProjectResponse::projectId).toList();
+        var allowedProjectIds = projectAuthorization.listAllowedProjectIds(
+            userId,
+            projectIds,
+            PERMISSION_COLLAB_ENTER_PROJECT,
+            "PROJECT"
+        );
+        return projects.stream()
+            .map(project -> project.withCanEnterCollaboration(
+                allowedProjectIds.contains(project.projectId())
+            ))
+            .toList();
+    }
+
+    private AssetProjectResponse withCollaborationCapability(
+        Long userId,
+        AssetProjectResponse project
+    ) {
+        return withCollaborationCapabilities(userId, List.of(project)).getFirst();
     }
 
     @Transactional
@@ -360,11 +405,14 @@ public class AssetApplicationService {
         auditLogApplicationService.record(projectId, MODULE_CODE,
             favorite ? "asset.project.favorite.add" : "asset.project.favorite.remove",
             "PROJECT", String.valueOf(projectId), userId, Map.of("favorite", favorite));
-        return bimAssetRepository.listProjects(userId, null).stream()
-            .filter(project -> project.projectId().equals(projectId))
-            .findFirst()
-            .orElseThrow(() -> new BusinessException("ASSET_PROJECT_NOT_FOUND",
-                "项目不存在或当前账号无权访问", HttpStatus.NOT_FOUND));
+        return withCollaborationCapability(
+            userId,
+            bimAssetRepository.listProjects(userId, null).stream()
+                .filter(project -> project.projectId().equals(projectId))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException("ASSET_PROJECT_NOT_FOUND",
+                    "项目不存在或当前账号无权访问", HttpStatus.NOT_FOUND))
+        );
     }
 
     private void requireSuperAdmin(Long userId) {

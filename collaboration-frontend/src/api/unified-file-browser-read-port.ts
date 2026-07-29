@@ -118,7 +118,7 @@ export async function readUnifiedFileDetail(
   }
   const detail = await collaborationRequest<UnifiedFileDetail>(
     fileDetailPath(workspace.projectId, normalizedFileId),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
   requireFileDetail(detail, workspace.projectId, normalizedFileId);
@@ -156,8 +156,7 @@ export async function issueUnifiedFileAccessTicket(
   const ticket = await collaborationRequest<UnifiedFileAccessTicket>(
     fileAccessTicketPath(workspace.projectId, normalizedFileId, action),
     {
-      method: 'POST',
-      workspaceToken: workspace.token
+      method: 'POST'
     },
     fetcher
   );
@@ -205,7 +204,7 @@ async function readBrowserPage(
 
   const page = await collaborationRequest<UnifiedFileBrowserPage>(
     `${path}?${parameters.toString()}`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
   requireBrowserPage(page, workspace.projectId);
@@ -225,7 +224,7 @@ async function readDirectoryPage(
     : rootPath(workspace.projectId);
   const page = await collaborationRequest<UnifiedFileBrowserPage>(
     `${path}?${parameters.toString()}`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
   requireBrowserPage(page, workspace.projectId);
@@ -247,7 +246,7 @@ async function requireRootId(
   if (known) return known;
   const page = await collaborationRequest<UnifiedFileBrowserPage>(
     `${rootPath(workspace.projectId)}?limit=1`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
   requireBrowserPage(page, workspace.projectId);

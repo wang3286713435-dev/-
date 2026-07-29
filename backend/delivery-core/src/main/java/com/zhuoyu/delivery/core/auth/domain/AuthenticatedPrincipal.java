@@ -4,9 +4,19 @@ public record AuthenticatedPrincipal(
     Long userId,
     String username,
     Long currentProjectId,
-    Long authVersion
+    Long authVersion,
+    String sessionId
 ) {
+    public AuthenticatedPrincipal(
+        Long userId,
+        String username,
+        Long currentProjectId,
+        Long authVersion
+    ) {
+        this(userId, username, currentProjectId, authVersion, null);
+    }
+
     public AuthenticatedPrincipal(Long userId, String username, Long currentProjectId) {
-        this(userId, username, currentProjectId, 1L);
+        this(userId, username, currentProjectId, 1L, null);
     }
 }

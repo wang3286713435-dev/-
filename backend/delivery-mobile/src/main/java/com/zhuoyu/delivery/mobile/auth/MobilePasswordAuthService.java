@@ -3,6 +3,8 @@ package com.zhuoyu.delivery.mobile.auth;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
+import com.zhuoyu.delivery.core.user.domain.UserAccount;
+import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.MobileSessionDto;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.PasswordLoginRequest;
@@ -10,6 +12,7 @@ import com.zhuoyu.delivery.mobile.security.MobileRequestGuard;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,14 +66,28 @@ public class MobilePasswordAuthService {
     }
 
     private MobileSessionDto authenticateAndIssue(PasswordLoginRequest request) {
-        var employee = credentials.verify(request.loginName(), request.password());
-        Long currentProjectId = firstUploadProject(employee.id());
+        var authenticated = credentials.verify(request.loginName(), request.password());
+        Long currentProjectId = firstUploadProject(authenticated.id());
         if (currentProjectId == null) {
             throw MobilePasswordLoginFailure.rejected();
         }
+        var employee = accounts.findByIdForUpdate(authenticated.id())
+            .filter(locked -> sameAuthenticatedAccount(authenticated, locked))
+            .orElseThrow(MobilePasswordLoginFailure::rejected);
         MobileSessionDto session = sessions.issue(employee.id(), request.device(), currentProjectId);
         accounts.updateLastLoginAt(employee.id());
         return session;
+    }
+
+    private boolean sameAuthenticatedAccount(
+        UserAccount authenticated,
+        UserAccount locked
+    ) {
+        return "ACTIVE".equalsIgnoreCase(locked.status())
+            && locked.accountType() == UserAccountType.COMPANY
+            && Objects.equals(locked.id(), authenticated.id())
+            && Objects.equals(locked.authVersion(), authenticated.authVersion())
+            && Objects.equals(locked.passwordHash(), authenticated.passwordHash());
     }
 
     private String normalizedLoginName(String loginName) {

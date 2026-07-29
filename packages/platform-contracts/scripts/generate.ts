@@ -2,7 +2,9 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import {
+  assertCollaborationMessagingOperations,
   assertMobileUnifiedFileAccessOperations,
+  renderCollaborationContracts,
   renderUnifiedFileContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
@@ -14,5 +16,18 @@ if (!response.ok) {
 }
 const document = await response.json() as OpenApiDocument;
 assertMobileUnifiedFileAccessOperations(document);
-const target = resolve('src/generated/unified-file-contracts.ts');
-await writeFile(target, renderUnifiedFileContracts(document), 'utf8');
+assertCollaborationMessagingOperations(document);
+const unifiedFileContracts = renderUnifiedFileContracts(document);
+const collaborationContracts = renderCollaborationContracts(document);
+await Promise.all([
+  writeFile(
+    resolve('src/generated/unified-file-contracts.ts'),
+    unifiedFileContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/collaboration-contracts.ts'),
+    collaborationContracts,
+    'utf8'
+  )
+]);

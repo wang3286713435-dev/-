@@ -8,7 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtAuthenticationFilter;
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtTokenProvider;
+import com.zhuoyu.delivery.core.auth.repository.WebSessionStore;
 import com.zhuoyu.delivery.core.config.SecurityConfig;
+import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import jakarta.servlet.Filter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringBootConfiguration;
@@ -98,7 +100,11 @@ class MobileSecurityConfigurationTest {
 
         @Bean
         JwtAuthenticationFilter jwtAuthenticationFilter() {
-            return new JwtAuthenticationFilter(mock(JwtTokenProvider.class));
+            return new JwtAuthenticationFilter(
+                mock(JwtTokenProvider.class),
+                mock(WebSessionStore.class),
+                mock(UserAccountRepository.class)
+            );
         }
 
         @Bean(name = "mobileAccessTokenFilter")

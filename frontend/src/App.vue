@@ -2,11 +2,32 @@
   <div class="route-progress" :class="{ 'is-active': navigationPending }" aria-hidden="true">
     <span></span>
   </div>
-  <RouterView />
+  <RouterView v-if="canRenderRoute" />
 </template>
 
 <script setup lang="ts">
+import { computed, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+
 import { navigationPending } from '@/router';
+import { useAuthStore } from '@/stores/auth';
+
+const authStore = useAuthStore();
+const route = useRoute();
+const router = useRouter();
+const canRenderRoute = computed(() => (
+  !route.meta.requiresAuth || authStore.isAuthenticated
+));
+
+watch(
+  [() => authStore.isAuthenticated, () => Boolean(route.meta.requiresAuth)],
+  ([authenticated, requiresAuth]) => {
+    if (!authenticated && requiresAuth) {
+      void router.replace({ name: 'login' });
+    }
+  },
+  { immediate: true, flush: 'sync' }
+);
 </script>
 
 <style scoped>

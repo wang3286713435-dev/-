@@ -81,6 +81,7 @@ class MobilePasswordAuthServiceTest {
         order.verify(fixture.projects).listAccessibleProjects(employee.id());
         order.verify(fixture.permissions).listPermissionCodes(employee.id(), 7L);
         order.verify(fixture.permissions).listPermissionCodes(employee.id(), 8L);
+        order.verify(fixture.accounts).findByIdForUpdate(employee.id());
         order.verify(fixture.sessions).issue(employee.id(), request.device(), 8L);
         order.verify(fixture.accounts).updateLastLoginAt(employee.id());
         ArgumentCaptor<String> rateKey = ArgumentCaptor.forClass(String.class);
@@ -302,6 +303,8 @@ class MobilePasswordAuthServiceTest {
 
         private void acceptsCredentials(UserAccount employee) {
             when(accounts.findByUsernameOrPhoneNumber("admin"))
+                .thenReturn(Optional.of(employee));
+            when(accounts.findByIdForUpdate(employee.id()))
                 .thenReturn(Optional.of(employee));
             when(passwords.matches(REQUEST_PASSWORD, employee.passwordHash()))
                 .thenReturn(true);

@@ -20,6 +20,18 @@ export type CollaborationLoginSession = {
   expiresAt: string;
 };
 
+export type CollaborationCsrfToken = {
+  csrfToken: string;
+  expiresAt: string;
+};
+
+export type CollaborationCsrfGrant = {
+  csrfToken: string;
+  csrfExpiresAt: string;
+};
+
+export type CollaborationLoginSessionWire = CollaborationLoginSession & CollaborationCsrfGrant;
+
 export type WebInvitationPreview = {
   projectId: number;
   projectName: string;
@@ -65,10 +77,12 @@ export type CollaborationProjectContext = {
   permissions?: string[];
   defaultViewerJobId?: number;
   readyModels?: ProjectReadyModel[];
+  expiresAt: string;
+  archived?: boolean;
+  readOnly?: boolean;
 };
 
-export type WorkspaceSessionWire = {
-  sessionToken: string;
+export type ActiveCollaborationWorkspace = {
   projectId: number;
   projectName: string;
   roleCode: string;
@@ -77,21 +91,9 @@ export type WorkspaceSessionWire = {
   expiresAt: string;
 };
 
-export type ActiveCollaborationWorkspace = Omit<WorkspaceSessionWire, 'sessionToken'> & {
-  token: string;
-  /** Compatibility alias for the existing G0 Viewer page. */
-  sessionToken: string;
-};
-
 export type CollaborationProjectSession = ActiveCollaborationWorkspace;
-
-export type CollaborationProjectSessionInput = Omit<
-  CollaborationProjectSession,
-  'token' | 'sessionToken'
-> & {
-  token?: string;
-  sessionToken?: string;
-};
+export type CollaborationProjectSessionInput = CollaborationProjectSession;
+export type CollaborationLaunchExchangeSession = ActiveCollaborationWorkspace & CollaborationCsrfGrant;
 
 export type ViewerSessionBootstrap = {
   handle: string;

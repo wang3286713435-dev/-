@@ -21,12 +21,14 @@ test('collaboration development server is pinned to the isolated G1C ports', () 
   assert.doesNotMatch(source, /127\.0\.0\.1:8080/);
 });
 
-test('collaboration development proxy presents the configured backend origin', () => {
+test('collaboration development proxy preserves the configured browser origin', () => {
   const source = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
 
   assert.match(source, /VITE_API_PROXY_TARGET/);
-  assert.match(source, /new URL\(apiProxyTarget\)\.origin/);
-  assert.match(source, /proxyReq\.setHeader\(['"]Origin['"],\s*apiProxyOrigin\)/);
+  assert.match(source, /VITE_COLLABORATION_ORIGIN/);
+  assert.match(source, /http:\/\/127\.0\.0\.1:15174/);
+  assert.match(source, /proxyReq\.setHeader\(['"]Origin['"],\s*collaborationOrigin\)/);
+  assert.doesNotMatch(source, /new URL\(apiProxyTarget\)\.origin/);
 });
 
 test('visible collaboration copy consistently names the upstream project management platform', () => {

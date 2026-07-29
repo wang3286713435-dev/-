@@ -17,9 +17,7 @@ const workspace: ActiveCollaborationWorkspace = {
   roleCode: 'PARTICIPANT',
   roleName: '项目员工',
   targetPath: '/p/503/files',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'workspace-503'
+  expiresAt: '2099-07-20T00:00:00Z'
 };
 
 test('server page changes supersede older responses instead of slicing an all-files array', async () => {
@@ -307,9 +305,7 @@ test('replacing the project session invalidates in-flight data and resets browse
   await controller.replaceWorkspace({
     ...workspace,
     projectId: 504,
-    projectName: '项目 504',
-    token: 'workspace-504',
-    sessionToken: 'workspace-504'
+    projectName: '项目 504'
   });
   oldPage.resolve(page(1, '过期项目 503 文件.pdf'));
   await staleLoad;
@@ -396,9 +392,7 @@ test('a directory response from the replaced project is discarded without reject
   await controller.replaceWorkspace({
     ...workspace,
     projectId: 504,
-    projectName: '项目 504',
-    token: 'workspace-504',
-    sessionToken: 'workspace-504'
+    projectName: '项目 504'
   });
   oldChildren.resolve({
     projectId: '503',

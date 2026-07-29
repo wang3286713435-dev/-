@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { buildCollaborationRoutes } from './routes';
 
-test('WEB-G1 exposes only the real login, activation, lobby, overview, team and BIM routes', () => {
+test('Gate A exposes only internal employee routes by default', () => {
   const components = {
     loginView: { name: 'LoginView' },
     activateView: { name: 'ActivateView' },
@@ -25,7 +25,7 @@ test('WEB-G1 exposes only the real login, activation, lobby, overview, team and 
 
   assert.equal(routes.find((route) => route.path === '/')?.redirect, '/login');
   assert.equal(routes.find((route) => route.path === '/login')?.component, components.loginView);
-  assert.equal(routes.find((route) => route.path === '/activate')?.component, components.activateView);
+  assert.equal(routes.some((route) => route.path === '/activate'), false);
   assert.equal(routes.find((route) => route.path === '/projects')?.component, components.projectLobbyView);
   assert.equal(
     routes.find((route) => route.path === '/p/:projectId/overview')?.component,
@@ -35,8 +35,46 @@ test('WEB-G1 exposes only the real login, activation, lobby, overview, team and 
     routes.find((route) => route.path === '/p/:projectId/team')?.component,
     components.projectTeamView
   );
+  assert.equal(routes.some((route) => route.path === '/p/:projectId/messages'), true);
+  assert.equal(routes.some((route) => route.path === '/p/:projectId/resources'), true);
+  for (const retiredPath of [
+    '/p/:projectId/files',
+    '/p/:projectId/models',
+    '/p/:projectId/models/:modelId',
+    '/p/:projectId/business',
+    '/p/:projectId/bim'
+  ]) {
+    assert.equal(routes.some((route) => route.path === retiredPath), false);
+  }
   assert.equal(routes.some((route) => route.path.includes('tasks')), false);
   assert.equal(routes.some((route) => route.path.includes('site')), false);
+});
+
+test('external activation requires an explicit future build flag', () => {
+  const components = {
+    loginView: { name: 'LoginView' },
+    activateView: { name: 'ActivateView' },
+    projectLobbyView: { name: 'ProjectLobbyView' },
+    launchView: { name: 'LaunchView' },
+    projectOverviewView: { name: 'ProjectOverviewView' },
+    projectFilesView: { name: 'ProjectFilesView' },
+    projectModelsView: { name: 'ProjectModelsView' },
+    projectModelDetailView: { name: 'ProjectModelDetailView' },
+    projectBusinessView: { name: 'ProjectBusinessView' },
+    projectTeamView: { name: 'ProjectTeamView' },
+    projectBimView: { name: 'ProjectBimView' },
+    weComEntryView: { name: 'WeComEntryView' },
+    weComErrorView: { name: 'WeComErrorView' }
+  };
+
+  const routes = buildCollaborationRoutes(components, {
+    externalMembersEnabled: true
+  });
+
+  assert.equal(
+    routes.find((route) => route.path === '/activate')?.component,
+    components.activateView
+  );
 });
 
 test('the production router wires every WEB-G1 page into the route factory', () => {
@@ -56,6 +94,30 @@ test('the production router wires every WEB-G1 page into the route factory', () 
   assert.match(source, /projectLobbyView:\s*ProjectLobbyView/);
   assert.match(source, /projectOverviewView:\s*ProjectOverviewView/);
   assert.match(source, /projectTeamView:\s*ProjectTeamView/);
+  assert.match(source, /VITE_ENABLE_EXTERNAL_MEMBERS\s*===\s*['"]true['"]/);
+});
+
+test('Gate B wires the real project messages view instead of the pending placeholder', () => {
+  const messagesView = { name: 'ProjectMessagesView' };
+  const routes = buildCollaborationRoutes({
+    loginView: { name: 'LoginView' },
+    activateView: { name: 'ActivateView' },
+    projectLobbyView: { name: 'ProjectLobbyView' },
+    launchView: { name: 'LaunchView' },
+    projectOverviewView: { name: 'ProjectOverviewView' },
+    projectTeamView: { name: 'ProjectTeamView' },
+    projectMessagesView: messagesView,
+    weComEntryView: { name: 'WeComEntryView' },
+    weComErrorView: { name: 'WeComErrorView' }
+  });
+
+  assert.equal(
+    routes.find((route) => route.path === '/p/:projectId/messages')?.component,
+    messagesView
+  );
+  const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+  assert.match(source, /import ProjectMessagesView from ['"]@\/views\/ProjectMessagesView\.vue['"]/);
+  assert.match(source, /projectMessagesView:\s*ProjectMessagesView/);
 });
 
 test('mobile-launch is an explicit route using the same hash-consuming LaunchView', () => {
@@ -172,27 +234,19 @@ test('wecom-error is a fixed local error page that does not share the entry comp
   assert.notEqual(weComError.component, weComEntryView);
 });
 
-test('BIM V1A wires project files, model list, immutable model detail and owner business routes', () => {
+test('Gate A does not register retired file, model, business or BIM routes', () => {
   const routeSource = readFileSync(new URL('./routes.ts', import.meta.url), 'utf8');
-  const productionSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 
-  for (const [path, name] of [
-    ['/p/:projectId/files', 'project-files'],
-    ['/p/:projectId/models', 'project-models'],
-    ['/p/:projectId/models/:modelId', 'project-model-detail'],
-    ['/p/:projectId/business', 'project-business']
+  for (const path of [
+    '/p/:projectId/files',
+    '/p/:projectId/models',
+    '/p/:projectId/models/:modelId',
+    '/p/:projectId/business',
+    '/p/:projectId/bim'
   ]) {
-    assert.match(routeSource, new RegExp(`path:\\s*['"]${path.replaceAll('/', '\\/')}['"]`));
-    assert.match(routeSource, new RegExp(`name:\\s*['"]${name}['"]`));
+    assert.doesNotMatch(routeSource, new RegExp(`path:\\s*['"]${path.replaceAll('/', '\\/')}['"]`));
   }
-
-  for (const viewName of [
-    'ProjectFilesView',
-    'ProjectModelsView',
-    'ProjectModelDetailView',
-    'ProjectBusinessView'
-  ]) {
-    assert.match(productionSource, new RegExp(`import ${viewName} from ['"]@/views/${viewName}\\.vue['"]`));
-  }
-  assert.match(routeSource, /path:\s*['"]\/p\/:projectId\/bim['"]/);
+  assert.match(routeSource, /path:\s*['"]\/p\/:projectId\/messages['"]/);
+  assert.match(routeSource, /path:\s*['"]\/p\/:projectId\/resources['"]/);
+  assert.match(routeSource, /path:\s*['"]\/p\/:projectId\/:pathMatch\(\.\*\)\*['"]/);
 });

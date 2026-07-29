@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.collaboration.controller;
 
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.identity.CollaborationIdentityApplicationService;
 import com.zhuoyu.delivery.collaboration.identity.IdentityDtos;
 import com.zhuoyu.delivery.collaboration.identity.IdentityDtos.IdentityLaunchResponse;
@@ -8,6 +9,7 @@ import com.zhuoyu.delivery.collaboration.identity.IdentityDtos.InvitationRespons
 import com.zhuoyu.delivery.collaboration.identity.IdentityDtos.WeChatCodeExchangeRequest;
 import com.zhuoyu.delivery.collaboration.identity.ProjectInvitationApplicationService;
 import com.zhuoyu.delivery.collaboration.identity.WeComIdentityApplicationService;
+import com.zhuoyu.delivery.collaboration.security.CollaborationExternalMembersFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import jakarta.validation.Valid;
@@ -36,15 +38,20 @@ public class CollaborationIdentityController {
     private final ProjectInvitationApplicationService invitations;
     private final CollaborationIdentityApplicationService identities;
     private final WeComIdentityApplicationService wecom;
+    private final CollaborationExternalMembersFeatureGate featureGate;
 
     public CollaborationIdentityController(
         ProjectInvitationApplicationService invitations,
         CollaborationIdentityApplicationService identities,
-        WeComIdentityApplicationService wecom
+        WeComIdentityApplicationService wecom,
+        CollaborationProperties properties
     ) {
         this.invitations = invitations;
         this.identities = identities;
         this.wecom = wecom;
+        this.featureGate = new CollaborationExternalMembersFeatureGate(
+            properties.isExternalMembersEnabled()
+        );
     }
 
     @PostMapping("/api/collaboration/projects/{projectId}/invitations")
@@ -53,6 +60,7 @@ public class CollaborationIdentityController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String sessionToken,
         @Valid @RequestBody InvitationRequest request
     ) {
+        featureGate.requireEnabled();
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .body(ApiResponse.success(invitations.createInvitation(projectId, sessionToken, request)));
@@ -62,6 +70,7 @@ public class CollaborationIdentityController {
     public ResponseEntity<IdentityLaunchResponse> exchangeWechatCode(
         @Valid @RequestBody WeChatCodeExchangeRequest request
     ) {
+        featureGate.requireEnabled();
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .body(identities.exchangeWechatCode(request));
@@ -78,6 +87,7 @@ public class CollaborationIdentityController {
         @RequestParam(required = false) String target,
         @RequestParam(required = false) Long jobId
     ) {
+        featureGate.requireEnabled();
         if (servletRequest.getQueryString() != null && !servletRequest.getQueryString().isBlank()) {
             throw new BusinessException(
                 "COLLABORATION_WECOM_STATE_INVALID",
@@ -100,6 +110,7 @@ public class CollaborationIdentityController {
         @RequestParam(required = false) String state,
         @CookieValue(name = WECOM_STATE_COOKIE, required = false) String cookieState
     ) {
+        featureGate.requireEnabled();
         try {
             var callback = wecom.callback(code, state, cookieState);
             return redirectAndClearState(callback.redirectUrl());

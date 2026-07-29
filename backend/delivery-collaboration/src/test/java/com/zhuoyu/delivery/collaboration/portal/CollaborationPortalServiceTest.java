@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.collaboration.portal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -18,10 +19,12 @@ import com.zhuoyu.delivery.collaboration.webauth.CollaborationWebAuthService;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 class CollaborationPortalServiceTest {
 
@@ -193,19 +196,73 @@ class CollaborationPortalServiceTest {
 
     @Test
     void enteringAProjectAuthenticatesTheLobbyBeforeIssuingTheWorkspace() {
-        var expected = new CollaborationDtos.WorkspaceSessionResponse(
-            "workspace-token", 503L, "甲项目", "PARTICIPANT", "参与人",
+        var expected = new CollaborationDtos.BoundWorkspaceResponse(
+            503L, "甲项目", "PARTICIPANT", "参与人",
             "/p/503/overview", Instant.parse("2026-07-13T13:00:00Z")
         );
-        when(webAuthService.requireLobbyUser("lobby-cookie"))
-            .thenReturn(new CollaborationWebAuthDtos.LobbyUser(7L, UserAccountType.COMPANY));
-        when(collaborationService.enterProject(7L, 503L)).thenReturn(expected);
+        var lobbyUser = new CollaborationWebAuthDtos.LobbyUser(
+            7L,
+            UserAccountType.COMPANY,
+            "sid-terminal-a",
+            1L,
+            Instant.parse("2026-07-13T20:00:00Z")
+        );
+        when(webAuthService.requireLobbyUserAndCsrf("lobby-cookie", "csrf-project-a"))
+            .thenReturn(lobbyUser);
+        when(collaborationService.enterBoundProject(lobbyUser, 503L)).thenReturn(expected);
 
-        assertThat(service.enterProject("lobby-cookie", 503L)).isEqualTo(expected);
+        assertThat(service.enterProject("lobby-cookie", "csrf-project-a", 503L)).isEqualTo(expected);
 
         var order = inOrder(webAuthService, collaborationService);
-        order.verify(webAuthService).requireLobbyUser("lobby-cookie");
-        order.verify(collaborationService).enterProject(7L, 503L);
+        order.verify(webAuthService).requireLobbyUserAndCsrf("lobby-cookie", "csrf-project-a");
+        order.verify(collaborationService).enterBoundProject(lobbyUser, 503L);
+        verify(collaborationService, never()).enterProject(7L, 503L);
+    }
+
+    @Test
+    void archivedProjectEntryPassesThroughTheMessagesOnlyWorkspaceTarget() {
+        var expected = new CollaborationDtos.BoundWorkspaceResponse(
+            503L, "甲项目", "PARTICIPANT", "参与人",
+            "/p/503/messages", Instant.parse("2026-07-13T13:00:00Z")
+        );
+        var lobbyUser = new CollaborationWebAuthDtos.LobbyUser(
+            7L,
+            UserAccountType.COMPANY,
+            "sid-terminal-a",
+            1L,
+            Instant.parse("2026-07-13T20:00:00Z")
+        );
+        when(webAuthService.requireLobbyUserAndCsrf("lobby-cookie", "csrf-project-a"))
+            .thenReturn(lobbyUser);
+        when(collaborationService.enterBoundProject(lobbyUser, 503L)).thenReturn(expected);
+
+        assertThat(service.enterProject("lobby-cookie", "csrf-project-a", 503L))
+            .isEqualTo(expected);
+        verify(collaborationService).enterBoundProject(lobbyUser, 503L);
+    }
+
+    @Test
+    void invalidCsrfCannotCreateOrSwitchAProjectWorkspace() {
+        when(webAuthService.requireLobbyUserAndCsrf("lobby-cookie", "wrong-csrf"))
+            .thenThrow(new BusinessException(
+                "COLLABORATION_CSRF_INVALID",
+                "CSRF 校验失败",
+                HttpStatus.FORBIDDEN
+            ));
+
+        assertThatThrownBy(() -> service.enterProject(
+            "lobby-cookie",
+            "wrong-csrf",
+            503L
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLABORATION_CSRF_INVALID");
+
+        verify(collaborationService, never()).enterBoundProject(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any()
+        );
     }
 
     private AccessibleProject project(Long id, String code, String name) {

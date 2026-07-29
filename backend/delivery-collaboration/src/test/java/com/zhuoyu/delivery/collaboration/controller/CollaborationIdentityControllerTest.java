@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.identity.CollaborationIdentityApplicationService;
 import com.zhuoyu.delivery.collaboration.identity.IdentityDtos;
 import com.zhuoyu.delivery.collaboration.identity.ProjectInvitationApplicationService;
@@ -37,9 +39,43 @@ class CollaborationIdentityControllerTest {
         invitations = mock(ProjectInvitationApplicationService.class);
         identities = mock(CollaborationIdentityApplicationService.class);
         wecom = mock(WeComIdentityApplicationService.class);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setExternalMembersEnabled(true);
         mockMvc = MockMvcBuilders.standaloneSetup(
-            new CollaborationIdentityController(invitations, identities, wecom)
+            new CollaborationIdentityController(invitations, identities, wecom, properties)
         ).setControllerAdvice(new GlobalExceptionHandler()).build();
+    }
+
+    @Test
+    void gateARejectsEveryLegacyExternalIdentityFlow() throws Exception {
+        MockMvc gated = MockMvcBuilders.standaloneSetup(
+            new CollaborationIdentityController(
+                invitations,
+                identities,
+                wecom,
+                new CollaborationProperties()
+            )
+        ).setControllerAdvice(new GlobalExceptionHandler()).build();
+
+        gated.perform(post("/api/collaboration/projects/503/invitations")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"phoneNumber\":\"13800138000\",\"provider\":\"WECHAT_MINIPROGRAM\",\"target\":\"BIM\",\"jobId\":12}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+        gated.perform(post("/api/collaboration/auth/wechat/code-exchange")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"wx-code\",\"phoneCode\":\"phone-code\",\"invitationToken\":\"invite-token\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/auth/wecom/start")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("invitationToken", "invite-token"))
+            .andExpect(status().isForbidden());
+        gated.perform(get("/api/collaboration/auth/wecom/callback")
+                .param("code", "one-use-code")
+                .param("state", "abc"))
+            .andExpect(status().isForbidden());
+
+        verifyNoInteractions(invitations, identities, wecom);
     }
 
     @Test

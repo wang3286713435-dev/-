@@ -1,6 +1,8 @@
 package com.zhuoyu.delivery.collaboration.file;
 
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
@@ -15,9 +17,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class UnifiedFileAccessController {
 
     private final UnifiedFileAccessService service;
+    private final CollaborationAssetShareFeatureGate featureGate;
 
-    public UnifiedFileAccessController(UnifiedFileAccessService service) {
+    public UnifiedFileAccessController(
+        UnifiedFileAccessService service,
+        CollaborationProperties properties
+    ) {
         this.service = service;
+        this.featureGate = new CollaborationAssetShareFeatureGate(
+            properties.isAssetShareEnabled()
+        );
     }
 
     @PostMapping("/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/preview-tickets")
@@ -26,6 +35,7 @@ public class UnifiedFileAccessController {
         @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return response(service.issueCurrent(
             projectId,
             fileId,
@@ -40,6 +50,7 @@ public class UnifiedFileAccessController {
         @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return response(service.issueCurrent(
             projectId,
             fileId,
@@ -58,6 +69,7 @@ public class UnifiedFileAccessController {
         @PathVariable String revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return response(service.issueRevision(
             projectId,
             fileId,
@@ -77,6 +89,7 @@ public class UnifiedFileAccessController {
         @PathVariable String revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         return response(service.issueRevision(
             projectId,
             fileId,

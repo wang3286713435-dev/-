@@ -4,6 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -14,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.shared.exception.GlobalExceptionHandler;
 import java.time.Instant;
@@ -36,8 +38,10 @@ class WebInvitationControllerTest {
     void setUp() {
         collaborationService = mock(CollaborationApplicationService.class);
         invitationService = mock(WebInvitationApplicationService.class);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setExternalMembersEnabled(true);
         mockMvc = MockMvcBuilders.standaloneSetup(
-                new WebInvitationController(collaborationService, invitationService)
+                new WebInvitationController(collaborationService, invitationService, properties)
             )
             .setMessageConverters(new MappingJackson2HttpMessageConverter(
                 Jackson2ObjectMapperBuilder.json()
@@ -46,6 +50,63 @@ class WebInvitationControllerTest {
             ))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+    }
+
+    @Test
+    void gateARejectsExternalInvitationEndpointsBeforeCallingTheService() throws Exception {
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setExternalMembersEnabled(false);
+        MockMvc gateAMockMvc = MockMvcBuilders.standaloneSetup(
+                new WebInvitationController(collaborationService, invitationService, properties)
+            )
+            .setMessageConverters(new MappingJackson2HttpMessageConverter(
+                Jackson2ObjectMapperBuilder.json().build()
+            ))
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
+
+        gateAMockMvc.perform(post("/api/collaboration/auth/web-invitations/preview")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"activationId\":\"" + "a".repeat(43) + "\"}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        gateAMockMvc.perform(post("/api/collaboration/auth/web-invitations/activate")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "activationId":"%s",
+                      "phoneNumber":"13800138000",
+                      "displayName":"外部顾问",
+                      "password":"strong-password"
+                    }
+                    """.formatted("b".repeat(43))))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        gateAMockMvc.perform(post("/api/collaboration/projects/503/web-invitations")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {
+                      "inviteeName":"外部顾问",
+                      "phoneNumber":"13800138000",
+                      "roleId":901
+                    }
+                    """))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        gateAMockMvc.perform(get("/api/collaboration/projects/503/web-invitations"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        gateAMockMvc.perform(post(
+                "/api/collaboration/projects/503/web-invitations/701:revoke"
+            ))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        verifyNoInteractions(collaborationService, invitationService);
     }
 
     @Test

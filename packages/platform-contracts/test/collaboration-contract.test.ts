@@ -1,0 +1,728 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type {
+  ConversationSummary,
+  Message,
+  ReadPositionResponse
+} from '../src/index.js';
+
+import {
+  assertCollaborationMessagingOperations,
+  assertProviderNeutralCollaborationSchemas,
+  renderCollaborationContracts,
+  type OpenApiDocument,
+  type OpenApiSchema
+} from '../scripts/openapi-generator.js';
+
+function collaborationOperation(
+  operationId: string,
+  responseSchema: string,
+  requestSchema?: string
+) {
+  return {
+    operationId,
+    parameters: [
+      {
+        name: 'X-Collaboration-Session',
+        in: 'header',
+        required: false,
+        schema: { type: 'string' }
+      }
+    ],
+    ...(requestSchema
+      ? {
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: `#/components/schemas/${requestSchema}` }
+              }
+            }
+          }
+        }
+      : {}),
+    responses: {
+      '200': {
+        content: {
+          '*/*': {
+            schema: { $ref: `#/components/schemas/ApiResponse${responseSchema}` }
+          }
+        }
+      }
+    }
+  };
+}
+
+function collaborationOperationDocument(): OpenApiDocument {
+  const responseSchemas = [
+    'ConversationListResponse',
+    'DirectConversationResponse',
+    'MessagePage',
+    'SendMessageResponse',
+    'ReadPositionResponse',
+    'UnreadSummaryResponse',
+    'MentionPage',
+    'AuditEventPage',
+    'MentionCandidateListResponse'
+  ];
+  const schemas: Record<string, OpenApiSchema> = {};
+  for (const name of [
+    ...responseSchemas,
+    'DirectConversationRequest',
+    'SendMessageRequest',
+    'ReadPositionRequest'
+  ]) {
+    schemas[name] = { type: 'object', properties: {} };
+  }
+  for (const name of responseSchemas) {
+    schemas[`ApiResponse${name}`] = {
+      type: 'object',
+      properties: {
+        data: { $ref: `#/components/schemas/${name}` }
+      }
+    };
+  }
+  return {
+    components: { schemas },
+    paths: {
+      '/api/collaboration/projects/{projectId}/conversations': {
+        get: collaborationOperation(
+          'listCollaborationConversations',
+          'ConversationListResponse'
+        )
+      },
+      '/api/collaboration/projects/{projectId}/direct-conversations': {
+        post: collaborationOperation(
+          'openCollaborationDirectConversation',
+          'DirectConversationResponse',
+          'DirectConversationRequest'
+        )
+      },
+      '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages': {
+        get: collaborationOperation('listCollaborationMessages', 'MessagePage'),
+        post: collaborationOperation(
+          'sendCollaborationMessage',
+          'SendMessageResponse',
+          'SendMessageRequest'
+        )
+      },
+      '/api/collaboration/projects/{projectId}/conversations/{conversationId}/read-position': {
+        put: collaborationOperation(
+          'updateCollaborationReadPosition',
+          'ReadPositionResponse',
+          'ReadPositionRequest'
+        )
+      },
+      '/api/collaboration/projects/{projectId}/unread-summary': {
+        get: collaborationOperation(
+          'getCollaborationUnreadSummary',
+          'UnreadSummaryResponse'
+        )
+      },
+      '/api/collaboration/projects/{projectId}/mentions/me': {
+        get: collaborationOperation('listCollaborationMentions', 'MentionPage')
+      },
+      '/api/collaboration/projects/{projectId}/audit-events': {
+        get: collaborationOperation('listCollaborationAuditEvents', 'AuditEventPage')
+      },
+      '/api/collaboration/projects/{projectId}/mention-candidates': {
+        get: collaborationOperation(
+          'listCollaborationMentionCandidates',
+          'MentionCandidateListResponse'
+        )
+      }
+    }
+  } as OpenApiDocument;
+}
+
+test('models PUT operations in the OpenAPI path contract', () => {
+  const paths: NonNullable<OpenApiDocument['paths']> = {
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/read-position': {
+      put: { operationId: 'updateConversationReadPosition' }
+    }
+  };
+
+  assert.equal(
+    paths['/api/collaboration/projects/{projectId}/conversations/{conversationId}/read-position']
+      ?.put?.operationId,
+    'updateConversationReadPosition'
+  );
+});
+
+test('requires project audit events in the approved collaboration contract', () => {
+  const document = collaborationOperationDocument();
+  const paths = document.paths!;
+
+  assert.doesNotThrow(() => assertCollaborationMessagingOperations(document));
+  const withoutAuditEvents = { ...paths };
+  delete withoutAuditEvents['/api/collaboration/projects/{projectId}/audit-events'];
+  assert.throws(() => assertCollaborationMessagingOperations({
+    ...document,
+    paths: withoutAuditEvents
+  }));
+});
+
+test('rejects a collaboration operation bound to the wrong response DTO', () => {
+  const document = collaborationOperationDocument();
+  const conversations = document.paths?.[
+    '/api/collaboration/projects/{projectId}/conversations'
+  ]?.get as Record<string, unknown>;
+  const responses = conversations.responses as Record<string, unknown>;
+  const ok = responses['200'] as Record<string, unknown>;
+  const content = ok.content as Record<string, unknown>;
+  content['*/*'] = {
+    schema: { $ref: '#/components/schemas/ApiResponseMessagePage' }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /response schema drift/
+  );
+});
+
+test('rejects an unapproved additional successful response schema', () => {
+  const document = collaborationOperationDocument();
+  const conversations = document.paths?.[
+    '/api/collaboration/projects/{projectId}/conversations'
+  ]?.get as Record<string, unknown>;
+  const responses = conversations.responses as Record<string, unknown>;
+  responses['201'] = {
+    content: {
+      '*/*': {
+        schema: { $ref: '#/components/schemas/ApiResponseMessagePage' }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /successful response status drift/
+  );
+});
+
+test('rejects a response envelope whose data points at the wrong DTO', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!.ApiResponseConversationListResponse!.properties = {
+    data: { $ref: '#/components/schemas/MessagePage' }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /response data schema drift/
+  );
+});
+
+test('rejects a collaboration write operation bound to the wrong request DTO', () => {
+  const document = collaborationOperationDocument();
+  const send = document.paths?.[
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages'
+  ]?.post as Record<string, unknown>;
+  send.requestBody = {
+    required: true,
+    content: {
+      'application/json': {
+        schema: { $ref: '#/components/schemas/ReadPositionRequest' }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /request schema drift/
+  );
+});
+
+test('rejects an extra request media type bound to an unsafe schema', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!.UnsafeSendRequest = {
+    type: 'object',
+    properties: { password: { type: 'string' } }
+  };
+  const send = document.paths?.[
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages'
+  ]?.post as Record<string, unknown>;
+  const requestBody = send.requestBody as Record<string, unknown>;
+  const content = requestBody.content as Record<string, unknown>;
+  content['text/plain'] = {
+    schema: { $ref: '#/components/schemas/UnsafeSendRequest' }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /request media type drift/
+  );
+});
+
+test('rejects an extra request media type even when it reuses the approved DTO', () => {
+  const document = collaborationOperationDocument();
+  const send = document.paths?.[
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages'
+  ]?.post as Record<string, unknown>;
+  const requestBody = send.requestBody as Record<string, unknown>;
+  const content = requestBody.content as Record<string, unknown>;
+  content['text/plain'] = {
+    schema: { $ref: '#/components/schemas/SendMessageRequest' }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /request media type drift/
+  );
+});
+
+test('rejects a collaboration operation without the frozen session security parameter', () => {
+  const document = collaborationOperationDocument();
+  const audit = document.paths?.[
+    '/api/collaboration/projects/{projectId}/audit-events'
+  ]?.get as Record<string, unknown>;
+  audit.parameters = [];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /security binding drift/
+  );
+});
+
+test('rejects a collaboration session security parameter with a widened type', () => {
+  const document = collaborationOperationDocument();
+  const audit = document.paths?.[
+    '/api/collaboration/projects/{projectId}/audit-events'
+  ]?.get as Record<string, unknown>;
+  audit.parameters = [
+    {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: ['string', 'integer'] }
+    }
+  ];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /security binding drift/
+  );
+});
+
+test('rejects an alternate authorization header on collaboration operations', () => {
+  const document = collaborationOperationDocument();
+  const audit = document.paths?.[
+    '/api/collaboration/projects/{projectId}/audit-events'
+  ]?.get as Record<string, unknown>;
+  const parameters = audit.parameters as Array<Record<string, unknown>>;
+  parameters.push({
+    name: 'Authorization',
+    in: 'header',
+    required: false,
+    schema: { type: 'string' }
+  });
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /security binding drift/
+  );
+});
+
+test('generates provider-neutral collaboration messaging types from OpenAPI', () => {
+  const nullableString = { type: 'string', nullable: true };
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        CollaborationMessageType: {
+          type: 'string',
+          enum: ['TEXT']
+        },
+        CollaborationConversationType: {
+          type: 'string',
+          enum: ['PROJECT_DISCUSSION', 'DIRECT']
+        },
+        MemberSummary: {
+          type: 'object',
+          required: ['memberId', 'displayName'],
+          properties: {
+            memberId: { type: 'string' },
+            displayName: { type: 'string' }
+          }
+        },
+        Message: {
+          type: 'object',
+          required: [
+            'messageId', 'conversationId', 'sender', 'type', 'text',
+            'sequence', 'mentionedMemberIds', 'createdAt'
+          ],
+          properties: {
+            messageId: { type: 'string' },
+            conversationId: { type: 'string' },
+            sender: { $ref: '#/components/schemas/MemberSummary' },
+            type: { $ref: '#/components/schemas/CollaborationMessageType' },
+            text: { type: 'string' },
+            sequence: { type: 'string' },
+            mentionedMemberIds: { type: 'array', items: { type: 'string' } },
+            createdAt: { type: 'string' }
+          }
+        },
+        ConversationSummary: {
+          type: 'object',
+          required: [
+            'conversationId', 'type', 'title', 'counterpart', 'lastMessage',
+            'unreadCount', 'mentionCount', 'lastSequence'
+          ],
+          properties: {
+            conversationId: { type: 'string' },
+            type: {
+              $ref: '#/components/schemas/CollaborationConversationType'
+            },
+            title: { type: 'string' },
+            counterpart: {
+              allOf: [{ $ref: '#/components/schemas/MemberSummary' }],
+              nullable: true
+            },
+            lastMessage: {
+              allOf: [{ $ref: '#/components/schemas/Message' }],
+              nullable: true
+            },
+            unreadCount: { type: 'integer' },
+            mentionCount: { type: 'integer' },
+            lastSequence: { type: 'string' }
+          }
+        },
+        ConversationListResponse: {
+          type: 'object',
+          required: [
+            'projectId', 'items', 'nextCursor', 'incrementalCursor', 'hasMore'
+          ],
+          properties: {
+            projectId: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/ConversationSummary' }
+            },
+            nextCursor: nullableString,
+            incrementalCursor: nullableString,
+            hasMore: { type: 'boolean' }
+          }
+        },
+        DirectConversationRequest: {
+          type: 'object',
+          required: ['memberId'],
+          properties: { memberId: { type: 'string' } }
+        },
+        DirectConversationResponse: {
+          type: 'object',
+          required: ['projectId', 'conversation'],
+          properties: {
+            projectId: { type: 'integer' },
+            conversation: { $ref: '#/components/schemas/ConversationSummary' }
+          }
+        },
+        SendMessageRequest: {
+          type: 'object',
+          required: ['clientMessageKey', 'type', 'text', 'mentionedMemberIds'],
+          properties: {
+            clientMessageKey: { type: 'string' },
+            type: { $ref: '#/components/schemas/CollaborationMessageType' },
+            text: { type: 'string' },
+            mentionedMemberIds: { type: 'array', items: { type: 'string' } }
+          }
+        },
+        SendMessageResponse: {
+          type: 'object',
+          required: [
+            'projectId', 'conversationId', 'clientMessageKey',
+            'deduplicated', 'message'
+          ],
+          properties: {
+            projectId: { type: 'integer' },
+            conversationId: { type: 'string' },
+            clientMessageKey: { type: 'string' },
+            deduplicated: { type: 'boolean' },
+            message: { $ref: '#/components/schemas/Message' }
+          }
+        },
+        MessagePage: {
+          type: 'object',
+          required: [
+            'projectId', 'conversationId', 'items', 'olderCursor',
+            'incrementalCursor', 'hasOlder', 'hasMore'
+          ],
+          properties: {
+            projectId: { type: 'integer' },
+            conversationId: { type: 'string' },
+            items: { type: 'array', items: { $ref: '#/components/schemas/Message' } },
+            olderCursor: nullableString,
+            incrementalCursor: nullableString,
+            hasOlder: { type: 'boolean' },
+            hasMore: { type: 'boolean' }
+          }
+        },
+        ReadPositionRequest: {
+          type: 'object',
+          required: ['lastReadMessageId'],
+          properties: { lastReadMessageId: { type: 'string' } }
+        },
+        ReadPositionResponse: {
+          type: 'object',
+          required: [
+            'projectId', 'conversationId', 'lastReadMessageId',
+            'lastReadSequence', 'readAt'
+          ],
+          properties: {
+            projectId: { type: 'integer' },
+            conversationId: { type: 'string' },
+            lastReadMessageId: { type: 'string' },
+            lastReadSequence: { type: 'string' },
+            readAt: { type: 'string' }
+          }
+        },
+        UnreadSummaryResponse: {
+          type: 'object',
+          required: ['projectId', 'unreadCount', 'mentionCount'],
+          properties: {
+            projectId: { type: 'integer' },
+            unreadCount: { type: 'integer' },
+            mentionCount: { type: 'integer' }
+          }
+        },
+        MentionPage: {
+          type: 'object',
+          required: [
+            'projectId', 'items', 'olderCursor', 'incrementalCursor',
+            'hasOlder', 'hasMore'
+          ],
+          properties: {
+            projectId: { type: 'integer' },
+            items: { type: 'array', items: { $ref: '#/components/schemas/Message' } },
+            olderCursor: nullableString,
+            incrementalCursor: nullableString,
+            hasOlder: { type: 'boolean' },
+            hasMore: { type: 'boolean' }
+          }
+        },
+        MentionCandidateListResponse: {
+          type: 'object',
+          required: ['projectId', 'items'],
+          properties: {
+            projectId: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/MemberSummary' }
+            }
+          }
+        },
+        AuditTarget: {
+          type: 'object',
+          required: ['type', 'id'],
+          properties: {
+            type: { type: 'string' },
+            id: { type: 'string' }
+          }
+        },
+        AuditEvent: {
+          type: 'object',
+          required: ['traceId', 'actor', 'action', 'result', 'target', 'occurredAt'],
+          properties: {
+            traceId: nullableString,
+            actor: { type: 'string' },
+            action: { type: 'string' },
+            result: { type: 'string' },
+            target: { $ref: '#/components/schemas/AuditTarget' },
+            occurredAt: { type: 'string' }
+          }
+        },
+        AuditEventPage: {
+          type: 'object',
+          required: ['projectId', 'items', 'nextCursor', 'hasMore'],
+          properties: {
+            projectId: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AuditEvent' }
+            },
+            nextCursor: nullableString,
+            hasMore: { type: 'boolean' }
+          }
+        }
+      }
+    }
+  };
+
+  const generated = renderCollaborationContracts(document);
+  assert.match(generated, /export const COLLABORATION_MESSAGE_TYPES = \['TEXT'\]/);
+  assert.match(
+    generated,
+    /export const COLLABORATION_CONVERSATION_TYPES = \['PROJECT_DISCUSSION', 'DIRECT'\]/
+  );
+  assert.match(generated, /export interface Message/);
+  assert.match(generated, /type: CollaborationMessageType;/);
+  assert.match(generated, /counterpart: MemberSummary \| null;/);
+  assert.match(generated, /lastMessage: Message \| null;/);
+  assert.match(generated, /sequence: string;/);
+  assert.match(generated, /lastSequence: string;/);
+  assert.match(generated, /lastReadSequence: string;/);
+  assert.match(generated, /export interface UnreadSummaryResponse/);
+  assert.match(generated, /export interface AuditEventPage/);
+  assert.match(generated, /target: AuditTarget;/);
+  assert.match(generated, /nextCursor: string \| null;/);
+  assert.match(generated, /olderCursor: string \| null;/);
+  assert.match(generated, /incrementalCursor: string \| null;/);
+  assert.match(generated, /mentionedMemberIds: string\[\];/);
+  assert.match(generated, /projectId: number;/);
+  assert.doesNotMatch(generated, /objectKey|storageObjectId|databaseId/);
+});
+
+test('rejects storage locators and database identifiers in public message schemas', () => {
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        MemberSummary: {
+          type: 'object',
+          properties: {
+            memberId: { type: 'string' },
+            databaseId: { type: 'integer' }
+          }
+        }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertProviderNeutralCollaborationSchemas(document),
+    /forbidden public field MemberSummary\.databaseId/
+  );
+});
+
+test('rejects forbidden fields hidden behind a referenced collaboration schema', () => {
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        MemberSummary: {
+          type: 'object',
+          properties: {
+            memberId: { type: 'string' },
+            metadata: { $ref: '#/components/schemas/InternalMemberMetadata' }
+          }
+        },
+        InternalMemberMetadata: {
+          type: 'object',
+          properties: {
+            password: { type: 'string' }
+          }
+        }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertProviderNeutralCollaborationSchemas(document),
+    /forbidden public field .*InternalMemberMetadata\.password/
+  );
+});
+
+test('rejects forbidden fields added to an operation response envelope', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!.ApiResponseConversationListResponse!.properties = {
+    data: { $ref: '#/components/schemas/ConversationListResponse' },
+    objectKey: { type: 'string' }
+  };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /forbidden public field .*ApiResponseConversationListResponse\.objectKey/
+  );
+});
+
+test('rejects numeric BIGINT message sequences in the public OpenAPI contract', () => {
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        Message: {
+          type: 'object',
+          properties: {
+            sequence: { type: 'integer' }
+          }
+        }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertProviderNeutralCollaborationSchemas(document),
+    /public sequence Message\.sequence must be a string/
+  );
+});
+
+test('rejects numeric public conversation, message, and member identifiers', () => {
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        Message: {
+          type: 'object',
+          properties: {
+            conversationId: { type: 'integer' }
+          }
+        }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertProviderNeutralCollaborationSchemas(document),
+    /opaque public id Message\.conversationId must be a string/
+  );
+});
+
+test('rejects non-string mentioned member identifiers', () => {
+  const document: OpenApiDocument = {
+    components: {
+      schemas: {
+        Message: {
+          type: 'object',
+          properties: {
+            mentionedMemberIds: {
+              type: 'array',
+              items: { type: 'integer' }
+            }
+          }
+        }
+      }
+    }
+  };
+
+  assert.throws(
+    () => assertProviderNeutralCollaborationSchemas(document),
+    /opaque public ids Message\.mentionedMemberIds must be strings/
+  );
+});
+
+test('exports opaque messaging DTOs with BIGINT sequences encoded as strings', () => {
+  const message: Message = {
+    messageId: 'msg_opaque',
+    conversationId: 'conv_opaque',
+    sender: { memberId: 'member_opaque', displayName: '张工' },
+    type: 'TEXT',
+    text: '请审核模型',
+    sequence: '9223372036854775807',
+    mentionedMemberIds: ['member_review'],
+    createdAt: '2026-07-28T08:00:00Z'
+  };
+  const conversation: ConversationSummary = {
+    conversationId: 'conv_opaque',
+    type: 'PROJECT_DISCUSSION',
+    title: '项目讨论',
+    counterpart: null,
+    lastMessage: message,
+    unreadCount: 1,
+    mentionCount: 1,
+    lastSequence: '9223372036854775807'
+  };
+  const readPosition: ReadPositionResponse = {
+    projectId: 503,
+    conversationId: 'conv_opaque',
+    lastReadMessageId: 'msg_opaque',
+    lastReadSequence: '9223372036854775807',
+    readAt: '2026-07-28T08:00:01Z'
+  };
+
+  assert.equal(conversation.lastMessage?.sequence, '9223372036854775807');
+  assert.equal(readPosition.lastReadSequence, '9223372036854775807');
+});

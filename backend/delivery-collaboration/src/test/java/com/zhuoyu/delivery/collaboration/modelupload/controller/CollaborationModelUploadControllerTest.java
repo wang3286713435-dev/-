@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.modelupload.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
 import com.zhuoyu.delivery.collaboration.modelupload.application.CollaborationModelUploadService;
@@ -22,6 +23,20 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 
 class CollaborationModelUploadControllerTest {
+
+    @Test
+    void explicitlyEnabledGateKeepsTheLegacyFacadeDelegatingToItsService() {
+        CollaborationModelUploadService service = mock(CollaborationModelUploadService.class);
+        CollaborationModelUploadController controller = new CollaborationModelUploadController(
+            service,
+            true
+        );
+
+        var response = controller.abort(503L, "upload-1", "workspace");
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        verify(service).abort(503L, "upload-1", "workspace");
+    }
 
     @Test
     void exposesOnlyTheFrozenProjectScopedUploadPaths() {

@@ -1,11 +1,14 @@
 package com.zhuoyu.delivery.collaboration.controller;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyViewerFeatureGate;
 import com.zhuoyu.delivery.visualization.engine.GlandarStationClient;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,10 +25,24 @@ public class ViewerAssetController {
 
     private final CollaborationApplicationService service;
     private final GlandarStationClient stationClient;
+    private final CollaborationLegacyViewerFeatureGate viewerFeatureGate;
 
-    public ViewerAssetController(CollaborationApplicationService service, GlandarStationClient stationClient) {
+    @Autowired
+    public ViewerAssetController(
+        CollaborationApplicationService service,
+        GlandarStationClient stationClient,
+        CollaborationProperties properties
+    ) {
         this.service = service;
         this.stationClient = stationClient;
+        this.viewerFeatureGate = new CollaborationLegacyViewerFeatureGate(properties.isViewerEnabled());
+    }
+
+    public ViewerAssetController(
+        CollaborationApplicationService service,
+        GlandarStationClient stationClient
+    ) {
+        this(service, stationClient, new CollaborationProperties());
     }
 
     @GetMapping("/api/collaboration/viewer-assets/{handle}/model/**")
@@ -34,6 +51,7 @@ public class ViewerAssetController {
         @CookieValue(name = CollaborationController.VIEWER_COOKIE, required = false) String cookieValue,
         HttpServletRequest request
     ) {
+        viewerFeatureGate.requireEnabled();
         var authorization = service.authorizeViewerAsset(handle, cookieValue);
         String prefix = "/api/collaboration/viewer-assets/" + handle + "/model/";
         String fileName = relativePath(request, prefix, "root.glt");
@@ -47,6 +65,7 @@ public class ViewerAssetController {
         @CookieValue(name = CollaborationController.VIEWER_COOKIE, required = false) String cookieValue,
         HttpServletRequest request
     ) {
+        viewerFeatureGate.requireEnabled();
         service.authorizeViewerAsset(handle, cookieValue);
         String prefix = "/api/collaboration/viewer-assets/" + handle + "/static/";
         String relativePath = relativePath(request, prefix, "");

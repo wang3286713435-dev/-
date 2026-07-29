@@ -47,7 +47,12 @@ onMounted(async () => {
 
   try {
     const session = await exchangeLaunchId(consumed.launchId);
-    if (!Number.isSafeInteger(session.projectId) || session.projectId <= 0 || !session.sessionToken) {
+    if (
+      !Number.isSafeInteger(session.projectId)
+      || session.projectId <= 0
+      || typeof session.projectName !== 'string'
+      || typeof session.expiresAt !== 'string'
+    ) {
       throw new Error('项目会话信息不完整');
     }
     saveProjectSession(window.sessionStorage, session);

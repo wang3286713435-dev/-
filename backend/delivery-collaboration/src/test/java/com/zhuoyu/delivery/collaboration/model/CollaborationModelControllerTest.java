@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -40,11 +41,49 @@ class CollaborationModelControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(CollaborationModelService.class);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setModelMutationsEnabled(true);
+        properties.setAssetShareEnabled(true);
+        properties.setViewerEnabled(true);
         mockMvc = MockMvcBuilders.standaloneSetup(
-                new CollaborationModelController(service, new CollaborationProperties())
+                new CollaborationModelController(service, properties)
             )
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+    }
+
+    @Test
+    void gateARejectsModelMutationsAndContentTicketsBeforeCallingTheService() throws Exception {
+        MockMvc gated = MockMvcBuilders.standaloneSetup(
+                new CollaborationModelController(
+                    service,
+                    new CollaborationProperties(),
+                    false
+                )
+            )
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
+
+        gated.perform(post("/api/collaboration/projects/503/models/41/versions/102/notes")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"test\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/models/41/versions/102:retry-processing"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/models/41/versions/101/viewer-tickets"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/models/41/versions/101/download-tickets"))
+            .andExpect(status().isForbidden());
+        gated.perform(patch("/api/collaboration/projects/503/models/41/engineering-node")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sectionNodeId\":62,\"reason\":\"test\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/models/41:archive"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/models/41:restore"))
+            .andExpect(status().isForbidden());
+
+        verifyNoInteractions(service);
     }
 
     @Test

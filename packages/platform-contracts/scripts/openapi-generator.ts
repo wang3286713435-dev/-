@@ -6,6 +6,11 @@ export type OpenApiSchema = {
   required?: string[];
   items?: OpenApiSchema;
   $ref?: string;
+  allOf?: OpenApiSchema[];
+  anyOf?: OpenApiSchema[];
+  oneOf?: OpenApiSchema[];
+  not?: OpenApiSchema;
+  additionalProperties?: boolean | OpenApiSchema;
 };
 
 export type OpenApiDocument = {
@@ -13,8 +18,27 @@ export type OpenApiDocument = {
     schemas?: Record<string, OpenApiSchema>;
   };
   paths?: Record<string, {
-    get?: { operationId?: string };
-    post?: { operationId?: string };
+    get?: OpenApiOperation;
+    post?: OpenApiOperation;
+    put?: OpenApiOperation;
+  }>;
+};
+
+type OpenApiOperation = {
+  operationId?: string;
+  parameters?: Array<{
+    name?: string;
+    in?: string;
+    required?: boolean;
+    schema?: OpenApiSchema;
+  }>;
+  security?: Array<Record<string, string[]>>;
+  requestBody?: {
+    required?: boolean;
+    content?: Record<string, { schema?: OpenApiSchema }>;
+  };
+  responses?: Record<string, {
+    content?: Record<string, { schema?: OpenApiSchema }>;
   }>;
 };
 
@@ -46,6 +70,72 @@ const MOBILE_FILE_ACCESS_OPERATION_GATES = [
   ]
 ] as const;
 
+const COLLABORATION_MESSAGING_OPERATION_GATES = [
+  [
+    '/api/collaboration/projects/{projectId}/conversations',
+    'get',
+    'listCollaborationConversations',
+    'ConversationListResponse',
+    null
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/direct-conversations',
+    'post',
+    'openCollaborationDirectConversation',
+    'DirectConversationResponse',
+    'DirectConversationRequest'
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages',
+    'get',
+    'listCollaborationMessages',
+    'MessagePage',
+    null
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages',
+    'post',
+    'sendCollaborationMessage',
+    'SendMessageResponse',
+    'SendMessageRequest'
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/conversations/{conversationId}/read-position',
+    'put',
+    'updateCollaborationReadPosition',
+    'ReadPositionResponse',
+    'ReadPositionRequest'
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/unread-summary',
+    'get',
+    'getCollaborationUnreadSummary',
+    'UnreadSummaryResponse',
+    null
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/mentions/me',
+    'get',
+    'listCollaborationMentions',
+    'MentionPage',
+    null
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/audit-events',
+    'get',
+    'listCollaborationAuditEvents',
+    'AuditEventPage',
+    null
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/mention-candidates',
+    'get',
+    'listCollaborationMentionCandidates',
+    'MentionCandidateListResponse',
+    null
+  ]
+] as const;
+
 const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
   'UnifiedFileErrorCode',
@@ -60,12 +150,62 @@ const CONTRACT_SCHEMA_NAMES = [
   'UnifiedFileAccessTicket'
 ] as const;
 
+const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
+  'CollaborationMessageType',
+  'CollaborationConversationType',
+  'MemberSummary',
+  'Message',
+  'ConversationSummary',
+  'ConversationListResponse',
+  'DirectConversationRequest',
+  'DirectConversationResponse',
+  'SendMessageRequest',
+  'SendMessageResponse',
+  'MessagePage',
+  'ReadPositionRequest',
+  'ReadPositionResponse',
+  'UnreadSummaryResponse',
+  'MentionPage',
+  'MentionCandidateListResponse',
+  'AuditTarget',
+  'AuditEvent',
+  'AuditEventPage'
+] as const;
+
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
+  CollaborationConversationType: 'COLLABORATION_CONVERSATION_TYPES',
+  CollaborationMessageType: 'COLLABORATION_MESSAGE_TYPES',
   FileAction: 'FILE_ACTIONS',
   UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES',
   FileSearchScope: 'FILE_SEARCH_SCOPES',
   FileDirectoryIdentityMode: 'FILE_DIRECTORY_IDENTITY_MODES'
 };
+
+const FORBIDDEN_COLLABORATION_PUBLIC_FIELDS = new Set([
+  'bucket',
+  'bucketname',
+  'body',
+  'cookie',
+  'csrf',
+  'databaseid',
+  'dbid',
+  'detailsjson',
+  'internalid',
+  'miniokey',
+  'naspath',
+  'objectkey',
+  'password',
+  'storageid',
+  'storageobjectid',
+  'token'
+]);
+
+const OPAQUE_COLLABORATION_ID_FIELDS = new Set([
+  'conversationid',
+  'lastreadmessageid',
+  'memberid',
+  'messageid'
+]);
 
 export function renderUnifiedFileContracts(document: OpenApiDocument): string {
   const schemas = document.components?.schemas;
@@ -85,6 +225,41 @@ export function renderUnifiedFileContracts(document: OpenApiDocument): string {
   ].join('\n').trimEnd() + '\n';
 }
 
+export function renderCollaborationContracts(document: OpenApiDocument): string {
+  const schemas = document.components?.schemas;
+  if (!schemas) {
+    throw new Error('OpenAPI document has no components.schemas');
+  }
+  const missing = COLLABORATION_CONTRACT_SCHEMA_NAMES.filter(name => !schemas[name]);
+  if (missing.length > 0) {
+    throw new Error(
+      `OpenAPI is missing collaboration messaging schemas: ${missing.join(', ')}`
+    );
+  }
+  assertProviderNeutralCollaborationSchemas(document);
+
+  const sections = COLLABORATION_CONTRACT_SCHEMA_NAMES.map(
+    name => renderNamedSchema(name, schemas[name]!)
+  );
+  return [
+    '// Generated from the backend OpenAPI document. Do not edit by hand.',
+    '',
+    ...sections
+  ].join('\n').trimEnd() + '\n';
+}
+
+export function assertProviderNeutralCollaborationSchemas(
+  document: OpenApiDocument
+): void {
+  const schemas = document.components?.schemas ?? {};
+  for (const schemaName of COLLABORATION_CONTRACT_SCHEMA_NAMES) {
+    const schema = schemas[schemaName];
+    if (schema) {
+      assertNoForbiddenFields(schema, schemaName, schemas, new Set([schemaName]));
+    }
+  }
+}
+
 export function assertMobileUnifiedFileAccessOperations(document: OpenApiDocument): void {
   for (const [path, method, expectedOperationId] of MOBILE_FILE_ACCESS_OPERATION_GATES) {
     const operationId = document.paths?.[path]?.[method]?.operationId;
@@ -92,6 +267,137 @@ export function assertMobileUnifiedFileAccessOperations(document: OpenApiDocumen
       throw new Error(
         `mobile unified file operation drift: ${method.toUpperCase()} ${path}`
         + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
+      );
+    }
+  }
+}
+
+export function assertCollaborationMessagingOperations(document: OpenApiDocument): void {
+  const schemas = document.components?.schemas;
+  if (!schemas) {
+    throw new Error('OpenAPI document has no components.schemas');
+  }
+  for (
+    const [
+      path,
+      method,
+      expectedOperationId,
+      expectedResponseSchema,
+      expectedRequestSchema
+    ]
+    of COLLABORATION_MESSAGING_OPERATION_GATES
+  ) {
+    const operation = document.paths?.[path]?.[method];
+    const operationId = operation?.operationId;
+    if (operationId !== expectedOperationId) {
+      throw new Error(
+        `collaboration messaging operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
+      );
+    }
+    const successfulStatuses = Object.keys(operation?.responses ?? {})
+      .filter(status => /^2(?:\d{2}|XX)$/i.test(status));
+    if (successfulStatuses.length !== 1 || successfulStatuses[0] !== '200') {
+      throw new Error(
+        `collaboration messaging successful response status drift:`
+        + ` ${method.toUpperCase()} ${path} expected 200, received`
+        + ` ${successfulStatuses.join(', ') || 'missing'}`
+      );
+    }
+    const responseRefs = new Set(
+      Object.values(operation?.responses?.['200']?.content ?? {})
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    const expectedResponseRef =
+      `#/components/schemas/ApiResponse${expectedResponseSchema}`;
+    if (responseRefs.size !== 1 || !responseRefs.has(expectedResponseRef)) {
+      throw new Error(
+        `collaboration messaging response schema drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedResponseRef}, received ${[...responseRefs].join(', ') || 'missing'}`
+      );
+    }
+    const expectedDataRef = `#/components/schemas/${expectedResponseSchema}`;
+    const responseDataRef = schemas[`ApiResponse${expectedResponseSchema}`]
+      ?.properties?.data?.$ref;
+    if (responseDataRef !== expectedDataRef) {
+      throw new Error(
+        `collaboration messaging response data schema drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedDataRef}, received ${responseDataRef ?? 'missing'}`
+      );
+    }
+    assertNoForbiddenFields(
+      { $ref: expectedResponseRef },
+      `${method.toUpperCase()} ${path} response`,
+      schemas,
+      new Set()
+    );
+    const requestContent = operation?.requestBody?.content ?? {};
+    const requestMediaTypes = Object.keys(requestContent);
+    const requestRefs = new Set(
+      Object.values(requestContent)
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    const expectedRequestRef = expectedRequestSchema === null
+      ? undefined
+      : `#/components/schemas/${expectedRequestSchema}`;
+    if (
+      expectedRequestRef !== undefined
+      && (
+        requestMediaTypes.length !== 1
+        || requestMediaTypes[0] !== 'application/json'
+      )
+    ) {
+      throw new Error(
+        `collaboration messaging request media type drift:`
+        + ` ${method.toUpperCase()} ${path} expected application/json, received`
+        + ` ${requestMediaTypes.join(', ') || 'missing'}`
+      );
+    }
+    if (
+      (
+        expectedRequestRef === undefined
+          ? operation?.requestBody !== undefined
+          : (
+              requestRefs.size !== 1
+              || !requestRefs.has(expectedRequestRef)
+              || operation?.requestBody?.required !== true
+            )
+      )
+    ) {
+      throw new Error(
+        `collaboration messaging request schema drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedRequestRef ?? 'none'}, received`
+        + ` ${[...requestRefs].join(', ') || 'missing'}`
+      );
+    }
+    if (expectedRequestRef) {
+      assertNoForbiddenFields(
+        { $ref: expectedRequestRef },
+        `${method.toUpperCase()} ${path} request`,
+        schemas,
+        new Set()
+      );
+    }
+    const sessionParameters = (operation?.parameters ?? []).filter(
+      parameter => parameter.name === 'X-Collaboration-Session'
+    );
+    const headerParameters = (operation?.parameters ?? []).filter(
+      parameter => parameter.in === 'header'
+    );
+    const sessionParameter = sessionParameters[0];
+    if (
+      sessionParameters.length !== 1
+      || headerParameters.length !== 1
+      || sessionParameter?.in !== 'header'
+      || sessionParameter.required !== false
+      || !sessionParameter.schema
+      || sessionParameter.schema.type !== 'string'
+      || (operation?.security?.length ?? 0) !== 0
+    ) {
+      throw new Error(
+        `collaboration messaging security binding drift: ${method.toUpperCase()} ${path}`
+        + ' expected one optional string X-Collaboration-Session header'
+        + ' and no alternate OpenAPI security scheme'
       );
     }
   }
@@ -110,7 +416,108 @@ function renderNamedSchema(name: string, schema: OpenApiSchema): string {
   if (schema.type === 'object' || schema.properties) {
     return renderInterface(name, schema) + '\n';
   }
-  throw new Error(`Unsupported unified file schema: ${name}`);
+  throw new Error(`Unsupported generated contract schema: ${name}`);
+}
+
+function assertNoForbiddenFields(
+  schema: OpenApiSchema,
+  path: string,
+  schemas: Record<string, OpenApiSchema>,
+  activeReferences: ReadonlySet<string>
+): void {
+  if (schema.$ref) {
+    const referencedName = localSchemaReferenceName(schema.$ref);
+    const referencedSchema = schemas[referencedName];
+    if (!referencedSchema) {
+      throw new Error(`missing public schema reference ${schema.$ref} at ${path}`);
+    }
+    if (!activeReferences.has(referencedName)) {
+      assertNoForbiddenFields(
+        referencedSchema,
+        `${path}->${referencedName}`,
+        schemas,
+        new Set([...activeReferences, referencedName])
+      );
+    }
+  }
+  for (const [fieldName, fieldSchema] of Object.entries(schema.properties ?? {})) {
+    const fieldPath = `${path}.${fieldName}`;
+    if (FORBIDDEN_COLLABORATION_PUBLIC_FIELDS.has(fieldName.toLowerCase())) {
+      throw new Error(`forbidden public field ${fieldPath}`);
+    }
+    if (
+      fieldName.toLowerCase().endsWith('sequence')
+      && !schemaIncludesType(fieldSchema, 'string')
+    ) {
+      throw new Error(`public sequence ${fieldPath} must be a string`);
+    }
+    if (
+      OPAQUE_COLLABORATION_ID_FIELDS.has(fieldName.toLowerCase())
+      && !schemaIncludesType(fieldSchema, 'string')
+    ) {
+      throw new Error(`opaque public id ${fieldPath} must be a string`);
+    }
+    if (
+      fieldName.toLowerCase() === 'mentionedmemberids'
+      && (
+        !schemaIncludesType(fieldSchema, 'array')
+        || !fieldSchema.items
+        || !schemaIncludesType(fieldSchema.items, 'string')
+      )
+    ) {
+      throw new Error(`opaque public ids ${fieldPath} must be strings`);
+    }
+    assertNoForbiddenFields(fieldSchema, fieldPath, schemas, activeReferences);
+  }
+  if (schema.items) {
+    assertNoForbiddenFields(schema.items, `${path}[]`, schemas, activeReferences);
+  }
+  for (const [operator, alternatives] of [
+    ['allOf', schema.allOf],
+    ['anyOf', schema.anyOf],
+    ['oneOf', schema.oneOf]
+  ] as const) {
+    for (const item of alternatives ?? []) {
+      assertNoForbiddenFields(
+        item,
+        `${path}.${operator}`,
+        schemas,
+        activeReferences
+      );
+    }
+  }
+  if (schema.not) {
+    assertNoForbiddenFields(schema.not, `${path}.not`, schemas, activeReferences);
+  }
+  if (
+    schema.additionalProperties
+    && typeof schema.additionalProperties !== 'boolean'
+  ) {
+    assertNoForbiddenFields(
+      schema.additionalProperties,
+      `${path}.*`,
+      schemas,
+      activeReferences
+    );
+  }
+}
+
+function localSchemaReferenceName(reference: string): string {
+  const prefix = '#/components/schemas/';
+  if (!reference.startsWith(prefix)) {
+    throw new Error(`unsafe public schema reference ${reference}`);
+  }
+  const encodedName = reference.slice(prefix.length);
+  if (!encodedName || encodedName.includes('/')) {
+    throw new Error(`unsafe public schema reference ${reference}`);
+  }
+  return encodedName.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function schemaIncludesType(schema: OpenApiSchema, expectedType: string): boolean {
+  return Array.isArray(schema.type)
+    ? schema.type.includes(expectedType)
+    : schema.type === expectedType;
 }
 
 function renderInterface(name: string, schema: OpenApiSchema): string {
@@ -136,6 +543,9 @@ function renderNonNullableType(schema: OpenApiSchema): string {
       throw new Error(`Unsafe OpenAPI schema reference: ${schema.$ref}`);
     }
     return name;
+  }
+  if (schema.allOf?.length) {
+    return schema.allOf.map(renderType).join(' & ');
   }
   if (schema.enum) {
     return schema.enum.map(tsLiteral).join(' | ') || 'never';

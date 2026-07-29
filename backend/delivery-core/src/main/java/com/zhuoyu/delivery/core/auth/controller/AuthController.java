@@ -53,7 +53,11 @@ public class AuthController {
     @PostMapping("/auth/logout")
     public ApiResponse<Void> logout() {
         var principal = securityPrincipalAccessor.requireCurrentPrincipal();
-        authApplicationService.logout(principal.userId(), principal.currentProjectId());
+        authApplicationService.logout(
+            principal.userId(),
+            principal.currentProjectId(),
+            principal.sessionId()
+        );
         return ApiResponse.success();
     }
 }

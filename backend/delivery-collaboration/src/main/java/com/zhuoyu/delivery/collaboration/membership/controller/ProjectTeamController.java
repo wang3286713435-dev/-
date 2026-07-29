@@ -1,9 +1,11 @@
 package com.zhuoyu.delivery.collaboration.membership.controller;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamManagementService;
 import com.zhuoyu.delivery.collaboration.portal.JdbcCollaborationPortalRepository;
+import com.zhuoyu.delivery.collaboration.security.CollaborationTeamManagementFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import jakarta.validation.Valid;
@@ -27,15 +29,20 @@ public class ProjectTeamController {
     private final CollaborationApplicationService collaborationService;
     private final ProjectTeamManagementService managementService;
     private final JdbcCollaborationPortalRepository portalRepository;
+    private final CollaborationTeamManagementFeatureGate featureGate;
 
     public ProjectTeamController(
         CollaborationApplicationService collaborationService,
         ProjectTeamManagementService managementService,
-        JdbcCollaborationPortalRepository portalRepository
+        JdbcCollaborationPortalRepository portalRepository,
+        CollaborationProperties properties
     ) {
         this.collaborationService = collaborationService;
         this.managementService = managementService;
         this.portalRepository = portalRepository;
+        this.featureGate = new CollaborationTeamManagementFeatureGate(
+            properties.isTeamManagementEnabled()
+        );
     }
 
     @PatchMapping("/api/collaboration/projects/{projectId}/members/{memberId}")
@@ -45,6 +52,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.UpdateMemberUnitRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         managementService.updateMemberUnit(actorUserId, projectId, memberId, request.unitId());
         return success(currentMember(projectId, memberId));
@@ -57,6 +65,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.ReplaceMemberRolesRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         managementService.replaceMemberRoles(
             actorUserId,
@@ -75,6 +84,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.ChangeReasonRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         managementService.disableMember(actorUserId, projectId, memberId, request.changeReason());
         return success();
@@ -86,6 +96,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.CreateRoleRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         var permissions = request.domainPermissions();
         var role = managementService.createCustomRole(
@@ -105,6 +116,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.UpdateRoleRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         var permissions = request.domainPermissions();
         var role = managementService.updateCustomRole(
@@ -126,6 +138,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.ChangeReasonRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         managementService.disableCustomRole(actorUserId, projectId, roleId, request.changeReason());
         return success();
@@ -137,6 +150,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.CreateUnitRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         String unitType = request.unitType() == null || request.unitType().isBlank()
             ? DEFAULT_UNIT_TYPE
@@ -152,6 +166,7 @@ public class ProjectTeamController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody ProjectTeamDtos.UpdateUnitRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         var unit = managementService.updateUnit(
             actorUserId,
@@ -169,6 +184,7 @@ public class ProjectTeamController {
         @PathVariable Long unitId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = requireActor(projectId, workspaceToken);
         managementService.disableUnit(actorUserId, projectId, unitId);
         return success();

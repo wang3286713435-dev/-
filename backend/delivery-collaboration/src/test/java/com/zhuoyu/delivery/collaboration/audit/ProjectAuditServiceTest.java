@@ -7,15 +7,95 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class ProjectAuditServiceTest {
+
+    @Test
+    void opaqueAuditUsesTheRequestTraceAndOpaqueTargetMainColumns() {
+        ProjectAuditRepository repository = mock(ProjectAuditRepository.class);
+        ProjectAuditService service = new ProjectAuditService(repository);
+        TraceIdHolder.setTraceId("trace-message-send-503");
+        try {
+            service.recordOpaque(
+                503L,
+                7L,
+                ProjectAuditService.Action.MESSAGE_SEND,
+                ProjectAuditService.Target.COLLABORATION_MESSAGE,
+                "msg_0123456789abcdef0123456789abcdef",
+                new ProjectAuditService.ChangeDetails(
+                    Map.of(),
+                    Map.of("result", "SENT"),
+                    null,
+                    "COLLABORATION_MESSAGING"
+                )
+            );
+        } finally {
+            TraceIdHolder.clear();
+        }
+
+        var event = ArgumentCaptor.forClass(ProjectAuditRepository.ProjectAuditEvent.class);
+        verify(repository).append(event.capture());
+        assertThat(event.getValue().targetId())
+            .isEqualTo("msg_0123456789abcdef0123456789abcdef");
+        assertThat(event.getValue().traceId()).isEqualTo("trace-message-send-503");
+    }
+
+    @Test
+    void independentAuditUsesRequiresNewAndEmitsOnlyCallerSuppliedSafeState() throws Exception {
+        ProjectAuditRepository repository = mock(ProjectAuditRepository.class);
+        ProjectAuditService service = new ProjectAuditService(repository);
+        var method = ProjectAuditService.class.getMethod(
+            "recordIndependentOpaque",
+            Long.class,
+            Long.class,
+            ProjectAuditService.Action.class,
+            ProjectAuditService.Target.class,
+            String.class,
+            ProjectAuditService.ChangeDetails.class
+        );
+        assertThat(method.getAnnotation(Transactional.class).propagation())
+            .isEqualTo(Propagation.REQUIRES_NEW);
+        var details = new ProjectAuditService.ChangeDetails(
+            Map.of(),
+            Map.of(
+                "conversationPublicId", "cnv_0123456789abcdef0123456789abcdef",
+                "messagePublicId", "msg_0123456789abcdef0123456789abcdef",
+                "result", "SENT",
+                "occurredAt", "2026-07-28T10:00:00Z"
+            ),
+            null,
+            "COLLABORATION_MESSAGING"
+        );
+
+        service.recordIndependentOpaque(
+            503L,
+            7L,
+            ProjectAuditService.Action.MESSAGE_SEND,
+            ProjectAuditService.Target.COLLABORATION_MESSAGE,
+            "msg_0123456789abcdef0123456789abcdef",
+            details
+        );
+
+        var event = ArgumentCaptor.forClass(ProjectAuditRepository.ProjectAuditEvent.class);
+        verify(repository).append(event.capture());
+        assertThat(event.getValue().actionCode()).isEqualTo("collaboration.message.send");
+        assertThat(event.getValue().targetType()).isEqualTo("COLLABORATION_MESSAGE");
+        assertThat(event.getValue().detailsJson()).contains("conversationPublicId")
+            .contains("messagePublicId")
+            .doesNotContain("body")
+            .doesNotContain("clientMessageKey")
+            .doesNotContain("token");
+    }
 
     @Test
     void mapsFixedActionAndTargetEnumsToTheMinimalRepositoryEvent() {
@@ -118,6 +198,7 @@ class ProjectAuditServiceTest {
         "passwordHash",
         "phoneNumber",
         "cookie_hash",
+        "csrfNonce",
         "launchTicket",
         "viewerHandle"
     })
@@ -148,6 +229,19 @@ class ProjectAuditServiceTest {
             "USER_ACTION"
         )).isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("full phone number");
+    }
+
+    @Test
+    void allowsPhoneLikeDigitsOnlyInsideExactMessagingOpaquePublicIds() {
+        assertThatCode(() -> new ProjectAuditService.ChangeDetails(
+            Map.of(),
+            Map.of(
+                "conversationPublicId", "cnv_aaaa13800138000bbbbbbbbbbbbbbbbb",
+                "messagePublicId", "msg_cccc13800138000ddddddddddddddddd"
+            ),
+            null,
+            "COLLABORATION_MESSAGING"
+        )).doesNotThrowAnyException();
     }
 
     @Test

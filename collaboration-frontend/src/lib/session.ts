@@ -1,4 +1,5 @@
 import type {
+  CollaborationCsrfToken,
   CollaborationProjectSession,
   CollaborationProjectSessionInput
 } from '@/types/collaboration';
@@ -18,16 +19,45 @@ export function projectSessionKey(projectId: number): string {
   return ACTIVE_WORKSPACE_SESSION_KEY;
 }
 
-type SessionStorageLike = Pick<Storage, 'getItem' | 'setItem'> & {
+export type CollaborationSessionStorage = Pick<Storage, 'getItem' | 'setItem'> & {
   removeItem?: (key: string) => unknown;
 };
 
-export function clearActiveProjectSession(storage: SessionStorageLike): void {
+let activeCsrf: CollaborationCsrfToken | null = null;
+
+export function setCollaborationCsrf(csrf: CollaborationCsrfToken): void {
+  activeCsrf = { ...csrf };
+}
+
+export function getCollaborationCsrf(now = Date.now()): CollaborationCsrfToken | null {
+  const expiresAt = activeCsrf && typeof activeCsrf.expiresAt === 'string'
+    ? Date.parse(activeCsrf.expiresAt)
+    : Number.NaN;
+  if (
+    !activeCsrf
+    || typeof activeCsrf.csrfToken !== 'string'
+    || activeCsrf.csrfToken.length === 0
+    || !Number.isFinite(expiresAt)
+    || expiresAt <= now
+  ) {
+    activeCsrf = null;
+    return null;
+  }
+  return { ...activeCsrf };
+}
+
+export function clearCollaborationCsrf(): void {
+  activeCsrf = null;
+}
+
+export function clearActiveProjectSession(storage: CollaborationSessionStorage): void {
   storage.removeItem?.(ACTIVE_WORKSPACE_SESSION_KEY);
 }
 
 const INVALID_WORKSPACE_CODES = new Set([
   'COLLABORATION_SESSION_INVALID',
+  'COLLABORATION_LOBBY_SESSION_INVALID',
+  'COLLABORATION_WEB_SESSION_INVALID',
   'COLLAB_SESSION_EXPIRED',
   'COLLAB_SESSION_STALE',
   'COLLAB_PROJECT_CONTEXT_MISMATCH',
@@ -38,29 +68,12 @@ export function isWorkspaceSessionInvalid(error: unknown): boolean {
   return error instanceof ApiError && INVALID_WORKSPACE_CODES.has(error.code);
 }
 
-export function activeProjectSessionWasReplaced(
-  storage: SessionStorageLike,
-  expected: Pick<CollaborationProjectSession, 'projectId' | 'token'>
-): boolean {
-  const serialized = storage.getItem(ACTIVE_WORKSPACE_SESSION_KEY);
-  if (!serialized) return false;
-
-  try {
-    const value = JSON.parse(serialized) as Partial<CollaborationProjectSession>;
-    return value.projectId !== expected.projectId || value.token !== expected.token;
-  } catch {
-    return false;
-  }
-}
-
 export function saveProjectSession(
-  storage: SessionStorageLike,
+  storage: CollaborationSessionStorage,
   session: CollaborationProjectSessionInput
 ): void {
-  const token = session.token || session.sessionToken || '';
   storage.setItem(projectSessionKey(session.projectId), JSON.stringify({
     projectId: session.projectId,
-    token,
     expiresAt: session.expiresAt,
     projectName: session.projectName,
     roleCode: session.roleCode,
@@ -70,7 +83,7 @@ export function saveProjectSession(
 }
 
 export function readProjectSession(
-  storage: SessionStorageLike,
+  storage: CollaborationSessionStorage,
   projectId: number,
   now = Date.now()
 ): CollaborationProjectSession | null {
@@ -82,8 +95,6 @@ export function readProjectSession(
     const value = JSON.parse(serialized) as Partial<CollaborationProjectSession>;
     const valid =
       value.projectId === projectId &&
-      typeof value.token === 'string' &&
-      value.token.length > 0 &&
       typeof value.projectName === 'string' &&
       typeof value.roleCode === 'string' &&
       typeof value.roleName === 'string' &&
@@ -94,10 +105,16 @@ export function readProjectSession(
       storage.removeItem?.(key);
       return null;
     }
-    return {
-      ...(value as Omit<CollaborationProjectSession, 'sessionToken'>),
-      sessionToken: value.token as string
+    const workspace: CollaborationProjectSession = {
+      projectId: value.projectId as number,
+      projectName: value.projectName as string,
+      roleCode: value.roleCode as string,
+      roleName: value.roleName as string,
+      targetPath: value.targetPath as string,
+      expiresAt: value.expiresAt as string
     };
+    storage.setItem(key, JSON.stringify(workspace));
+    return workspace;
   } catch {
     storage.removeItem?.(key);
     return null;

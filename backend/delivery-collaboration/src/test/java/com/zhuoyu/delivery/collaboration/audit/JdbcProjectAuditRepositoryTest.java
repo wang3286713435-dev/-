@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.audit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,5 +84,67 @@ class JdbcProjectAuditRepositoryTest {
             """, Map.of());
         assertThat(row.get("ACTOR_USER_ID")).isNull();
         assertThat(row).containsEntry("DETAILS_JSON", detailsJson);
+    }
+
+    @Test
+    void appendsOpaqueTargetAndTraceIntoTheirQueryableColumns() {
+        repository.append(new ProjectAuditRepository.ProjectAuditEvent(
+            503L,
+            7L,
+            "collaboration.message.send",
+            "COLLABORATION_MESSAGE",
+            "msg_0123456789abcdef0123456789abcdef",
+            "trace-message-send-503",
+            "{\"after\":{\"result\":\"SENT\"}}"
+        ));
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+            SELECT target_id, trace_id FROM collab_audit_logs
+            """, Map.of());
+        assertThat(row)
+            .containsEntry("TARGET_ID", "msg_0123456789abcdef0123456789abcdef")
+            .containsEntry("TRACE_ID", "trace-message-send-503");
+    }
+
+    @Test
+    void listsOnlyOneProjectBeforeTheExclusiveStableId() {
+        appendRow(503L, 7L, "collaboration.message.send", "MESSAGE", "msg_old", "SENT");
+        appendRow(504L, 8L, "collaboration.message.send", "MESSAGE", "msg_other", "SENT");
+        appendRow(503L, 9L, "collaboration.member.disable", "MEMBER", "mbr_mid", "RECORDED");
+        appendRow(503L, 7L, "collaboration.file.preview", "FILE", "file_newest", "SENT");
+
+        var rows = repository.listBefore(503L, Long.MAX_VALUE, 2);
+
+        assertThat(rows).extracting(ProjectAuditRepository.ProjectAuditRow::projectId)
+            .containsOnly(503L);
+        assertThat(rows).extracting(ProjectAuditRepository.ProjectAuditRow::targetId)
+            .containsExactly("file_newest", "mbr_mid");
+        assertThat(rows).extracting(ProjectAuditRepository.ProjectAuditRow::createdAt)
+            .allSatisfy(createdAt -> assertThat(createdAt).isBeforeOrEqualTo(Instant.now()));
+
+        appendRow(503L, 7L, "collaboration.message.send", "MESSAGE", "late_insert", "SENT");
+
+        assertThat(repository.listBefore(503L, rows.getLast().id(), 2))
+            .extracting(ProjectAuditRepository.ProjectAuditRow::targetId)
+            .containsExactly("msg_old");
+    }
+
+    private void appendRow(
+        Long projectId,
+        Long actorUserId,
+        String actionCode,
+        String targetType,
+        String targetId,
+        String result
+    ) {
+        repository.append(new ProjectAuditRepository.ProjectAuditEvent(
+            projectId,
+            actorUserId,
+            actionCode,
+            targetType,
+            targetId,
+            "trace-" + targetId,
+            "{\"after\":{\"result\":\"" + result + "\"}}"
+        ));
     }
 }

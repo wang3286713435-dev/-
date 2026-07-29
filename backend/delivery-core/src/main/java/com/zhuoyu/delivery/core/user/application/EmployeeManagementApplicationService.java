@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.core.user.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.user.dto.AssignableProjectResponse;
 import com.zhuoyu.delivery.core.user.dto.EmployeeCreateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeDetailResponse;
@@ -35,17 +36,20 @@ public class EmployeeManagementApplicationService {
     private final AuditLogApplicationService auditLogApplicationService;
     private final PasswordEncoder passwordEncoder;
     private final SystemRoleApplicationService systemRoles;
+    private final UnifiedSessionRevocationService sessionRevocations;
 
     public EmployeeManagementApplicationService(
         EmployeeManagementRepository employeeManagementRepository,
         AuditLogApplicationService auditLogApplicationService,
         PasswordEncoder passwordEncoder,
-        SystemRoleApplicationService systemRoles
+        SystemRoleApplicationService systemRoles,
+        UnifiedSessionRevocationService sessionRevocations
     ) {
         this.employeeManagementRepository = employeeManagementRepository;
         this.auditLogApplicationService = auditLogApplicationService;
         this.passwordEncoder = passwordEncoder;
         this.systemRoles = systemRoles;
+        this.sessionRevocations = sessionRevocations;
     }
 
     public List<EmployeeSummaryResponse> listEmployees(Long operatorId, String keyword, String status) {
@@ -102,6 +106,13 @@ public class EmployeeManagementApplicationService {
         }
         EmployeeBaseRecord user = requireEmployee(userId);
         employeeManagementRepository.updateUserStatus(userId, status, operatorId);
+        if ("DISABLED".equals(status)) {
+            sessionRevocations.revokeAllTerminals(
+                userId,
+                operatorId,
+                "ACCOUNT_DISABLED"
+            );
+        }
         auditLogApplicationService.record(
             null,
             "core.user.status.update",
@@ -120,6 +131,11 @@ public class EmployeeManagementApplicationService {
             throw new BusinessException("CORE_USER_SELF_DELETE_FORBIDDEN", "不能删除自己的账号", HttpStatus.FORBIDDEN);
         }
         EmployeeBaseRecord user = requireEmployee(userId);
+        sessionRevocations.revokeAllTerminals(
+            userId,
+            operatorId,
+            "ACCOUNT_DELETED"
+        );
         employeeManagementRepository.softDeleteUser(userId, operatorId);
         auditLogApplicationService.record(
             null,

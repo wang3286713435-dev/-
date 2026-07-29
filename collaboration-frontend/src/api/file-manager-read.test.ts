@@ -15,9 +15,7 @@ const workspace: ActiveCollaborationWorkspace = {
   roleCode: 'PARTICIPANT',
   roleName: '项目员工',
   targetPath: '/p/503/files',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'workspace-503'
+  expiresAt: '2099-07-20T00:00:00Z'
 };
 
 test('file browser pages fail closed when any resource belongs to another project', () => {

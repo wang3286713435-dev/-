@@ -20,6 +20,22 @@ public final class CollaborationWebAuthDtos {
         Long userId,
         String displayName,
         UserAccountType accountType,
+        Instant expiresAt,
+        String csrfToken,
+        Instant csrfExpiresAt
+    ) {
+        public CollaborationLoginSession(
+            Long userId,
+            String displayName,
+            UserAccountType accountType,
+            Instant expiresAt
+        ) {
+            this(userId, displayName, accountType, expiresAt, null, null);
+        }
+    }
+
+    public record CsrfTokenResponse(
+        String csrfToken,
         Instant expiresAt
     ) {
     }
@@ -36,6 +52,39 @@ public final class CollaborationWebAuthDtos {
     ) {
     }
 
-    public record LobbyUser(Long userId, UserAccountType accountType) {
+    public record LaunchExchangeSession(
+        Long projectId,
+        String projectName,
+        String roleCode,
+        String roleName,
+        String targetPath,
+        Instant expiresAt,
+        String csrfToken,
+        Instant csrfExpiresAt
+    ) {
+    }
+
+    /**
+     * Internal HTTP hand-off for a launch exchange. The raw lobby token is
+     * deliberately kept outside the JSON response DTO and can only become an
+     * HttpOnly cookie in the controller.
+     */
+    public record IssuedLaunchExchange(
+        String rawToken,
+        LaunchExchangeSession session,
+        Duration maxAge
+    ) {
+    }
+
+    public record LobbyUser(
+        Long userId,
+        UserAccountType accountType,
+        String webSessionId,
+        Long accountAuthVersion,
+        Instant expiresAt
+    ) {
+        public LobbyUser(Long userId, UserAccountType accountType) {
+            this(userId, accountType, null, null, null);
+        }
     }
 }

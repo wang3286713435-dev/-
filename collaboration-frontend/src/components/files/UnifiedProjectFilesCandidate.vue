@@ -1,12 +1,12 @@
 <template>
   <FileManagerWorkspace
-    :page="controller.page"
+    :page="readOnlyPage"
     :query="controller.query"
     :keyword-draft="keywordDraft"
     :tree="controller.tree"
-    :selected-file="selectedFile"
+    :selected-file="readOnlySelectedFile"
     :selected-key="selectedKey"
-    :action-key="actionKey"
+    :action-key="null"
     :expanded-directory-ids="controller.expandedDirectoryIds"
     :loading-directory-ids="controller.loadingDirectoryIds"
     :can-back="controller.canBack"
@@ -32,8 +32,6 @@
     @open-page-directory="openPageDirectory"
     @open-root="openRoot"
     @select-file="selectFile"
-    @preview="previewFile"
-    @download="downloadFile"
     @page="run(() => controller.setPage($event))"
   />
 </template>
@@ -50,7 +48,6 @@ import {
 
 import {
   createUnifiedFileBrowserReadPort,
-  issueUnifiedFileAccessTicket,
   readUnifiedFileDetail
 } from '@/api/unified-file-browser-read-port';
 import { friendlyCollaborationError } from '@/api/collaboration';
@@ -62,7 +59,8 @@ import type {
 } from './file-browser-state';
 import type {
   FileBrowserDirectory,
-  FileBrowserFile
+  FileBrowserFile,
+  FileBrowserPage
 } from '@/types/file-manager';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
@@ -85,7 +83,6 @@ const keywordDraft = ref('');
 const searchScope = ref<FileSearchScope>('CURRENT');
 const fileKind = ref('');
 const browserError = ref<string | null>(null);
-const actionKey = ref<string | null>(null);
 const selectedFile = ref<FileBrowserFile | null>(null);
 const directoryDrawerOpen = ref(false);
 const detailDrawerOpen = ref(false);
@@ -95,13 +92,18 @@ const selectedKey = computed(() => {
   const fileId = selectedFile.value?.access.identity.fileId;
   return fileId ? `file:${fileId}` : null;
 });
+const readOnlyPage = computed<FileBrowserPage>(() => ({
+  ...controller.page,
+  files: controller.page.files.map(stripGateAContentActions)
+}));
+const readOnlySelectedFile = computed(() => selectedFile.value
+  ? stripGateAContentActions(selectedFile.value)
+  : null);
 
 watch(
-  () => [props.workspace.projectId, props.workspace.token] as const,
-  ([projectId, token], previous) => {
-    if (!previous || (projectId === previous[0] && token === previous[1])) {
-      return;
-    }
+  () => props.workspace.projectId,
+  (projectId, previousProjectId) => {
+    if (previousProjectId === undefined || projectId === previousProjectId) return;
     resetSelection();
     void run(() => controller.replaceWorkspace(props.workspace));
   }
@@ -155,16 +157,21 @@ function openRoot(): void {
 }
 
 function selectFile(file: FileBrowserFile): void {
-  selectedFile.value = file;
+  const requestedProjectId = props.workspace.projectId;
+  selectedFile.value = stripGateAContentActions(file);
   detailDrawerOpen.value = window.matchMedia('(max-width: 1390px)').matches;
   const fileId = file.access.identity.fileId;
   if (!fileId) return;
   void readUnifiedFileDetail(props.workspace, fileId)
     .then((detail) => {
-      if (!active || selectedFile.value?.access.identity.fileId !== fileId) {
+      if (
+        !active
+        || props.workspace.projectId !== requestedProjectId
+        || selectedFile.value?.access.identity.fileId !== fileId
+      ) {
         return;
       }
-      selectedFile.value = detail;
+      selectedFile.value = stripGateAContentActions(detail);
     })
     .catch((error) => {
       if (!active) return;
@@ -177,66 +184,16 @@ function selectFile(file: FileBrowserFile): void {
     });
 }
 
-function previewFile(file: FileBrowserFile): void {
-  const previewWindow = window.open('about:blank', '_blank');
-  if (previewWindow) {
-    previewWindow.opener = null;
-  }
-  void runFileAction(file, 'PREVIEW')
-    .then((contentPath) => {
-      if (previewWindow && !previewWindow.closed) {
-        previewWindow.location.replace(contentPath);
-        return;
-      }
-      window.open(contentPath, '_blank', 'noopener,noreferrer');
-    })
-    .catch(() => {
-      previewWindow?.close();
-    });
-}
-
-function downloadFile(file: FileBrowserFile): void {
-  void runFileAction(file, 'DOWNLOAD')
-    .then((contentPath) => {
-      const downloadAnchor = document.createElement('a');
-      downloadAnchor.href = contentPath;
-      downloadAnchor.rel = 'noopener';
-      downloadAnchor.download = '';
-      downloadAnchor.click();
-    })
-    .catch(() => undefined);
-}
-
-async function runFileAction(
-  file: FileBrowserFile,
-  action: 'PREVIEW' | 'DOWNLOAD'
-): Promise<string> {
-  const fileId = file.access.identity.fileId;
-  if (!fileId || actionKey.value) {
-    throw new Error('file action unavailable');
-  }
-  browserError.value = null;
-  actionKey.value = `${action.toLowerCase()}:${fileId}`;
-  try {
-    const ticket = await issueUnifiedFileAccessTicket(
-      props.workspace,
-      fileId,
-      action
-    );
-    return ticket.contentPath;
-  } catch (error) {
-    if (active) {
-      const message = friendlyCollaborationError(error);
-      if (isWorkspaceSessionInvalid(error)) {
-        emit('sessionInvalid', message);
-      } else {
-        browserError.value = message;
-      }
+function stripGateAContentActions(file: FileBrowserFile): FileBrowserFile {
+  return {
+    ...file,
+    access: {
+      ...file.access,
+      allowedActions: file.access.allowedActions.filter(
+        (action) => action === 'VIEW'
+      )
     }
-    throw error;
-  } finally {
-    actionKey.value = null;
-  }
+  };
 }
 
 function closeDetail(): void {

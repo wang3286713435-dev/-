@@ -10,12 +10,11 @@ export interface CollaborationLaunchTicket {
 const collaborationOrigin = import.meta.env.VITE_COLLABORATION_ORIGIN
   || 'https://collab.zhuoyusmart.top';
 
-export async function issueCollaborationLaunchTicket(projectId: number, jobId?: number) {
+export async function issueCollaborationLaunchTicket(projectId: number) {
   const { data } = await http.post<ApiResponse<CollaborationLaunchTicket>>(
     `/api/core/projects/${projectId}/collaboration-launch-tickets`,
     {
-      target: 'BIM',
-      ...(jobId !== undefined ? { jobId } : {})
+      target: 'HOME'
     }
   );
   const ticket = data.data;
@@ -24,6 +23,10 @@ export async function issueCollaborationLaunchTicket(projectId: number, jobId?: 
   }
   return {
     ...ticket,
-    launchUrl: validateCollaborationLaunchUrl(ticket.launchUrl, collaborationOrigin).toString()
+    launchUrl: validateCollaborationLaunchUrl(
+      ticket.launchUrl,
+      collaborationOrigin,
+      import.meta.env.DEV
+    ).toString()
   };
 }

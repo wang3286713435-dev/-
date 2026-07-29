@@ -26,7 +26,7 @@ export function listProjectMembers(
 ): Promise<CollaborationProjectMember[]> {
   return collaborationRequest(
     workspacePath(workspace, 'members'),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -41,7 +41,6 @@ export function updateProjectMemberUnit(
     workspacePath(workspace, `members/${memberId}`),
     {
       method: 'PATCH',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -58,7 +57,6 @@ export function replaceProjectMemberRoles(
     workspacePath(workspace, `members/${memberId}/roles`),
     {
       method: 'PUT',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -75,7 +73,6 @@ export async function disableProjectMember(
     workspacePath(workspace, `members/${memberId}:disable`),
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -88,7 +85,7 @@ export function listProjectRoles(
 ): Promise<CollaborationProjectRole[]> {
   return collaborationRequest(
     workspacePath(workspace, 'roles'),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -102,7 +99,6 @@ export function createProjectRole(
     workspacePath(workspace, 'roles'),
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -119,7 +115,6 @@ export function updateProjectRole(
     workspacePath(workspace, `roles/${roleId}`),
     {
       method: 'PATCH',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -136,7 +131,6 @@ export async function disableProjectRole(
     workspacePath(workspace, `roles/${roleId}:disable`),
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -149,7 +143,7 @@ export function listProjectUnits(
 ): Promise<CollaborationProjectUnit[]> {
   return collaborationRequest(
     workspacePath(workspace, 'units'),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -163,7 +157,6 @@ export function createProjectUnit(
     workspacePath(workspace, 'units'),
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -180,7 +173,6 @@ export function updateProjectUnit(
     workspacePath(workspace, `units/${unitId}`),
     {
       method: 'PATCH',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -195,8 +187,7 @@ export async function disableProjectUnit(
   await collaborationRequest(
     workspacePath(workspace, `units/${unitId}:disable`),
     {
-      method: 'POST',
-      workspaceToken: workspace.token
+      method: 'POST'
     },
     fetcher
   );
@@ -211,7 +202,6 @@ export function createWebInvitation(
     workspacePath(workspace, 'web-invitations'),
     {
       method: 'POST',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher
@@ -224,7 +214,7 @@ export function listWebInvitations(
 ): Promise<CollaborationWebInvitation[]> {
   return collaborationRequest(
     workspacePath(workspace, 'web-invitations'),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -237,8 +227,7 @@ export async function revokeWebInvitation(
   await collaborationRequest<null>(
     workspacePath(workspace, `web-invitations/${invitationId}:revoke`),
     {
-      method: 'POST',
-      workspaceToken: workspace.token
+      method: 'POST'
     },
     fetcher
   );

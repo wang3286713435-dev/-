@@ -71,31 +71,29 @@ const route = useRoute();
 
 const allNavigation = [
   { name: 'project-overview', label: '概览', marker: '概' },
-  { name: 'project-files', label: '文件', marker: '文' },
-  { name: 'project-models', label: '模型', marker: '模' },
-  { name: 'project-team', label: '团队', marker: '团' },
-  { name: 'project-business', label: '经营', marker: '经' }
+  { name: 'project-team', label: '成员', marker: '员' },
+  { name: 'project-messages', label: '消息', marker: '消' },
+  { name: 'project-resources', label: '资源', marker: '资' }
 ] as const;
 
 const navigation = computed(() => allNavigation.filter((item) => canNavigate(item.name)));
 
 function isNavigationActive(name: typeof allNavigation[number]['name']): boolean {
-  return route.name === name
-    || (name === 'project-models' && route.name === 'project-model-detail');
+  return route.name === name;
 }
 
 function canNavigate(name: typeof allNavigation[number]['name']): boolean {
   if (name === 'project-overview') return true;
-  if (name === 'project-files') {
-    return hasProjectPermission(props.permissions, 'FILE', 'VIEW');
-  }
-  if (name === 'project-models') {
-    return hasProjectPermission(props.permissions, 'BIM', 'VIEW');
-  }
   if (name === 'project-team') {
     return hasProjectPermission(props.permissions, 'TEAM', 'VIEW');
   }
-  return hasProjectPermission(props.permissions, 'BUSINESS', 'VIEW')
-    && hasProjectPermission(props.permissions, 'BUSINESS', 'EDIT');
+  if (name === 'project-messages') {
+    return hasProjectPermission(props.permissions, 'CHAT', 'VIEW');
+  }
+  if (name === 'project-resources') {
+    return hasProjectPermission(props.permissions, 'FILE', 'VIEW')
+      || hasProjectPermission(props.permissions, 'BIM', 'VIEW_METADATA');
+  }
+  return false;
 }
 </script>

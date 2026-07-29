@@ -8,7 +8,7 @@ export function listProjectEngineeringTree(
 ): Promise<CollaborationEngineeringNode[]> {
   return collaborationRequest(
     `/api/collaboration/projects/${workspace.projectId}/engineering-tree`,
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }

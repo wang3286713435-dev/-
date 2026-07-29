@@ -11,7 +11,7 @@ export function getProjectBusinessProfile(
 ): Promise<CollaborationProjectBusinessProfile> {
   return collaborationRequest(
     projectBusinessPath(workspace),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -25,7 +25,6 @@ export function updateProjectBusinessProfile(
     projectBusinessPath(workspace),
     {
       method: 'PUT',
-      workspaceToken: workspace.token,
       body: request
     },
     fetcher

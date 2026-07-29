@@ -7,11 +7,13 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.application.CollaborationBoundWorkspaceTransactionService;
 import com.zhuoyu.delivery.collaboration.application.CollaborationDtos;
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
 import com.zhuoyu.delivery.collaboration.assetaccess.repository.JdbcAssetAccessSessionRepository;
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.config.CollaborationMessagingProperties;
 import com.zhuoyu.delivery.collaboration.membership.repository.JdbcProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.JdbcProjectRoleRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
@@ -25,9 +27,14 @@ import com.zhuoyu.delivery.collaboration.session.application.ProjectSessionInval
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcLaunchTicketRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcViewerSessionRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcWorkspaceSessionRepository;
+import com.zhuoyu.delivery.collaboration.session.repository.ArchivedProjectReadRepository;
+import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdentityProvider;
+import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureGate;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
+import com.zhuoyu.delivery.core.auth.repository.WebSessionStore;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
+import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
@@ -157,6 +164,9 @@ class ProjectTeamCommittedReconciliationTransactionTest {
                 member_type VARCHAR(16) NOT NULL,
                 status VARCHAR(16) NOT NULL,
                 auth_version BIGINT NOT NULL,
+                messaging_episode BIGINT NOT NULL DEFAULT 1,
+                messaging_episode_started_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                messaging_episode_auth_version BIGINT NOT NULL DEFAULT 1,
                 invited_by BIGINT NULL,
                 joined_at TIMESTAMP NOT NULL,
                 disabled_at TIMESTAMP NULL,
@@ -216,7 +226,10 @@ class ProjectTeamCommittedReconciliationTransactionTest {
             CREATE TABLE collab_workspace_sessions (
                 id BIGINT PRIMARY KEY,
                 token_hash VARCHAR(43) NOT NULL UNIQUE,
+                web_session_id VARCHAR(64) NULL,
                 user_id BIGINT NOT NULL,
+                account_auth_version BIGINT NULL,
+                audience VARCHAR(32) NULL,
                 project_id BIGINT NOT NULL,
                 member_id BIGINT NOT NULL,
                 member_auth_version BIGINT NOT NULL,
@@ -250,7 +263,12 @@ class ProjectTeamCommittedReconciliationTransactionTest {
             31L, 503L, "ACTIVE", 7L, java.sql.Timestamp.from(NOW.minusSeconds(3600))
         );
         jdbcTemplate.getJdbcTemplate().update(
-            "INSERT INTO collab_project_members VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            """
+            INSERT INTO collab_project_members (
+                id, project_id, user_id, unit_id, member_type, status,
+                auth_version, invited_by, joined_at, disabled_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
             81L, 503L, 7L, null, "INTERNAL", "ACTIVE", 4L, 7L,
             java.sql.Timestamp.from(NOW.minusSeconds(3600)), null
         );
@@ -449,6 +467,11 @@ class ProjectTeamCommittedReconciliationTransactionTest {
         }
 
         @Bean
+        ProjectAuthorizationApplicationService projectAuthorization() {
+            return mock(ProjectAuthorizationApplicationService.class);
+        }
+
+        @Bean
         SecurityPrincipalAccessor principalAccessor() {
             return mock(SecurityPrincipalAccessor.class);
         }
@@ -474,10 +497,24 @@ class ProjectTeamCommittedReconciliationTransactionTest {
         }
 
         @Bean
+        ArchivedProjectReadRepository archivedProjectReadRepository() {
+            return mock(ArchivedProjectReadRepository.class);
+        }
+
+        @Bean
+        CollaborationMessagingFeatureGate messagingFeatureGate() {
+            CollaborationMessagingProperties properties = new CollaborationMessagingProperties();
+            properties.setEnabled(true);
+            return new CollaborationMessagingFeatureGate(properties);
+        }
+
+        @Bean
         CollaborationApplicationService collaborationService(
             SecurityPrincipalAccessor principalAccessor,
             ProjectAccessApplicationService projectAccess,
+            ProjectAuthorizationApplicationService projectAuthorization,
             UserAccountRepository userAccounts,
+            WebSessionStore webSessions,
             LightweightJobRepository jobs,
             RevisionPreviewSourceService revisionSources,
             JdbcLaunchTicketRepository launchTickets,
@@ -489,14 +526,20 @@ class ProjectTeamCommittedReconciliationTransactionTest {
             ProjectTeamWriteGuard teamWriteGuard,
             ProjectMembershipGuard membershipGuard,
             ProjectRoleRepository roles,
-            CollaborationTokenCodec tokenCodec,
+            BoundWorkspaceIdentityProvider boundIdentityProvider,
+            ArchivedProjectReadRepository archivedProjectReads,
+        CollaborationMessagingFeatureGate messagingFeatureGate,
+        CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions,
+        CollaborationTokenCodec tokenCodec,
             Clock clock,
             ProjectAuditService audit
         ) {
             return new CollaborationApplicationService(
                 principalAccessor,
                 projectAccess,
+                projectAuthorization,
                 userAccounts,
+                webSessions,
                 jobs,
                 revisionSources,
                 launchTickets,
@@ -508,11 +551,54 @@ class ProjectTeamCommittedReconciliationTransactionTest {
                 teamWriteGuard,
                 membershipGuard,
                 roles,
+                boundIdentityProvider,
+                archivedProjectReads,
+                messagingFeatureGate,
+                boundWorkspaceTransactions,
                 tokenCodec,
                 new CollaborationProperties(),
                 clock,
                 audit
             );
+        }
+
+        @Bean
+        CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions(
+            WebSessionStore webSessions,
+            UserAccountRepository userAccounts,
+            ProjectSpaceRepository projectSpaces,
+            ProjectAccessApplicationService projectAccess,
+            ProjectMembershipRepository memberships,
+            ProjectRoleRepository roles,
+            JdbcWorkspaceSessionRepository workspaceSessions,
+            ArchivedProjectReadRepository archivedProjectReads,
+            CollaborationMessagingFeatureGate messagingFeatureGate,
+            CollaborationTokenCodec tokenCodec,
+            Clock clock
+        ) {
+            return new CollaborationBoundWorkspaceTransactionService(
+                webSessions,
+                userAccounts,
+                projectSpaces,
+                projectAccess,
+                memberships,
+                roles,
+                workspaceSessions,
+                archivedProjectReads,
+                messagingFeatureGate,
+                tokenCodec,
+                clock
+            );
+        }
+
+        @Bean
+        BoundWorkspaceIdentityProvider boundWorkspaceIdentityProvider() {
+            return () -> java.util.Optional.empty();
+        }
+
+        @Bean
+        WebSessionStore webSessions() {
+            return mock(WebSessionStore.class);
         }
 
         @Bean

@@ -5,6 +5,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -15,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamManagementService;
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
@@ -48,8 +50,15 @@ class ProjectTeamControllerTest {
         collaborationService = mock(CollaborationApplicationService.class);
         managementService = mock(ProjectTeamManagementService.class);
         portalRepository = mock(JdbcCollaborationPortalRepository.class);
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setTeamManagementEnabled(true);
         mockMvc = MockMvcBuilders.standaloneSetup(
-                new ProjectTeamController(collaborationService, managementService, portalRepository)
+                new ProjectTeamController(
+                    collaborationService,
+                    managementService,
+                    portalRepository,
+                    properties
+                )
             )
             .setMessageConverters(new MappingJackson2HttpMessageConverter(
                 Jackson2ObjectMapperBuilder.json()
@@ -58,6 +67,60 @@ class ProjectTeamControllerTest {
             ))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+    }
+
+    @Test
+    void gateARejectsEveryTeamWriteBeforeAuthorizationOrMutation() throws Exception {
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setTeamManagementEnabled(false);
+        MockMvc gated = MockMvcBuilders.standaloneSetup(
+                new ProjectTeamController(
+                    collaborationService,
+                    managementService,
+                    portalRepository,
+                    properties
+                )
+            )
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
+
+        gated.perform(patch("/api/collaboration/projects/503/members/81")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"unitId\":301}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+        gated.perform(put("/api/collaboration/projects/503/members/81/roles")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleIds\":[901],\"changeReason\":\"test\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/members/81:disable")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"changeReason\":\"test\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/roles")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(roleJson("BIM查看人", "只读", null)))
+            .andExpect(status().isForbidden());
+        gated.perform(patch("/api/collaboration/projects/503/roles/901")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(roleJson("BIM复核人", "只读", "test")))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/roles/901:disable")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"changeReason\":\"test\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/units")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"unitName\":\"项目顾问\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(patch("/api/collaboration/projects/503/units/301")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"unitName\":\"设计顾问\",\"unitType\":\"DESIGN\"}"))
+            .andExpect(status().isForbidden());
+        gated.perform(post("/api/collaboration/projects/503/units/301:disable"))
+            .andExpect(status().isForbidden());
+
+        verifyNoInteractions(collaborationService, managementService, portalRepository);
     }
 
     @Test

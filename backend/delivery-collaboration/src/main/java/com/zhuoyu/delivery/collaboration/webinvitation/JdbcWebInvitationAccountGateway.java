@@ -121,12 +121,15 @@ public class JdbcWebInvitationAccountGateway implements WebInvitationAccountGate
         if (!memberIds.isEmpty()) {
             Long memberId = memberIds.getFirst();
             jdbcTemplate.update("""
-                UPDATE collab_project_members
-                SET unit_id = :unitId,
-                    member_type = 'EXTERNAL',
-                    status = 'ACTIVE',
-                    auth_version = auth_version + 1,
-                    invited_by = :invitedBy,
+            UPDATE collab_project_members
+            SET unit_id = :unitId,
+                member_type = 'EXTERNAL',
+                status = 'ACTIVE',
+                messaging_episode_auth_version = auth_version + 1,
+                auth_version = auth_version + 1,
+                messaging_episode = messaging_episode + 1,
+                messaging_episode_started_at = CURRENT_TIMESTAMP(6),
+                invited_by = :invitedBy,
                     disabled_at = NULL
                 WHERE project_id = :projectId
                   AND id = :memberId
@@ -140,9 +143,10 @@ public class JdbcWebInvitationAccountGateway implements WebInvitationAccountGate
         var keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO collab_project_members (
-                project_id, user_id, unit_id, member_type, status,
+                public_id, project_id, user_id, unit_id, member_type, status,
                 auth_version, invited_by
             ) VALUES (
+                CONCAT('mbr_', LOWER(HEX(RANDOM_BYTES(16)))),
                 :projectId, :userId, :unitId, 'EXTERNAL', 'ACTIVE',
                 1, :invitedBy
             )

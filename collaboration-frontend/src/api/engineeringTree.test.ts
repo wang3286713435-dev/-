@@ -4,18 +4,22 @@ import test from 'node:test';
 import { listProjectEngineeringTree } from './engineeringTree';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: 'C 塔项目',
   roleCode: 'PARTICIPANT',
   roleName: '项目员工',
   targetPath: '/p/503/models',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'legacy-alias-must-not-win'
-};
+  expiresAt: '2099-07-20T00:00:00Z'
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
-test('engineering tree is derived only from the active workspace project and session', async () => {
+test('engineering tree derives project scope from public workspace state and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -51,9 +55,10 @@ test('engineering tree is derived only from the active workspace project and ses
     '/api/collaboration/projects/503/engineering-tree'
   );
   assert.equal(capturedInit?.method ?? 'GET', 'GET');
+  assert.equal(capturedInit?.credentials, 'include');
   assert.equal(
     new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
-    'workspace-503'
+    null
   );
   assert.equal(tree[0]?.children[0]?.pathLabel, 'B2 / 结构');
 });

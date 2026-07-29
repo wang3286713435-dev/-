@@ -15,28 +15,32 @@ export type {
   ViewerSessionBootstrap
 } from '@/types/collaboration';
 
-export function exchangeLaunchId(launchId: string): Promise<CollaborationProjectSession> {
-  return exchangeLaunchIdRequest(launchId);
+export async function exchangeLaunchId(launchId: string): Promise<CollaborationProjectSession> {
+  const workspace = await exchangeLaunchIdRequest(launchId);
+  return {
+    projectId: workspace.projectId,
+    projectName: workspace.projectName,
+    roleCode: workspace.roleCode,
+    roleName: workspace.roleName,
+    targetPath: workspace.targetPath,
+    expiresAt: workspace.expiresAt
+  };
 }
 
 export function fetchProjectContext(
-  projectId: number,
-  sessionToken: string
+  projectId: number
 ): Promise<CollaborationProjectContext> {
   return collaborationRequest(
-    `/api/collaboration/projects/${projectId}/context`,
-    { workspaceToken: sessionToken }
+    `/api/collaboration/projects/${projectId}/context`
   );
 }
 
 export function createViewerSession(
   projectId: number,
-  jobId: number,
-  sessionToken: string
+  jobId: number
 ): Promise<ViewerSessionBootstrap> {
   return collaborationRequest(`/api/collaboration/projects/${projectId}/viewer-sessions`, {
     method: 'POST',
-    workspaceToken: sessionToken,
     body: { jobId }
   });
 }
@@ -44,12 +48,10 @@ export function createViewerSession(
 export function createProjectInvitation(
   projectId: number,
   jobId: number,
-  phone: string,
-  sessionToken: string
+  phone: string
 ): Promise<ProjectInvitationResult> {
   return collaborationRequest(`/api/collaboration/projects/${projectId}/invitations`, {
     method: 'POST',
-    workspaceToken: sessionToken,
     body: {
       phoneNumber: phone,
       provider: 'WECHAT_MINIPROGRAM',

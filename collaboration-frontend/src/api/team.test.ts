@@ -24,16 +24,20 @@ import type {
   CollaborationProjectRole
 } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: 'C 塔项目',
   roleCode: 'PROJECT_OWNER',
   roleName: '项目负责人',
   targetPath: '/p/503/overview',
-  expiresAt: '2026-07-13T00:30:00Z',
-  token: 'workspace-503',
-  sessionToken: 'legacy-alias-must-not-win'
-};
+  expiresAt: '2026-07-13T00:30:00Z'
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
 test('project member contract exposes the server authorization version', () => {
   const member: CollaborationProjectMember = {
@@ -72,7 +76,7 @@ test('project role contract distinguishes its description, type and status', () 
   ]);
 });
 
-test('team member list derives its project and credential from one active workspace', async () => {
+test('team member list derives project scope from public workspace state and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -99,12 +103,13 @@ test('team member list derives its project and credential from one active worksp
   const members = await listProjectMembers(workspace, fetcher);
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/members');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.equal(new Headers(capturedInit?.headers).get('Authorization'), null);
   assert.equal(members[0]?.memberId, 91);
 });
 
-test('project role catalog stays within the active workspace', async () => {
+test('project role catalog stays within the public workspace and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -131,11 +136,12 @@ test('project role catalog stays within the active workspace', async () => {
   const roles = await listProjectRoles(workspace, fetcher);
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/roles');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.equal(roles[0]?.roleCode, 'PROJECT_OWNER');
 });
 
-test('project unit catalog stays within the active workspace', async () => {
+test('project unit catalog stays within the public workspace and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -153,11 +159,12 @@ test('project unit catalog stays within the active workspace', async () => {
   const units = await listProjectUnits(workspace, fetcher);
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/units');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.equal(units[0]?.unitId, 5);
 });
 
-test('web invitation uses the active workspace and never repeats projectId in its body', async () => {
+test('web invitation uses the public workspace, Cookie and never repeats projectId in its body', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -185,7 +192,8 @@ test('web invitation uses the active workspace and never repeats projectId in it
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/web-invitations');
   assert.equal(capturedInit?.method, 'POST');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.deepEqual(JSON.parse(String(capturedInit?.body)), {
     phoneNumber: '13800138000',
     inviteeName: '外部设计师',
@@ -195,7 +203,7 @@ test('web invitation uses the active workspace and never repeats projectId in it
   assert.equal(invitation.invitationId, 701);
 });
 
-test('web invitation list exposes only management metadata inside the active workspace', async () => {
+test('web invitation list exposes only management metadata through the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -225,12 +233,13 @@ test('web invitation list exposes only management metadata inside the active wor
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/web-invitations');
   assert.equal(capturedInit?.method ?? 'GET', 'GET');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.deepEqual([invitations[0]?.status, invitations[0]?.activatedAt], ['ISSUED', null]);
   assert.equal('activationId' in (invitations[0] ?? {}), false);
 });
 
-test('web invitation revocation is scoped to the active workspace', async () => {
+test('web invitation revocation is scoped to the public workspace and Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -249,7 +258,8 @@ test('web invitation revocation is scoped to the active workspace', async () => 
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/web-invitations/701:revoke');
   assert.equal(capturedInit?.method, 'POST');
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
 });
 
 test('member unit update keeps the member id in the resource path and allows a null unit', async () => {
@@ -281,7 +291,8 @@ test('member unit update keeps the member id in the resource path and allows a n
   assert.equal(capturedInput, '/api/collaboration/projects/503/members/91');
   assert.equal(capturedInit?.method, 'PATCH');
   assert.deepEqual(JSON.parse(String(capturedInit?.body)), { unitId: null });
-  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.equal(member.authVersion, 5);
 });
 

@@ -160,11 +160,12 @@
             <div class="project-detail-card__actions">
               <el-button type="primary" @click="openProject(activeProject)">进入项目</el-button>
               <el-button
+                v-if="activeProject.canEnterCollaboration"
                 type="success"
                 :loading="collaborationLaunchingProjectId === activeProject.projectId"
                 @click="openCollaboration(activeProject)"
               >
-                BIM 协同
+                项目协同
               </el-button>
               <el-button @click="openProjectFiles(activeProject)">文件管理</el-button>
               <el-button @click="openBusinessDialog(activeProject)">维护属性</el-button>
@@ -795,6 +796,7 @@ function openProjectFiles(project: AssetProject) {
 }
 
 async function openCollaboration(project: AssetProject) {
+  if (!project.canEnterCollaboration) return;
   if (collaborationLaunchingProjectId.value !== null) return;
   collaborationLaunchingProjectId.value = project.projectId;
   try {

@@ -83,11 +83,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useRouter } from 'vue-router';
 
-import { changeCurrentUserPassword, updateCurrentUserProfile } from '@/modules/core/api/profile';
+import { updateCurrentUserProfile } from '@/modules/core/api/profile';
 import { useAuthStore } from '@/stores/auth';
 
 const authStore = useAuthStore();
+const router = useRouter();
 const profileSaving = ref(false);
 const passwordSaving = ref(false);
 
@@ -147,14 +149,15 @@ async function changePassword() {
   }
   passwordSaving.value = true;
   try {
-    await changeCurrentUserPassword({
-      currentPassword: passwordForm.currentPassword,
-      newPassword: passwordForm.newPassword
-    });
+    await authStore.changePassword(
+      passwordForm.currentPassword,
+      passwordForm.newPassword
+    );
     passwordForm.currentPassword = '';
     passwordForm.newPassword = '';
     passwordForm.confirmPassword = '';
-    ElMessage.success('密码已更新');
+    ElMessage.success('密码已更新，请重新登录');
+    await router.replace({ name: 'login' });
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '密码更新失败');
   } finally {

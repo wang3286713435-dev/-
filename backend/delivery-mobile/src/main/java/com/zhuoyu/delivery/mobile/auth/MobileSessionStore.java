@@ -8,6 +8,10 @@ public interface MobileSessionStore {
 
     void upsert(IssueSessionCommand command);
 
+    Optional<UserSessionAccount> lockUserForSession(Long userId);
+
+    Optional<RefreshBinding> findRefreshBinding(String refreshTokenHash);
+
     Optional<SessionRecord> findByRefreshHashForUpdate(String refreshTokenHash);
 
     void rotate(RotateSessionCommand command);
@@ -22,6 +26,7 @@ public interface MobileSessionStore {
 
     record IssueSessionCommand(
         Long userId,
+        Long userAuthVersion,
         String deviceId,
         String deviceName,
         String platform,
@@ -33,6 +38,12 @@ public interface MobileSessionStore {
         Long currentProjectId,
         Instant now
     ) {
+    }
+
+    record UserSessionAccount(String status, String accountType, Long authVersion) {
+    }
+
+    record RefreshBinding(Long userId) {
     }
 
     record RotateSessionCommand(

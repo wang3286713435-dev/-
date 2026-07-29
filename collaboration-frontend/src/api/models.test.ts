@@ -21,18 +21,22 @@ import {
 } from './models';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-const workspace: ActiveCollaborationWorkspace = {
+const workspace: ActiveCollaborationWorkspace = new Proxy({
   projectId: 503,
   projectName: 'C 塔项目',
   roleCode: 'PARTICIPANT',
   roleName: '项目员工',
   targetPath: '/p/503/models',
-  expiresAt: '2099-07-20T00:00:00Z',
-  token: 'workspace-503',
-  sessionToken: 'legacy-alias-must-not-win'
-};
+  expiresAt: '2099-07-20T00:00:00Z'
+}, {
+  get(target, property, receiver) {
+    assert.notEqual(property, 'token');
+    assert.notEqual(property, 'sessionToken');
+    return Reflect.get(target, property, receiver);
+  }
+});
 
-test('model list is explicitly scoped by the workspace project and session', async () => {
+test('model list derives project scope from public workspace state and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -52,9 +56,10 @@ test('model list is explicitly scoped by the workspace project and session', asy
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/models');
   assert.equal(capturedInit?.method ?? 'GET', 'GET');
+  assert.equal(capturedInit?.credentials, 'include');
   assert.equal(
     new Headers(capturedInit?.headers).get('X-Collaboration-Session'),
-    'workspace-503'
+    null
   );
   assert.equal(models[0]?.modelId, 301);
 });
@@ -174,7 +179,7 @@ test('upload status lookup is nested under the explicit workspace project', asyn
   assert.equal(upload.status, 'UPLOADED');
 });
 
-test('upload content uses the project-scoped raw endpoint and both required tickets', async () => {
+test('upload content uses the project-scoped raw endpoint with Cookie and only the upload ticket', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
   const fetcher: typeof fetch = async (input, init) => {
@@ -205,7 +210,8 @@ test('upload content uses the project-scoped raw endpoint and both required tick
     '/api/collaboration/projects/503/model-uploads/upload-2/content'
   );
   assert.equal(capturedInit?.body, bytes);
-  assert.equal(headers.get('X-Collaboration-Session'), 'workspace-503');
+  assert.equal(capturedInit?.credentials, 'include');
+  assert.equal(headers.get('X-Collaboration-Session'), null);
   assert.equal(headers.get('X-Collaboration-Upload-Ticket'), 'one-time-ticket-2');
 });
 

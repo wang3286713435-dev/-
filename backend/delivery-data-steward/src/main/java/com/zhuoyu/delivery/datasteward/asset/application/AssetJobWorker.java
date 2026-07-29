@@ -15,9 +15,16 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
+@ConditionalOnProperty(
+    prefix = "delivery.asset.job-worker",
+    name = "enabled",
+    havingValue = "true",
+    matchIfMissing = true
+)
 public class AssetJobWorker {
 
     private static final Logger log = LoggerFactory.getLogger(AssetJobWorker.class);

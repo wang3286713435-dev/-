@@ -10,6 +10,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcMobileSessionStore implements MobileSessionStore {
@@ -21,14 +23,41 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
     }
 
     @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<UserSessionAccount> lockUserForSession(Long userId) {
+        return jdbcTemplate.query("""
+            SELECT status, account_type, auth_version
+            FROM core_users
+            WHERE id = :userId
+              AND deleted = 0
+            FOR UPDATE
+            """, new MapSqlParameterSource("userId", userId),
+            (resultSet, rowNumber) -> new UserSessionAccount(
+                resultSet.getString("status"),
+                resultSet.getString("account_type"),
+                resultSet.getLong("auth_version")
+            )).stream().findFirst();
+    }
+
+    @Override
+    public Optional<RefreshBinding> findRefreshBinding(String refreshTokenHash) {
+        return jdbcTemplate.queryForList("""
+            SELECT user_id
+            FROM mobile_device_sessions
+            WHERE refresh_token_hash = :refreshTokenHash
+            """, new MapSqlParameterSource("refreshTokenHash", refreshTokenHash), Long.class)
+            .stream()
+            .findFirst()
+            .map(RefreshBinding::new);
+    }
+
+    @Override
     public void upsert(IssueSessionCommand command) {
         MapSqlParameterSource parameters = issueParameters(command);
         int updated = jdbcTemplate.update("""
             UPDATE mobile_device_sessions
             SET device_name = :deviceName,
-                user_auth_version = (
-                    SELECT auth_version FROM core_users WHERE id = :userId
-                ),
+                user_auth_version = :userAuthVersion,
                 platform = :platform,
                 system_info = :systemInfo,
                 access_token_hash = :accessTokenHash,
@@ -54,9 +83,7 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
                     access_expires_at, refresh_expires_at, current_project_id,
                     status, rotation_counter, last_seen_at
                 ) VALUES (
-                    :userId, (
-                        SELECT auth_version FROM core_users WHERE id = :userId
-                    ), :deviceId, :deviceName, :platform, :systemInfo,
+                    :userId, :userAuthVersion, :deviceId, :deviceName, :platform, :systemInfo,
                     :accessTokenHash, :refreshTokenHash,
                     :accessExpiresAt, :refreshExpiresAt, :currentProjectId,
                     'ACTIVE', 0, :now
@@ -66,9 +93,7 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
             int racedUpdate = jdbcTemplate.update("""
                 UPDATE mobile_device_sessions
                 SET device_name = :deviceName,
-                    user_auth_version = (
-                        SELECT auth_version FROM core_users WHERE id = :userId
-                    ),
+                    user_auth_version = :userAuthVersion,
                     platform = :platform,
                     system_info = :systemInfo,
                     access_token_hash = :accessTokenHash,
@@ -199,6 +224,7 @@ public class JdbcMobileSessionStore implements MobileSessionStore {
     private MapSqlParameterSource issueParameters(IssueSessionCommand command) {
         return new MapSqlParameterSource()
             .addValue("userId", command.userId())
+            .addValue("userAuthVersion", command.userAuthVersion())
             .addValue("deviceId", command.deviceId())
             .addValue("deviceName", command.deviceName())
             .addValue("platform", command.platform())

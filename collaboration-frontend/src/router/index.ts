@@ -3,13 +3,10 @@ import { createRouter, createWebHistory } from 'vue-router';
 import ActivateView from '@/views/ActivateView.vue';
 import LaunchView from '@/views/LaunchView.vue';
 import LoginView from '@/views/LoginView.vue';
-import ProjectBimView from '@/views/ProjectBimView.vue';
-import ProjectBusinessView from '@/views/ProjectBusinessView.vue';
-import ProjectFilesView from '@/views/ProjectFilesView.vue';
 import ProjectLobbyView from '@/views/ProjectLobbyView.vue';
-import ProjectModelDetailView from '@/views/ProjectModelDetailView.vue';
-import ProjectModelsView from '@/views/ProjectModelsView.vue';
+import ProjectMessagesView from '@/views/ProjectMessagesView.vue';
 import ProjectOverviewView from '@/views/ProjectOverviewView.vue';
+import ProjectPendingFeatureView from '@/views/ProjectPendingFeatureView.vue';
 import ProjectTeamView from '@/views/ProjectTeamView.vue';
 import WeComEntryView from '@/views/WeComEntryView.vue';
 import WeComErrorView from '@/views/WeComErrorView.vue';
@@ -23,16 +20,15 @@ export const router = createRouter({
     projectLobbyView: ProjectLobbyView,
     launchView: LaunchView,
     projectOverviewView: ProjectOverviewView,
-    projectFilesView: ProjectFilesView,
-    projectModelsView: ProjectModelsView,
-    projectModelDetailView: ProjectModelDetailView,
-    projectBusinessView: ProjectBusinessView,
     projectTeamView: ProjectTeamView,
-    projectBimView: ProjectBimView,
+    projectMessagesView: ProjectMessagesView,
+    pendingFeatureView: ProjectPendingFeatureView,
     weComEntryView: WeComEntryView,
     weComErrorView: WeComErrorView
   }, {
-    weComEnabled: import.meta.env.VITE_ENABLE_WECOM === 'true'
+    weComEnabled: import.meta.env.VITE_ENABLE_WECOM === 'true',
+    externalMembersEnabled:
+      import.meta.env.VITE_ENABLE_EXTERNAL_MEMBERS === 'true'
   }),
   scrollBehavior: () => ({ top: 0 })
 });

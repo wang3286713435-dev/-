@@ -335,7 +335,8 @@ public class AgentApplicationService {
             project.indexEligibility(),
             project.businessProfile(),
             project.membersSummary(),
-            project.favorite()
+            project.favorite(),
+            false
         );
     }
 

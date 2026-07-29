@@ -7,21 +7,22 @@ export function buildCollaborationRoutes(components: {
   projectLobbyView: Component;
   launchView: Component;
   projectOverviewView: Component;
-  projectFilesView: Component;
-  projectModelsView: Component;
-  projectModelDetailView: Component;
-  projectBusinessView: Component;
   projectTeamView: Component;
-  projectBimView: Component;
+  projectMessagesView?: Component;
+  pendingFeatureView?: Component;
   weComEntryView: Component;
   weComErrorView: Component;
+  [key: string]: Component | undefined;
 }, options: {
   weComEnabled?: boolean;
+  externalMembersEnabled?: boolean;
 } = {}): RouteRecordRaw[] {
   return [
     { path: '/', redirect: '/login' },
     { path: '/login', name: 'login', component: components.loginView },
-    { path: '/activate', name: 'activate', component: components.activateView },
+    ...(options.externalMembersEnabled ? [
+      { path: '/activate', name: 'activate', component: components.activateView }
+    ] : []),
     { path: '/projects', name: 'projects', component: components.projectLobbyView },
     { path: '/launch', name: 'launch', component: components.launchView },
     {
@@ -47,34 +48,28 @@ export function buildCollaborationRoutes(components: {
       component: components.projectOverviewView
     },
     {
-      path: '/p/:projectId/files',
-      name: 'project-files',
-      component: components.projectFilesView
-    },
-    {
-      path: '/p/:projectId/models',
-      name: 'project-models',
-      component: components.projectModelsView
-    },
-    {
-      path: '/p/:projectId/models/:modelId',
-      name: 'project-model-detail',
-      component: components.projectModelDetailView
-    },
-    {
-      path: '/p/:projectId/business',
-      name: 'project-business',
-      component: components.projectBusinessView
-    },
-    {
       path: '/p/:projectId/team',
       name: 'project-team',
       component: components.projectTeamView
     },
     {
-      path: '/p/:projectId/bim',
-      name: 'project-bim',
-      component: components.projectBimView
+      path: '/p/:projectId/messages',
+      name: 'project-messages',
+      component: components.projectMessagesView
+        ?? components.pendingFeatureView
+        ?? components.projectOverviewView
+    },
+    {
+      path: '/p/:projectId/resources',
+      name: 'project-resources',
+      component: components.pendingFeatureView ?? components.projectOverviewView
+    },
+    {
+      path: '/p/:projectId/:pathMatch(.*)*',
+      redirect: (target) => ({
+        name: 'project-overview',
+        params: { projectId: target.params.projectId }
+      })
     },
     { path: '/:pathMatch(.*)*', redirect: '/login' }
   ];

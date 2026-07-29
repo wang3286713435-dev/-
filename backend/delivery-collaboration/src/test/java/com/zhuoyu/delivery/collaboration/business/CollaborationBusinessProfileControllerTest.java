@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.collaboration.business;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectOwnerActionGuard;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos.ProjectBusinessProfile;
@@ -34,9 +36,32 @@ class CollaborationBusinessProfileControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(CollaborationBusinessProfileService.class);
-        mockMvc = MockMvcBuilders.standaloneSetup(new CollaborationBusinessProfileController(service))
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setBusinessWritesEnabled(true);
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                new CollaborationBusinessProfileController(service, properties)
+            )
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+    }
+
+    @Test
+    void gateARejectsBusinessWritesBeforeCallingTheService() throws Exception {
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setBusinessWritesEnabled(false);
+        MockMvc gated = MockMvcBuilders.standaloneSetup(
+                new CollaborationBusinessProfileController(service, properties)
+            )
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
+
+        gated.perform(put("/api/collaboration/projects/503/business-profile")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedVersion\":8}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+
+        verifyNoInteractions(service);
     }
 
     @Test
@@ -123,7 +148,8 @@ class CollaborationBusinessProfileControllerTest {
             .withBean(BusinessProfileGateway.class, () -> mock(BusinessProfileGateway.class))
             .withUserConfiguration(
                 CollaborationBusinessProfileService.class,
-                CollaborationBusinessProfileController.class
+                CollaborationBusinessProfileController.class,
+                CollaborationProperties.class
             )
             .run(context -> {
                 assertThat(context.getStartupFailure()).isNull();

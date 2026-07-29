@@ -59,7 +59,24 @@ public class PlatformContractOpenApiConfiguration {
         "MobileViewerLaunchDto",
         "MobileViewerSessionDto",
         "PendingDownloadDto",
-        "PendingDownloadListResponse"
+        "PendingDownloadListResponse",
+        "MemberSummary",
+        "Message",
+        "ConversationSummary",
+        "ConversationListResponse",
+        "DirectConversationRequest",
+        "DirectConversationResponse",
+        "SendMessageRequest",
+        "SendMessageResponse",
+        "MessagePage",
+        "ReadPositionRequest",
+        "ReadPositionResponse",
+        "UnreadSummaryResponse",
+        "MentionPage",
+        "MentionCandidateListResponse",
+        "AuditTarget",
+        "AuditEvent",
+        "AuditEventPage"
     );
 
     private static final Map<String, List<String>> NULLABLE_FIELDS = nullableFields();
@@ -96,6 +113,10 @@ public class PlatformContractOpenApiConfiguration {
             "PERMISSION_CHANGED", "MODEL_STATE_CHANGED"
         ));
         addEnum(contractComponents, "ProjectChangeResourceType", List.of("FILE", "DIRECTORY", "MEMBERSHIP", "MODEL"));
+        addEnum(contractComponents, "CollaborationMessageType", List.of("TEXT"));
+        addEnum(contractComponents, "CollaborationConversationType", List.of(
+            "PROJECT_DISCUSSION", "DIRECT"
+        ));
         addGenericEnvelopes(contractComponents);
         addRecursiveMenuChildren(contractComponents);
 
@@ -120,6 +141,8 @@ public class PlatformContractOpenApiConfiguration {
         useEnum(components, "ProjectDirectoryDto", "systemKey", "SystemDirectoryKey");
         useEnum(components, "ProjectChangeDto", "eventType", "ProjectChangeEventType");
         useEnum(components, "ProjectChangeDto", "resourceType", "ProjectChangeResourceType");
+        useEnum(components, "Message", "type", "CollaborationMessageType");
+        useEnum(components, "ConversationSummary", "type", "CollaborationConversationType");
 
         restrictString(components, "MobileSessionDto", "tokenType", "Bearer");
         restrictString(components, "MobileViewerLaunchDto", "entryPath", "/mobile-viewer");
@@ -260,6 +283,12 @@ public class PlatformContractOpenApiConfiguration {
         ));
         fields.put("MobileViewerSessionDto", List.of("fileName", "viewerTicket", "returnPath"));
         fields.put("PendingDownloadDto", List.of("webUrl"));
+        fields.put("ConversationSummary", List.of("counterpart", "lastMessage"));
+        fields.put("ConversationListResponse", List.of("nextCursor", "incrementalCursor"));
+        fields.put("MessagePage", List.of("olderCursor", "incrementalCursor"));
+        fields.put("MentionPage", List.of("olderCursor", "incrementalCursor"));
+        fields.put("AuditEvent", List.of("traceId"));
+        fields.put("AuditEventPage", List.of("nextCursor"));
         return Map.copyOf(fields);
     }
 }

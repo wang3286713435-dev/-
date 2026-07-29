@@ -66,6 +66,12 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/models/*",
                     "/api/collaboration/projects/*/models/*/versions",
                     "/api/collaboration/projects/*/model-uploads/*",
+                    "/api/collaboration/projects/*/conversations",
+                    "/api/collaboration/projects/*/conversations/*/messages",
+                    "/api/collaboration/projects/*/mentions/me",
+                    "/api/collaboration/projects/*/unread-summary",
+                    "/api/collaboration/projects/*/mention-candidates",
+                    "/api/collaboration/projects/*/audit-events",
                     "/api/collaboration/asset-content/*",
                     "/api/public/model-share-assets/**"
                 ).permitAll()
@@ -88,11 +94,14 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/models/*:restore",
                     "/api/collaboration/projects/*/model-uploads/*:finalize",
                     "/api/public/model-shares/*:exchange",
-                    "/api/public/model-share-sessions/*:refresh"
+                    "/api/public/model-share-sessions/*:refresh",
+                    "/api/collaboration/projects/*/direct-conversations",
+                    "/api/collaboration/projects/*/conversations/*/messages"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PUT,
                     "/api/collaboration/projects/*/business-profile",
-                    "/api/collaboration/projects/*/model-uploads/*/content"
+                    "/api/collaboration/projects/*/model-uploads/*/content",
+                    "/api/collaboration/projects/*/conversations/*/read-position"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PATCH,
                     "/api/collaboration/projects/*/models/*/engineering-node"
@@ -111,6 +120,7 @@ public class SecurityConfig {
                     "/api/visualization-adapter/viewer-assets/**",
                     "/api/collaboration/auth/exchange",
                     "/api/collaboration/auth/password-login",
+                    "/api/collaboration/auth/csrf:bootstrap",
                     "/api/collaboration/auth/logout",
                     "/api/collaboration/auth/web-invitations/preview",
                     "/api/collaboration/auth/web-invitations/activate",

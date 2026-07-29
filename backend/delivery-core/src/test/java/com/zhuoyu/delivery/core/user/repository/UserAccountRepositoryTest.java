@@ -40,6 +40,25 @@ class UserAccountRepositoryTest {
     }
 
     @Test
+    void findByIdForUpdateUsesTheUserRowAsTheSessionLockAnchor() throws Exception {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        when(jdbcTemplate.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class)))
+            .thenAnswer(invocation -> {
+                executedSql.set(invocation.getArgument(0));
+                RowMapper<Object> rowMapper = invocation.getArgument(2);
+                return List.of(rowMapper.mapRow(userRow("COMPANY"), 0));
+            });
+
+        var locked = new UserAccountRepository(jdbcTemplate).findByIdForUpdate(9L);
+
+        assertThat(locked).isPresent();
+        assertThat(executedSql.get())
+            .contains("WHERE id = :id")
+            .contains("FOR UPDATE");
+    }
+
+    @Test
     void findByUsernameSelectsAccountType() throws Exception {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         AtomicReference<String> executedSql = new AtomicReference<>();

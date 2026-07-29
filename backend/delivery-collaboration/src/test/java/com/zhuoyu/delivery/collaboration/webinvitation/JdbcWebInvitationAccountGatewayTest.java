@@ -23,6 +23,14 @@ class JdbcWebInvitationAccountGatewayTest {
         );
         jdbc = new NamedParameterJdbcTemplate(dataSource);
         jdbc.getJdbcTemplate().execute("""
+            CREATE ALIAS IF NOT EXISTS HEX
+            FOR "com.zhuoyu.delivery.collaboration.testsupport.H2MySqlFunctions.hex"
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE ALIAS IF NOT EXISTS RANDOM_BYTES
+            FOR "com.zhuoyu.delivery.collaboration.testsupport.H2MySqlFunctions.randomBytes"
+            """);
+        jdbc.getJdbcTemplate().execute("""
             CREATE TABLE core_users (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 username VARCHAR(64) NOT NULL UNIQUE,
@@ -58,12 +66,16 @@ class JdbcWebInvitationAccountGatewayTest {
         jdbc.getJdbcTemplate().execute("""
             CREATE TABLE collab_project_members (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                public_id VARCHAR(48) UNIQUE,
                 project_id BIGINT NOT NULL,
                 user_id BIGINT NOT NULL,
                 unit_id BIGINT,
                 member_type VARCHAR(16) NOT NULL,
                 status VARCHAR(16) NOT NULL,
                 auth_version BIGINT NOT NULL,
+                messaging_episode BIGINT NOT NULL DEFAULT 1,
+                messaging_episode_started_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                messaging_episode_auth_version BIGINT NOT NULL DEFAULT 1,
                 invited_by BIGINT,
                 disabled_at TIMESTAMP,
                 UNIQUE (project_id, user_id)
@@ -175,7 +187,9 @@ class JdbcWebInvitationAccountGatewayTest {
 
         assertThat(reactivatedId).isEqualTo(memberId);
         assertThat(jdbc.queryForMap("""
-            SELECT unit_id, member_type, status, auth_version, invited_by, disabled_at
+            SELECT unit_id, member_type, status, auth_version,
+                   messaging_episode, messaging_episode_auth_version,
+                   invited_by, disabled_at
             FROM collab_project_members
             WHERE id = :memberId
             """, Map.of("memberId", memberId)))
@@ -183,6 +197,8 @@ class JdbcWebInvitationAccountGatewayTest {
             .containsEntry("MEMBER_TYPE", "EXTERNAL")
             .containsEntry("STATUS", "ACTIVE")
             .containsEntry("AUTH_VERSION", 5L)
+            .containsEntry("MESSAGING_EPISODE", 2L)
+            .containsEntry("MESSAGING_EPISODE_AUTH_VERSION", 5L)
             .containsEntry("INVITED_BY", 7L)
             .containsEntry("DISABLED_AT", null);
         assertThat(jdbc.queryForObject("""

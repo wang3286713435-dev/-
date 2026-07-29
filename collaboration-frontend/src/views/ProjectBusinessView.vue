@@ -5,7 +5,7 @@
     :project-name="context?.projectName || workspaceSession?.projectName"
     :role-name="context?.roleName || workspaceSession?.roleName"
     :permissions="context?.permissions"
-    :bim-ready="bimReady"
+    :bim-ready="false"
   >
     <section class="workspace-view" :aria-busy="pageState === 'loading' || businessState === 'loading'">
       <header class="page-heading">
@@ -48,16 +48,34 @@
         <button class="primary-button" type="button" @click="loadBusinessProfile">重新加载</button>
       </div>
 
-      <BusinessProfileEditor
+      <section
         v-else-if="businessState === 'ready' && profile"
-        :profile="profile"
-        :latest-profile="latestProfile"
-        :saving="saving"
-        :feedback-message="feedbackMessage"
-        @submit="saveBusinessProfile"
-        @use-latest="useLatestProfile"
-        @dismiss-conflict="dismissConflict"
-      />
+        class="business-readonly"
+        aria-labelledby="business-readonly-heading"
+      >
+        <header>
+          <div>
+            <p class="eyebrow">经营台账</p>
+            <h2 id="business-readonly-heading">项目经营信息</h2>
+          </div>
+          <p>首批只读</p>
+        </header>
+        <dl>
+          <div><dt>项目预算</dt><dd>{{ moneyText(profile.budgetAmount) }}</dd></div>
+          <div><dt>合同额</dt><dd>{{ moneyText(profile.contractAmount) }}</dd></div>
+          <div><dt>已回款</dt><dd>{{ moneyText(profile.receivedAmount) }}</dd></div>
+          <div><dt>未回款</dt><dd>{{ moneyText(profile.outstandingAmount) }}</dd></div>
+          <div><dt>回款进度</dt><dd>{{ percentText(profile.paymentProgressPercent) }}</dd></div>
+          <div><dt>项目进度</dt><dd>{{ optionalPercentText(profile.projectProgressPercent) }}</dd></div>
+          <div><dt>合同甲方</dt><dd>{{ textValue(profile.contractClientName) }}</dd></div>
+          <div><dt>付款状态</dt><dd>{{ textValue(profile.paymentStatus) }}</dd></div>
+          <div><dt>预计回款日</dt><dd>{{ textValue(profile.expectedPaymentDate) }}</dd></div>
+          <div><dt>计划交付日</dt><dd>{{ textValue(profile.plannedDeliveryDate) }}</dd></div>
+          <div class="business-readonly__wide">
+            <dt>经营备注</dt><dd>{{ textValue(profile.businessRemark) }}</dd>
+          </div>
+        </dl>
+      </section>
     </section>
   </WorkspaceShell>
 
@@ -71,28 +89,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 
 import { friendlyCollaborationError } from '@/api/collaboration';
-import {
-  getProjectBusinessProfile,
-  updateProjectBusinessProfile
-} from '@/api/business';
-import BusinessProfileEditor from '@/components/business/BusinessProfileEditor.vue';
+import { getProjectBusinessProfile } from '@/api/business';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
-import { ApiError } from '@/lib/api';
 import { hasProjectPermission } from '@/lib/project-roles';
 import {
-  activeProjectSessionWasReplaced,
   clearActiveProjectSession,
   isWorkspaceSessionInvalid
 } from '@/lib/session';
-import type {
-  CollaborationProjectBusinessProfile,
-  UpdateProjectBusinessProfileRequest
-} from '@/types/business';
-import { COLLABORATION_BUSINESS_VERSION_CONFLICT } from '@/types/protocol';
+import type { CollaborationProjectBusinessProfile } from '@/types/business';
 
 type BusinessPageState = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error';
 
@@ -109,17 +117,10 @@ const {
 const businessState = ref<BusinessPageState>('idle');
 const businessError = ref('');
 const profile = ref<CollaborationProjectBusinessProfile | null>(null);
-const latestProfile = ref<CollaborationProjectBusinessProfile | null>(null);
-const saving = ref(false);
-const feedbackMessage = ref('');
-const bimReady = computed(() => Boolean(
-  context.value?.readyModels?.length || context.value?.defaultViewerJobId
-));
 let loadRequestId = 0;
-let saveRequestId = 0;
 
 watch(
-  () => [pageState.value, workspaceSession.value?.token, context.value?.projectId] as const,
+  () => [pageState.value, projectId.value, context.value?.projectId] as const,
   () => {
     if (pageState.value === 'ready') void loadBusinessProfile();
   },
@@ -128,139 +129,69 @@ watch(
 
 onBeforeUnmount(() => {
   loadRequestId += 1;
-  saveRequestId += 1;
 });
 
 async function loadBusinessProfile(): Promise<void> {
-  const session = workspaceSession.value;
+  const workspace = workspaceSession.value;
   const requestedProjectId = projectId.value;
   const requestId = ++loadRequestId;
-  latestProfile.value = null;
   profile.value = null;
-  feedbackMessage.value = '';
   businessError.value = '';
-  if (!session || session.projectId !== requestedProjectId || !context.value) return;
+  if (!workspace || workspace.projectId !== requestedProjectId || !context.value) return;
 
   const canView = hasProjectPermission(context.value.permissions, 'BUSINESS', 'VIEW');
-  const canEdit = hasProjectPermission(context.value.permissions, 'BUSINESS', 'EDIT');
-  if (!canView || !canEdit) {
+  if (!canView) {
     businessState.value = 'forbidden';
     return;
   }
 
   businessState.value = 'loading';
   try {
-    const nextProfile = await getProjectBusinessProfile(session);
+    const nextProfile = await getProjectBusinessProfile(workspace);
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-      await loadWorkspace();
-      return;
-    }
     if (nextProfile.projectId !== requestedProjectId) {
-      expireCurrentWorkspace(session, '服务返回的项目与当前工作区不一致，请重新进入。');
+      expireCurrentWorkspace('服务返回的项目与当前工作区不一致，请重新进入。');
       return;
     }
     profile.value = nextProfile;
     businessState.value = 'ready';
   } catch (error) {
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error, session)) return;
+    if (handleWorkspaceFailure(error)) return;
     businessError.value = friendlyCollaborationError(error);
     businessState.value = 'error';
   }
 }
 
-async function saveBusinessProfile(request: UpdateProjectBusinessProfileRequest): Promise<void> {
-  const session = workspaceSession.value;
-  const requestedProjectId = projectId.value;
-  if (!session || !profile.value || saving.value) return;
-  const requestId = ++saveRequestId;
-  saving.value = true;
-  businessError.value = '';
-  feedbackMessage.value = '';
-  latestProfile.value = null;
-  try {
-    const updated = await updateProjectBusinessProfile(session, request);
-    if (requestId !== saveRequestId || projectId.value !== requestedProjectId) return;
-    if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-      await loadWorkspace();
-      return;
-    }
-    if (updated.projectId !== requestedProjectId) {
-      expireCurrentWorkspace(session, '保存结果与当前项目不一致，请重新进入。');
-      return;
-    }
-    profile.value = updated;
-    feedbackMessage.value = '经营信息已保存。';
-  } catch (error) {
-    if (requestId !== saveRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error, session)) return;
-    if (
-      error instanceof ApiError
-      && error.code === COLLABORATION_BUSINESS_VERSION_CONFLICT
-      && isBusinessProfile(error.data, requestedProjectId)
-    ) {
-      latestProfile.value = error.data;
-      businessError.value = '经营数据已由其他人更新。';
-      return;
-    }
-    businessError.value = friendlyCollaborationError(error);
-    feedbackMessage.value = businessError.value;
-  } finally {
-    if (requestId === saveRequestId) saving.value = false;
-  }
-}
-
-function handleWorkspaceFailure(error: unknown, session: NonNullable<typeof workspaceSession.value>): boolean {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return true;
-  }
+function handleWorkspaceFailure(error: unknown): boolean {
   if (!isWorkspaceSessionInvalid(error)) return false;
-  expireCurrentWorkspace(session, friendlyCollaborationError(error));
+  expireCurrentWorkspace(friendlyCollaborationError(error));
   return true;
 }
 
-function expireCurrentWorkspace(
-  session: NonNullable<typeof workspaceSession.value>,
-  message: string
-): void {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return;
-  }
+function expireCurrentWorkspace(message: string): void {
   clearActiveProjectSession(window.sessionStorage);
   workspaceSession.value = null;
   context.value = null;
   profile.value = null;
-  latestProfile.value = null;
   errorMessage.value = message;
   pageState.value = 'expired';
 }
 
-function useLatestProfile(latest: CollaborationProjectBusinessProfile): void {
-  if (latest.projectId !== projectId.value) return;
-  profile.value = latest;
-  latestProfile.value = null;
-  feedbackMessage.value = '已采用最新数据。';
+function moneyText(value: string | null): string {
+  return value ? `¥${value}` : '未填写';
 }
 
-function dismissConflict(): void {
-  latestProfile.value = null;
-  feedbackMessage.value = '请再次确认后保存。';
+function percentText(value: number): string {
+  return `${value}%`;
 }
 
-function isBusinessProfile(
-  value: unknown,
-  expectedProjectId: number
-): value is CollaborationProjectBusinessProfile {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<CollaborationProjectBusinessProfile>;
-  return candidate.projectId === expectedProjectId
-    && Number.isSafeInteger(candidate.rowVersion)
-    && Number(candidate.rowVersion) >= 0
-    && typeof candidate.outstandingAmount === 'string'
-    && typeof candidate.paymentProgressPercent === 'number';
+function optionalPercentText(value: number | null): string {
+  return value == null ? '未填写' : percentText(value);
+}
+
+function textValue(value: string | null): string {
+  return value || '未填写';
 }
 </script>
 
@@ -285,6 +216,58 @@ function isBusinessProfile(
   max-width: 260px;
 }
 
+.business-readonly {
+  background: var(--zy-surface);
+  border: 1px solid var(--zy-line);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.business-readonly > header {
+  align-items: end;
+  display: flex;
+  justify-content: space-between;
+}
+
+.business-readonly > header h2,
+.business-readonly > header p {
+  margin: 0;
+}
+
+.business-readonly > header > p {
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.business-readonly dl {
+  display: grid;
+  gap: 1px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 20px 0 0;
+}
+
+.business-readonly dl > div {
+  background: #f7f9fc;
+  min-width: 0;
+  padding: 14px 16px;
+}
+
+.business-readonly dt {
+  color: var(--zy-muted);
+  font-size: 12px;
+}
+
+.business-readonly dd {
+  color: var(--zy-navy);
+  font-size: 15px;
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.business-readonly__wide {
+  grid-column: 1 / -1;
+}
+
 @keyframes business-pulse {
   50% { opacity: 0.55; }
 }
@@ -293,6 +276,19 @@ function isBusinessProfile(
   .business-skeleton {
     border-radius: 10px;
     padding: 18px 16px;
+  }
+
+  .business-readonly {
+    border-radius: 10px;
+    padding: 18px 16px;
+  }
+
+  .business-readonly dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .business-readonly__wide {
+    grid-column: auto;
   }
 }
 

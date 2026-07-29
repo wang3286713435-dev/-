@@ -29,15 +29,18 @@ public class JdbcWorkspaceSessionRepository {
         var keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO collab_workspace_sessions (
-                token_hash, user_id, project_id, member_id,
-                member_auth_version, status, expires_at
+                token_hash, web_session_id, user_id, account_auth_version, audience,
+                project_id, member_id, member_auth_version, status, expires_at
             ) VALUES (
-                :tokenHash, :userId, :projectId, :memberId,
-                :memberAuthVersion, 'ACTIVE', :expiresAt
+                :tokenHash, :webSessionId, :userId, :accountAuthVersion, :audience,
+                :projectId, :memberId, :memberAuthVersion, 'ACTIVE', :expiresAt
             )
             """, new MapSqlParameterSource()
             .addValue("tokenHash", session.tokenDigest().value())
+            .addValue("webSessionId", session.webSessionId())
             .addValue("userId", session.userId())
+            .addValue("accountAuthVersion", session.accountAuthVersion())
+            .addValue("audience", session.audience())
             .addValue("projectId", session.projectId())
             .addValue("memberId", session.memberId())
             .addValue("memberAuthVersion", session.memberAuthVersion())
@@ -45,9 +48,33 @@ public class JdbcWorkspaceSessionRepository {
         return Objects.requireNonNull(keyHolder.getKey(), "workspace session id").longValue();
     }
 
+    public void upsertBound(WorkspaceSession.New session) {
+        requireCollaborationBinding(session);
+        jdbcTemplate.update("""
+            INSERT INTO collab_workspace_sessions (
+                token_hash, web_session_id, user_id, account_auth_version, audience,
+                project_id, member_id, member_auth_version, status, expires_at
+            ) VALUES (
+                :tokenHash, :webSessionId, :userId, :accountAuthVersion, 'COLLAB',
+                :projectId, :memberId, :memberAuthVersion, 'ACTIVE', :expiresAt
+            )
+            ON DUPLICATE KEY UPDATE
+                token_hash = VALUES(token_hash),
+                user_id = VALUES(user_id),
+                account_auth_version = VALUES(account_auth_version),
+                audience = 'COLLAB',
+                member_id = VALUES(member_id),
+                member_auth_version = VALUES(member_auth_version),
+                status = 'ACTIVE',
+                expires_at = VALUES(expires_at),
+                revoked_at = NULL
+            """, parameters(session));
+    }
+
     public Optional<WorkspaceSession> findActive(TokenDigest tokenDigest, Instant now) {
         List<WorkspaceSession> rows = jdbcTemplate.query("""
-            SELECT id, user_id, project_id, member_id, member_auth_version, expires_at
+            SELECT id, web_session_id, user_id, account_auth_version, audience,
+                   project_id, member_id, member_auth_version, expires_at
             FROM collab_workspace_sessions
             WHERE token_hash = :tokenHash
               AND status = 'ACTIVE'
@@ -58,9 +85,37 @@ public class JdbcWorkspaceSessionRepository {
         return rows.stream().findFirst();
     }
 
+    public Optional<WorkspaceSession> findActiveBound(
+        String webSessionId,
+        Long userId,
+        Long accountAuthVersion,
+        Long projectId,
+        Instant now
+    ) {
+        List<WorkspaceSession> rows = jdbcTemplate.query("""
+            SELECT id, web_session_id, user_id, account_auth_version, audience,
+                   project_id, member_id, member_auth_version, expires_at
+            FROM collab_workspace_sessions
+            WHERE web_session_id = :webSessionId
+              AND user_id = :userId
+              AND account_auth_version = :accountAuthVersion
+              AND project_id = :projectId
+              AND audience = 'COLLAB'
+              AND status = 'ACTIVE'
+              AND expires_at > :now
+            """, new MapSqlParameterSource()
+            .addValue("webSessionId", webSessionId)
+            .addValue("userId", userId)
+            .addValue("accountAuthVersion", accountAuthVersion)
+            .addValue("projectId", projectId)
+            .addValue("now", Timestamp.from(now)), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
     public Optional<WorkspaceSession> findActiveById(Long sessionId, Instant now) {
         List<WorkspaceSession> rows = jdbcTemplate.query("""
-            SELECT id, user_id, project_id, member_id, member_auth_version, expires_at
+            SELECT id, web_session_id, user_id, account_auth_version, audience,
+                   project_id, member_id, member_auth_version, expires_at
             FROM collab_workspace_sessions
             WHERE id = :sessionId
               AND status = 'ACTIVE'
@@ -119,14 +174,54 @@ public class JdbcWorkspaceSessionRepository {
             .addValue("now", Timestamp.from(now)));
     }
 
+    public int revokeActiveForWebSession(String webSessionId, Instant now) {
+        return jdbcTemplate.update("""
+            UPDATE collab_workspace_sessions
+            SET status = 'REVOKED', revoked_at = :now
+            WHERE web_session_id = :webSessionId
+              AND audience = 'COLLAB'
+              AND status = 'ACTIVE'
+            """, new MapSqlParameterSource()
+            .addValue("webSessionId", webSessionId)
+            .addValue("now", Timestamp.from(now)));
+    }
+
     private static WorkspaceSession map(ResultSet resultSet, int rowNum) throws SQLException {
         return new WorkspaceSession(
             resultSet.getLong("id"),
+            resultSet.getString("web_session_id"),
             resultSet.getLong("user_id"),
+            nullableLong(resultSet, "account_auth_version"),
+            resultSet.getString("audience"),
             resultSet.getLong("project_id"),
             resultSet.getLong("member_id"),
             resultSet.getLong("member_auth_version"),
             resultSet.getTimestamp("expires_at").toInstant()
         );
+    }
+
+    private static MapSqlParameterSource parameters(WorkspaceSession.New session) {
+        return new MapSqlParameterSource()
+            .addValue("tokenHash", session.tokenDigest().value())
+            .addValue("webSessionId", session.webSessionId())
+            .addValue("userId", session.userId())
+            .addValue("accountAuthVersion", session.accountAuthVersion())
+            .addValue("projectId", session.projectId())
+            .addValue("memberId", session.memberId())
+            .addValue("memberAuthVersion", session.memberAuthVersion())
+            .addValue("expiresAt", Timestamp.from(session.expiresAt()));
+    }
+
+    private static void requireCollaborationBinding(WorkspaceSession.New session) {
+        Objects.requireNonNull(session.webSessionId(), "web session id");
+        Objects.requireNonNull(session.accountAuthVersion(), "account auth version");
+        if (!"COLLAB".equals(session.audience())) {
+            throw new IllegalArgumentException("workspace audience must be COLLAB");
+        }
+    }
+
+    private static Long nullableLong(ResultSet resultSet, String column) throws SQLException {
+        long value = resultSet.getLong(column);
+        return resultSet.wasNull() ? null : value;
     }
 }

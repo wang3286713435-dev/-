@@ -3,6 +3,8 @@ package com.zhuoyu.delivery.collaboration.webinvitation;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.security.CollaborationExternalMembersFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -24,19 +26,25 @@ public class WebInvitationController {
 
     private final CollaborationApplicationService collaborationService;
     private final WebInvitationApplicationService invitationService;
+    private final CollaborationExternalMembersFeatureGate featureGate;
 
     public WebInvitationController(
         CollaborationApplicationService collaborationService,
-        WebInvitationApplicationService invitationService
+        WebInvitationApplicationService invitationService,
+        CollaborationProperties properties
     ) {
         this.collaborationService = collaborationService;
         this.invitationService = invitationService;
+        this.featureGate = new CollaborationExternalMembersFeatureGate(
+            properties.isExternalMembersEnabled()
+        );
     }
 
     @PostMapping("/api/collaboration/auth/web-invitations/preview")
     public ResponseEntity<ApiResponse<WebInvitationDtos.PreviewResponse>> preview(
         @Valid @RequestBody PreviewRequest request
     ) {
+        featureGate.requireEnabled();
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .body(ApiResponse.success(invitationService.preview(request.activationId())));
@@ -46,6 +54,7 @@ public class WebInvitationController {
     public ResponseEntity<ApiResponse<WebInvitationDtos.ActivationResponse>> activate(
         @Valid @RequestBody ActivateRequest request
     ) {
+        featureGate.requireEnabled();
         var activation = new WebInvitationDtos.ActivationRequest(
             request.phoneNumber(),
             request.displayName(),
@@ -62,6 +71,7 @@ public class WebInvitationController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @Valid @RequestBody CreateRequest request
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = collaborationService
             .requireProjectAdminWorkspace(projectId, workspaceToken)
             .userId();
@@ -81,6 +91,7 @@ public class WebInvitationController {
         @PathVariable Long projectId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = collaborationService
             .requireProjectAdminWorkspace(projectId, workspaceToken)
             .userId();
@@ -95,6 +106,7 @@ public class WebInvitationController {
         @PathVariable Long invitationId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {
+        featureGate.requireEnabled();
         Long actorUserId = collaborationService
             .requireProjectAdminWorkspace(projectId, workspaceToken)
             .userId();

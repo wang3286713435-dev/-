@@ -91,27 +91,20 @@ test('upload dialog reports honest phases, recovers a known session and exposes 
   assert.doesNotMatch(source, /uploadPercent|bytesUploaded|loadedBytes|progressValue/);
 });
 
-test('project models view joins real project models and engineering tree behind workspace permissions', () => {
+test('Gate A models view reads metadata while model upload stays disabled', () => {
   const source = viewSource('ProjectModelsView');
 
   assert.match(source, /useProjectWorkspace\(\)/);
-  assert.match(source, /Promise\.all\(\[\s*listProjectModels\(session\),\s*listProjectEngineeringTree\(session\)\s*\]\)/s);
-  for (const action of ['VIEW', 'CREATE', 'UPLOAD_VERSION']) {
-    assert.match(
-      source,
-      new RegExp(`hasProjectPermission\\([^)]*['"]BIM['"],\\s*['"]${action}['"]\\)`, 's')
-    );
-  }
-  assert.match(source, /activeProjectSessionWasReplaced/);
+  assert.match(source, /Promise\.all\(\[\s*listProjectModels\(workspace\),\s*listProjectEngineeringTree\(workspace\)\s*\]\)/s);
+  assert.match(source, /hasProjectPermission\([^)]*['"]BIM['"],\s*['"]VIEW['"]\)/s);
   assert.match(source, /isWorkspaceSessionInvalid/);
   assert.match(source, /requestId !== loadRequestId/);
-  assert.match(source, /uploadIntent\.value = null;[\s\S]*if \(pageState\.value === 'ready'\)/);
   assert.match(source, /<ModelFilters/);
   assert.match(source, /<ModelList/);
-  assert.match(source, /<ModelUploadDialog/);
-  assert.match(source, /:engineering-nodes="engineeringTree"/);
-  assert.match(source, /mode:\s*'new'/);
-  assert.match(source, /mode:\s*'version'/);
+  assert.match(source, /:can-create="false"/);
+  assert.match(source, /:can-upload-version="false"/);
+  assert.doesNotMatch(source, /ModelUploadDialog|openNewModel|openVersionUpload/);
+  assert.doesNotMatch(source, /activeProjectSessionWasReplaced|\.token\b|sessionToken|workspaceToken/);
   assert.match(source, /archiveFilter/);
   assert.match(source, /@media \(max-width:\s*640px\)/);
   assert.doesNotMatch(source, /localStorage|storageUri|objectKey|bucket|checksum/i);

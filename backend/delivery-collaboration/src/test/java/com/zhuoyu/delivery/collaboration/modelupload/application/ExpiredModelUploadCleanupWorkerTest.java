@@ -12,9 +12,23 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.transaction.annotation.Transactional;
 
 class ExpiredModelUploadCleanupWorkerTest {
+
+    @Test
+    void isNotRegisteredUnlessCleanupIsExplicitlyEnabled() {
+        ConditionalOnProperty condition = ExpiredModelUploadCleanupWorker.class
+            .getAnnotation(ConditionalOnProperty.class);
+
+        assertThat(condition).isNotNull();
+        assertThat(condition.prefix())
+            .isEqualTo("delivery.collaboration.model-upload-cleanup");
+        assertThat(condition.name()).containsExactly("enabled");
+        assertThat(condition.havingValue()).isEqualTo("true");
+        assertThat(condition.matchIfMissing()).isFalse();
+    }
 
     @Test
     void expiresDatabaseRowsBeforeCallingStorageCleanupOutsideATransaction() {

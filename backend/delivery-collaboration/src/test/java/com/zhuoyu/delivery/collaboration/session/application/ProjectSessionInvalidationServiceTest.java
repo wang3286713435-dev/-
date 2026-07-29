@@ -1,8 +1,8 @@
 package com.zhuoyu.delivery.collaboration.session.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 
 import com.zhuoyu.delivery.collaboration.assetaccess.repository.JdbcAssetAccessSessionRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcViewerSessionRepository;
@@ -32,9 +32,10 @@ class ProjectSessionInvalidationServiceTest {
 
         service.invalidateMember(503L, 81L);
 
-        verify(workspaceSessions).revokeActiveForMember(503L, 81L, NOW);
-        verify(viewerSessions).revokeActiveForMember(503L, 81L, NOW);
-        verify(assetSessions).revokeActiveForMember(503L, 81L, NOW);
+        var order = inOrder(workspaceSessions, viewerSessions, assetSessions);
+        order.verify(workspaceSessions).revokeActiveForMember(503L, 81L, NOW);
+        order.verify(viewerSessions).revokeActiveForMember(503L, 81L, NOW);
+        order.verify(assetSessions).revokeActiveForMember(503L, 81L, NOW);
     }
 
     @Test

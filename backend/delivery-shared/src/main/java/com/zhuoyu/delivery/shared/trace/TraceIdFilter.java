@@ -5,7 +5,6 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
@@ -23,9 +22,10 @@ public class TraceIdFilter extends OncePerRequestFilter {
         HttpServletResponse response,
         FilterChain filterChain
     ) throws ServletException, IOException {
-        String traceId = Optional.ofNullable(request.getHeader(TraceIdHolder.TRACE_ID_HEADER))
-            .filter(value -> !value.isBlank())
-            .orElseGet(() -> UUID.randomUUID().toString().replace("-", ""));
+        // The request header is deliberately not trusted. Trace IDs are persisted in
+        // audit tables, so reflecting a client-controlled value would let callers
+        // smuggle credentials or personal data into long-lived audit records.
+        String traceId = newServerTraceId();
         TraceIdHolder.setTraceId(traceId);
         response.setHeader(TraceIdHolder.TRACE_ID_HEADER, traceId);
         try {
@@ -33,5 +33,9 @@ public class TraceIdFilter extends OncePerRequestFilter {
         } finally {
             TraceIdHolder.clear();
         }
+    }
+
+    private static String newServerTraceId() {
+        return UUID.randomUUID().toString().replace("-", "");
     }
 }

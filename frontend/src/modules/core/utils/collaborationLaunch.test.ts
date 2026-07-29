@@ -13,6 +13,27 @@ test('accepts only the configured collaboration HTTPS origin with a fragment lau
   assert.equal(url.toString(), `https://collab.zhuoyusmart.top/launch#launchId=${launchId}`);
 });
 
+test('accepts an exact loopback HTTP origin only when isolated development explicitly allows it', () => {
+  const launchId = 'a'.repeat(43);
+  const url = validateCollaborationLaunchUrl(
+    `http://127.0.0.1:15174/launch#launchId=${launchId}`,
+    'http://127.0.0.1:15174',
+    true
+  );
+
+  assert.equal(url.toString(), `http://127.0.0.1:15174/launch#launchId=${launchId}`);
+  assert.throws(() => validateCollaborationLaunchUrl(
+    `http://collab.example.test/launch#launchId=${launchId}`,
+    'http://collab.example.test',
+    true
+  ));
+  assert.throws(() => validateCollaborationLaunchUrl(
+    `http://127.0.0.1:15174/launch#launchId=${launchId}`,
+    'http://127.0.0.1:15174',
+    false
+  ));
+});
+
 test('rejects an unexpected origin, protocol or missing fragment ticket', () => {
   assert.throws(() => validateCollaborationLaunchUrl(
     'https://attacker.example/launch#launchId=opaque-ticket',

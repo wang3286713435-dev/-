@@ -11,7 +11,7 @@ export function listProjectFiles(
 ): Promise<CollaborationFileSummary[]> {
   return collaborationRequest(
     projectFilesPath(workspace),
-    { workspaceToken: workspace.token },
+    {},
     fetcher
   );
 }
@@ -68,7 +68,7 @@ function createFileTicket(
 ): Promise<CollaborationAssetAccessTicket> {
   return collaborationRequest(
     `${projectFilesPath(workspace)}/${fileId}/${ticketResource}`,
-    { method: 'POST', workspaceToken: workspace.token },
+    { method: 'POST' },
     fetcher
   );
 }

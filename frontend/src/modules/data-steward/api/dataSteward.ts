@@ -151,6 +151,7 @@ export interface ManagedObjectPayload {
 
 export interface AssetProject {
   projectId: number;
+  canEnterCollaboration: boolean;
   code: string;
   name: string;
   industryType: string | null;

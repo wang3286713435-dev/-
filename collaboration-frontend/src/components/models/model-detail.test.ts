@@ -28,32 +28,20 @@ test('version timeline traces version, uploader, time, remark and processing res
   assert.match(timeline, /revision\.uploadedByName/);
 });
 
-test('current READY viewer stays independent from the selected history revision', () => {
+test('Gate A model detail reads metadata without opening Viewer or write actions', () => {
   const page = source('../../views/ProjectModelDetailView.vue');
 
   assert.match(page, /nextModel\.currentReadyRevisionId/);
-  assert.match(page, /const viewerRevisionId = ref<number \| null>\(null\)/);
-  assert.match(page, /const viewerRevision = computed/);
-  assert.match(page, /:revision="viewerRevision"/);
-  assert.match(page, /viewerRevisionId\.value\s*=\s*currentReady\?\.revisionId\s*\?\?\s*null/);
-  assert.doesNotMatch(page, /viewerRevisionId\.value\s*=.*(?:latestUploadedRevisionId|revisions\.value\[0\])/);
-  const selectRevision = page.match(/function selectRevision[\s\S]*?\n}/)?.[0] ?? '';
-  assert.doesNotMatch(selectRevision, /viewerRequestId|viewerLoading|viewerRevisionId|viewerTicket/);
-  const openViewer = page.slice(
-    page.indexOf('async function openViewer'),
-    page.indexOf('async function downloadRevision')
-  );
-  assert.doesNotMatch(openViewer, /selectedRevisionId/);
-  assert.match(openViewer, /requestId !== viewerRequestId/);
-  assert.match(openViewer, /projectId\.value !== requestedProjectId/);
-  assert.match(openViewer, /modelId\.value !== requestedModelId/);
-  assert.match(openViewer, /workspaceSession\.value\?\.token !== requestedSessionToken/);
-  assert.match(page, /listModelVersions\(session, requestedModelId\)/);
-  assert.match(page, /revision\.status !== 'READY'/);
-  assert.match(page, /revision\.status !== 'FAILED'/);
+  assert.match(page, /getProjectModel\(workspace, requestedModelId\)/);
+  assert.match(page, /listModelVersions\(workspace, requestedModelId\)/);
+  assert.match(page, /模型预览尚未开放/);
+  assert.doesNotMatch(page, /ModelViewerPanel|ModelVersionActions/);
+  assert.doesNotMatch(page, /createModelViewerTicket|createModelDownloadTicket/);
+  assert.doesNotMatch(page, /retryModelVersionProcessing|addModelRevisionNote/);
+  assert.doesNotMatch(page, /activeProjectSessionWasReplaced|\.token\b|sessionToken|workspaceToken/);
 });
 
-test('viewer identity and Glandar tag are bound to revisionId instead of viewer task id', () => {
+test('dormant Viewer components remain revision-bound while Gate A page does not mount them', () => {
   const panel = source('./ModelViewerPanel.vue');
   const viewer = source('../GlandarCollaborationViewer.vue');
   const page = source('../../views/ProjectModelDetailView.vue');
@@ -61,7 +49,7 @@ test('viewer identity and Glandar tag are bound to revisionId instead of viewer 
   assert.match(panel, /:revision-id="revision\.revisionId"/);
   assert.match(viewer, /props\.revisionId\s*\?\?\s*props\.bootstrap\.jobId/);
   assert.match(viewer, /tag:\s*`collab-revision-\$\{viewerIdentity\}`/);
-  assert.match(page, /:key="`revision-\$\{viewerRevision\.revisionId\}`"/);
+  assert.doesNotMatch(page, /ModelViewerPanel|GlandarCollaborationViewer/);
 });
 
 test('Glandar viewer host is keyboard focusable and has an accessible name', () => {
@@ -74,7 +62,7 @@ test('Glandar viewer host is keyboard focusable and has an accessible name', () 
   assert.match(viewer, /\.viewer-shell:focus-visible/);
 });
 
-test('disposed Viewer instances cannot publish a late error into a newer revision', () => {
+test('dormant Viewer components still ignore late failures after disposal', () => {
   const viewer = source('../GlandarCollaborationViewer.vue');
   const panel = source('./ModelViewerPanel.vue');
   const page = source('../../views/ProjectModelDetailView.vue');
@@ -83,17 +71,14 @@ test('disposed Viewer instances cannot publish a late error into a newer revisio
   assert.match(viewer, /onBeforeUnmount\(\(\) => \{[\s\S]*disposed = true/);
   assert.match(viewer, /if \(disposed\) return/);
   assert.match(panel, /\$emit\('failed', revision\.revisionId, \$event\)/);
-  assert.match(page, /function handleViewerFailure\(revisionId: number, message: string\)/);
-  assert.match(page, /revisionId !== viewerRevisionId\.value \|\| viewerLoading\.value/);
-  assert.match(page, /viewerTicket\.value = ticket;[\s\S]*viewerError\.value = ''/);
+  assert.doesNotMatch(page, /handleViewerFailure|viewerTicket|viewerLoading/);
 });
 
-test('a failed history Viewer ticket leaves the current working Viewer available', () => {
+test('Gate A model page exposes no Viewer ticket failure path', () => {
   const page = source('../../views/ProjectModelDetailView.vue');
 
-  assert.match(page, /viewerRevisionId\.value !== requestedRevisionId/);
-  assert.match(page, /viewerRevisionId\.value !== requestedRevisionId[\s\S]*actionFeedbackTone\.value = 'error'/);
-  assert.match(page, /actionFeedback\.value = friendlyCollaborationError\(error\)/);
+  assert.match(page, /模型预览尚未开放/);
+  assert.doesNotMatch(page, /openViewer|createModelViewerTicket|viewerRevisionId/);
 });
 
 test('model detail avoids technical copy, duplicate project lock copy and colored timeline stripes', () => {
@@ -134,43 +119,24 @@ test('detail page keeps workspace, project, model and late-response boundaries',
   const page = source('../../views/ProjectModelDetailView.vue');
 
   assert.match(page, /useProjectWorkspace\(\)/);
-  assert.match(page, /activeProjectSessionWasReplaced/);
   assert.match(page, /nextModel\.modelId !== requestedModelId/);
   assert.match(page, /requestId !== loadRequestId/);
+  assert.match(page, /projectId\.value !== requestedProjectId/);
+  assert.match(page, /modelId\.value !== requestedModelId/);
   assert.match(page, /onBeforeUnmount/);
   assert.match(page, /isWorkspaceSessionInvalid/);
+  assert.doesNotMatch(page, /activeProjectSessionWasReplaced|\.token\b|sessionToken|workspaceToken/);
 });
 
-test('revision actions freeze project model revision and session before accepting a response', () => {
+test('Gate A page cannot invoke revision download retry or note commands', () => {
   const page = source('../../views/ProjectModelDetailView.vue');
-  const download = page.slice(
-    page.indexOf('async function downloadRevision'),
-    page.indexOf('async function retryRevision')
-  );
-  const retry = page.slice(
-    page.indexOf('async function retryRevision'),
-    page.indexOf('async function appendRevisionNote')
-  );
-  const note = page.slice(
-    page.indexOf('async function appendRevisionNote'),
-    page.indexOf('function handleWorkspaceFailure')
-  );
 
-  assert.match(page, /type RevisionActionTarget = \{/);
-  assert.match(page, /target\.projectId === projectId\.value/);
-  assert.match(page, /target\.modelId === modelId\.value/);
-  assert.match(page, /target\.revisionId === selectedRevisionId\.value/);
-  assert.match(page, /target\.sessionToken === workspaceSession\.value\?\.token/);
-  assert.match(page, /function selectRevision[\s\S]*?actionRequestId \+= 1/);
-  for (const action of [download, retry, note]) {
-    assert.match(action, /beginRevisionAction\(revision, session\)/);
-    assert.match(action, /isCurrentRevisionAction\(target\)/);
-    assert.match(action, /target\.modelId, target\.revisionId/);
-    assert.match(action, /activeProjectSessionWasReplaced\(window\.sessionStorage, session\)/);
-  }
+  assert.doesNotMatch(page, /ModelVersionActions/);
+  assert.doesNotMatch(page, /downloadRevision|retryRevision|appendRevisionNote/);
+  assert.doesNotMatch(page, /createModelDownloadTicket|retryModelVersionProcessing|addModelRevisionNote/);
 });
 
-test('revision note clears only after parent success and exposes failures as alerts', () => {
+test('dormant revision action component retains note safety but Gate A does not mount it', () => {
   const actions = source('./ModelVersionActions.vue');
   const page = source('../../views/ProjectModelDetailView.vue');
   const submitNote = actions.match(/function submitNote[\s\S]*?\n}/)?.[0] ?? '';
@@ -179,7 +145,5 @@ test('revision note clears only after parent success and exposes failures as ale
   assert.match(actions, /watch\(\(\) => props\.noteSaveVersion/);
   assert.doesNotMatch(submitNote, /note\.value\s*=\s*['"]['"]/);
   assert.match(actions, /:role="feedbackTone === 'error' \? 'alert' : 'status'"/);
-  assert.match(page, /:note-save-version="noteSaveVersion"/);
-  assert.match(page, /noteSaveVersion\.value \+= 1/);
-  assert.match(page, /actionFeedbackTone\.value = 'error'/);
+  assert.doesNotMatch(page, /ModelVersionActions|noteSaveVersion|actionFeedbackTone/);
 });

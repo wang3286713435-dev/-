@@ -2,6 +2,9 @@ package com.zhuoyu.delivery.core.rbac.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant;
@@ -9,6 +12,7 @@ import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -121,5 +125,73 @@ class ProjectAuthorizationApplicationServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("code")
             .isEqualTo("CORE_PROJECT_PERMISSION_FORBIDDEN");
+    }
+
+    @Test
+    void batchAuthorizationReturnsOnlyProjectsWhoseEffectiveScopeAllowsTheRequest() {
+        when(systemRoles.isSuperAdmin(8L)).thenReturn(false);
+        when(repository.findEffectiveScopesByUserAndProjects(
+            8L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT"
+        )).thenReturn(Map.of(
+            503L, List.of("PROJECT"),
+            504L, List.of("SELF")
+        ));
+
+        assertThat(service.listAllowedProjectIds(
+            8L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT",
+            "PROJECT"
+        )).containsExactly(503L);
+    }
+
+    @Test
+    void superAdminBatchAuthorizationAllowsOnlyActiveCandidateProjectsWithoutRoleAssignments() {
+        when(systemRoles.isSuperAdmin(1L)).thenReturn(true);
+        when(repository.existsActivePermission("COLLAB:ENTER:PROJECT")).thenReturn(true);
+        when(repository.findActiveProjectIds(List.of(503L, 504L, 505L)))
+            .thenReturn(List.of(503L, 505L));
+
+        assertThat(service.listAllowedProjectIds(
+            1L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT",
+            "PROJECT"
+        )).containsExactly(503L, 505L);
+
+        verify(repository, never()).findEffectiveScopesByUserAndProjects(
+            1L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT"
+        );
+    }
+
+    @Test
+    void batchAuthorizationRejectsUnsupportedScopeBeforeAnyAuthorizationQuery() {
+        assertThat(service.listAllowedProjectIds(
+            8L,
+            List.of(503L),
+            "COLLAB:ENTER:PROJECT",
+            "TENANT"
+        )).isEmpty();
+
+        verifyNoInteractions(systemRoles, repository);
+    }
+
+    @Test
+    void superAdminBatchAuthorizationRejectsPermissionOutsideTheActiveCatalog() {
+        when(systemRoles.isSuperAdmin(1L)).thenReturn(true);
+        when(repository.existsActivePermission("UNKNOWN:ACTION:PROJECT")).thenReturn(false);
+
+        assertThat(service.listAllowedProjectIds(
+            1L,
+            List.of(503L),
+            "UNKNOWN:ACTION:PROJECT",
+            "PROJECT"
+        )).isEmpty();
+
+        verify(repository, never()).findActiveProjectIds(List.of(503L));
     }
 }

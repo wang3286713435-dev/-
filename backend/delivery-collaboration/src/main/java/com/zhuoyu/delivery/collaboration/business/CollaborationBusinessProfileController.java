@@ -1,6 +1,8 @@
 package com.zhuoyu.delivery.collaboration.business;
 
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
+import com.zhuoyu.delivery.collaboration.security.CollaborationBusinessWritesFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos.ProjectBusinessProfile;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos.UpdateProjectBusinessProfileRequest;
@@ -18,9 +20,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class CollaborationBusinessProfileController {
 
     private final CollaborationBusinessProfileService service;
+    private final CollaborationBusinessWritesFeatureGate featureGate;
 
-    public CollaborationBusinessProfileController(CollaborationBusinessProfileService service) {
+    public CollaborationBusinessProfileController(
+        CollaborationBusinessProfileService service,
+        CollaborationProperties properties
+    ) {
         this.service = service;
+        this.featureGate = new CollaborationBusinessWritesFeatureGate(
+            properties.isBusinessWritesEnabled()
+        );
     }
 
     @GetMapping("/api/collaboration/projects/{projectId}/business-profile")
@@ -37,6 +46,7 @@ public class CollaborationBusinessProfileController {
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken,
         @RequestBody UpdateProjectBusinessProfileRequest request
     ) {
+        featureGate.requireEnabled();
         return noStore(ApiResponse.success(service.updateProfile(projectId, workspaceToken, request)));
     }
 

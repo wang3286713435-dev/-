@@ -4,7 +4,11 @@ import com.zhuoyu.delivery.core.rbac.domain.PermissionGrant;
 import com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -97,6 +101,53 @@ public class PermissionRepository {
         );
     }
 
+    public Map<Long, List<String>> findEffectiveScopesByUserAndProjects(
+        Long userId,
+        Collection<Long> projectIds,
+        String permissionCode
+    ) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Map.of();
+        }
+        List<ProjectPermissionScope> rows = jdbcTemplate.query("""
+            SELECT DISTINCT user_role.project_id, assignment.data_scope
+            FROM core_user_project_roles user_role
+            JOIN core_projects project ON project.id = user_role.project_id
+                AND project.deleted = 0
+                AND project.status = 'ACTIVE'
+                AND COALESCE(project.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            JOIN core_roles role ON role.id = user_role.role_id
+                AND role.deleted = 0
+                AND role.template_status = 'ACTIVE'
+            JOIN core_role_permissions assignment ON assignment.role_id = role.id
+                AND assignment.deleted = 0
+            JOIN core_permissions permission ON permission.id = assignment.permission_id
+                AND permission.deleted = 0
+            WHERE user_role.user_id = :userId
+              AND user_role.project_id IN (:projectIds)
+              AND user_role.deleted = 0
+              AND permission.code = :permissionCode
+            ORDER BY user_role.project_id,
+                     FIELD(assignment.data_scope, 'PROJECT', 'SHARED', 'DISCIPLINE', 'UNIT', 'SELF')
+            """,
+            new MapSqlParameterSource()
+                .addValue("userId", userId)
+                .addValue("projectIds", projectIds)
+                .addValue("permissionCode", permissionCode),
+            (resultSet, rowNum) -> new ProjectPermissionScope(
+                resultSet.getLong("project_id"),
+                resultSet.getString("data_scope")
+            )
+        );
+        Map<Long, LinkedHashSet<String>> scopesByProject = new LinkedHashMap<>();
+        rows.forEach(row -> scopesByProject
+            .computeIfAbsent(row.projectId(), ignored -> new LinkedHashSet<>())
+            .add(row.dataScope()));
+        Map<Long, List<String>> result = new LinkedHashMap<>();
+        scopesByProject.forEach((projectId, scopes) -> result.put(projectId, List.copyOf(scopes)));
+        return result;
+    }
+
     public List<ScopedPermissionGrant> findAllEffective() {
         return jdbcTemplate.query("""
             SELECT code, name, 'PROJECT' AS data_scopes
@@ -104,6 +155,32 @@ public class PermissionRepository {
             WHERE deleted = 0
             ORDER BY code
             """, new MapSqlParameterSource(), PermissionRepository::mapScopedPermission);
+    }
+
+    public boolean existsActivePermission(String permissionCode) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(*)
+            FROM core_permissions
+            WHERE code = :permissionCode
+              AND deleted = 0
+            """, new MapSqlParameterSource("permissionCode", permissionCode), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public List<Long> findActiveProjectIds(Collection<Long> projectIds) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbcTemplate.query("""
+            SELECT id
+            FROM core_projects
+            WHERE id IN (:projectIds)
+              AND deleted = 0
+              AND status = 'ACTIVE'
+              AND COALESCE(asset_status, 'ACTIVE') <> 'ARCHIVED'
+            ORDER BY id
+            """, new MapSqlParameterSource("projectIds", projectIds),
+            (resultSet, rowNum) -> resultSet.getLong("id"));
     }
 
     public boolean isActiveProject(Long projectId) {
@@ -130,5 +207,8 @@ public class PermissionRepository {
             resultSet.getString("name"),
             dataScopes == null || dataScopes.isBlank() ? List.of() : List.of(dataScopes.split(","))
         );
+    }
+
+    private record ProjectPermissionScope(Long projectId, String dataScope) {
     }
 }

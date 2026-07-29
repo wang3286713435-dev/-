@@ -5,7 +5,7 @@
     :project-name="context?.projectName || workspaceSession?.projectName"
     :role-name="context?.roleName || workspaceSession?.roleName"
     :permissions="context?.permissions"
-    :bim-ready="bimReady"
+    :bim-ready="false"
   >
     <section
       class="workspace-view project-models-view"
@@ -15,26 +15,15 @@
         <div>
           <p class="eyebrow">当前项目</p>
           <h1>模型协同</h1>
-          <p>查看当前可用版本，新增模型或上传新版本。</p>
+          <p>查看当前模型、版本和处理状态。</p>
         </div>
         <div v-if="modelsState === 'ready'" class="page-heading__actions">
           <button
             class="secondary-button"
             type="button"
-            :disabled="Boolean(uploadIntent)"
             @click="loadProjectModels"
           >
             刷新模型
-          </button>
-          <button
-            v-if="canCreateModels"
-            ref="newModelTrigger"
-            class="primary-button"
-            type="button"
-            :disabled="Boolean(uploadIntent)"
-            @click="openNewModel"
-          >
-            新增模型
           </button>
         </div>
       </header>
@@ -76,15 +65,6 @@
       </div>
 
       <template v-else-if="modelsState === 'ready'">
-        <p
-          v-if="uploadFeedback"
-          class="models-feedback"
-          role="status"
-          aria-live="polite"
-        >
-          {{ uploadFeedback }}
-        </p>
-
         <ModelFilters
           v-model:keyword="keyword"
           v-model:archive-filter="archiveFilter"
@@ -95,28 +75,14 @@
           :models="filteredModels"
           :project-id="projectId"
           :node-labels="nodeLabels"
-          :can-create="canCreateModels"
-          :can-upload-version="canUploadVersions"
+          :can-create="false"
+          :can-upload-version="false"
           :has-filters="hasFilters"
-          :busy="Boolean(uploadIntent)"
-          @upload-version="openVersionUpload"
-          @create-model="openNewModel"
+          :busy="false"
           @clear-filters="clearFilters"
         />
       </template>
     </section>
-
-    <ModelUploadDialog
-      v-if="uploadIntent && workspaceSession"
-      :key="`${uploadIntent.mode}-${uploadIntent.targetModel?.modelId ?? 'new'}`"
-      :workspace="workspaceSession"
-      :mode="uploadIntent.mode"
-      :target-model="uploadIntent.targetModel"
-      :engineering-nodes="engineeringTree"
-      @close="closeUploadDialog"
-      @completed="handleUploadCompleted"
-      @request-error="handleUploadRequestError"
-    />
   </WorkspaceShell>
 
   <main v-else class="auth-page auth-page--compact">
@@ -136,24 +102,18 @@ import { listProjectEngineeringTree } from '@/api/engineeringTree';
 import { listProjectModels } from '@/api/models';
 import ModelFilters from '@/components/models/ModelFilters.vue';
 import ModelList from '@/components/models/ModelList.vue';
-import ModelUploadDialog from '@/components/models/ModelUploadDialog.vue';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
 import {
-  activeProjectSessionWasReplaced,
   clearActiveProjectSession,
   isWorkspaceSessionInvalid
 } from '@/lib/session';
-import type { CollaborationModelSummary, FinalizedModelUpload } from '@/types/assets';
-import type { CollaborationProjectSession } from '@/types/collaboration';
+import type { CollaborationModelSummary } from '@/types/assets';
 import type { CollaborationEngineeringNode } from '@/types/engineering';
 
 type ModelsPageState = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error';
 type ModelArchiveFilter = 'active' | 'archived' | 'all';
-type UploadIntent =
-  | { mode: 'new'; targetModel: null }
-  | { mode: 'version'; targetModel: CollaborationModelSummary };
 
 const {
   projectId,
@@ -169,27 +129,13 @@ const modelsState = ref<ModelsPageState>('idle');
 const models = ref<CollaborationModelSummary[]>([]);
 const engineeringTree = ref<CollaborationEngineeringNode[]>([]);
 const modelsError = ref('');
-const uploadFeedback = ref('');
 const keyword = ref('');
 const archiveFilter = ref<ModelArchiveFilter>('active');
-const uploadIntent = ref<UploadIntent | null>(null);
-const newModelTrigger = ref<HTMLButtonElement | null>(null);
 let loadRequestId = 0;
 
 const canViewModels = computed(() =>
   hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW')
 );
-const canCreateModels = computed(() =>
-  hasProjectPermission(context.value?.permissions, 'BIM', 'CREATE')
-);
-const canUploadVersions = computed(() =>
-  hasProjectPermission(context.value?.permissions, 'BIM', 'UPLOAD_VERSION')
-);
-const bimReady = computed(() => Boolean(
-  context.value?.readyModels?.length
-  || context.value?.defaultViewerJobId
-  || models.value.some((model) => !model.archived && model.currentReadyRevisionId != null)
-));
 const hasFilters = computed(() => Boolean(keyword.value.trim()) || archiveFilter.value !== 'active');
 const filteredModels = computed(() => {
   const normalizedKeyword = keyword.value.trim().toLocaleLowerCase('zh-CN');
@@ -204,10 +150,8 @@ const filteredModels = computed(() => {
 const nodeLabels = computed(() => collectNodeLabels(engineeringTree.value));
 
 watch(
-  () => [pageState.value, workspaceSession.value?.token, context.value?.projectId] as const,
+  () => [pageState.value, projectId.value, context.value?.projectId] as const,
   () => {
-    uploadIntent.value = null;
-    uploadFeedback.value = '';
     if (pageState.value === 'ready') {
       void loadProjectModels();
       return;
@@ -224,12 +168,11 @@ onBeforeUnmount(() => {
 });
 
 async function loadProjectModels(): Promise<void> {
-  const session = workspaceSession.value;
+  const workspace = workspaceSession.value;
   const requestedProjectId = projectId.value;
   const requestId = ++loadRequestId;
   modelsError.value = '';
-  uploadFeedback.value = '';
-  if (!session || session.projectId !== requestedProjectId || !context.value) return;
+  if (!workspace || workspace.projectId !== requestedProjectId || !context.value) return;
 
   if (!canViewModels.value) {
     models.value = [];
@@ -241,92 +184,33 @@ async function loadProjectModels(): Promise<void> {
   modelsState.value = 'loading';
   try {
     const [nextModels, nextEngineeringTree] = await Promise.all([
-      listProjectModels(session),
-      listProjectEngineeringTree(session)
+      listProjectModels(workspace),
+      listProjectEngineeringTree(workspace)
     ]);
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-      await loadWorkspace();
-      return;
-    }
     models.value = nextModels;
     engineeringTree.value = nextEngineeringTree;
     modelsState.value = 'ready';
   } catch (error) {
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error, session)) return;
+    if (handleWorkspaceFailure(error)) return;
     modelsError.value = friendlyCollaborationError(error);
     modelsState.value = 'error';
   }
 }
 
-function openNewModel(): void {
-  if (!canCreateModels.value || uploadIntent.value) return;
-  uploadFeedback.value = '';
-  uploadIntent.value = { mode: 'new', targetModel: null };
-}
-
-function openVersionUpload(model: CollaborationModelSummary): void {
-  if (!canUploadVersions.value || model.archived || uploadIntent.value) return;
-  uploadFeedback.value = '';
-  uploadIntent.value = { mode: 'version', targetModel: model };
-}
-
-function closeUploadDialog(): void {
-  uploadIntent.value = null;
-}
-
-function handleUploadCompleted(result: FinalizedModelUpload): void {
-  const completedMode = uploadIntent.value?.mode;
-  void refreshAfterUpload(completedMode, result);
-}
-
-async function refreshAfterUpload(
-  completedMode: UploadIntent['mode'] | undefined,
-  result: FinalizedModelUpload
-): Promise<void> {
-  await loadProjectModels();
-  if (modelsState.value !== 'ready') return;
-  const createdModelExists = models.value.some((model) => model.modelId === result.modelId);
-  uploadFeedback.value = completedMode === 'new'
-    ? (createdModelExists ? '新模型已创建，V1 正在处理。' : '新模型已提交，列表同步中。')
-    : '新版本已创建，当前可用版本会保留到处理成功。';
-}
-
-function handleUploadRequestError(error: unknown): void {
-  const session = workspaceSession.value;
-  if (!session || !isWorkspaceSessionInvalid(error)) return;
-  uploadIntent.value = null;
-  handleWorkspaceFailure(error, session);
-}
-
-function handleWorkspaceFailure(
-  error: unknown,
-  session: CollaborationProjectSession
-): boolean {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return true;
-  }
+function handleWorkspaceFailure(error: unknown): boolean {
   if (!isWorkspaceSessionInvalid(error)) return false;
-  expireCurrentWorkspace(session, friendlyCollaborationError(error));
+  expireCurrentWorkspace(friendlyCollaborationError(error));
   return true;
 }
 
-function expireCurrentWorkspace(
-  session: CollaborationProjectSession,
-  message: string
-): void {
-  if (activeProjectSessionWasReplaced(window.sessionStorage, session)) {
-    void loadWorkspace();
-    return;
-  }
+function expireCurrentWorkspace(message: string): void {
   clearActiveProjectSession(window.sessionStorage);
   workspaceSession.value = null;
   context.value = null;
   models.value = [];
   engineeringTree.value = [];
-  uploadIntent.value = null;
   modelsState.value = 'idle';
   errorMessage.value = message;
   pageState.value = 'expired';

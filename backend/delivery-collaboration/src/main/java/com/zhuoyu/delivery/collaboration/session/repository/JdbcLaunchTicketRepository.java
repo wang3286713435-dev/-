@@ -30,21 +30,48 @@ public class JdbcLaunchTicketRepository {
         var keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO collab_launch_tickets (
-                token_hash, user_id, project_id, target, target_path, job_id,
-                status, expires_at
+                token_hash, web_session_id, user_id, account_auth_version,
+                project_id, target, audience, target_path, job_id, status, expires_at
             ) VALUES (
-                :tokenHash, :userId, :projectId, :target, :targetPath, :jobId,
-                'ISSUED', :expiresAt
+                :tokenHash, :webSessionId, :userId, :accountAuthVersion,
+                :projectId, :target, :audience, :targetPath, :jobId, 'ISSUED', :expiresAt
             )
             """, new MapSqlParameterSource()
             .addValue("tokenHash", ticket.tokenDigest().value())
+            .addValue("webSessionId", ticket.webSessionId())
             .addValue("userId", ticket.userId())
+            .addValue("accountAuthVersion", ticket.accountAuthVersion())
             .addValue("projectId", ticket.projectId())
             .addValue("target", ticket.target())
+            .addValue("audience", ticket.audience())
             .addValue("targetPath", ticket.targetPath())
             .addValue("jobId", ticket.jobId())
             .addValue("expiresAt", Timestamp.from(ticket.expiresAt())), keyHolder, new String[] {"id"});
         return Objects.requireNonNull(keyHolder.getKey(), "launch ticket id").longValue();
+    }
+
+    /**
+     * Reads the immutable launch binding without taking a row lock. The
+     * exchange service uses it only to discover and lock the owning root
+     * session before {@link #consume(TokenDigest, Instant)} locks the ticket.
+     */
+    public Optional<LaunchTicket> findExchangeCandidate(TokenDigest tokenDigest, Instant now) {
+        List<LaunchTicket> rows = jdbcTemplate.query("""
+            SELECT id, web_session_id, user_id, account_auth_version,
+                   project_id, target, audience, target_path, job_id,
+                   expires_at, consumed_at
+            FROM collab_launch_tickets
+            WHERE token_hash = :tokenHash
+              AND status = 'ISSUED'
+              AND consumed_at IS NULL
+              AND expires_at > :now
+              AND web_session_id IS NOT NULL
+              AND account_auth_version IS NOT NULL
+              AND audience = 'COLLAB'
+            """, new MapSqlParameterSource()
+            .addValue("tokenHash", tokenDigest.value())
+            .addValue("now", Timestamp.from(now)), ROW_MAPPER);
+        return rows.stream().findFirst();
     }
 
     /**
@@ -64,17 +91,24 @@ public class JdbcLaunchTicketRepository {
               AND status = 'ISSUED'
               AND consumed_at IS NULL
               AND expires_at > :now
+              AND web_session_id IS NOT NULL
+              AND account_auth_version IS NOT NULL
+              AND audience = 'COLLAB'
             """, parameters);
         if (updated != 1) {
             return Optional.empty();
         }
         List<LaunchTicket> rows = jdbcTemplate.query("""
-            SELECT id, user_id, project_id, target, target_path, job_id,
+            SELECT id, web_session_id, user_id, account_auth_version,
+                   project_id, target, audience, target_path, job_id,
                    expires_at, consumed_at
             FROM collab_launch_tickets
             WHERE token_hash = :tokenHash
               AND status = 'CONSUMED'
               AND consumed_at IS NOT NULL
+              AND web_session_id IS NOT NULL
+              AND account_auth_version IS NOT NULL
+              AND audience = 'COLLAB'
             """, parameters, ROW_MAPPER);
         return rows.stream().findFirst();
     }
@@ -93,9 +127,12 @@ public class JdbcLaunchTicketRepository {
         Timestamp consumedAt = resultSet.getTimestamp("consumed_at");
         return new LaunchTicket(
             resultSet.getLong("id"),
+            resultSet.getString("web_session_id"),
             resultSet.getLong("user_id"),
+            resultSet.getLong("account_auth_version"),
             resultSet.getLong("project_id"),
             resultSet.getString("target"),
+            resultSet.getString("audience"),
             resultSet.getString("target_path"),
             (Long) resultSet.getObject("job_id"),
             resultSet.getTimestamp("expires_at").toInstant(),

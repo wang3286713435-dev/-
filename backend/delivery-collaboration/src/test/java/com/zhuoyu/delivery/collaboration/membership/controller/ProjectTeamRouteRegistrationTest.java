@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationApplicationService;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamManagementService;
 import com.zhuoyu.delivery.collaboration.portal.JdbcCollaborationPortalRepository;
 import java.util.Map;
@@ -19,12 +20,15 @@ class ProjectTeamRouteRegistrationTest {
     @Test
     void springRegistersEveryFrozenPatchAndPutTeamRoute() throws Exception {
         var context = new StaticWebApplicationContext();
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setTeamManagementEnabled(true);
         context.getBeanFactory().registerSingleton(
             "projectTeamController",
             new ProjectTeamController(
                 mock(CollaborationApplicationService.class),
                 mock(ProjectTeamManagementService.class),
-                mock(JdbcCollaborationPortalRepository.class)
+                mock(JdbcCollaborationPortalRepository.class),
+                properties
             )
         );
         context.refresh();

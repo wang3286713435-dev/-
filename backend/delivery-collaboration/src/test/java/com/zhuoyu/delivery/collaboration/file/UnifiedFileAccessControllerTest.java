@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.file;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -9,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
 import com.zhuoyu.delivery.shared.exception.GlobalExceptionHandler;
@@ -26,9 +28,35 @@ class UnifiedFileAccessControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(UnifiedFileAccessService.class);
-        mockMvc = MockMvcBuilders.standaloneSetup(new UnifiedFileAccessController(service))
+        CollaborationProperties properties = new CollaborationProperties();
+        properties.setAssetShareEnabled(true);
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                new UnifiedFileAccessController(service, properties)
+            )
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+    }
+
+    @Test
+    void gateARejectsEveryFileTicketBeforeCallingTheService() throws Exception {
+        MockMvc gated = MockMvcBuilders.standaloneSetup(
+                new UnifiedFileAccessController(service, new CollaborationProperties())
+            )
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
+        String prefix = "/api/collaboration/projects/503/files-v2/files/lfh_file";
+
+        gated.perform(post(prefix + "/preview-tickets"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FEATURE_DISABLED"));
+        gated.perform(post(prefix + "/download-tickets"))
+            .andExpect(status().isForbidden());
+        gated.perform(post(prefix + "/revisions/lrh_revision/preview-tickets"))
+            .andExpect(status().isForbidden());
+        gated.perform(post(prefix + "/revisions/lrh_revision/download-tickets"))
+            .andExpect(status().isForbidden());
+
+        verifyNoInteractions(service);
     }
 
     @Test
