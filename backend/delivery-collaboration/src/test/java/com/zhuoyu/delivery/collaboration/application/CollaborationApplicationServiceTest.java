@@ -785,12 +785,20 @@ class CollaborationApplicationServiceTest {
         when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
         when(userAccounts.findById(7L)).thenReturn(Optional.of(activeExternalUser()));
         when(membershipGuard.requireActive(503L, 7L)).thenReturn(externalMember());
+        when(projectAuthorization.listEffectivePermissions(7L, 503L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                "CHAT:VIEW:PROJECT", "查看项目消息", List.of("PROJECT")
+            )
+        ));
 
         var workspace = service.enterProject(7L, 503L);
 
-        assertThat(service.requireContext(503L, workspace.sessionToken()).projectId()).isEqualTo(503L);
+        var context = service.requireContext(503L, workspace.sessionToken());
+        assertThat(context.projectId()).isEqualTo(503L);
+        assertThat(context.permissions()).doesNotContain("CHAT:VIEW:PROJECT");
         verify(teamReconciliation, never()).reconcileMember(503L, 7L);
         verify(teamReconciliation, never()).reconcileMemberCommitted(503L, 7L);
+        verify(projectAuthorization, never()).listEffectivePermissions(7L, 503L);
     }
 
     @Test
@@ -957,6 +965,109 @@ class CollaborationApplicationServiceTest {
             new CollaborationDtos.ProjectReadyModel(33L, "C塔.ifc")
         );
         assertThat(context.expiresAt()).isEqualTo(NOW.plusSeconds(1800));
+    }
+
+    @Test
+    void activeInternalContextUsesCentralChatPermissionsAndDropsStaleLocalChat() {
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(boundPrincipal());
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "TEAM", "READ",
+                com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            ),
+            new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "CHAT", "SEND",
+                com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            )
+        ));
+        when(projectAuthorization.listEffectivePermissions(7L, 503L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                "CHAT:VIEW:PROJECT", "查看项目消息", List.of("PROJECT")
+            ),
+            new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                "CHAT:MENTION:PROJECT", "提及项目成员", List.of("PROJECT")
+            ),
+            new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                "CHAT:SEND:PROJECT", "发送项目消息", List.of("SHARED")
+            )
+        ));
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+
+        var context = service.requireContext(503L, workspace.sessionToken());
+
+        assertThat(context.permissions())
+            .containsExactlyInAnyOrder(
+                "TEAM:READ:PROJECT",
+                "CHAT:VIEW:PROJECT",
+                "CHAT:MENTION:PROJECT"
+            )
+            .doesNotContain("CHAT:SEND:PROJECT");
+    }
+
+    @Test
+    void contextDoesNotExposeCentralChatPermissionsWhenMessagingIsDisabled() {
+        messagingProperties.setEnabled(false);
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(boundPrincipal());
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "TEAM", "READ",
+                com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            ),
+            new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "CHAT", "VIEW",
+                com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            )
+        ));
+        when(projectAuthorization.listEffectivePermissions(7L, 503L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                "CHAT:VIEW:PROJECT", "查看项目消息", List.of("PROJECT")
+            )
+        ));
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+
+        var context = service.requireContext(503L, workspace.sessionToken());
+
+        assertThat(context.permissions()).containsExactly("TEAM:READ:PROJECT");
+        verify(projectAuthorization, never()).listEffectivePermissions(7L, 503L);
+    }
+
+    @Test
+    void contextRechecksCentralChatPermissionsAfterRevocation() {
+        when(principalAccessor.requireCurrentPrincipal())
+            .thenReturn(boundPrincipal());
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(List.of(
+            new com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission(
+                "TEAM", "READ",
+                com.zhuoyu.delivery.collaboration.membership.domain.DataScope.PROJECT
+            )
+        ));
+        when(projectAuthorization.listEffectivePermissions(7L, 503L))
+            .thenReturn(List.of(
+                new com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant(
+                    "CHAT:VIEW:PROJECT", "查看项目消息", List.of("PROJECT")
+                )
+            ))
+            .thenReturn(List.of());
+        var launch = service.createLaunchTicket(503L, new CollaborationDtos.LaunchRequest("HOME", null));
+        String launchId = launch.launchUrl().substring(launch.launchUrl().indexOf('=') + 1);
+        var workspace = service.exchange(new CollaborationDtos.ExchangeRequest(launchId));
+
+        assertThat(service.requireContext(503L, workspace.sessionToken()).permissions())
+            .contains("CHAT:VIEW:PROJECT");
+        assertThat(service.requireContext(503L, workspace.sessionToken()).permissions())
+            .containsExactly("TEAM:READ:PROJECT");
     }
 
     @Test

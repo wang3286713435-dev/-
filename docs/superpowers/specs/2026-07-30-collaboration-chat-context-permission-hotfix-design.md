@@ -1,7 +1,7 @@
 # Collaboration 消息入口权限投影热修设计
 
 日期：2026-07-30
-状态：待书面复核
+状态：书面规格已确认，实施中
 分支：`codex/collab-chat-context-hotfix`
 
 ## 1. 问题与根因

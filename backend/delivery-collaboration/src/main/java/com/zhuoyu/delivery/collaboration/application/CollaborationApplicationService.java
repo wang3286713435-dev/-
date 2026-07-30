@@ -46,8 +46,10 @@ import com.zhuoyu.delivery.visualization.revision.RevisionPreviewSourceService;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -59,6 +61,11 @@ public class CollaborationApplicationService {
     private static final Duration LAUNCH_TTL = Duration.ofSeconds(60);
     private static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
     private static final Duration VIEWER_TTL = Duration.ofMinutes(10);
+    private static final Set<String> PROJECT_CONTEXT_CHAT_PERMISSIONS = Set.of(
+        "CHAT:VIEW:PROJECT",
+        "CHAT:SEND:PROJECT",
+        "CHAT:MENTION:PROJECT"
+    );
 
     private final SecurityPrincipalAccessor principalAccessor;
     private final ProjectAccessApplicationService projectAccess;
@@ -439,9 +446,7 @@ public class CollaborationApplicationService {
             : projectRoles.findEffectivePermissions(projectId, context.member().id());
         var permissions = archived
             ? java.util.List.of("CHAT:VIEW:PROJECT")
-            : effectivePermissions.stream()
-                .map(permission -> permission.moduleCode() + ":" + permission.actionCode() + ":" + permission.dataScope())
-                .toList();
+            : projectContextPermissions(context, effectivePermissions);
         var readyModels = !archived
             && context.member().memberType() == ProjectMembership.MemberType.INTERNAL
             && hasActionPermission(effectivePermissions, "BIM", "VIEW", DataScope.PROJECT)
@@ -466,6 +471,32 @@ public class CollaborationApplicationService {
             archived,
             archived
         );
+    }
+
+    private java.util.List<String> projectContextPermissions(
+        ValidatedContext context,
+        java.util.List<com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission> localPermissions
+    ) {
+        LinkedHashSet<String> permissions = new LinkedHashSet<>();
+        localPermissions.stream()
+            .map(permission -> permission.moduleCode() + ":" + permission.actionCode() + ":" + permission.dataScope())
+            .filter(permission -> !permission.startsWith("CHAT:"))
+            .forEach(permissions::add);
+        if (context.member().memberType() == ProjectMembership.MemberType.INTERNAL
+            && messagingFeatureGate.isEnabled()) {
+            projectAuthorization.listEffectivePermissions(
+                context.session().userId(),
+                context.project().id()
+            ).stream()
+                .filter(grant -> PROJECT_CONTEXT_CHAT_PERMISSIONS.contains(grant.code()))
+                .filter(grant -> grant.dataScopes().stream().anyMatch(
+                    scope -> "PROJECT".equalsIgnoreCase(scope)
+                ))
+                .map(grant -> grant.code().toUpperCase(Locale.ROOT))
+                .sorted()
+                .forEach(permissions::add);
+        }
+        return java.util.List.copyOf(permissions);
     }
 
     public void requireWorkspacePermission(

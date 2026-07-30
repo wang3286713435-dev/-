@@ -23,4 +23,8 @@ public class CollaborationMessagingFeatureGate {
             );
         }
     }
+
+    public boolean isEnabled() {
+        return properties.isEnabled();
+    }
 }
