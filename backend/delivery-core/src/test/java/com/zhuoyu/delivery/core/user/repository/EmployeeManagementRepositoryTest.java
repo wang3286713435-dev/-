@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -36,5 +38,23 @@ class EmployeeManagementRepositoryTest {
         assertThat(executedSql.get())
             .contains("account_type")
             .contains("'COMPANY'");
+    }
+
+    @Test
+    void softDeleteReleasesTheActiveIdentityNamespaceWithTheUserIdToken() {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        List<String> executedSql = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(MapSqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                executedSql.add(invocation.getArgument(0));
+                return 1;
+            });
+
+        new EmployeeManagementRepository(jdbcTemplate).softDeleteUser(42L, 1L);
+
+        assertThat(executedSql).hasSize(2);
+        assertThat(executedSql.getFirst())
+            .contains("deleted = 1")
+            .contains("delete_token = id");
     }
 }

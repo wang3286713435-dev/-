@@ -144,6 +144,7 @@ public class EmployeeManagementRepository {
             UPDATE core_users
             SET status = 'DISABLED',
                 deleted = 1,
+                delete_token = id,
                 updated_by = :operatorId
             WHERE id = :userId AND deleted = 0
             """, new MapSqlParameterSource()
