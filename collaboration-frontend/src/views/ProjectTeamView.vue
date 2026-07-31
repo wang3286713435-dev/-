@@ -11,8 +11,8 @@
       <header v-if="pageState !== 'forbidden'" class="page-heading">
         <div>
           <p class="eyebrow">当前项目</p>
-          <h1>项目团队</h1>
-          <p>成员、单位和项目角色由项目管理平台统一维护，本页只读展示。</p>
+          <h1>项目通讯录</h1>
+          <p>当前项目内的员工</p>
         </div>
         <div class="page-heading__actions">
           <button
@@ -63,6 +63,8 @@
             :key="`members-${panelRevision}`"
             :workspace="workspaceSession"
             :can-manage="false"
+            :direct-action-state="directActionState"
+            @start-direct="handleStartDirectConversation"
             @request-error="handlePanelError"
           />
           <TeamUnitsPanel
@@ -94,21 +96,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
+import { startDirectConversation } from '@/api/messages';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import TeamMembersPanel from '@/components/team/TeamMembersPanel.vue';
 import TeamRolesPanel from '@/components/team/TeamRolesPanel.vue';
 import TeamTabs from '@/components/team/TeamTabs.vue';
 import TeamUnitsPanel from '@/components/team/TeamUnitsPanel.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
+import {
+  createMemberDirectConversationController,
+  type DirectConversationControllerState
+} from '@/domain/member-direct-conversation-controller';
+import { memberDirectoryAction } from '@/domain/member-directory-state';
 import { hasProjectPermission } from '@/lib/project-roles';
-import { isWorkspaceSessionInvalid } from '@/lib/session';
+import {
+  clearActiveProjectSession,
+  isWorkspaceSessionInvalid
+} from '@/lib/session';
+import {
+  directConversationHandoffStore,
+  type DirectConversationHandoffVersion
+} from '@/stores/direct-conversation-handoff';
+import type { CollaborationProjectMember } from '@/types/collaboration';
 
 type TeamTabId = 'members' | 'units' | 'roles';
 
 const activeTab = ref<TeamTabId>('members');
 const panelRevision = ref(0);
+const router = useRouter();
 const workspace = useProjectWorkspace();
 const {
   projectId,
@@ -125,6 +143,59 @@ const pageState = computed(() => (
     ? 'forbidden'
     : workspacePageState.value
 ));
+const directActionState = ref<DirectConversationControllerState>({
+  busyTarget: null,
+  errorTarget: null,
+  errorMessage: '',
+  retryable: false
+});
+let pendingHandoffVersion: DirectConversationHandoffVersion | null = null;
+const directController = createMemberDirectConversationController({
+  startRequest: (activeWorkspace, directTarget, signal) =>
+    startDirectConversation(
+      activeWorkspace,
+      { memberId: directTarget },
+      { signal }
+    ),
+  onSuccess: async ({ projectId: responseProjectId, directTarget, response }) => {
+    const handoffVersion = directConversationHandoffStore.write({
+      projectId: responseProjectId,
+      directTarget,
+      conversation: response.conversation
+    });
+    pendingHandoffVersion = handoffVersion;
+    try {
+      const navigationFailure = await router.push({
+        name: 'project-messages',
+        params: { projectId: responseProjectId },
+        query: { directTarget }
+      });
+      if (navigationFailure) {
+        clearPreparedHandoff(handoffVersion);
+      }
+    } catch (error) {
+      clearPreparedHandoff(handoffVersion);
+      throw error;
+    }
+  },
+  onUnauthorized: async () => {
+    clearActiveProjectSession(window.sessionStorage);
+    clearPendingHandoff();
+    await router.replace('/projects');
+  },
+  onForbidden: async () => {
+    await loadTeam();
+    if (workspacePageState.value === 'ready') {
+      panelRevision.value += 1;
+    }
+  },
+  onNotFound: async () => {
+    panelRevision.value += 1;
+  },
+  onStateChange: (nextState) => {
+    directActionState.value = nextState;
+  }
+});
 
 watch(
   () => [workspacePageState.value, context.value?.projectId, context.value?.expiresAt],
@@ -132,6 +203,55 @@ watch(
     if (state === 'ready') panelRevision.value += 1;
   }
 );
+watch(
+  () => workspaceSession.value,
+  (nextSession, previousSession) => {
+    if (nextSession === previousSession) return;
+    directController.invalidate();
+    clearPendingHandoff();
+  },
+  { flush: 'sync' }
+);
+onUnmounted(() => {
+  directController.invalidate();
+  if (pendingHandoffVersion === null) {
+    directConversationHandoffStore.clear();
+  }
+});
+
+function clearPreparedHandoff(
+  version: DirectConversationHandoffVersion
+): void {
+  directConversationHandoffStore.clear(version);
+  if (pendingHandoffVersion === version) {
+    pendingHandoffVersion = null;
+  }
+}
+
+function clearPendingHandoff(): void {
+  const version = pendingHandoffVersion;
+  if (version === null) {
+    directConversationHandoffStore.clear();
+    return;
+  }
+  clearPreparedHandoff(version);
+}
+
+function handleStartDirectConversation(
+  member: CollaborationProjectMember
+): void {
+  const action = memberDirectoryAction(member);
+  if (
+    !workspaceSession.value
+    || !action.canStartDirectConversation
+    || !member.directConversationTargetId
+  ) return;
+  clearPendingHandoff();
+  void directController.start(
+    workspaceSession.value,
+    member.directConversationTargetId
+  );
+}
 
 function handlePanelError(error: unknown): void {
   if (isWorkspaceSessionInvalid(error)) {

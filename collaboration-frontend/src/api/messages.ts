@@ -49,13 +49,15 @@ export function listProjectConversations(
 export function startDirectConversation(
   workspace: ActiveCollaborationWorkspace,
   request: StartDirectConversationRequest,
+  options: { signal?: AbortSignal } = {},
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<DirectConversationResponse> {
   return collaborationRequest(
     projectMessagePath(workspace, 'direct-conversations'),
     {
       method: 'POST',
-      body: { memberId: requireOpaqueId(request.memberId, '成员标识无效') }
+      body: { memberId: requireOpaqueId(request.memberId, '成员标识无效') },
+      signal: options.signal
     },
     fetcher
   );

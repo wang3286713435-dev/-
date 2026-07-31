@@ -96,12 +96,15 @@ test('team tabs hide external invitations for non-managers and repair an invalid
   assert.match(source, /const nextTab = visibleTabs\.value\[nextIndex\]/);
 });
 
-test('member panel loads project members, roles and units and renders only business fields', () => {
+test('member panel is a searchable real project directory without invented profile fields', () => {
   const source = componentSource('TeamMembersPanel');
 
-  assert.match(source, /listProjectMembers\(props\.workspace\)/);
+  assert.match(source, /listProjectMembers\(props\.workspace,\s*\{\s*signal:/s);
   assert.match(source, /listProjectRoles\(props\.workspace\)/);
   assert.match(source, /listProjectUnits\(props\.workspace\)/);
+  assert.match(source, /v-model="searchQuery"/);
+  assert.match(source, /filterProjectMembers\(members\.value,\s*searchQuery\.value\)/);
+  assert.match(source, /v-for="member in visibleMembers"/);
   assert.match(source, /正在读取项目成员/);
   assert.match(source, /成员信息加载失败/);
   assert.match(source, /暂无项目成员/);
@@ -110,7 +113,64 @@ test('member panel loads project members, roles and units and renders only busin
   assert.match(source, /member\.unitName \|\| '未设置'/);
   assert.match(source, /member\.roleNames\.join\('、'\)/);
   assert.match(source, /member\.status === 'ACTIVE' \? '有效' : '已停用'/);
-  assert.doesNotMatch(source, /phoneMasked/);
+  assert.doesNotMatch(source, /phoneMasked|在线|离线|avatar|department|position/);
+});
+
+test('member directory renders all fail-closed actions and self profile without self chat', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(source, /memberDirectoryAction\(member\)/);
+  assert.match(source, /我的项目资料/);
+  assert.match(source, />\s*发消息\s*<\/button>/);
+  assert.equal(
+    source.match(/@click="activateMember\(member, \$event\)"/g)?.length,
+    2
+  );
+  assert.match(source, /emit\('start-direct', member\)/);
+  assert.match(source, /directConversationTargetId/);
+  assert.match(source, /ref="profileDialog"/);
+  assert.doesNotMatch(source, /SELF[\s\S]*startDirectConversation/);
+});
+
+test('self profile dialog focuses its close action, closes on Escape and restores its card trigger', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(source, /@click="activateMember\(member, \$event\)"/);
+  assert.match(
+    source,
+    /ref="profileDialog"[\s\S]*@cancel="handleProfileCancel"[\s\S]*@close="handleProfileDialogClose"/s
+  );
+  assert.match(source, /ref="profileCloseButton"/);
+  assert.match(
+    source,
+    /profileDialogTrigger\.value = event\.currentTarget as HTMLElement;[\s\S]*profileDialog\.value\?\.showModal\(\);[\s\S]*await nextTick\(\);[\s\S]*profileCloseButton\.value\?\.focus\(\);/s
+  );
+  assert.match(
+    source,
+    /function handleProfileCancel\(event: Event\): void \{\s*event\.preventDefault\(\);\s*profileDialog\.value\?\.close\(\);\s*\}/s
+  );
+  assert.match(
+    source,
+    /function handleProfileDialogClose\(\): void \{[\s\S]*selectFocusTarget\(trigger, panelHeading\.value\)\?\.focus\(\)/s
+  );
+});
+
+test('member management writes refetch the authoritative directory instead of patching local members', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(
+    source,
+    /await updateProjectMemberUnit\([\s\S]*?\);\s*await reloadDirectory\(\);/s
+  );
+  assert.match(
+    source,
+    /await replaceProjectMemberRoles\([\s\S]*?\);\s*await reloadDirectory\(\);/s
+  );
+  assert.match(
+    source,
+    /await disableProjectMember\([\s\S]*?\);\s*await reloadDirectory\(\);/s
+  );
+  assert.doesNotMatch(source, /replaceMember\(/);
 });
 
 test('refresh clears stale action feedback before reloading team data', () => {
@@ -119,7 +179,7 @@ test('refresh clears stale action feedback before reloading team data', () => {
 
   assert.match(
     memberSource,
-    /async function loadMembers\(\): Promise<void> \{\s*state\.value = 'loading';\s*errorMessage\.value = '';\s*actionMessage\.value = '';/s
+    /async function loadMembers\(\): Promise<void> \{[\s\S]*?state\.value = 'loading';\s*errorMessage\.value = '';\s*actionMessage\.value = '';/s
   );
   assert.match(
     unitSource,
@@ -198,8 +258,7 @@ test('only active external members expose a reasoned destructive disable confirm
     /const targetMember = captureActionTarget\(editingMember\.value\.memberId, editingMember\.value\)/
   );
   assert.match(source, /disableProjectMember\(props\.workspace,\s*targetMember\.id,\s*\{ changeReason \}\s*\)/s);
-  assert.match(source, /\.\.\.targetMember\.snapshot,\s*status: 'DISABLED'/s);
-  assert.match(source, /authVersion: targetMember\.snapshot\.authVersion \+ 1/);
+  assert.match(source, /await reloadDirectory\(\)/);
   assert.match(source, /function closeDisableDialog\(\): void \{\s*if \(isActionLocked\(disableState\.value\)\) return;/s);
   assert.match(source, /function handleDisableCancel\(event: Event\)[\s\S]*event\.preventDefault\(\)/);
   assert.match(source, /selectFocusTarget\(trigger, panelHeading\.value\)\?\.focus\(\)/);

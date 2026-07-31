@@ -22,11 +22,12 @@ function workspacePath(workspace: ActiveCollaborationWorkspace, resource: string
 
 export function listProjectMembers(
   workspace: ActiveCollaborationWorkspace,
+  options: { signal?: AbortSignal } = {},
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<CollaborationProjectMember[]> {
   return collaborationRequest(
     workspacePath(workspace, 'members'),
-    {},
+    { signal: options.signal },
     fetcher
   );
 }

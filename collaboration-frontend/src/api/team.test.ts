@@ -39,7 +39,7 @@ const workspace: ActiveCollaborationWorkspace = new Proxy({
   }
 });
 
-test('project member contract exposes the server authorization version', () => {
+test('project member contract exposes the generated directory and direct-conversation fields', () => {
   const member: CollaborationProjectMember = {
     memberId: 91,
     userId: 11,
@@ -51,10 +51,16 @@ test('project member contract exposes the server authorization version', () => {
     roleIds: [2],
     roleNames: ['参与人'],
     status: 'ACTIVE',
-    authVersion: 4
+    authVersion: 4,
+    directConversationState: 'AVAILABLE',
+    directConversationTargetId: 'mbr_0123456789abcdef0123456789abcdef',
+    isCurrentUser: false
   };
 
-  assert.equal(member.authVersion, 4);
+  assert.deepEqual(
+    [member.authVersion, member.directConversationState, member.directConversationTargetId],
+    [4, 'AVAILABLE', 'mbr_0123456789abcdef0123456789abcdef']
+  );
 });
 
 test('project role contract distinguishes its description, type and status', () => {
@@ -79,6 +85,7 @@ test('project role contract distinguishes its description, type and status', () 
 test('team member list derives project scope from public workspace state and uses the Cookie session', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
+  const abortController = new AbortController();
   const fetcher: typeof fetch = async (input, init) => {
     capturedInput = input;
     capturedInit = init;
@@ -100,12 +107,17 @@ test('team member list derives project scope from public workspace state and use
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 
-  const members = await listProjectMembers(workspace, fetcher);
+  const members = await listProjectMembers(
+    workspace,
+    { signal: abortController.signal },
+    fetcher
+  );
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/members');
   assert.equal(capturedInit?.credentials, 'include');
   assert.equal(new Headers(capturedInit?.headers).get('X-Collaboration-Session'), null);
   assert.equal(new Headers(capturedInit?.headers).get('Authorization'), null);
+  assert.equal(capturedInit?.signal, abortController.signal);
   assert.equal(members[0]?.memberId, 91);
 });
 
