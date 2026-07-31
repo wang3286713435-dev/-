@@ -340,6 +340,15 @@ assert not missing, missing
 PY
 pass "OpenAPI 冻结的 11 个移动消息操作全部存在"
 
+CONTRACT_DIR="${ROOT_DIR}/packages/platform-contracts"
+command -v pnpm >/dev/null 2>&1 || die "缺少 pnpm，无法校验共享契约生成物"
+[[ -d "${CONTRACT_DIR}/node_modules" ]] \
+  || die "共享契约依赖未安装，请先执行 pnpm install --frozen-lockfile"
+PLATFORM_OPENAPI_URL="${BASE_URL}/v3/api-docs" \
+  pnpm --dir "${CONTRACT_DIR}" check:generated >/dev/null \
+  || die "运行态 OpenAPI 与共享 TypeScript 契约不一致"
+pass "运行态 OpenAPI 与共享 TypeScript 生成契约完全一致"
+
 ROLE_ID="$(db_exec "
   SELECT role.id
   FROM core_roles role
