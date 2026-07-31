@@ -7,7 +7,9 @@ ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_JAR="${APP_JAR:-${ROOT_DIR}/backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar}"
 BASE_URL="${BASE_URL:-http://127.0.0.1:18184}"
 CANDIDATE_PORT="${CANDIDATE_PORT:-18184}"
+KEEP_CANDIDATE="${KEEP_CANDIDATE:-false}"
 DB_CONTAINER="${DB_CONTAINER:-zhuoyu-miniapp-msg-v78-mysql}"
+DB_CONTAINER_OWNED="${DB_CONTAINER_OWNED:-false}"
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-33378}"
 FORMAL_DB_CONTAINER="${FORMAL_DB_CONTAINER:-delivery-mysql}"
@@ -17,17 +19,23 @@ PREFIX="msgv12_${RUN_ID//[^A-Za-z0-9]/}"
 DB_NAME="delivery_candidate_${PREFIX}"
 DB_USER="cand_$(printf '%s' "${RUN_ID}" | shasum -a 256 | cut -c1-20)"
 DB_PASSWORD="$(openssl rand -base64 36 | tr -d '/+=' | cut -c1-32)"
-RUNTIME_DIR="/tmp/zhuoyu-miniapp-msg-v12-${RUN_ID}"
+RUNTIME_ROOT="${RUNTIME_ROOT:-/tmp}"
+RUNTIME_DIR="${RUNTIME_ROOT%/}/zhuoyu-miniapp-msg-v12-${RUN_ID}"
 LOG_FILE="${RUNTIME_DIR}/candidate.log"
 CREDENTIAL_FILE="${RUNTIME_DIR}/credentials.json"
 RESULT_FILE="${RUNTIME_DIR}/result.json"
 SQL_FILE="${RUNTIME_DIR}/fixtures.sql"
 PID_FILE="${RUNTIME_DIR}/candidate.pid"
+STATE_FILE="${RUNTIME_DIR}/candidate-state.json"
+CANDIDATE_LABEL="com.zhuoyu.miniapp.messaging.v12.${PREFIX//_/-}"
+CANDIDATE_PLIST="${RUNTIME_DIR}/${CANDIDATE_LABEL}.plist"
+JAVA_BIN="$(command -v java)"
 FORMAL_FINGERPRINT_BEFORE=""
 FORMAL_FLYWAY_BEFORE=""
 DB_ROOT_PASSWORD=""
 FORMAL_DB_ROOT_PASSWORD=""
 CANDIDATE_PID=""
+SUCCESS=false
 PASS=0
 FAIL=0
 
@@ -149,40 +157,80 @@ stop_pid() {
 
 cleanup() {
   local exit_code="${1:-$?}"
+  local formal_fingerprint_after=""
+  local formal_flyway_after=""
+  local formal_unchanged=false
+  local retain_candidate=false
   trap - EXIT INT TERM
   set +e
 
-  stop_pid "${CANDIDATE_PID}"
-  db_server_exec "
-    DROP DATABASE IF EXISTS \`${DB_NAME}\`;
-    DROP USER IF EXISTS '${DB_USER}'@'%';
-  " >/dev/null 2>&1
-  rm -rf "${RUNTIME_DIR}"
+  if [[ "${exit_code}" -ne 0 && "${FAIL}" -eq 0 ]]; then
+    fail "脚本在完成全部验收断言前异常退出（exit=${exit_code}）"
+  fi
 
+  formal_fingerprint_after="$(formal_fingerprint 2>/dev/null || true)"
+  formal_flyway_after="$(formal_flyway 2>/dev/null || true)"
   if [[ -n "${FORMAL_FINGERPRINT_BEFORE}" ]] \
-    && [[ "$(formal_fingerprint)" == "${FORMAL_FINGERPRINT_BEFORE}" ]]; then
-    pass "正式 8080 PID、JAR 与健康指纹前后不变"
+    && [[ "${formal_fingerprint_after}" == "${FORMAL_FINGERPRINT_BEFORE}" ]] \
+    && [[ -n "${FORMAL_FLYWAY_BEFORE}" ]] \
+    && [[ "${formal_flyway_after}" == "${FORMAL_FLYWAY_BEFORE}" ]]; then
+    formal_unchanged=true
+  fi
+
+  if [[ "${exit_code}" -eq 0 \
+    && "${SUCCESS}" == "true" \
+    && "${KEEP_CANDIDATE}" == "true" \
+    && "${formal_unchanged}" == "true" ]]; then
+    retain_candidate=true
+  fi
+
+  if [[ "${retain_candidate}" == "true" ]]; then
+    if [[ "$(listener_pid "${CANDIDATE_PORT}")" == "${CANDIDATE_PID}" ]] \
+      && [[ "$(db_server_exec "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='${DB_NAME}';" 2>/dev/null)" == "1" ]] \
+      && [[ "$(db_server_exec "SELECT COUNT(*) FROM mysql.user WHERE user='${DB_USER}';" 2>/dev/null)" == "1" ]] \
+      && [[ -f "${STATE_FILE}" && -f "${CREDENTIAL_FILE}" ]]; then
+      pass "18184、V78 隔离 schema、受限账号与 0600 凭据已保留"
+    else
+      fail "隔离候选未能完整保留"
+      retain_candidate=false
+      exit_code=1
+    fi
+  fi
+
+  if [[ "${retain_candidate}" != "true" ]]; then
+    launchctl bootout "gui/$(id -u)/${CANDIDATE_LABEL}" >/dev/null 2>&1 || true
+    stop_pid "${CANDIDATE_PID}"
+    db_server_exec "
+      DROP DATABASE IF EXISTS \`${DB_NAME}\`;
+      DROP USER IF EXISTS '${DB_USER}'@'%';
+    " >/dev/null 2>&1
+    rm -rf "${RUNTIME_DIR}"
+  fi
+
+  if [[ "${formal_unchanged}" == "true" ]]; then
+    pass "正式 8080 PID、JAR、健康与 Flyway 指纹前后不变"
   else
-    fail "正式 8080 PID、JAR 或健康状态发生变化"
+    fail "正式 8080 PID、JAR、健康或 Flyway 指纹发生变化"
     exit_code=1
   fi
-  if [[ -n "${FORMAL_FLYWAY_BEFORE}" ]] \
-    && [[ "$(formal_flyway)" == "${FORMAL_FLYWAY_BEFORE}" ]]; then
-    pass "正式数据库 Flyway 指纹前后不变"
-  else
-    fail "正式数据库 Flyway 指纹发生变化"
-    exit_code=1
-  fi
-  if [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] \
-    && [[ "$(db_server_exec "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='${DB_NAME}';" 2>/dev/null)" == "0" ]] \
-    && [[ "$(db_server_exec "SELECT COUNT(*) FROM mysql.user WHERE user='${DB_USER}';" 2>/dev/null)" == "0" ]]; then
-    pass "18184、隔离 schema、受限账号与随机凭据已清理"
-  else
-    fail "隔离候选资源清理不完整"
-    exit_code=1
+
+  if [[ "${retain_candidate}" != "true" ]]; then
+    if [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] \
+      && [[ "$(db_server_exec "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='${DB_NAME}';" 2>/dev/null)" == "0" ]] \
+      && [[ "$(db_server_exec "SELECT COUNT(*) FROM mysql.user WHERE user='${DB_USER}';" 2>/dev/null)" == "0" ]]; then
+      pass "18184、隔离 schema、受限账号与随机凭据已清理"
+    else
+      fail "隔离候选资源清理不完整"
+      exit_code=1
+    fi
   fi
 
   printf '\nMINIAPP-MESSAGING-V1.2 result: PASS=%s FAIL=%s\n' "${PASS}" "${FAIL}"
+  if [[ "${retain_candidate}" == "true" ]]; then
+    printf 'Candidate API: %s\n' "${BASE_URL}"
+    printf 'Candidate state: %s\n' "${STATE_FILE}"
+    printf 'Candidate credentials: %s\n' "${CREDENTIAL_FILE}"
+  fi
   exit "${exit_code}"
 }
 trap 'cleanup $?' EXIT INT TERM
@@ -203,6 +251,51 @@ wait_for_health() {
   return 1
 }
 
+wait_for_flyway_v78() {
+  for _ in {1..240}; do
+    FLYWAY_STATE="$(
+      db_exec "
+        SELECT CONCAT(
+          SUM(version='78' AND success=1), ':',
+          SUM(success=0), ':',
+          MAX(CAST(version AS UNSIGNED))
+        )
+        FROM flyway_schema_history
+        WHERE version IS NOT NULL;
+      " 2>/dev/null || true
+    )"
+    if [[ "${FLYWAY_STATE}" == "1:0:78" ]]; then
+      return 0
+    fi
+    if [[ -n "${CANDIDATE_PID}" ]] \
+      && ! kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; then
+      return 1
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+fetch_openapi() {
+  local destination="$1"
+  local candidate="${destination}.partial"
+  for _ in {1..60}; do
+    if curl -fsS --connect-timeout 2 --max-time 15 \
+      "${BASE_URL}/v3/api-docs" >"${candidate}" 2>/dev/null \
+      && jq -e '.paths | type == "object"' "${candidate}" >/dev/null 2>&1; then
+      mv "${candidate}" "${destination}"
+      return 0
+    fi
+    rm -f "${candidate}"
+    if [[ -n "${CANDIDATE_PID}" ]] \
+      && ! kill -0 "${CANDIDATE_PID}" >/dev/null 2>&1; then
+      return 1
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
 password_hash() {
   local password="$1"
   local value
@@ -211,7 +304,48 @@ password_hash() {
   printf '{bcrypt}%s' "${value}"
 }
 
+write_candidate_plist() {
+  cat >"${CANDIDATE_PLIST}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${CANDIDATE_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${JAVA_BIN}</string>
+    <string>-Djava.io.tmpdir=${RUNTIME_DIR}/tmp</string>
+    <string>-Ddelivery.local-minio-env-file=${RUNTIME_DIR}/no-formal-minio.env</string>
+    <string>-jar</string>
+    <string>${APP_JAR}</string>
+    <string>--spring.config.additional-location=file:${RUNTIME_DIR}/candidate.properties</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${ROOT_DIR}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>${LOG_FILE}</string>
+  <key>StandardErrorPath</key>
+  <string>${LOG_FILE}</string>
+</dict>
+</plist>
+EOF
+  chmod 600 "${CANDIDATE_PLIST}"
+}
+
 [[ -f "${APP_JAR}" && ! -L "${APP_JAR}" ]] || die "统一候选 JAR 不存在或不是普通文件"
+[[ "${KEEP_CANDIDATE}" == "true" || "${KEEP_CANDIDATE}" == "false" ]] \
+  || die "KEEP_CANDIDATE 只能为 true 或 false"
+[[ "${DB_CONTAINER_OWNED}" == "true" || "${DB_CONTAINER_OWNED}" == "false" ]] \
+  || die "DB_CONTAINER_OWNED 只能为 true 或 false"
 [[ -z "$(listener_pid "${CANDIDATE_PORT}")" ]] || die "候选端口 ${CANDIDATE_PORT} 已被占用"
 docker inspect "${DB_CONTAINER}" >/dev/null 2>&1 || die "隔离 MySQL 容器不存在"
 docker inspect "${FORMAL_DB_CONTAINER}" >/dev/null 2>&1 || die "正式 MySQL 容器不存在"
@@ -229,6 +363,10 @@ pass "正式 8080 与 Flyway 只读指纹已冻结"
 
 mkdir -p "${RUNTIME_DIR}/tmp"
 chmod 700 "${RUNTIME_DIR}"
+if [[ "${KEEP_CANDIDATE}" == "true" ]]; then
+  install -m 600 "${APP_JAR}" "${RUNTIME_DIR}/delivery-app.jar"
+  APP_JAR="${RUNTIME_DIR}/delivery-app.jar"
+fi
 
 db_server_exec "
   CREATE DATABASE \`${DB_NAME}\`
@@ -249,6 +387,7 @@ JWT_SECRET="$(openssl rand -hex 32)"
 CURSOR_SECRET="$(openssl rand -hex 32)"
 cat >"${RUNTIME_DIR}/candidate.properties" <<EOF
 server.port=${CANDIDATE_PORT}
+server.address=127.0.0.1
 spring.datasource.url=jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8
 spring.datasource.username=${DB_USER}
 spring.datasource.password=${DB_PASSWORD}
@@ -289,32 +428,25 @@ java -Djava.io.tmpdir="${RUNTIME_DIR}/tmp" \
   --spring.config.additional-location="file:${RUNTIME_DIR}/candidate.properties" \
   >"${LOG_FILE}" 2>&1 &
 CANDIDATE_PID=$!
-printf '%s\n' "${CANDIDATE_PID}" >"${PID_FILE}"
-chmod 600 "${PID_FILE}"
 
 if ! wait_for_health; then
   tail -120 "${LOG_FILE}" >&2 || true
   die "18184 隔离候选启动失败"
 fi
+CANDIDATE_PID="$(listener_pid "${CANDIDATE_PORT}")"
+printf '%s\n' "${CANDIDATE_PID}" >"${PID_FILE}"
+chmod 600 "${PID_FILE}"
 [[ "$(listener_pid "${CANDIDATE_PORT}")" == "${CANDIDATE_PID}" ]] \
   || die "18184 监听 PID 与候选 PID 不一致"
 pass "18184 使用统一 JAR 和随机隔离 schema 健康启动"
 
-FLYWAY_STATE="$(db_exec "
-  SELECT CONCAT(
-    SUM(version='78' AND success=1), ':',
-    SUM(success=0), ':',
-    MAX(CAST(version AS UNSIGNED))
-  )
-  FROM flyway_schema_history
-  WHERE version IS NOT NULL;
-")"
-[[ "${FLYWAY_STATE}" == "1:0:78" ]] || die "fresh V1→V78 迁移未完整通过"
+FLYWAY_STATE=""
+wait_for_flyway_v78 \
+  || die "fresh V1→V78 迁移未完整通过（state=${FLYWAY_STATE:-unavailable}）"
 pass "MySQL 8.4 fresh V1→V78 迁移通过"
 
 OPENAPI_FILE="${RUNTIME_DIR}/openapi.json"
-curl -fsS --connect-timeout 3 --max-time 30 \
-  "${BASE_URL}/v3/api-docs" >"${OPENAPI_FILE}"
+fetch_openapi "${OPENAPI_FILE}" || die "运行态 OpenAPI 读取失败"
 OPENAPI_FILE="${OPENAPI_FILE}" python3 - <<'PY' || die "OpenAPI 移动消息路由不完整"
 import json
 import os
@@ -370,10 +502,11 @@ ROLE_ID="$(db_exec "
 [[ "${ROLE_ID}" =~ ^[1-9][0-9]*$ ]] || die "缺少可复用的项目消息角色模板"
 
 VIEW_ROLE_CODE="${PREFIX}_view"
-ALPHA_USER="${PREFIX}_alpha"
-BRAVO_USER="${PREFIX}_bravo"
-CHARLIE_USER="${PREFIX}_charlie"
-DELTA_USER="${PREFIX}_delta"
+USER_STEM="m12$(printf '%s' "${RUN_ID}" | shasum -a 256 | cut -c1-12)"
+ALPHA_USER="${USER_STEM}a"
+BRAVO_USER="${USER_STEM}b"
+CHARLIE_USER="${USER_STEM}c"
+DELTA_USER="${USER_STEM}d"
 PROJECT_A_CODE="${PREFIX}_pa"
 PROJECT_B_CODE="${PREFIX}_pb"
 ALPHA_PASSWORD="$(openssl rand -hex 20)"
@@ -511,6 +644,27 @@ chmod 600 "${CREDENTIAL_FILE}"
 unset ALPHA_PASSWORD BRAVO_PASSWORD CHARLIE_PASSWORD DELTA_PASSWORD
 unset ALPHA_HASH BRAVO_HASH CHARLIE_HASH DELTA_HASH
 pass "两项目、发送成员、只读成员与跨项目成员夹具已就绪"
+
+for WEB_ACTOR in alpha bravo; do
+  WEB_USERNAME="$(jq -r ".users.${WEB_ACTOR}.username" "${CREDENTIAL_FILE}")"
+  WEB_PASSWORD="$(jq -r ".users.${WEB_ACTOR}.password" "${CREDENTIAL_FILE}")"
+  WEB_RESPONSE="${RUNTIME_DIR}/${WEB_ACTOR}-web-login.json"
+  WEB_HTTP="$(
+    curl -sS --connect-timeout 3 --max-time 20 \
+      -o "${WEB_RESPONSE}" -w '%{http_code}' \
+      -H 'Content-Type: application/json' \
+      -X POST "${BASE_URL}/api/core/auth/login" \
+      --data "$(
+        jq -nc --arg username "${WEB_USERNAME}" --arg password "${WEB_PASSWORD}" \
+          '{username:$username,password:$password}'
+      )"
+  )"
+  [[ "${WEB_HTTP}" == "200" ]] \
+    && [[ "$(jq -r '.code // empty' "${WEB_RESPONSE}")" == "OK" ]] \
+    || die "${WEB_ACTOR} 同一员工 DataHub Web 登录失败"
+done
+unset WEB_USERNAME WEB_PASSWORD
+pass "同项目两名员工可使用同一公司账号登录 DataHub Web"
 
 LOG_START_BYTES="$(wc -c <"${LOG_FILE}" | tr -d ' ')"
 
@@ -1091,3 +1245,88 @@ pass "V78 迁移文件哈希已固定"
 printf '\nCandidate JAR SHA-256: %s\n' \
   "$(shasum -a 256 "${APP_JAR}" | awk '{print $1}')"
 printf 'V78 migration SHA-256: %s\n' "${MIGRATION_HASH}"
+
+if [[ "${KEEP_CANDIDATE}" == "true" ]]; then
+  stop_pid "${CANDIDATE_PID}"
+  write_candidate_plist
+  CANDIDATE_PID=""
+  launchctl bootstrap "gui/$(id -u)" "${CANDIDATE_PLIST}" \
+    || die "无法托管 18184 隔离候选"
+  wait_for_health || die "LaunchAgent 托管候选未恢复健康"
+  CANDIDATE_PID="$(listener_pid "${CANDIDATE_PORT}")"
+  printf '%s\n' "${CANDIDATE_PID}" >"${PID_FILE}"
+  chmod 600 "${PID_FILE}"
+  RETAINED_HTTP="$(
+    curl -sS --connect-timeout 3 --max-time 20 \
+      -o "${RUNTIME_DIR}/retained-inbox.json" -w '%{http_code}' \
+      -H "Authorization: Bearer $(jq -r '.alphaToken' "${RESULT_FILE}")" \
+      "${BASE_URL}/api/mobile/v1/messaging/inbox?limit=1"
+  )"
+  [[ "${RETAINED_HTTP}" == "200" ]] \
+    && [[ "$(jq -r '.code // empty' "${RUNTIME_DIR}/retained-inbox.json")" == "OK" ]] \
+    || die "LaunchAgent 托管候选未读取同一隔离消息台账"
+  pass "LaunchAgent 托管候选健康，且可继续读取同一隔离消息台账"
+fi
+
+APP_JAR_SHA="$(shasum -a 256 "${APP_JAR}" | awk '{print $1}')"
+SOURCE_MAIN_SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
+jq -n \
+  --arg version "MINIAPP-MESSAGING-V1.2" \
+  --arg sourceMainSha "${SOURCE_MAIN_SHA}" \
+  --arg baseUrl "${BASE_URL}" \
+  --argjson candidatePort "${CANDIDATE_PORT}" \
+  --argjson candidatePid "${CANDIDATE_PID}" \
+  --arg appJar "${APP_JAR}" \
+  --arg appJarSha256 "${APP_JAR_SHA}" \
+  --arg dbContainer "${DB_CONTAINER}" \
+  --argjson dbContainerOwned "${DB_CONTAINER_OWNED}" \
+  --arg dbHost "${DB_HOST}" \
+  --argjson dbPort "${DB_PORT}" \
+  --arg dbName "${DB_NAME}" \
+  --arg dbUser "${DB_USER}" \
+  --arg runtimeDir "${RUNTIME_DIR}" \
+  --arg credentialsFile "${CREDENTIAL_FILE}" \
+  --arg resultFile "${RESULT_FILE}" \
+  --arg cleanupScript "${ROOT_DIR}/scripts/dev/cleanup-miniapp-v12-messaging-candidate.sh" \
+  --arg launchAgentLabel "${CANDIDATE_LABEL}" \
+  --arg launchAgentPlist "${CANDIDATE_PLIST}" \
+  --argjson projectA "${PROJECT_A_ID}" \
+  --argjson projectB "${PROJECT_B_ID}" \
+  --arg bravoMemberId "${BRAVO_MEMBER_ID}" \
+  --arg charlieMemberId "${CHARLIE_MEMBER_ID}" \
+  --arg discussionAId "${DISCUSSION_A_ID}" \
+  '{
+    version: $version,
+    sourceMainSha: $sourceMainSha,
+    baseUrl: $baseUrl,
+    candidatePort: $candidatePort,
+    candidatePid: $candidatePid,
+    appJar: $appJar,
+    appJarSha256: $appJarSha256,
+    database: {
+      container: $dbContainer,
+      owned: $dbContainerOwned,
+      host: $dbHost,
+      port: $dbPort,
+      name: $dbName,
+      user: $dbUser,
+      flyway: 78
+    },
+    runtimeDir: $runtimeDir,
+    credentialsFile: $credentialsFile,
+    resultFile: $resultFile,
+    cleanupScript: $cleanupScript,
+    launchAgent: {
+      label: $launchAgentLabel,
+      plist: $launchAgentPlist
+    },
+    fixtures: {
+      projectA: $projectA,
+      projectB: $projectB,
+      bravoMemberId: $bravoMemberId,
+      charlieMemberId: $charlieMemberId,
+      discussionAId: $discussionAId
+    }
+  }' >"${STATE_FILE}"
+chmod 600 "${STATE_FILE}"
+SUCCESS=true
