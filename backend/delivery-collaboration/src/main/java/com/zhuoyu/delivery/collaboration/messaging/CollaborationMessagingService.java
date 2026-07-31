@@ -95,7 +95,38 @@ public class CollaborationMessagingService {
         String afterCursor,
         int limit
     ) {
-        Actor actor = requireReadActor(projectId, workspaceToken);
+        return listConversations(
+            projectId,
+            requireReadActor(projectId, workspaceToken),
+            cursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    public ConversationListResponse listConversationsWithContext(
+        Long projectId,
+        WorkspaceAccessContext context,
+        String cursor,
+        String afterCursor,
+        int limit
+    ) {
+        return listConversations(
+            projectId,
+            requireReadActor(projectId, context),
+            cursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    private ConversationListResponse listConversations(
+        Long projectId,
+        Actor actor,
+        String cursor,
+        String afterCursor,
+        int limit
+    ) {
         requireDiscussionInitialized(projectId, actor.archived());
         int pageSize = normalizeLimit(limit);
         if (hasText(cursor) && hasText(afterCursor)) {
@@ -178,7 +209,30 @@ public class CollaborationMessagingService {
         String workspaceToken,
         DirectConversationRequest request
     ) {
-        Actor actor = requireActor(projectId, workspaceToken, CHAT_SEND);
+        return openDirectConversation(
+            projectId,
+            requireActor(projectId, workspaceToken, CHAT_SEND),
+            request
+        );
+    }
+
+    public DirectConversationResponse openDirectConversationWithContext(
+        Long projectId,
+        WorkspaceAccessContext context,
+        DirectConversationRequest request
+    ) {
+        return openDirectConversation(
+            projectId,
+            requireActor(projectId, context, CHAT_SEND),
+            request
+        );
+    }
+
+    private DirectConversationResponse openDirectConversation(
+        Long projectId,
+        Actor actor,
+        DirectConversationRequest request
+    ) {
         String targetPublicId = requiredText(request == null ? null : request.memberId());
         if (actor.member().publicId().equals(targetPublicId)) {
             throw error(
@@ -204,7 +258,17 @@ public class CollaborationMessagingService {
         Long projectId,
         String workspaceToken
     ) {
-        Actor actor = requireReadActor(projectId, workspaceToken);
+        return getUnreadSummary(projectId, requireReadActor(projectId, workspaceToken));
+    }
+
+    public UnreadSummaryResponse getUnreadSummaryWithContext(
+        Long projectId,
+        WorkspaceAccessContext context
+    ) {
+        return getUnreadSummary(projectId, requireReadActor(projectId, context));
+    }
+
+    private UnreadSummaryResponse getUnreadSummary(Long projectId, Actor actor) {
         requireDiscussionInitialized(projectId, actor.archived());
         MessagingRepository.UnreadSummary summary = actor.archived()
             ? repository.countArchivedUnreadSummary(projectId, actor.member())
@@ -224,7 +288,42 @@ public class CollaborationMessagingService {
         String afterCursor,
         int limit
     ) {
-        Actor actor = requireReadActor(projectId, workspaceToken);
+        return listMessages(
+            projectId,
+            conversationId,
+            requireReadActor(projectId, workspaceToken),
+            beforeCursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    public MessagePage listMessagesWithContext(
+        Long projectId,
+        String conversationId,
+        WorkspaceAccessContext context,
+        String beforeCursor,
+        String afterCursor,
+        int limit
+    ) {
+        return listMessages(
+            projectId,
+            conversationId,
+            requireReadActor(projectId, context),
+            beforeCursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    private MessagePage listMessages(
+        Long projectId,
+        String conversationId,
+        Actor actor,
+        String beforeCursor,
+        String afterCursor,
+        int limit
+    ) {
         Conversation conversation = requireConversation(projectId, conversationId, actor);
         if (hasText(beforeCursor) && hasText(afterCursor)) {
             throw cursorInvalid();
@@ -309,6 +408,24 @@ public class CollaborationMessagingService {
     ) {
         featureGate.requireEnabled();
         WorkspaceAccessContext context = workspaceAccess.requireProjectAccess(projectId, workspaceToken);
+        return sendMessage(projectId, conversationId, requireSendActor(context, conversationId), request);
+    }
+
+    public SendMessageResponse sendMessageWithContext(
+        Long projectId,
+        String conversationId,
+        WorkspaceAccessContext context,
+        SendMessageRequest request
+    ) {
+        featureGate.requireEnabled();
+        requireExactContext(projectId, context);
+        return sendMessage(projectId, conversationId, requireSendActor(context, conversationId), request);
+    }
+
+    private Actor requireSendActor(
+        WorkspaceAccessContext context,
+        String conversationId
+    ) {
         try {
             requireCentralPermission(context, CHAT_SEND);
         } catch (BusinessException exception) {
@@ -322,6 +439,15 @@ public class CollaborationMessagingService {
             auditSendBestEffort(context, conversationId, null, "REJECTED");
             throw exception;
         }
+        return actor;
+    }
+
+    private SendMessageResponse sendMessage(
+        Long projectId,
+        String conversationId,
+        Actor actor,
+        SendMessageRequest request
+    ) {
         Conversation conversation = null;
         try {
             conversation = requireConversation(projectId, conversationId, actor.member());
@@ -428,7 +554,34 @@ public class CollaborationMessagingService {
         String workspaceToken,
         ReadPositionRequest request
     ) {
-        Actor actor = requireActor(projectId, workspaceToken, CHAT_VIEW);
+        return updateReadPosition(
+            projectId,
+            conversationId,
+            requireActor(projectId, workspaceToken, CHAT_VIEW),
+            request
+        );
+    }
+
+    public ReadPositionResponse updateReadPositionWithContext(
+        Long projectId,
+        String conversationId,
+        WorkspaceAccessContext context,
+        ReadPositionRequest request
+    ) {
+        return updateReadPosition(
+            projectId,
+            conversationId,
+            requireActor(projectId, context, CHAT_VIEW),
+            request
+        );
+    }
+
+    private ReadPositionResponse updateReadPosition(
+        Long projectId,
+        String conversationId,
+        Actor actor,
+        ReadPositionRequest request
+    ) {
         String messageId = requiredText(request == null ? null : request.lastReadMessageId());
         var result = conversationWriteService.advanceReadPosition(
             new CollaborationConversationWriteService.AdvanceReadCommand(
@@ -457,7 +610,38 @@ public class CollaborationMessagingService {
         String afterCursor,
         int limit
     ) {
-        Actor actor = requireReadActor(projectId, workspaceToken);
+        return listMentions(
+            projectId,
+            requireReadActor(projectId, workspaceToken),
+            beforeCursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    public MentionPage listMentionsWithContext(
+        Long projectId,
+        WorkspaceAccessContext context,
+        String beforeCursor,
+        String afterCursor,
+        int limit
+    ) {
+        return listMentions(
+            projectId,
+            requireReadActor(projectId, context),
+            beforeCursor,
+            afterCursor,
+            limit
+        );
+    }
+
+    private MentionPage listMentions(
+        Long projectId,
+        Actor actor,
+        String beforeCursor,
+        String afterCursor,
+        int limit
+    ) {
         if (hasText(beforeCursor) && hasText(afterCursor)) {
             throw cursorInvalid();
         }
@@ -534,12 +718,44 @@ public class CollaborationMessagingService {
         String query,
         int limit
     ) {
-        Actor actor = requireActorWithAnyPermission(
+        return listMentionCandidates(
             projectId,
-            workspaceToken,
-            CHAT_SEND,
-            CHAT_MENTION
+            requireActorWithAnyPermission(
+                projectId,
+                workspaceToken,
+                CHAT_SEND,
+                CHAT_MENTION
+            ),
+            query,
+            limit
         );
+    }
+
+    public MentionCandidateListResponse listMentionCandidatesWithContext(
+        Long projectId,
+        WorkspaceAccessContext context,
+        String query,
+        int limit
+    ) {
+        return listMentionCandidates(
+            projectId,
+            requireActorWithAnyPermission(
+                projectId,
+                context,
+                CHAT_SEND,
+                CHAT_MENTION
+            ),
+            query,
+            limit
+        );
+    }
+
+    private MentionCandidateListResponse listMentionCandidates(
+        Long projectId,
+        Actor actor,
+        String query,
+        int limit
+    ) {
         String normalized = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         if (normalized.length() > 100) {
             throw messageInvalid("搜索关键词过长");
@@ -560,6 +776,17 @@ public class CollaborationMessagingService {
     private Actor requireActor(Long projectId, String workspaceToken, String permission) {
         featureGate.requireEnabled();
         WorkspaceAccessContext context = workspaceAccess.requireProjectAccess(projectId, workspaceToken);
+        requireCentralPermission(context, permission);
+        return requireEnabledInternalActor(context);
+    }
+
+    private Actor requireActor(
+        Long projectId,
+        WorkspaceAccessContext context,
+        String permission
+    ) {
+        featureGate.requireEnabled();
+        requireExactContext(projectId, context);
         requireCentralPermission(context, permission);
         return requireEnabledInternalActor(context);
     }
@@ -586,6 +813,10 @@ public class CollaborationMessagingService {
         return new Actor(context, member, true);
     }
 
+    private Actor requireReadActor(Long projectId, WorkspaceAccessContext context) {
+        return requireActor(projectId, context, CHAT_VIEW);
+    }
+
     private Actor requireActorWithAnyPermission(
         Long projectId,
         String workspaceToken,
@@ -607,6 +838,40 @@ public class CollaborationMessagingService {
         return requireEnabledInternalActor(context);
     }
 
+    private Actor requireActorWithAnyPermission(
+        Long projectId,
+        WorkspaceAccessContext context,
+        String firstPermission,
+        String secondPermission
+    ) {
+        featureGate.requireEnabled();
+        requireExactContext(projectId, context);
+        try {
+            authorization.requireAllowed(
+                context.userId(),
+                context.projectId(),
+                firstPermission,
+                PROJECT_SCOPE
+            );
+        } catch (BusinessException firstFailure) {
+            requireCentralPermission(context, secondPermission);
+        }
+        return requireEnabledInternalActor(context);
+    }
+
+    private static void requireExactContext(
+        Long projectId,
+        WorkspaceAccessContext context
+    ) {
+        if (context == null
+            || projectId == null
+            || !Objects.equals(projectId, context.projectId())
+            || context.userId() == null
+            || context.memberId() == null) {
+            throw conversationNotFound();
+        }
+    }
+
     private Actor requireEnabledInternalActor(WorkspaceAccessContext context) {
         if (context.memberType() != com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType.INTERNAL) {
             throw conversationNotFound();
@@ -615,6 +880,9 @@ public class CollaborationMessagingService {
         try {
             member = repository.ensureActiveInternalMember(context.projectId(), context.memberId());
         } catch (MessagingMemberUnavailableException exception) {
+            throw conversationNotFound();
+        }
+        if (!Objects.equals(member.userId(), context.userId())) {
             throw conversationNotFound();
         }
         return new Actor(context, member, false);
