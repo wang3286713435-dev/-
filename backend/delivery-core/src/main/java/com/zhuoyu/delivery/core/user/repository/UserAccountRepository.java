@@ -54,6 +54,26 @@ public class UserAccountRepository {
         return users.stream().findFirst();
     }
 
+    public List<UserAccount> findActiveByPhoneNumbers(List<String> phoneNumbers) {
+        if (phoneNumbers == null || phoneNumbers.isEmpty()) {
+            return List.of();
+        }
+        String sql = """
+            SELECT id, username, password_hash, display_name, status,
+                   account_type, phone_number, department_name, last_login_at, auth_version
+            FROM core_users
+            WHERE phone_number IN (:phoneNumbers)
+              AND deleted = 0
+              AND status = 'ACTIVE'
+            ORDER BY id
+            """;
+        return jdbcTemplate.query(
+            sql,
+            new MapSqlParameterSource("phoneNumbers", phoneNumbers),
+            USER_ROW_MAPPER
+        );
+    }
+
     public Optional<UserAccount> findByUsernameOrPhoneNumber(String loginName) {
         return findByUsername(loginName)
             .or(() -> findByPhoneNumber(loginName));
