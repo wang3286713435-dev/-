@@ -57,7 +57,7 @@ public class JdbcMessageNotificationOutboxRepository
     private void releaseExpiredMergeKey(Command command) {
         jdbc.update("""
             UPDATE collab_message_notification_outbox
-            SET active_merge_key = NULL,
+            SET active_merge_key = CONCAT('closed:', public_id),
                 updated_at = CURRENT_TIMESTAMP(6)
             WHERE active_merge_key = :mergeKey
               AND notification_type = 'DIRECT_MESSAGE'

@@ -11,6 +11,7 @@ import com.zhuoyu.delivery.mobile.registration.MobileRegistrationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,7 @@ public class MobileIdentityService {
     private final CollaborationIdentityProperties properties;
     private final ProviderSubjectHasher subjectHasher;
     private final PhoneNumberNormalizer phoneNormalizer;
+    private final MobileProviderSubjectRecorder subjectRecorder;
 
     public MobileIdentityService(
         MobileWechatGateway wechat,
@@ -39,6 +41,31 @@ public class MobileIdentityService {
         ProviderSubjectHasher subjectHasher,
         PhoneNumberNormalizer phoneNormalizer
     ) {
+        this(
+            wechat,
+            identities,
+            registrations,
+            sessions,
+            projects,
+            properties,
+            subjectHasher,
+            phoneNormalizer,
+            MobileProviderSubjectRecorder.unavailable()
+        );
+    }
+
+    @Autowired
+    public MobileIdentityService(
+        MobileWechatGateway wechat,
+        MobileIdentityStore identities,
+        MobileRegistrationService registrations,
+        MobileSessionService sessions,
+        ProjectAccessApplicationService projects,
+        CollaborationIdentityProperties properties,
+        ProviderSubjectHasher subjectHasher,
+        PhoneNumberNormalizer phoneNormalizer,
+        MobileProviderSubjectRecorder subjectRecorder
+    ) {
         this.wechat = wechat;
         this.identities = identities;
         this.registrations = registrations;
@@ -47,6 +74,7 @@ public class MobileIdentityService {
         this.properties = properties;
         this.subjectHasher = subjectHasher;
         this.phoneNormalizer = phoneNormalizer;
+        this.subjectRecorder = subjectRecorder;
     }
 
     @Transactional
@@ -66,6 +94,12 @@ public class MobileIdentityService {
             if (bound.get().bindingId() != null) {
                 identities.touch(bound.get().bindingId(), Instant.now());
             }
+            subjectRecorder.record(
+                tenantKey,
+                subjectHash,
+                bound.get().userId(),
+                providerIdentity.openId()
+            );
             return authenticated(bound.get(), request);
         }
         var existingRegistration = registrations.findByIdentity(PROVIDER, tenantKey, subjectHash);
@@ -132,6 +166,12 @@ public class MobileIdentityService {
             }
         }
         identities.markPhoneVerified(employee.userId());
+        subjectRecorder.record(
+            tenantKey,
+            subjectHash,
+            employee.userId(),
+            providerIdentity.openId()
+        );
         return authenticated(employee, request);
     }
 

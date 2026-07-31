@@ -659,9 +659,7 @@ public class MobileMessagingService {
                 "WECHAT_IDENTITY_NOT_BOUND"
             );
         }
-        if (!notificationProperties.isEnabled()
-            || !hasText(notificationProperties.getTemplateId())
-            || !hasText(notificationProperties.getSubjectEncryptionKey())) {
+        if (!notificationProperties.isDeliveryConfigured()) {
             return new NotificationStatus(
                 true,
                 NotificationDeliveryState.UNAVAILABLE,

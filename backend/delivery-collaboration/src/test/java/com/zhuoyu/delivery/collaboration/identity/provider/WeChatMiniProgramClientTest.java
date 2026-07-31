@@ -9,7 +9,9 @@ import java.net.URI;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 class WeChatMiniProgramClientTest {
 
@@ -82,5 +84,60 @@ class WeChatMiniProgramClientTest {
         assertThat(postRequest.get().getPath()).isEqualTo("/wxa/business/getuserphonenumber");
         assertThat(postRequest.get().getRawQuery()).contains("access_token=mini-access-token");
         assertThat(postBody.get().path("code").asText()).isEqualTo("one-use-phone-code");
+    }
+
+    @Test
+    void sendsSubscriptionTemplateWithoutChatBodyOrIdentityLeakage() {
+        var properties = new CollaborationIdentityProperties();
+        properties.getWechat().setAppId("wx-app-id");
+        properties.getWechat().setAppSecret("private-secret");
+        ObjectMapper mapper = new ObjectMapper();
+        AtomicReference<URI> postRequest = new AtomicReference<>();
+        AtomicReference<JsonNode> postBody = new AtomicReference<>();
+        TencentHttpTransport transport = new TencentHttpTransport() {
+            @Override
+            public JsonNode get(URI uri) {
+                return mapper.createObjectNode()
+                    .put("errcode", 0)
+                    .put("access_token", "mini-access-token")
+                    .put("expires_in", 7200);
+            }
+
+            @Override
+            public JsonNode post(URI uri, JsonNode body) {
+                postRequest.set(uri);
+                postBody.set(body);
+                return mapper.createObjectNode().put("errcode", 0);
+            }
+        };
+        WeChatMiniProgramClient client = new WeChatMiniProgramClient(transport, properties);
+
+        var result = client.sendSubscriptionMessage(
+            new WeChatMiniProgramClient.SubscriptionMessage(
+                "openid-sensitive",
+                "template-1",
+                "pages/messages/conversation?projectId=503&conversationId=cnv_opaque",
+                "trial",
+                "zh_CN",
+                Map.of(
+                    "thing1", "示范项目",
+                    "thing2", "张三",
+                    "phrase3", "有人提及你",
+                    "time4", "2026-07-31 11:30"
+                ),
+                Instant.parse("2026-07-31T03:30:00Z")
+            )
+        );
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.errorCode()).isZero();
+        assertThat(postRequest.get().getPath()).isEqualTo("/cgi-bin/message/subscribe/send");
+        assertThat(postRequest.get().getRawQuery()).contains("access_token=mini-access-token");
+        assertThat(postBody.get().path("touser").asText()).isEqualTo("openid-sensitive");
+        assertThat(postBody.get().path("template_id").asText()).isEqualTo("template-1");
+        assertThat(postBody.get().path("data").path("thing1").path("value").asText())
+            .isEqualTo("示范项目");
+        assertThat(postBody.get().toString())
+            .doesNotContain("聊天正文", "phoneCode", "access_token", "private-secret");
     }
 }

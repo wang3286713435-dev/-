@@ -178,6 +178,7 @@ public class RestClientTencentHttpTransport implements TencentHttpTransport {
                 case "/cgi-bin/token" -> "WECHAT_ACCESS_TOKEN";
                 case "/sns/jscode2session" -> "WECHAT_CODE_EXCHANGE";
                 case "/wxa/business/getuserphonenumber" -> "WECHAT_PHONE_NUMBER";
+                case "/cgi-bin/message/subscribe/send" -> "WECHAT_SUBSCRIPTION_MESSAGE";
                 default -> "WECHAT_API";
             };
         }

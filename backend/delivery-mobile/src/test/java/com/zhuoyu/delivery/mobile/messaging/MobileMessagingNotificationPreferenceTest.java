@@ -71,8 +71,14 @@ class MobileMessagingNotificationPreferenceTest {
     private static CollaborationMessagingNotificationProperties configuredProperties() {
         var properties = new CollaborationMessagingNotificationProperties();
         properties.setEnabled(true);
+        properties.setWorkerEnabled(true);
         properties.setTemplateId("template-1");
+        properties.setPagePath("pages/messages/conversation");
         properties.setSubjectEncryptionKey("candidate-only-secret");
+        properties.setProjectField("thing1");
+        properties.setSenderField("thing2");
+        properties.setTypeField("phrase3");
+        properties.setTimeField("time4");
         return properties;
     }
 

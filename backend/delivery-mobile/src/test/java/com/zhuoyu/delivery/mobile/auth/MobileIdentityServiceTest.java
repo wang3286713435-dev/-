@@ -119,6 +119,7 @@ class MobileIdentityServiceTest {
         MobileRegistrationService registrations = mock(MobileRegistrationService.class);
         MobileSessionService sessions = mock(MobileSessionService.class);
         ProjectAccessApplicationService projects = mock(ProjectAccessApplicationService.class);
+        MobileProviderSubjectRecorder subjectRecorder = mock(MobileProviderSubjectRecorder.class);
         CollaborationIdentityProperties properties = new CollaborationIdentityProperties();
         properties.getWechat().setAppId("wx-app-1");
         ProviderSubjectHasher hasher = new ProviderSubjectHasher("test-pepper");
@@ -161,7 +162,8 @@ class MobileIdentityServiceTest {
             projects,
             properties,
             hasher,
-            new PhoneNumberNormalizer()
+            new PhoneNumberNormalizer(),
+            subjectRecorder
         );
 
         var response = service.exchange(new WechatExchangeRequest("one-use-code", "phone-code", device));
@@ -170,5 +172,11 @@ class MobileIdentityServiceTest {
         assertThat(response.session()).isEqualTo(issued);
         org.mockito.Mockito.verify(identities).bind("wx-app-1", subjectHash, 42L);
         org.mockito.Mockito.verify(identities).markPhoneVerified(42L);
+        verify(subjectRecorder).record(
+            "wx-app-1",
+            subjectHash,
+            42L,
+            "openid-1"
+        );
     }
 }

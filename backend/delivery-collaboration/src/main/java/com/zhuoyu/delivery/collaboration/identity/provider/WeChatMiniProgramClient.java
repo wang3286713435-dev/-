@@ -7,6 +7,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -18,6 +19,8 @@ public class WeChatMiniProgramClient {
     private static final String CODE_EXCHANGE_URL = "https://api.weixin.qq.com/sns/jscode2session";
     private static final String ACCESS_TOKEN_URL = "https://api.weixin.qq.com/cgi-bin/token";
     private static final String PHONE_URL = "https://api.weixin.qq.com/wxa/business/getuserphonenumber";
+    private static final String SUBSCRIPTION_URL =
+        "https://api.weixin.qq.com/cgi-bin/message/subscribe/send";
     private final TencentHttpTransport transport;
     private final CollaborationIdentityProperties properties;
     private final Clock clock;
@@ -78,6 +81,34 @@ public class WeChatMiniProgramClient {
         return new WeChatPhone(purePhone, countryCode);
     }
 
+    public SubscriptionDeliveryResult sendSubscriptionMessage(SubscriptionMessage message) {
+        if (message == null
+            || isBlank(message.openId())
+            || isBlank(message.templateId())
+            || message.data() == null
+            || message.data().isEmpty()) {
+            throw new IllegalArgumentException("Subscription message is incomplete");
+        }
+        String accessToken = accessToken();
+        URI uri = UriComponentsBuilder.fromUriString(SUBSCRIPTION_URL)
+            .queryParam("access_token", accessToken)
+            .build().encode().toUri();
+        var data = JsonNodeFactory.instance.objectNode();
+        message.data().forEach((key, value) ->
+            data.set(key, JsonNodeFactory.instance.objectNode().put("value", value))
+        );
+        var request = JsonNodeFactory.instance.objectNode()
+            .put("touser", message.openId())
+            .put("template_id", message.templateId())
+            .put("page", message.page())
+            .put("miniprogram_state", message.miniProgramState())
+            .put("lang", message.language())
+            .set("data", data);
+        JsonNode payload = transport.post(uri, request);
+        int errorCode = payload == null ? -1 : payload.path("errcode").asInt(-1);
+        return new SubscriptionDeliveryResult(errorCode == 0, errorCode);
+    }
+
     private String accessToken() {
         Instant now = clock.instant();
         CachedToken current = cachedToken;
@@ -134,10 +165,36 @@ public class WeChatMiniProgramClient {
         return value;
     }
 
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
     public record WeChatIdentity(String openId) {
     }
 
     public record WeChatPhone(String purePhoneNumber, String countryCode) {
+    }
+
+    public record SubscriptionMessage(
+        String openId,
+        String templateId,
+        String page,
+        String miniProgramState,
+        String language,
+        Map<String, String> data,
+        Instant occurredAt
+    ) {
+        public SubscriptionMessage {
+            data = data == null ? Map.of() : Map.copyOf(data);
+        }
+
+        @Override
+        public String toString() {
+            return "SubscriptionMessage[redacted]";
+        }
+    }
+
+    public record SubscriptionDeliveryResult(boolean success, int errorCode) {
     }
 
     private record CachedToken(String value, Instant expiresAt) {
