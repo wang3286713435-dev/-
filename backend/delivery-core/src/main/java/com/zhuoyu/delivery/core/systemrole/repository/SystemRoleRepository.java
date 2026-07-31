@@ -56,8 +56,8 @@ public class SystemRoleRepository {
     }
 
     public int countActiveRole(String roleCode) {
-        List<Long> assignments = jdbc.query("""
-            SELECT assignment.id
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(1)
             FROM core_user_system_roles assignment
             JOIN core_system_roles role
               ON role.id = assignment.system_role_id
@@ -68,11 +68,65 @@ public class SystemRoleRepository {
              AND employee.deleted = 0
             WHERE assignment.deleted = 0
               AND role.code = :roleCode
-            ORDER BY assignment.id
-            FOR UPDATE
-            """, new MapSqlParameterSource("roleCode", roleCode),
-            (resultSet, rowNum) -> resultSet.getLong("id"));
-        return assignments.size();
+            """, new MapSqlParameterSource("roleCode", roleCode), Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    public List<Long> findActiveRoleUserIds(String roleCode) {
+        return jdbc.queryForList("""
+            SELECT assignment.user_id
+            FROM core_user_system_roles assignment
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.deleted = 0
+            JOIN core_users employee
+              ON employee.id = assignment.user_id
+             AND employee.status = 'ACTIVE'
+             AND employee.deleted = 0
+            WHERE assignment.deleted = 0
+              AND role.code = :roleCode
+            ORDER BY assignment.user_id
+            """, new MapSqlParameterSource("roleCode", roleCode), Long.class);
+    }
+
+    public boolean hasAssignedRole(Long userId, String roleCode) {
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(1)
+            FROM core_user_system_roles assignment
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.deleted = 0
+            WHERE assignment.user_id = :userId
+              AND assignment.deleted = 0
+              AND role.code = :roleCode
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("roleCode", roleCode), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public Long findProjectAdminRoleId() {
+        return jdbc.queryForList("""
+            SELECT id
+            FROM core_roles
+            WHERE code = 'PROJECT_ADMIN'
+              AND deleted = 0
+            """, new MapSqlParameterSource(), Long.class).stream()
+            .findFirst()
+            .orElseThrow(() -> new IllegalStateException(
+                "Core PROJECT_ADMIN role is not configured"
+            ));
+    }
+
+    public List<Long> findActiveProjectIds() {
+        return jdbc.queryForList("""
+            SELECT id
+            FROM core_projects
+            WHERE status = 'ACTIVE'
+              AND deleted = 0
+              AND COALESCE(asset_status, 'ACTIVE') <> 'ARCHIVED'
+            ORDER BY id
+            """, new MapSqlParameterSource(), Long.class);
     }
 
     public boolean isActiveCompanyUser(Long userId) {
@@ -128,29 +182,35 @@ public class SystemRoleRepository {
     }
 
     public void grantActiveSuperAdminsToProject(Long projectId, Long operatorId) {
+        grantUsersProjectAdmin(findActiveRoleUserIds(SUPER_ADMIN), projectId, operatorId);
+    }
+
+    public void grantUsersProjectAdmin(
+        List<Long> userIds,
+        Long projectId,
+        Long operatorId
+    ) {
+        if (userIds == null || userIds.isEmpty()) {
+            return;
+        }
         jdbc.update("""
             INSERT INTO core_user_project_roles (
                 user_id, project_id, role_id, grant_source, created_by, updated_by, deleted
             )
-            SELECT assignment.user_id, :projectId, project_admin.id,
+            SELECT employee.id, :projectId, project_admin.id,
                    'SYSTEM_SUPER_ADMIN', :operatorId, :operatorId, 0
-            FROM core_user_system_roles assignment
-            JOIN core_system_roles system_role
-              ON system_role.id = assignment.system_role_id
-             AND system_role.code = 'SUPER_ADMIN'
-             AND system_role.deleted = 0
-            JOIN core_users employee
-              ON employee.id = assignment.user_id
-             AND employee.status = 'ACTIVE'
-             AND employee.deleted = 0
+            FROM core_users employee
             JOIN core_roles project_admin
               ON project_admin.code = 'PROJECT_ADMIN'
              AND project_admin.deleted = 0
-            WHERE assignment.deleted = 0
+            WHERE employee.id IN (:userIds)
+             AND employee.status = 'ACTIVE'
+             AND employee.deleted = 0
             ON DUPLICATE KEY UPDATE
                 deleted = 0,
                 updated_by = VALUES(updated_by)
             """, new MapSqlParameterSource()
+            .addValue("userIds", userIds)
             .addValue("projectId", projectId)
             .addValue("operatorId", operatorId));
     }

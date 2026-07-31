@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.mobile.registration;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.ProjectRoleAssignmentRequest;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.RegistrationOptionDto;
 import com.zhuoyu.delivery.mobile.api.MobileDtos.RegistrationProjectOptionDto;
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -26,9 +27,14 @@ public class JdbcMobileRegistrationAdminStore implements MobileRegistrationAdmin
     );
 
     private final NamedParameterJdbcTemplate jdbc;
+    private final AuthorizationMutationLockService authorizationLocks;
 
-    public JdbcMobileRegistrationAdminStore(NamedParameterJdbcTemplate jdbc) {
+    public JdbcMobileRegistrationAdminStore(
+        NamedParameterJdbcTemplate jdbc,
+        AuthorizationMutationLockService authorizationLocks
+    ) {
         this.jdbc = jdbc;
+        this.authorizationLocks = authorizationLocks;
     }
 
     @Override
@@ -134,6 +140,16 @@ public class JdbcMobileRegistrationAdminStore implements MobileRegistrationAdmin
             .addValue("now", Timestamp.from(command.now()))
             .addValue("operatorId", command.operatorId()), keyHolder, new String[] {"id"});
         return Objects.requireNonNull(keyHolder.getKey(), "employee id").longValue();
+    }
+
+    @Override
+    public void lockApprovalAuthorization(
+        List<ProjectRoleAssignmentRequest> assignments
+    ) {
+        authorizationLocks.lockProjectRoleCreationPrerequisites(
+            assignments.stream().map(ProjectRoleAssignmentRequest::projectId).toList(),
+            assignments.stream().map(ProjectRoleAssignmentRequest::roleId).toList()
+        );
     }
 
     @Override

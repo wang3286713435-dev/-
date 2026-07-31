@@ -71,20 +71,29 @@ public class ProjectTeamReconciliationService {
     }
 
     private MemberReconciliationResult reconcileMemberInCurrentTransaction(Long projectId, Long userId) {
+        coreProjectMembershipSource.lockProjectForShare(projectId);
         ProjectSpace space = projectSpaceRepository.findByProjectIdForUpdate(projectId)
             .orElseThrow(() -> new IllegalStateException("项目协同空间不存在"));
-        List<String> coreRoleCodes = coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId);
+        List<CoreProjectMemberRole> lockedCoreRoles =
+            coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+                projectId,
+                List.of(userId)
+            );
+        List<String> coreRoleCodes = lockedCoreRoles.stream()
+            .map(CoreProjectMemberRole::roleCode)
+            .toList();
         var existing = projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId);
         return reconcileLocked(space, userId, coreRoleCodes, existing);
     }
 
     @Transactional
     public ProjectReconciliationResult reconcileProject(Long projectId) {
+        coreProjectMembershipSource.lockProjectForUpdate(projectId);
         ProjectSpace space = projectSpaceRepository.findByProjectIdForUpdate(projectId)
             .orElseThrow(() -> new IllegalStateException("项目协同空间不存在"));
-        Map<Long, List<String>> authoritativeRoles = groupCoreRoles(
-            coreProjectMembershipSource.findActiveProjectMembers(projectId)
-        );
+        List<CoreProjectMemberRole> lockedCoreRoles =
+            coreProjectMembershipSource.lockAllProjectMembersInOrder(projectId);
+        Map<Long, List<String>> authoritativeRoles = groupCoreRoles(lockedCoreRoles);
         List<ProjectMembership> internalMembers = projectMembershipRepository
             .findInternalByProjectForUpdate(projectId)
             .stream()

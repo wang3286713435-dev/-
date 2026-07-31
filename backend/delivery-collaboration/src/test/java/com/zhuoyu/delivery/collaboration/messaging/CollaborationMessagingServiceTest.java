@@ -28,6 +28,10 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedMember;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMessage;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.UnreadSummary;
+import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource.CoreProjectMemberRole;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureGate;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
@@ -39,6 +43,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -57,6 +62,9 @@ class CollaborationMessagingServiceTest {
     private final MessagingRepository repository = mock(MessagingRepository.class);
     private final MessagingPublicIdGenerator publicIds = mock(MessagingPublicIdGenerator.class);
     private final ProjectAuditService audit = mock(ProjectAuditService.class);
+    private final ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+    private final CoreProjectMembershipSource coreMemberships =
+        mock(CoreProjectMembershipSource.class);
     private final CollaborationMessagingProperties properties = enabledProperties();
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final CollaborationMessageWriteService writeService =
@@ -66,10 +74,17 @@ class CollaborationMessagingServiceTest {
             publicIds,
             clock,
             audit,
-            authorization
+            authorization,
+            projectSpaces,
+            coreMemberships
         );
     private final CollaborationConversationWriteService conversationWriteService =
-        new CollaborationConversationWriteService(repository, authorization);
+        new CollaborationConversationWriteService(
+            repository,
+            authorization,
+            projectSpaces,
+            coreMemberships
+        );
     private final CollaborationMessagingService service = new CollaborationMessagingService(
         workspaceAccess,
         authorization,
@@ -88,6 +103,23 @@ class CollaborationMessagingServiceTest {
         when(workspaceAccess.requireProjectReadAccess(PROJECT_ID, null))
             .thenReturn(new WorkspaceProjectReadAccess(context(), false));
         when(repository.ensureActiveInternalMember(PROJECT_ID, 21L)).thenReturn(actor());
+        when(projectSpaces.findByProjectIdForUpdate(PROJECT_ID)).thenReturn(Optional.of(
+            new ProjectSpace(1L, PROJECT_ID, ProjectSpace.Status.ACTIVE, 7L, NOW)
+        ));
+        when(coreMemberships.lockActiveProjectMembersInOrder(
+            eq(PROJECT_ID),
+            org.mockito.ArgumentMatchers.anyList()
+        )).thenAnswer(invocation -> ((List<Long>) invocation.getArgument(1)).stream()
+            .map(userId -> new CoreProjectMemberRole(userId, "PROJECT_VIEWER"))
+            .toList());
+        when(authorization.listAllowedUserIds(
+            eq(PROJECT_ID),
+            org.mockito.ArgumentMatchers.anyCollection(),
+            org.mockito.ArgumentMatchers.anyString(),
+            eq("PROJECT")
+        )).thenAnswer(invocation -> Set.copyOf(
+            (java.util.Collection<Long>) invocation.getArgument(1)
+        ));
         when(repository.findLockedActiveInternalMember(PROJECT_ID, 21L))
             .thenReturn(Optional.of(actor()));
         when(repository.lockCoreUsersInOrder(org.mockito.ArgumentMatchers.anyList()))
@@ -131,7 +163,6 @@ class CollaborationMessagingServiceTest {
 
         assertThat(response.deduplicated()).isTrue();
         assertThat(response.message().sequence()).isEqualTo("7");
-        verify(repository).lockCoreUsersInOrder(List.of(actor().userId()));
         verify(repository).lockInternalMembersInOrder(PROJECT_ID, List.of(actor().id()));
         verify(audit).recordIndependentOpaque(
             eq(PROJECT_ID), eq(7L), eq(ProjectAuditService.Action.MESSAGE_SEND),
@@ -165,16 +196,12 @@ class CollaborationMessagingServiceTest {
             actor(),
             request.clientMessageKey()
         )).thenReturn(Optional.of(message(digest, request.text())));
-        doNothing().doThrow(new BusinessException(
-            "CORE_PROJECT_PERMISSION_FORBIDDEN",
-            "revoked after preflight",
-            org.springframework.http.HttpStatus.FORBIDDEN
-        )).when(authorization).requireAllowed(
-            context().userId(),
+        when(authorization.listAllowedUserIds(
             PROJECT_ID,
+            List.of(context().userId()),
             "CHAT:SEND:PROJECT",
             "PROJECT"
-        );
+        )).thenReturn(Set.of());
 
         assertThatThrownBy(() -> service.sendMessage(
             PROJECT_ID,
@@ -186,13 +213,12 @@ class CollaborationMessagingServiceTest {
             assertThat(exception.getStatus().value()).isEqualTo(403);
         });
 
-        verify(repository).lockCoreUsersInOrder(List.of(actor().userId()));
-        verify(repository).lockInternalMembersInOrder(PROJECT_ID, List.of(actor().id()));
-        verify(authorization, times(2)).requireAllowed(
-            context().userId(),
+        verify(repository, never()).lockInternalMembersInOrder(
             PROJECT_ID,
-            "CHAT:SEND:PROJECT",
-            "PROJECT"
+            List.of(actor().id())
+        );
+        verify(authorization).requireAllowed(
+            context().userId(), PROJECT_ID, "CHAT:SEND:PROJECT", "PROJECT"
         );
         verify(audit, never()).recordIndependentOpaque(
             eq(PROJECT_ID),
@@ -230,7 +256,6 @@ class CollaborationMessagingServiceTest {
                 assertThat(exception.getCode()).isEqualTo("COLLAB_MESSAGE_IDEMPOTENCY_CONFLICT");
                 assertThat(exception.getStatus().value()).isEqualTo(409);
             });
-        verify(repository).lockCoreUsersInOrder(List.of(actor().userId()));
         verify(repository).lockInternalMembersInOrder(PROJECT_ID, List.of(actor().id()));
         verify(audit).recordIndependentOpaque(
             eq(PROJECT_ID), eq(7L), eq(ProjectAuditService.Action.MESSAGE_SEND),
@@ -268,6 +293,176 @@ class CollaborationMessagingServiceTest {
     }
 
     @Test
+    void directSendPassesThePreflightCounterpartAndExactMemberPairToTheWriter() {
+        Member target = new Member(
+            22L,
+            "mbr_ffffffffffffffffffffffffffffffff",
+            8L,
+            "李工",
+            1,
+            NOW.minusSeconds(60)
+        );
+        Conversation direct = new Conversation(
+            32L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            7,
+            actor().id(),
+            target.id()
+        );
+        CollaborationMessageWriteService writer = mock(CollaborationMessageWriteService.class);
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.of(direct));
+        when(repository.findActiveInternalMemberSnapshot(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
+        when(writer.execute(any())).thenReturn(new CollaborationMessageWriteService.Result(
+            direct,
+            message(MessageRequestDigest.sha256(
+                CollaborationMessageType.TEXT,
+                "锁后复核目标",
+                List.of()
+            ), "锁后复核目标"),
+            false
+        ));
+        CollaborationMessagingService directService = new CollaborationMessagingService(
+            workspaceAccess,
+            authorization,
+            new CollaborationMessagingFeatureGate(properties),
+            repository,
+            new MessagingCursorCodec(properties.getCursorSecret(), properties.getCursorVersion()),
+            clock,
+            audit,
+            writer,
+            conversationWriteService
+        );
+
+        directService.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device:direct-target-snapshot",
+                CollaborationMessageType.TEXT,
+                "锁后复核目标",
+                List.of()
+            )
+        );
+
+        ArgumentCaptor<CollaborationMessageWriteService.Command> command =
+            ArgumentCaptor.forClass(CollaborationMessageWriteService.Command.class);
+        verify(writer).execute(command.capture());
+        assertThat(command.getValue().directParticipants()).isEqualTo(
+            new CollaborationMessageWriteService.DirectParticipantSnapshot(
+                target,
+                actor().id(),
+                target.id()
+            )
+        );
+        verify(repository).findActiveInternalMemberSnapshot(PROJECT_ID, target.id());
+        verify(repository, never()).findActiveInternalMember(PROJECT_ID, target.id());
+    }
+
+    @Test
+    void directTargetRevocationRejectionDoesNotWriteIndependentAudit() {
+        Conversation direct = new Conversation(
+            32L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            7,
+            actor().id(),
+            22L
+        );
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.of(direct));
+
+        assertThatThrownBy(() -> service.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device:revoked-direct-target",
+                CollaborationMessageType.TEXT,
+                "撤权后不得写审计",
+                List.of()
+            )
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_CONVERSATION_NOT_FOUND")
+        );
+
+        verify(audit, never()).recordIndependentOpaque(
+            eq(PROJECT_ID),
+            eq(context().userId()),
+            eq(ProjectAuditService.Action.MESSAGE_SEND),
+            any(),
+            any(),
+            any()
+        );
+    }
+
+    @Test
+    void preReconciledDirectRevocationThatIsAlreadyInvisibleDoesNotWriteIndependentAudit() {
+        when(repository.isCurrentActorDirectConversation(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            actor()
+        )).thenReturn(true);
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device:pre-reconciled-direct-revocation",
+                CollaborationMessageType.TEXT,
+                "撤权投影后不得写审计",
+                List.of()
+            )
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_CONVERSATION_NOT_FOUND")
+        );
+
+        verify(audit, never()).recordIndependentOpaque(
+            eq(PROJECT_ID),
+            eq(context().userId()),
+            eq(ProjectAuditService.Action.MESSAGE_SEND),
+            any(),
+            any(),
+            any()
+        );
+    }
+
+    @Test
+    void unknownConversationStillWritesTheExistingRejectedAudit() {
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device:unknown-conversation",
+                CollaborationMessageType.TEXT,
+                "未知对话仍保留安全审计",
+                List.of()
+            )
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_CONVERSATION_NOT_FOUND")
+        );
+
+        verify(audit).recordIndependentOpaque(
+            eq(PROJECT_ID),
+            eq(context().userId()),
+            eq(ProjectAuditService.Action.MESSAGE_SEND),
+            eq(ProjectAuditService.Target.COLLABORATION_CONVERSATION),
+            eq(CONVERSATION_ID),
+            argThat(details -> "REJECTED".equals(details.after().get("result")))
+        );
+    }
+
+    @Test
     void rateLimitRunsAfterBothIdempotencyChecksAndReturnsRetryWindow() {
         Conversation conversation = discussion();
         when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
@@ -287,7 +482,6 @@ class CollaborationMessagingServiceTest {
             .isInstanceOfSatisfying(MessagingRateLimitException.class, exception ->
                 assertThat(exception.getRetryAfterSeconds()).isEqualTo(10)
             );
-        verify(repository).lockCoreUsersInOrder(List.of(actor().userId()));
         verify(repository).lockInternalMembersInOrder(PROJECT_ID, List.of(actor().id()));
         verify(repository, never()).reserveNextSequence(any(), any());
         verify(audit).recordIndependentOpaque(
@@ -429,6 +623,50 @@ class CollaborationMessagingServiceTest {
         verify(repository, never()).advanceReadPosition(any(), any(), any(), any(), any());
         verify(repository, never()).listActiveInternalMembers(any(), any(), any(), anyInt());
         verify(repository, never()).lockCoreUsersInOrder(any());
+    }
+
+    @Test
+    void openDirectUsesReadOnlyTargetSnapshotAndNeverRunsLegacyDriftReconciliation() {
+        Member target = new Member(
+            22L,
+            "mbr_ffffffffffffffffffffffffffffffff",
+            8L,
+            "李工",
+            1,
+            NOW.minusSeconds(60)
+        );
+        Conversation direct = new Conversation(
+            32L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            0,
+            actor().id(),
+            target.id()
+        );
+        when(repository.findActiveInternalMemberSnapshot(PROJECT_ID, target.publicId()))
+            .thenReturn(Optional.of(target));
+        when(repository.findLockedActiveInternalMember(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
+        when(repository.openDirect(PROJECT_ID, actor(), target)).thenReturn(direct);
+        when(repository.describeVisibleConversation(PROJECT_ID, direct, actor()))
+            .thenReturn(new MessagingRepository.ConversationView(
+                direct,
+                target,
+                null,
+                0,
+                0,
+                0
+            ));
+
+        var response = service.openDirectConversation(
+            PROJECT_ID,
+            null,
+            new MessagingDtos.DirectConversationRequest(target.publicId())
+        );
+
+        assertThat(response.conversation().conversationId()).isEqualTo(CONVERSATION_ID);
+        verify(repository).findActiveInternalMemberSnapshot(PROJECT_ID, target.publicId());
+        verify(repository, never()).findActiveInternalMember(PROJECT_ID, target.publicId());
     }
 
     @Test

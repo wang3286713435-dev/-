@@ -124,17 +124,7 @@ public class JdbcUnifiedSessionRevocationRepository {
             .addValue("operatorId", operatorId)
             .addValue("now", Timestamp.from(now))
             .addValue("reason", reason);
-        List<Long> users = jdbc.query(
-            """
-            SELECT id
-            FROM core_users
-            WHERE id = :userId
-            FOR UPDATE
-            """,
-            parameters,
-            (resultSet, rowNumber) -> resultSet.getLong("id")
-        );
-        if (users.size() != 1) {
+        if (!lockUserForAuthorizationChange(userId)) {
             return false;
         }
         lockActiveRootSessionsForUser(parameters);
@@ -269,6 +259,21 @@ public class JdbcUnifiedSessionRevocationRepository {
             parameters
         );
         return true;
+    }
+
+    public boolean lockUserForAuthorizationChange(Long userId) {
+        MapSqlParameterSource parameters = new MapSqlParameterSource("userId", userId);
+        List<Long> users = jdbc.query(
+            """
+            SELECT id
+            FROM core_users
+            WHERE id = :userId
+            FOR UPDATE
+            """,
+            parameters,
+            (resultSet, rowNumber) -> resultSet.getLong("id")
+        );
+        return users.size() == 1;
     }
 
     private void revokeWorkspaceChildren(MapSqlParameterSource parameters) {

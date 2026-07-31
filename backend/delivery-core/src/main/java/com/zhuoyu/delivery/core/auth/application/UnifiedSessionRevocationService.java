@@ -6,6 +6,7 @@ import java.time.Instant;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 @Service
 public class UnifiedSessionRevocationService {
@@ -16,6 +17,13 @@ public class UnifiedSessionRevocationService {
         JdbcUnifiedSessionRevocationRepository repository
     ) {
         this.repository = repository;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockAuthorizationChange(Long userId) {
+        if (!repository.lockUserForAuthorizationChange(userId)) {
+            throw userNotFound();
+        }
     }
 
     @Transactional
@@ -30,11 +38,15 @@ public class UnifiedSessionRevocationService {
             Instant.now(),
             reason
         )) {
-            throw new BusinessException(
-                "CORE_USER_NOT_FOUND",
-                "员工账号不存在",
-                HttpStatus.NOT_FOUND
-            );
+            throw userNotFound();
         }
+    }
+
+    private static BusinessException userNotFound() {
+        return new BusinessException(
+            "CORE_USER_NOT_FOUND",
+            "员工账号不存在",
+            HttpStatus.NOT_FOUND
+        );
     }
 }

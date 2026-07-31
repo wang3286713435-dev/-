@@ -19,6 +19,8 @@ public interface MobileRegistrationAdminStore {
         List<ProjectRoleAssignmentRequest> assignments
     );
 
+    void lockApprovalAuthorization(List<ProjectRoleAssignmentRequest> assignments);
+
     Long insertEmployee(NewEmployee command);
 
     void insertProjectAssignments(Long employeeId, List<ProjectRoleAssignmentRequest> assignments, Long operatorId);

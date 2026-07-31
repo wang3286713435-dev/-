@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.core.user.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.user.dto.AssignableProjectResponse;
 import com.zhuoyu.delivery.core.user.dto.EmployeeCreateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeDetailResponse;
@@ -25,6 +26,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -37,19 +39,22 @@ public class EmployeeManagementApplicationService {
     private final PasswordEncoder passwordEncoder;
     private final SystemRoleApplicationService systemRoles;
     private final UnifiedSessionRevocationService sessionRevocations;
+    private final AuthorizationMutationLockService authorizationLocks;
 
     public EmployeeManagementApplicationService(
         EmployeeManagementRepository employeeManagementRepository,
         AuditLogApplicationService auditLogApplicationService,
         PasswordEncoder passwordEncoder,
         SystemRoleApplicationService systemRoles,
-        UnifiedSessionRevocationService sessionRevocations
+        UnifiedSessionRevocationService sessionRevocations,
+        AuthorizationMutationLockService authorizationLocks
     ) {
         this.employeeManagementRepository = employeeManagementRepository;
         this.auditLogApplicationService = auditLogApplicationService;
         this.passwordEncoder = passwordEncoder;
         this.systemRoles = systemRoles;
         this.sessionRevocations = sessionRevocations;
+        this.authorizationLocks = authorizationLocks;
     }
 
     public List<EmployeeSummaryResponse> listEmployees(Long operatorId, String keyword, String status) {
@@ -63,13 +68,14 @@ public class EmployeeManagementApplicationService {
         return getEmployeeDetail(userId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeDetailResponse createEmployee(Long operatorId, EmployeeCreateRequest request) {
         requireManagementPermission(operatorId);
         String username = normalizeUsername(request.username());
         String phoneNumber = normalizePhoneNumber(request.phoneNumber());
         String displayName = request.displayName().trim();
         String departmentName = request.departmentName() == null ? null : request.departmentName().trim();
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of());
         Long userId;
         try {
             userId = employeeManagementRepository.insertEmployee(
@@ -94,7 +100,7 @@ public class EmployeeManagementApplicationService {
         return getEmployeeDetail(userId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeDetailResponse updateStatus(Long operatorId, Long userId, EmployeeStatusUpdateRequest request) {
         requireManagementPermission(operatorId);
         if (operatorId.equals(userId)) {
@@ -104,7 +110,12 @@ public class EmployeeManagementApplicationService {
         if (!ALLOWED_USER_STATUS.contains(status)) {
             throw new BusinessException("CORE_USER_STATUS_INVALID", "账号状态只能是 ACTIVE 或 DISABLED", HttpStatus.BAD_REQUEST);
         }
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
         EmployeeBaseRecord user = requireEmployee(userId);
+        if (status.equals(user.status())) {
+            return getEmployeeDetail(userId);
+        }
+        systemRoles.lockAccountStateChange(userId, "ACTIVE".equals(status));
         employeeManagementRepository.updateUserStatus(userId, status, operatorId);
         if ("DISABLED".equals(status)) {
             sessionRevocations.revokeAllTerminals(
@@ -124,12 +135,14 @@ public class EmployeeManagementApplicationService {
         return getEmployeeDetail(userId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteEmployee(Long operatorId, Long userId) {
         requireManagementPermission(operatorId);
         if (operatorId.equals(userId)) {
             throw new BusinessException("CORE_USER_SELF_DELETE_FORBIDDEN", "不能删除自己的账号", HttpStatus.FORBIDDEN);
         }
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
+        systemRoles.lockAccountDeletion(userId);
         EmployeeBaseRecord user = requireEmployee(userId);
         sessionRevocations.revokeAllTerminals(
             userId,
@@ -147,7 +160,7 @@ public class EmployeeManagementApplicationService {
         );
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeDetailResponse updateProjectRoles(
         Long operatorId,
         Long userId,
@@ -175,6 +188,12 @@ public class EmployeeManagementApplicationService {
         if (!roleIds.keySet().containsAll(requestedRoleCodes)) {
             throw new BusinessException("CORE_PROJECT_ROLE_INVALID", "项目角色不存在或已停用", HttpStatus.BAD_REQUEST);
         }
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
+        authorizationLocks.lockProjectRoleChange(
+            userId,
+            assignments.stream().map(EmployeeProjectRoleItem::projectId).toList(),
+            roleIds.values()
+        );
         employeeManagementRepository.replaceProjectRoles(userId, assignments, roleIds, operatorId);
         systemRoles.invalidateAuthorizationSessions(userId, operatorId);
         auditLogApplicationService.record(
@@ -199,7 +218,7 @@ public class EmployeeManagementApplicationService {
         return employeeManagementRepository.findAllActiveProjects();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeDetailResponse updateSystemRoles(
         Long operatorId,
         Long userId,

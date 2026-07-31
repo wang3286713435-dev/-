@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.collaboration.webinvitation;
 
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -14,9 +15,14 @@ public class JdbcWebInvitationAccountGateway implements WebInvitationAccountGate
     private static final Set<String> FORBIDDEN_EXTERNAL_ROLES = Set.of("PROJECT_OWNER", "PROJECT_ADMIN");
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final AuthorizationMutationLockService authorizationLocks;
 
-    public JdbcWebInvitationAccountGateway(NamedParameterJdbcTemplate jdbcTemplate) {
+    public JdbcWebInvitationAccountGateway(
+        NamedParameterJdbcTemplate jdbcTemplate,
+        AuthorizationMutationLockService authorizationLocks
+    ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.authorizationLocks = authorizationLocks;
     }
 
     @Override
@@ -32,6 +38,35 @@ public class JdbcWebInvitationAccountGateway implements WebInvitationAccountGate
             WHERE deleted = 0
               AND phone_number IN (:normalizedPhone, :legacyPhone)
             """, new MapSqlParameterSource()
+            .addValue("normalizedPhone", normalizedPhone)
+            .addValue("legacyPhone", legacyPhone),
+            (resultSet, rowNum) -> new ExistingAccount(
+                resultSet.getLong("id"),
+                resultSet.getString("password_hash"),
+                resultSet.getString("status"),
+                resultSet.getString("account_type")
+            )).stream().findFirst();
+    }
+
+    @Override
+    public Optional<ExistingAccount> lockByIdAndNormalizedPhoneForActivation(
+        Long userId,
+        String normalizedPhone
+    ) {
+        String legacyPhone = normalizedPhone != null
+            && normalizedPhone.startsWith("+86")
+            && normalizedPhone.length() == 14
+            ? normalizedPhone.substring(3)
+            : normalizedPhone;
+        return jdbcTemplate.query("""
+            SELECT id, password_hash, status, account_type
+            FROM core_users
+            WHERE id = :userId
+              AND deleted = 0
+              AND phone_number IN (:normalizedPhone, :legacyPhone)
+            FOR UPDATE
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
             .addValue("normalizedPhone", normalizedPhone)
             .addValue("legacyPhone", legacyPhone),
             (resultSet, rowNum) -> new ExistingAccount(
@@ -74,6 +109,11 @@ public class JdbcWebInvitationAccountGateway implements WebInvitationAccountGate
             .stream()
             .findFirst()
             .orElseThrow(() -> new IllegalStateException("Core PROJECT_VIEWER role is not configured"));
+        authorizationLocks.lockInvitationProjectRoleGrant(
+            userId,
+            projectId,
+            viewerRoleId
+        );
         var parameters = new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("projectId", projectId)

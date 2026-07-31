@@ -2,6 +2,8 @@ package com.zhuoyu.delivery.collaboration.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +52,15 @@ class CollaborationMessagingTransactionBoundaryTest {
         ).getAnnotation(Transactional.class);
         assertThat(sendMessage).isNotNull();
         assertThat(sendMessage.isolation()).isEqualTo(Isolation.READ_COMMITTED);
+
+        assertThat(CollaborationConversationWriteService.class.getConstructors())
+            .singleElement()
+            .satisfies(constructor -> assertThat(constructor.getParameterTypes())
+                .contains(ProjectSpaceRepository.class, CoreProjectMembershipSource.class));
+        assertThat(CollaborationMessageWriteService.class.getConstructors())
+            .singleElement()
+            .satisfies(constructor -> assertThat(constructor.getParameterTypes())
+                .contains(ProjectSpaceRepository.class, CoreProjectMembershipSource.class));
     }
 
     private static void assertNotTransactional(String name, Class<?>... parameterTypes)

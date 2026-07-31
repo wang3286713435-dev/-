@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Conversat
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.ConversationView;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedMember;
+import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedParticipant;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.MentionedMessage;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.MessageDirection;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.ReadPosition;
@@ -85,6 +86,16 @@ public class JdbcMessagingRepository implements MessagingRepository {
     }
 
     @Override
+    public Optional<Member> findActiveInternalMemberSnapshot(Long projectId, Long memberId) {
+        return queryInternalMemberById(
+            projectId,
+            memberId,
+            ProjectLedgerState.ACTIVE,
+            false
+        );
+    }
+
+    @Override
     public Optional<Member> findLockedActiveInternalMember(Long projectId, Long memberId) {
         return queryInternalMemberById(projectId, memberId, ProjectLedgerState.ACTIVE);
     }
@@ -97,6 +108,15 @@ public class JdbcMessagingRepository implements MessagingRepository {
     @Override
     public Optional<Member> findActiveInternalMember(Long projectId, String memberPublicId) {
         reconcileLegacyAuthorizationDrift(projectId, memberPublicId);
+        return findActiveInternalMemberSnapshot(projectId, memberPublicId)
+            .filter(member -> hasCurrentMessagingAuthorization(projectId, member.id()));
+    }
+
+    @Override
+    public Optional<Member> findActiveInternalMemberSnapshot(
+        Long projectId,
+        String memberPublicId
+    ) {
         return jdbc.query("""
             SELECT member.id, member.public_id, member.user_id, employee_user.display_name,
                    member.messaging_episode, member.messaging_episode_started_at
@@ -112,9 +132,19 @@ public class JdbcMessagingRepository implements MessagingRepository {
               AND member.public_id = :memberPublicId
               AND member.member_type = 'INTERNAL'
               AND member.status = 'ACTIVE'
-              AND member.messaging_episode_auth_version = member.auth_version
             """, params(projectId).addValue("memberPublicId", memberPublicId),
             JdbcMessagingRepository::mapMember).stream().findFirst();
+    }
+
+    private boolean hasCurrentMessagingAuthorization(Long projectId, Long memberId) {
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(*)
+            FROM collab_project_members
+            WHERE project_id = :projectId
+              AND id = :memberId
+              AND messaging_episode_auth_version = auth_version
+            """, params(projectId).addValue("memberId", memberId), Integer.class);
+        return count != null && count == 1;
     }
 
     @Override
@@ -228,7 +258,7 @@ public class JdbcMessagingRepository implements MessagingRepository {
             .addValue("lowMemberId", low)
             .addValue("highMemberId", high)
             .addValue("actorMemberId", actor.id()));
-        Conversation conversation = jdbc.query(conversationSelect() + """
+        Conversation conversation = jdbc.query(lockedConversationSelect() + """
             WHERE conversation.project_id = :projectId
               AND conversation.conversation_type = 'DIRECT'
               AND conversation.direct_member_low_id = :lowMemberId
@@ -240,9 +270,38 @@ public class JdbcMessagingRepository implements MessagingRepository {
             .addValue("highMemberId", high), JdbcMessagingRepository::mapConversation)
             .stream().findFirst()
             .orElseThrow(() -> new IllegalStateException("Direct conversation initialization failed"));
-        upsertParticipant(projectId, conversation, actor);
-        upsertParticipant(projectId, conversation, target);
+        List<Member> orderedMembers = List.of(actor, target).stream()
+            .sorted(java.util.Comparator.comparing(Member::id))
+            .toList();
+        lockActiveParticipantsInOrder(
+            projectId,
+            conversation.id(),
+            orderedMembers.stream().map(Member::id).toList()
+        );
+        orderedMembers.forEach(member -> upsertParticipant(projectId, conversation, member));
         return conversation;
+    }
+
+    @Override
+    public Optional<Conversation> findLockedDirectConversation(
+        Long projectId,
+        String conversationPublicId,
+        Long lowMemberId,
+        Long highMemberId
+    ) {
+        return jdbc.query(lockedConversationSelect() + """
+            WHERE conversation.project_id = :projectId
+              AND conversation.public_id = :conversationPublicId
+              AND conversation.conversation_type = 'DIRECT'
+              AND conversation.direct_member_low_id = :lowMemberId
+              AND conversation.direct_member_high_id = :highMemberId
+              AND conversation.status = 'ACTIVE'
+            FOR UPDATE
+            """, params(projectId)
+            .addValue("conversationPublicId", conversationPublicId)
+            .addValue("lowMemberId", lowMemberId)
+            .addValue("highMemberId", highMemberId),
+            JdbcMessagingRepository::mapConversation).stream().findFirst();
     }
 
     @Override
@@ -257,6 +316,48 @@ public class JdbcMessagingRepository implements MessagingRepository {
             actor,
             ProjectLedgerState.ACTIVE
         );
+    }
+
+    @Override
+    public boolean isCurrentActorDirectConversation(
+        Long projectId,
+        String conversationPublicId,
+        Member actor
+    ) {
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(1)
+            FROM collab_conversations conversation
+            JOIN core_projects project
+              ON project.id = conversation.project_id
+             AND project.deleted = 0
+             AND project.status = 'ACTIVE'
+             AND COALESCE(project.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            JOIN collab_project_spaces space
+              ON space.project_id = conversation.project_id
+             AND space.status = 'ACTIVE'
+            JOIN collab_project_members member
+              ON member.project_id = conversation.project_id
+             AND member.id = :actorMemberId
+             AND member.user_id = :actorUserId
+             AND member.member_type = 'INTERNAL'
+             AND member.status = 'ACTIVE'
+             AND member.messaging_episode = :actorEpisode
+            JOIN collab_conversation_participants participant
+              ON participant.project_id = conversation.project_id
+             AND participant.conversation_id = conversation.id
+             AND participant.member_id = member.id
+             AND participant.member_episode = member.messaging_episode
+             AND participant.status = 'ACTIVE'
+            WHERE conversation.project_id = :projectId
+              AND conversation.public_id = :conversationPublicId
+              AND conversation.conversation_type = 'DIRECT'
+              AND conversation.status = 'ACTIVE'
+            """, params(projectId)
+            .addValue("conversationPublicId", conversationPublicId)
+            .addValue("actorMemberId", actor.id())
+            .addValue("actorUserId", actor.userId())
+            .addValue("actorEpisode", actor.messagingEpisode()), Integer.class);
+        return count != null && count == 1;
     }
 
     @Override
@@ -675,6 +776,34 @@ public class JdbcMessagingRepository implements MessagingRepository {
     }
 
     @Override
+    public List<LockedParticipant> lockActiveParticipantsInOrder(
+        Long projectId,
+        Long conversationId,
+        List<Long> memberIds
+    ) {
+        List<Long> normalized = normalizeIds(memberIds);
+        if (normalized.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("""
+            SELECT member_id, member_episode
+            FROM collab_conversation_participants
+            WHERE project_id = :projectId
+              AND conversation_id = :conversationId
+              AND member_id IN (:memberIds)
+              AND status = 'ACTIVE'
+            ORDER BY member_id
+            FOR UPDATE
+            """, params(projectId)
+            .addValue("conversationId", conversationId)
+            .addValue("memberIds", normalized),
+            (rs, rowNum) -> new LockedParticipant(
+                rs.getLong("member_id"),
+                rs.getLong("member_episode")
+            ));
+    }
+
+    @Override
     public int countMessagesInWindow(Long projectId, Member sender, int windowSeconds) {
         if (windowSeconds <= 0) {
             throw new IllegalArgumentException("windowSeconds must be positive");
@@ -961,6 +1090,18 @@ public class JdbcMessagingRepository implements MessagingRepository {
         Long memberId,
         ProjectLedgerState projectState
     ) {
+        return queryInternalMemberById(projectId, memberId, projectState, true);
+    }
+
+    private Optional<Member> queryInternalMemberById(
+        Long projectId,
+        Long memberId,
+        ProjectLedgerState projectState,
+        boolean requireCurrentAuthorization
+    ) {
+        String authorizationPredicate = requireCurrentAuthorization
+            ? " AND member.messaging_episode_auth_version = member.auth_version\n"
+            : "";
         return jdbc.query("""
             SELECT member.id, member.public_id, member.user_id, employee_user.display_name,
                    member.messaging_episode, member.messaging_episode_started_at
@@ -977,7 +1118,7 @@ public class JdbcMessagingRepository implements MessagingRepository {
               AND member.public_id IS NOT NULL
               AND member.member_type = 'INTERNAL'
               AND member.status = 'ACTIVE'
-              AND member.messaging_episode_auth_version = member.auth_version
+            """ + authorizationPredicate + """
             """, params(projectId).addValue("memberId", memberId),
             JdbcMessagingRepository::mapMember).stream().findFirst();
     }
@@ -1320,6 +1461,16 @@ public class JdbcMessagingRepository implements MessagingRepository {
 
     private static String conversationSelect() {
         return conversationSelect(ProjectLedgerState.ACTIVE);
+    }
+
+    private static String lockedConversationSelect() {
+        return """
+            SELECT conversation.id, conversation.public_id,
+                   conversation.conversation_type, conversation.last_sequence,
+                   conversation.direct_member_low_id,
+                   conversation.direct_member_high_id
+            FROM collab_conversations conversation
+            """;
     }
 
     private static String conversationSelect(ProjectLedgerState projectState) {

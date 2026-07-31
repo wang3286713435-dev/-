@@ -1,6 +1,10 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,6 +16,7 @@ import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplication
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.agent.AgentPrincipal;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectFavoriteRequest;
 import com.zhuoyu.delivery.datasteward.asset.repository.AgentAnnotationRepository;
@@ -37,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 
 class AssetApplicationServiceProjectCapabilityTest {
 
@@ -125,9 +131,60 @@ class AssetApplicationServiceProjectCapabilityTest {
         assertThat(response.canEnterCollaboration()).isTrue();
     }
 
+    @Test
+    void archiveRechecksCurrentSuperAdminBeforeReadingOrWritingTheProject() {
+        BimAssetRepository projects = mock(BimAssetRepository.class);
+        ProjectAuthorizationApplicationService projectAuthorization =
+            mock(ProjectAuthorizationApplicationService.class);
+        SystemRoleApplicationService systemRoles =
+            mock(SystemRoleApplicationService.class);
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(true);
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.query(
+            anyString(),
+            any(RowMapper.class),
+            eq(503L)
+        )).thenReturn(List.of());
+        AssetApplicationService service = service(
+            projects,
+            projectAuthorization,
+            jdbc,
+            systemRoles
+        );
+
+        assertThatThrownBy(() -> service.archiveProject(
+            7L,
+            503L,
+            new AssetProjectArchiveRequest(true, "P-503")
+        ));
+
+        var ordered = org.mockito.Mockito.inOrder(systemRoles, jdbc);
+        ordered.verify(systemRoles)
+            .lockSuperAdminManagementWrite(7L, List.of());
+        ordered.verify(jdbc).query(
+            anyString(),
+            any(RowMapper.class),
+            eq(503L)
+        );
+    }
+
     private static AssetApplicationService service(
         BimAssetRepository projects,
         ProjectAuthorizationApplicationService projectAuthorization
+    ) {
+        return service(
+            projects,
+            projectAuthorization,
+            mock(JdbcTemplate.class),
+            mock(SystemRoleApplicationService.class)
+        );
+    }
+
+    private static AssetApplicationService service(
+        BimAssetRepository projects,
+        ProjectAuthorizationApplicationService projectAuthorization,
+        JdbcTemplate jdbc,
+        SystemRoleApplicationService systemRoles
     ) {
         return new AssetApplicationService(
             projects,
@@ -143,7 +200,7 @@ class AssetApplicationServiceProjectCapabilityTest {
             mock(FileAccessTicketRepository.class),
             mock(PermissionRepository.class),
             projectAuthorization,
-            mock(JdbcTemplate.class),
+            jdbc,
             mock(AuditLogApplicationService.class),
             mock(SecurityPrincipalAccessor.class),
             mock(ProjectContextApplicationService.class),
@@ -153,7 +210,7 @@ class AssetApplicationServiceProjectCapabilityTest {
             mock(DynamicNasSourceBindingService.class),
             mock(Environment.class),
             mock(ApplicationEventPublisher.class),
-            mock(SystemRoleApplicationService.class)
+            systemRoles
         );
     }
 

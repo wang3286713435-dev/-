@@ -207,12 +207,12 @@ public class WebInvitationApplicationService {
         String tokenHash,
         WebInvitationDtos.ActivationRequest request
     ) {
-        projectSpaces.findByProjectIdForUpdate(projectId)
-            .filter(space -> space.status() == ProjectSpace.Status.ACTIVE)
-            .orElseThrow(WebInvitationApplicationService::invitationUnavailable);
         if (!invitations.isActiveCoreProjectForUpdate(projectId)) {
             throw invitationUnavailable();
         }
+        projectSpaces.findByProjectIdForUpdate(projectId)
+            .filter(space -> space.status() == ProjectSpace.Status.ACTIVE)
+            .orElseThrow(WebInvitationApplicationService::invitationUnavailable);
         Instant now = clock.instant();
         WebInvitationRepository.ActivationInvitation invitation = invitations
             .findForUpdate(projectId, tokenHash)
@@ -249,7 +249,11 @@ public class WebInvitationApplicationService {
         String displayName = requireText(request.displayName(), 128, "展示名无效");
 
         Long userId = accounts.findByNormalizedPhone(normalizedPhone)
-            .map(account -> requireExistingExternalAccount(account, password))
+            .map(account -> accounts.lockByIdAndNormalizedPhoneForActivation(
+                account.id(),
+                normalizedPhone
+            ).map(locked -> requireExistingExternalAccount(locked, password))
+                .orElseThrow(WebInvitationApplicationService::invitationUnavailable))
             .orElseGet(() -> createExternalAccount(
                 normalizedPhone,
                 submittedPhoneHash,

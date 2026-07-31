@@ -62,8 +62,10 @@ class ProjectTeamReconciliationServiceTest {
         ProjectMembership created = ProjectMembership.activeInternal(61L, projectId, userId, initializedBy);
         ProjectRole observer = ProjectRole.system(48L, projectId, SystemRoleCode.OBSERVER);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(space));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("FUTURE_ROLE"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "FUTURE_ROLE")));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.empty());
         when(projectMembershipRepository.upsertActiveInternal(projectId, userId, initializedBy))
@@ -123,8 +125,10 @@ class ProjectTeamReconciliationServiceTest {
         ProjectMembership member = ProjectMembership.activeInternal(61L, projectId, userId, 7L);
         ProjectRole participant = ProjectRole.system(43L, projectId, SystemRoleCode.PARTICIPANT);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(space));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("DELIVERY_ENGINEER"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "DELIVERY_ENGINEER")));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(member));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
@@ -141,6 +145,67 @@ class ProjectTeamReconciliationServiceTest {
         verify(projectRoleRepository).findActiveForMemberForUpdate(projectId, member.id());
         verify(projectMembershipRepository, never()).incrementAuthVersion(projectId, member.id());
         verify(sessionInvalidationService, never()).invalidateMember(projectId, member.id());
+    }
+
+    @Test
+    void memberReconciliationLocksCoreAuthorizationRowsBetweenProjectSpaceAndCollabMember() {
+        Long projectId = 503L;
+        Long userId = 19L;
+        ProjectMembership member = ProjectMembership.activeInternal(61L, projectId, userId, 7L);
+        ProjectRole participant = ProjectRole.system(43L, projectId, SystemRoleCode.PARTICIPANT);
+        when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
+            .thenReturn(Optional.of(activeSpace(projectId, 7L)));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "DELIVERY_ENGINEER")));
+        when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
+            .thenReturn(Optional.of(member));
+        when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
+            .thenReturn(List.of(participant));
+        var service = service();
+
+        service.reconcileMember(projectId, userId);
+
+        InOrder locks = inOrder(
+            projectSpaceRepository,
+            coreProjectMembershipSource,
+            projectMembershipRepository
+        );
+        locks.verify(projectSpaceRepository).findByProjectIdForUpdate(projectId);
+        locks.verify(coreProjectMembershipSource).lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        );
+        locks.verify(projectMembershipRepository)
+            .findInternalByProjectAndUserForUpdate(projectId, userId);
+    }
+
+    @Test
+    void emptyLockedCoreSnapshotDisablesMemberWithoutUnlockedFallbackRead() {
+        Long projectId = 503L;
+        Long userId = 19L;
+        ProjectMembership member = ProjectMembership.activeInternal(61L, projectId, userId, 7L);
+        ProjectRole participant = ProjectRole.system(43L, projectId, SystemRoleCode.PARTICIPANT);
+        when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
+            .thenReturn(Optional.of(activeSpace(projectId, 7L)));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of());
+        when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
+            .thenReturn(Optional.of(member));
+        when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
+            .thenReturn(List.of(participant));
+        when(projectMembershipRepository.disable(projectId, member.id())).thenReturn(true);
+
+        var result = service().reconcileMember(projectId, userId);
+
+        assertThat(result.outcome()).isEqualTo(ProjectTeamReconciliationService.Outcome.DISABLED);
+        verify(coreProjectMembershipSource, never()).findActiveProjectMemberRoles(
+            projectId,
+            userId
+        );
     }
 
     @Test
@@ -162,8 +227,13 @@ class ProjectTeamReconciliationServiceTest {
         ProjectRole owner = ProjectRole.system(41L, projectId, SystemRoleCode.PROJECT_OWNER);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, initializedBy)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("PROJECT_ADMIN", "DELIVERY_ENGINEER"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(
+            new CoreProjectMemberRole(userId, "PROJECT_ADMIN"),
+            new CoreProjectMemberRole(userId, "DELIVERY_ENGINEER")
+        ));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(member));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
@@ -223,8 +293,10 @@ class ProjectTeamReconciliationServiceTest {
         );
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, 7L)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("PROJECT_VIEWER"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "PROJECT_VIEWER")));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(member));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
@@ -274,8 +346,10 @@ class ProjectTeamReconciliationServiceTest {
         ProjectRole observer = ProjectRole.system(48L, projectId, SystemRoleCode.OBSERVER);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, initializedBy)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("PROJECT_VIEWER"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "PROJECT_VIEWER")));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(member));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
@@ -318,8 +392,10 @@ class ProjectTeamReconciliationServiceTest {
         ProjectRole participant = ProjectRole.system(43L, projectId, SystemRoleCode.PARTICIPANT);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, 7L)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of());
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of());
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(member));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, member.id()))
@@ -380,8 +456,10 @@ class ProjectTeamReconciliationServiceTest {
         ProjectRole observer = ProjectRole.system(48L, projectId, SystemRoleCode.OBSERVER);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, initializedBy)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of("FUTURE_ROLE"));
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of(new CoreProjectMemberRole(userId, "FUTURE_ROLE")));
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(disabled));
         when(projectRoleRepository.findActiveForMemberForUpdate(projectId, disabled.id()))
@@ -452,8 +530,10 @@ class ProjectTeamReconciliationServiceTest {
         );
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId))
             .thenReturn(Optional.of(activeSpace(projectId, 7L)));
-        when(coreProjectMembershipSource.findActiveProjectMemberRoles(projectId, userId))
-            .thenReturn(List.of());
+        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(
+            projectId,
+            List.of(userId)
+        )).thenReturn(List.of());
         when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(projectId, userId))
             .thenReturn(Optional.of(disabled));
         var service = service();
@@ -483,7 +563,7 @@ class ProjectTeamReconciliationServiceTest {
         ProjectRole participant = ProjectRole.system(43L, projectId, SystemRoleCode.PARTICIPANT);
         ProjectRole observer = ProjectRole.system(48L, projectId, SystemRoleCode.OBSERVER);
         when(projectSpaceRepository.findByProjectIdForUpdate(projectId)).thenReturn(Optional.of(space));
-        when(coreProjectMembershipSource.findActiveProjectMembers(projectId)).thenReturn(List.of(
+        when(coreProjectMembershipSource.lockAllProjectMembersInOrder(projectId)).thenReturn(List.of(
             new CoreProjectMemberRole(7L, "PROJECT_ADMIN"),
             new CoreProjectMemberRole(8L, "PROJECT_VIEWER"),
             new CoreProjectMemberRole(10L, "DELIVERY_ENGINEER")

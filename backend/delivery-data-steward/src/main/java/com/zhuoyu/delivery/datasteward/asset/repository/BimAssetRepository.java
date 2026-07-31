@@ -98,31 +98,6 @@ public class BimAssetRepository {
         return Objects.requireNonNull(keyHolder.getKey()).longValue();
     }
 
-    public void grantProjectAdmin(Long userId, Long projectId, Long operatorId) {
-        Long roleId = jdbcTemplate.queryForObject("""
-            SELECT id FROM core_roles WHERE code = 'PROJECT_ADMIN' AND deleted = 0
-            """, new MapSqlParameterSource(), Long.class);
-        Integer count = jdbcTemplate.queryForObject("""
-            SELECT COUNT(1)
-            FROM core_user_project_roles
-            WHERE user_id = :userId AND project_id = :projectId AND role_id = :roleId AND deleted = 0
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("projectId", projectId)
-            .addValue("roleId", roleId), Integer.class);
-        if (count != null && count > 0) {
-            return;
-        }
-        jdbcTemplate.update("""
-            INSERT INTO core_user_project_roles (user_id, project_id, role_id, created_by, updated_by)
-            VALUES (:userId, :projectId, :roleId, :operatorId, :operatorId)
-            """, new MapSqlParameterSource()
-            .addValue("userId", userId)
-            .addValue("projectId", projectId)
-            .addValue("roleId", roleId)
-            .addValue("operatorId", operatorId));
-    }
-
     public Optional<Long> findProjectIdByCode(String code) {
         List<Long> rows = jdbcTemplate.query("""
             SELECT id

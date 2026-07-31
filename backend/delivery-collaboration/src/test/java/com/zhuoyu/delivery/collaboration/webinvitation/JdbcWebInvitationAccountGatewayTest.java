@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.collaboration.webinvitation;
 
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
+import com.zhuoyu.delivery.core.auth.repository.JdbcAuthorizationMutationLockRepository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -48,6 +50,16 @@ class JdbcWebInvitationAccountGatewayTest {
             CREATE TABLE core_roles (
                 id BIGINT PRIMARY KEY,
                 code VARCHAR(64) NOT NULL UNIQUE,
+                template_type VARCHAR(32) NOT NULL DEFAULT 'SYSTEM_DEFAULT',
+                template_status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+                deleted TINYINT NOT NULL DEFAULT 0
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE core_projects (
+                id BIGINT PRIMARY KEY,
+                status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+                asset_status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
                 deleted TINYINT NOT NULL DEFAULT 0
             )
             """);
@@ -108,7 +120,24 @@ class JdbcWebInvitationAccountGatewayTest {
                 action_code VARCHAR(64) NOT NULL
             )
             """);
-        gateway = new JdbcWebInvitationAccountGateway(jdbc);
+        gateway = new JdbcWebInvitationAccountGateway(
+            jdbc,
+            new AuthorizationMutationLockService(
+                new JdbcAuthorizationMutationLockRepository(jdbc)
+            )
+        );
+        jdbc.getJdbcTemplate().update(
+            "INSERT INTO core_projects (id) VALUES (503)"
+        );
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO core_users (
+                id, username, phone_number, password_hash, display_name,
+                status, account_type, deleted
+            ) VALUES (
+                42, 'external-42', '+8613900139000', 'test-only', 'External 42',
+                'ACTIVE', 'COLLAB_EXTERNAL', 0
+            )
+            """);
         jdbc.getJdbcTemplate().update(
             "INSERT INTO core_roles (id, code, deleted) VALUES (1, 'PROJECT_ADMIN', 0), (3, 'PROJECT_VIEWER', 0)"
         );
@@ -147,6 +176,25 @@ class JdbcWebInvitationAccountGatewayTest {
             .containsEntry("STATUS", "ACTIVE")
             .containsEntry("ACCOUNT_TYPE", "COLLAB_EXTERNAL")
             .containsEntry("CREATED_BY", 7L);
+    }
+
+    @Test
+    void activationLockReturnsTheCurrentCredentialAndAccountState() {
+        jdbc.update("""
+            UPDATE core_users
+            SET password_hash = :passwordHash
+            WHERE id = 42
+            """, Map.of("passwordHash", "{bcrypt}current-password"));
+
+        assertThat(gateway.lockByIdAndNormalizedPhoneForActivation(
+            42L,
+            "+8613900139000"
+        )).contains(new WebInvitationAccountGateway.ExistingAccount(
+            42L,
+            "{bcrypt}current-password",
+            "ACTIVE",
+            "COLLAB_EXTERNAL"
+        ));
     }
 
     @Test

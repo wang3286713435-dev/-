@@ -10,11 +10,15 @@ public interface MessagingRepository {
 
     Optional<Member> findActiveInternalMember(Long projectId, Long memberId);
 
+    Optional<Member> findActiveInternalMemberSnapshot(Long projectId, Long memberId);
+
     Optional<Member> findLockedActiveInternalMember(Long projectId, Long memberId);
 
     Optional<Member> findArchivedInternalMember(Long projectId, Long memberId);
 
     Optional<Member> findActiveInternalMember(Long projectId, String memberPublicId);
+
+    Optional<Member> findActiveInternalMemberSnapshot(Long projectId, String memberPublicId);
 
     int assignMissingActiveInternalMemberPublicIds(Long projectId);
 
@@ -33,7 +37,20 @@ public interface MessagingRepository {
 
     Conversation openDirect(Long projectId, Member actor, Member target);
 
+    Optional<Conversation> findLockedDirectConversation(
+        Long projectId,
+        String conversationPublicId,
+        Long lowMemberId,
+        Long highMemberId
+    );
+
     Optional<Conversation> findVisibleConversation(Long projectId, String conversationPublicId, Member actor);
+
+    boolean isCurrentActorDirectConversation(
+        Long projectId,
+        String conversationPublicId,
+        Member actor
+    );
 
     Optional<Conversation> findVisibleArchivedConversation(
         Long projectId,
@@ -79,6 +96,12 @@ public interface MessagingRepository {
     List<Long> lockCoreUsersInOrder(List<Long> userIds);
 
     List<LockedMember> lockInternalMembersInOrder(Long projectId, List<Long> memberIds);
+
+    List<LockedParticipant> lockActiveParticipantsInOrder(
+        Long projectId,
+        Long conversationId,
+        List<Long> memberIds
+    );
 
     int countMessagesInWindow(Long projectId, Member sender, int windowSeconds);
 
@@ -143,6 +166,9 @@ public interface MessagingRepository {
     }
 
     record LockedMember(Long memberId, long authVersion) {
+    }
+
+    record LockedParticipant(Long memberId, long memberEpisode) {
     }
 
     record Conversation(

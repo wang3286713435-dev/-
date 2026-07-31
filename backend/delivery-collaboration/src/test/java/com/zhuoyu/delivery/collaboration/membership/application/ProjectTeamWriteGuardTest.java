@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.collaboration.membership.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,7 +60,8 @@ class ProjectTeamWriteGuardTest {
         when(memberships.findInternalByProjectAndUserForUpdate(503L, 7L))
             .thenReturn(Optional.of(internalOwner()));
         when(reconciliation.reconcileMemberCommitted(503L, 7L)).thenReturn(unchanged());
-        when(coreMemberships.isActiveProjectAdmin(503L, 7L)).thenReturn(true);
+        when(coreMemberships.lockActiveProjectMembersInOrder(503L, List.of(7L)))
+            .thenReturn(List.of(projectAdminRole()));
         when(roles.memberHasRole(503L, 81L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(true);
         when(roles.findEffectivePermissions(503L, 81L)).thenReturn(List.of(
             new ProjectPermission("TEAM", "MANAGE", DataScope.PROJECT)
@@ -74,9 +76,30 @@ class ProjectTeamWriteGuardTest {
         verify(memberships).findInternalByProjectAndUserForUpdate(503L, 7L);
         verify(memberships, never()).findActiveByProjectAndUser(503L, 7L);
         verify(reconciliation).reconcileMemberCommitted(503L, 7L);
-        verify(coreMemberships).isActiveProjectAdmin(503L, 7L);
+        verify(coreMemberships)
+            .lockActiveProjectMembersInOrder(503L, List.of(7L));
         verify(roles).memberHasRole(503L, 81L, SystemRoleCode.PROJECT_OWNER.code());
         verify(roles).findEffectivePermissions(503L, 81L);
+    }
+
+    @Test
+    void locksActorCoreUserAndProjectAssignmentsAfterProjectAndSpaceBeforeManagerRecheck() {
+        guard.requireManager(7L, 503L);
+
+        var ordered = inOrder(
+            coreMemberships,
+            projectSpaces,
+            memberships,
+            roles
+        );
+        ordered.verify(coreMemberships).lockProjectForShare(503L);
+        ordered.verify(projectSpaces).findByProjectIdForUpdate(503L);
+        ordered.verify(coreMemberships)
+            .lockActiveProjectMembersInOrder(503L, List.of(7L));
+        ordered.verify(memberships)
+            .findInternalByProjectAndUserForUpdate(503L, 7L);
+        ordered.verify(roles)
+            .memberHasRole(503L, 81L, SystemRoleCode.PROJECT_OWNER.code());
     }
 
     @Test
@@ -93,15 +116,18 @@ class ProjectTeamWriteGuardTest {
             .extracting("code")
             .isEqualTo("COLLAB_SESSION_STALE");
 
-        verify(coreMemberships, never()).isActiveProjectAdmin(503L, 7L);
+        verify(coreMemberships, never())
+            .lockActiveProjectMembersInOrder(503L, List.of(7L));
     }
 
     @Test
     void rejectsWhenAnyOfTheFourLiveManagerConditionsIsMissing() {
-        when(coreMemberships.isActiveProjectAdmin(503L, 7L)).thenReturn(false);
+        when(coreMemberships.lockActiveProjectMembersInOrder(503L, List.of(7L)))
+            .thenReturn(List.of());
         assertManagerDenied();
 
-        when(coreMemberships.isActiveProjectAdmin(503L, 7L)).thenReturn(true);
+        when(coreMemberships.lockActiveProjectMembersInOrder(503L, List.of(7L)))
+            .thenReturn(List.of(projectAdminRole()));
         when(roles.memberHasRole(503L, 81L, SystemRoleCode.PROJECT_OWNER.code())).thenReturn(false);
         assertManagerDenied();
 
@@ -131,7 +157,8 @@ class ProjectTeamWriteGuardTest {
 
         verify(reconciliation).reconcileMemberCommitted(503L, 7L);
         verify(memberships, never()).findActiveByProjectAndUser(503L, 7L);
-        verify(coreMemberships, never()).isActiveProjectAdmin(503L, 7L);
+        verify(coreMemberships)
+            .lockActiveProjectMembersInOrder(503L, List.of(7L));
     }
 
     private void assertManagerDenied() {
@@ -151,6 +178,13 @@ class ProjectTeamWriteGuardTest {
 
     private ProjectSpace activeSpace() {
         return new ProjectSpace(31L, 503L, ProjectSpace.Status.ACTIVE, 7L, Instant.EPOCH);
+    }
+
+    private CoreProjectMembershipSource.CoreProjectMemberRole projectAdminRole() {
+        return new CoreProjectMembershipSource.CoreProjectMemberRole(
+            7L,
+            "PROJECT_ADMIN"
+        );
     }
 
     private ProjectMembership internalOwner() {

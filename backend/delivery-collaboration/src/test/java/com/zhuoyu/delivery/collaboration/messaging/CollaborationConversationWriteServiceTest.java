@@ -17,12 +17,17 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedMem
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.ReadPosition;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMessage;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
+import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource.CoreProjectMemberRole;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class CollaborationConversationWriteServiceTest {
@@ -34,8 +39,16 @@ class CollaborationConversationWriteServiceTest {
     private final MessagingRepository repository = mock(MessagingRepository.class);
     private final ProjectAuthorizationApplicationService authorization =
         mock(ProjectAuthorizationApplicationService.class);
+    private final ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+    private final CoreProjectMembershipSource coreMemberships =
+        mock(CoreProjectMembershipSource.class);
     private final CollaborationConversationWriteService service =
-        new CollaborationConversationWriteService(repository, authorization);
+        new CollaborationConversationWriteService(
+            repository,
+            authorization,
+            projectSpaces,
+            coreMemberships
+        );
 
     @Test
     void directConversationRejectsAnActorWhoseMembershipEpisodeChangedAfterPreflight() {
@@ -57,10 +70,98 @@ class CollaborationConversationWriteServiceTest {
             assertThat(exception.getStatus().value()).isEqualTo(404);
         });
 
-        verify(repository).lockCoreUsersInOrder(List.of(7L, 8L));
+        verify(coreMemberships).lockActiveProjectMembersInOrder(
+            PROJECT_ID,
+            List.of(7L, 8L)
+        );
         verify(repository).lockInternalMembersInOrder(PROJECT_ID, List.of(21L, 22L));
         verify(repository, never()).findActiveInternalMember(PROJECT_ID, target.publicId());
         verify(repository, never()).openDirect(any(), any(), any());
+    }
+
+    @Test
+    void directConversationLocksProjectCoreAuthorizationsAndMembersBeforeAuthorizationChecks() {
+        ProjectSpaceRepository spaces = mock(ProjectSpaceRepository.class);
+        CoreProjectMembershipSource coreMemberships = mock(CoreProjectMembershipSource.class);
+        Member actor = actor(2);
+        Member target = target();
+        Conversation conversation = new Conversation(
+            41L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            0,
+            actor.id(),
+            target.id()
+        );
+        when(spaces.findByProjectIdForUpdate(PROJECT_ID)).thenReturn(Optional.of(
+            new ProjectSpace(1L, PROJECT_ID, ProjectSpace.Status.ACTIVE, 7L, NOW)
+        ));
+        when(coreMemberships.lockActiveProjectMembersInOrder(
+            PROJECT_ID,
+            List.of(actor.userId(), target.userId())
+        )).thenReturn(List.of(
+            new CoreProjectMemberRole(actor.userId(), "DELIVERY_ENGINEER"),
+            new CoreProjectMemberRole(target.userId(), "PROJECT_VIEWER")
+        ));
+        stubLocks(context().memberAuthVersion(), actor, target);
+        when(repository.findLockedActiveInternalMember(PROJECT_ID, actor.id()))
+            .thenReturn(Optional.of(actor));
+        when(repository.findLockedActiveInternalMember(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            List.of(actor.userId(), target.userId()),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.of(actor.userId(), target.userId()));
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            List.of(actor.userId()),
+            "CHAT:SEND:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.of(actor.userId()));
+        when(repository.openDirect(PROJECT_ID, actor, target)).thenReturn(conversation);
+        when(repository.describeVisibleConversation(PROJECT_ID, conversation, actor))
+            .thenReturn(new ConversationView(conversation, target, null, 0, 0, 0));
+        var orderedService = new CollaborationConversationWriteService(
+            repository,
+            authorization,
+            spaces,
+            coreMemberships
+        );
+
+        orderedService.openDirect(new CollaborationConversationWriteService.OpenDirectCommand(
+            PROJECT_ID,
+            context(),
+            actor,
+            target
+        ));
+
+        var ordered = inOrder(spaces, coreMemberships, repository, authorization);
+        ordered.verify(spaces).findByProjectIdForUpdate(PROJECT_ID);
+        ordered.verify(coreMemberships).lockActiveProjectMembersInOrder(
+            PROJECT_ID,
+            List.of(actor.userId(), target.userId())
+        );
+        ordered.verify(authorization).listAllowedUserIds(
+            PROJECT_ID,
+            List.of(actor.userId(), target.userId()),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        );
+        ordered.verify(authorization).listAllowedUserIds(
+            PROJECT_ID,
+            List.of(actor.userId()),
+            "CHAT:SEND:PROJECT",
+            "PROJECT"
+        );
+        ordered.verify(repository).lockInternalMembersInOrder(
+            PROJECT_ID,
+            List.of(actor.id(), target.id())
+        );
+        ordered.verify(repository).findLockedActiveInternalMember(PROJECT_ID, actor.id());
+        ordered.verify(repository).findLockedActiveInternalMember(PROJECT_ID, target.id());
+        ordered.verify(repository).openDirect(PROJECT_ID, actor, target);
     }
 
     @Test
@@ -224,16 +325,12 @@ class CollaborationConversationWriteServiceTest {
         stubLocks(context().memberAuthVersion(), actor, target);
         when(repository.findLockedActiveInternalMember(PROJECT_ID, actor.id()))
             .thenReturn(Optional.of(actor));
-        doThrow(new BusinessException(
-            "CORE_PROJECT_PERMISSION_FORBIDDEN",
-            "revoked",
-            org.springframework.http.HttpStatus.FORBIDDEN
-        )).when(authorization).requireAllowed(
-            context().userId(),
+        when(authorization.listAllowedUserIds(
             PROJECT_ID,
+            List.of(context().userId()),
             "CHAT:SEND:PROJECT",
             "PROJECT"
-        );
+        )).thenReturn(Set.of());
 
         assertThatThrownBy(() -> service.openDirect(
             new CollaborationConversationWriteService.OpenDirectCommand(
@@ -277,7 +374,25 @@ class CollaborationConversationWriteServiceTest {
             .distinct()
             .sorted()
             .toList();
-        when(repository.lockCoreUsersInOrder(userIds)).thenReturn(userIds);
+        when(projectSpaces.findByProjectIdForUpdate(PROJECT_ID)).thenReturn(Optional.of(
+            new ProjectSpace(1L, PROJECT_ID, ProjectSpace.Status.ACTIVE, 7L, NOW)
+        ));
+        when(coreMemberships.lockActiveProjectMembersInOrder(PROJECT_ID, userIds))
+            .thenReturn(java.util.Arrays.stream(members)
+                .map(member -> new CoreProjectMemberRole(member.userId(), "PROJECT_VIEWER"))
+                .toList());
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            userIds,
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.copyOf(userIds));
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            List.of(context().userId()),
+            "CHAT:SEND:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.of(context().userId()));
         when(repository.lockInternalMembersInOrder(PROJECT_ID, memberIds)).thenReturn(
             memberIds.stream()
                 .map(memberId -> new LockedMember(
@@ -286,6 +401,7 @@ class CollaborationConversationWriteServiceTest {
                 ))
                 .toList()
         );
+        when(repository.lockCoreUsersInOrder(userIds)).thenReturn(userIds);
     }
 
     private static Member target() {

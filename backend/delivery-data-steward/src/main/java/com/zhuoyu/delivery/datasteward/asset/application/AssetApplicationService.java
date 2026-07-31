@@ -2,7 +2,6 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
-import com.zhuoyu.delivery.core.project.event.CoreProjectCreatedEvent;
 import com.zhuoyu.delivery.core.project.application.ProjectContextApplicationService;
 import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
@@ -86,6 +85,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -232,24 +232,22 @@ public class AssetApplicationService {
 
     // ===== project assets =====
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AssetProjectResponse createProject(Long userId, AssetProjectCreateRequest request) {
         return createProjectLifecycle(userId, request).project();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ProjectLifecycleCreateResponse createProjectLifecycle(Long userId, AssetProjectCreateRequest request) {
         requireSuperAdmin(userId);
         String code = normalizeProjectCode(request.code());
         String name = normalizeProjectName(request.name());
         assertProjectCodeAvailable(code);
-        Long projectId = bimAssetRepository.upsertProject(
+        Long projectId = upsertProjectAndGrantFrozenSuperAdmins(
             code, name,
             defaultString(request.industryType(), "OTHER"), defaultString(request.projectStage(), "UNKNOWN"),
             blankToNull(request.projectManagerName()), blankToNull(request.ownerOrgName()),
             defaultString(request.assetSource(), "MANUAL"), userId);
-        bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
-        applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
         SectionRootInitializationResult sectionRoot = ensureSectionRoot(projectId, name, userId);
         initializeProjectStorageWorkspace(projectId, name, userId);
         auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.create",
@@ -279,13 +277,14 @@ public class AssetApplicationService {
         );
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AssetProjectArchiveResponse archiveProject(
         Long userId,
         Long projectId,
         AssetProjectArchiveRequest request
     ) {
         requireSuperAdmin(userId);
+        systemRoles.lockSuperAdminManagementWrite(userId, List.of());
         ProjectCoreRecord project = requireActiveProject(projectId);
         if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
             throw new BusinessException("ASSET_PROJECT_ARCHIVE_CONFIRM_REQUIRED",
@@ -662,7 +661,7 @@ public class AssetApplicationService {
 
     // ===== CSV import projects =====
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ImportResultResponse importProjectsFromCsv(Long userId, String sourceName, String csvText) {
         if (csvText == null || csvText.isBlank()) {
             throw new BusinessException("ASSET_IMPORT_CSV_EMPTY", "导入文本不能为空", HttpStatus.BAD_REQUEST);
@@ -693,15 +692,13 @@ public class AssetApplicationService {
                     importRowRepository.insert(jobId, i + 1, line, false, "PROJECT", null, "CSV_FIELD_EMPTY", "项目编码或名称不能为空");
                     continue;
                 }
-                Long projectId = bimAssetRepository.upsertProject(code, name,
+                Long projectId = upsertProjectAndGrantFrozenSuperAdmins(code, name,
                     parts.length > 2 ? blankToNull(parts[2]) : null,
                     parts.length > 3 ? blankToNull(parts[3]) : null,
                     parts.length > 4 ? blankToNull(parts[4]) : null,
                     parts.length > 5 ? blankToNull(parts[5]) : null,
                     parts.length > 6 ? blankToNull(parts[6]) : null,
                     userId);
-                bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
-                applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                 importRowRepository.insert(jobId, i + 1, line, true, "PROJECT", projectId, null, null);
                 successCount++;
                 auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.import",
@@ -2935,6 +2932,41 @@ public class AssetApplicationService {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
+    private Long upsertProjectAndGrantFrozenSuperAdmins(
+        String code,
+        String name,
+        String industryType,
+        String projectStage,
+        String projectManagerName,
+        String ownerOrgName,
+        String assetSource,
+        Long operatorId
+    ) {
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of());
+        systemRoles.lockSuperAdminProjectMutation();
+        systemRoles.lockAllExistingProjectsBeforeSuperAdminUsers();
+        Long projectId = bimAssetRepository.upsertProject(
+            code,
+            name,
+            industryType,
+            projectStage,
+            projectManagerName,
+            ownerOrgName,
+            assetSource,
+            operatorId
+        );
+        var frozen = systemRoles.freezeActiveSuperAdminsAfterProjectLocked();
+        if (!frozen.userIds().contains(operatorId)) {
+            throw new BusinessException(
+                "CORE_SYSTEM_ROLE_MANAGE_FORBIDDEN",
+                "仅超级管理员可执行该操作",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        systemRoles.materializeFrozenProjectGrant(frozen, projectId, operatorId);
+        return projectId;
+    }
+
     private String[] parseCsvLine(String line) {
         // simple CSV: split by comma, trim quotes
         java.util.List<String> parts = new java.util.ArrayList<>();
@@ -2967,7 +2999,7 @@ public class AssetApplicationService {
             totalCount, successCount, failureCount, errors);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ImportResultResponse importPathMappingsFromCsv(Long userId, String sourceName, String csvText) {
         if (csvText == null || csvText.isBlank()) {
             throw new BusinessException("ASSET_IMPORT_CSV_EMPTY", "导入文本不能为空", HttpStatus.BAD_REQUEST);
@@ -2997,10 +3029,8 @@ public class AssetApplicationService {
                     importRowRepository.insert(jobId, i + 1, line, false, "PATH_MAPPING", null, "CSV_FIELD_EMPTY", "项目编码或NAS路径不能为空");
                     continue;
                 }
-                Long projectId = bimAssetRepository.upsertProject(projectCode, projectName,
+                Long projectId = upsertProjectAndGrantFrozenSuperAdmins(projectCode, projectName,
                     null, null, null, null, null, userId);
-                bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
-                applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                 requireProjectAccess(userId, projectId);
                 Long mappingId = pathMappingRepository.insert(projectId, "NAS", nasPath, "PREFIX", 0, null, userId);
                 importRowRepository.insert(jobId, i + 1, line, true, "PATH_MAPPING", mappingId, null, null);
@@ -3071,7 +3101,7 @@ public class AssetApplicationService {
         "新建文件夹", "临时文件", "临时", "转换", "temp", "tmp"
     );
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public NasProjectDiscoveryResponse discoverNasProjects(Long userId, NasProjectDiscoveryRequest request) {
         String rootPath = requireText(request.rootPath(), "ASSET_NAS_ROOT_REQUIRED", "NAS根路径不能为空");
         File rootDir = new File(rootPath);
@@ -3185,10 +3215,8 @@ public class AssetApplicationService {
             try {
                 if (!dryRun && "READY".equals(status) && createProjects) {
                     Optional<Long> existingProjectId = bimAssetRepository.findProjectIdByCode(projectCode);
-                    projectId = bimAssetRepository.upsertProject(projectCode, directoryName,
+                    projectId = upsertProjectAndGrantFrozenSuperAdmins(projectCode, directoryName,
                         industryType, projectStage, null, null, assetSource, userId);
-                    bimAssetRepository.grantProjectAdmin(userId, projectId, userId);
-                    applicationEventPublisher.publishEvent(new CoreProjectCreatedEvent(projectId, userId));
                     projectCreated = existingProjectId.isEmpty();
                     if (projectCreated) {
                         createdProjects++;
