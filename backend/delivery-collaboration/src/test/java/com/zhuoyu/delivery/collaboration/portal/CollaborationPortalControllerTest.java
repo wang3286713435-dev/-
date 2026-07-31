@@ -136,9 +136,12 @@ class CollaborationPortalControllerTest {
     @Test
     void membersUseTheWorkspaceHeaderAndNeverExposeTheRawPhone() throws Exception {
         when(service.listMembers(503L, "workspace-token")).thenReturn(List.of(
-            new PortalDtos.ProjectMember(
+            new PortalDtos.CollaborationProjectMemberDirectoryEntry(
                 81L, 7L, "参与人", "138****8000", "INTERNAL", 301L, "建设单位",
-                List.of(901L), List.of("参与人"), "ACTIVE", 4L
+                List.of(901L), List.of("参与人"), "ACTIVE", 4L,
+                PortalDtos.DirectConversationState.AVAILABLE,
+                "mbr_opaque_target",
+                false
             )
         ));
 
@@ -150,7 +153,10 @@ class CollaborationPortalControllerTest {
             .andExpect(jsonPath("$.data[0].phoneMasked").value("138****8000"))
             .andExpect(jsonPath("$.data[0].phoneNumber").doesNotExist())
             .andExpect(jsonPath("$.data[0].roleIds[0]").value(901))
-            .andExpect(jsonPath("$.data[0].authVersion").value(4));
+            .andExpect(jsonPath("$.data[0].authVersion").value(4))
+            .andExpect(jsonPath("$.data[0].directConversationState").value("AVAILABLE"))
+            .andExpect(jsonPath("$.data[0].directConversationTargetId").value("mbr_opaque_target"))
+            .andExpect(jsonPath("$.data[0].isCurrentUser").value(false));
 
         verify(service).listMembers(503L, "workspace-token");
     }

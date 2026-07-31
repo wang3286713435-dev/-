@@ -132,6 +132,43 @@ class JdbcCollaborationPortalRepositoryTest {
     }
 
     @Test
+    void directoryRowsExposeOnlyThePersistedProjectMemberPublicId() {
+        insertUser(7L, "李负责人", "13800138000");
+        insertMember(81L, 503L, 7L, null, "INTERNAL", "ACTIVE");
+        jdbcTemplate.getJdbcTemplate().update(
+            "UPDATE collab_project_members SET public_id = ? WHERE id = ?",
+            "mbr_persisted_opaque",
+            81L
+        );
+
+        assertThat(repository.findProjectDirectoryRows(503L))
+            .singleElement()
+            .satisfies(row -> {
+                assertThat(row.member().memberId()).isEqualTo(81L);
+                assertThat(row.member().userId()).isEqualTo(7L);
+                assertThat(row.memberPublicId()).isEqualTo("mbr_persisted_opaque");
+            });
+    }
+
+    @Test
+    void directoryRowsExposeTheCurrentCoreUserStatusSeparatelyFromMembershipStatus() {
+        insertUser(7L, "李负责人", "13800138000");
+        insertMember(81L, 503L, 7L, null, "INTERNAL", "ACTIVE");
+        jdbcTemplate.getJdbcTemplate().update(
+            "UPDATE core_users SET status = ? WHERE id = ?",
+            "DISABLED",
+            7L
+        );
+
+        assertThat(repository.findProjectDirectoryRows(503L))
+            .singleElement()
+            .satisfies(row -> {
+                assertThat(row.member().status()).isEqualTo("ACTIVE");
+                assertThat(row.userStatus()).isEqualTo("DISABLED");
+            });
+    }
+
+    @Test
     void rolesContainOnlyRequestedProjectPermissionsAndSupportEveryDataScope() {
         insertRole(901L, 503L, "PROJECT_OWNER", "项目负责人", "ACTIVE");
         jdbcTemplate.getJdbcTemplate().update(
@@ -194,7 +231,8 @@ class JdbcCollaborationPortalRepositoryTest {
             CREATE TABLE core_users (
                 id BIGINT PRIMARY KEY,
                 display_name VARCHAR(128) NOT NULL,
-                phone_number VARCHAR(32)
+                phone_number VARCHAR(32),
+                status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE'
             )
             """);
         jdbcTemplate.getJdbcTemplate().execute("""
@@ -239,6 +277,7 @@ class JdbcCollaborationPortalRepositoryTest {
                 member_type VARCHAR(16) NOT NULL DEFAULT 'INTERNAL',
                 status VARCHAR(16) NOT NULL,
                 auth_version BIGINT NOT NULL DEFAULT 1,
+                public_id VARCHAR(64),
                 invited_by BIGINT,
                 joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
