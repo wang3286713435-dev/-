@@ -11,8 +11,10 @@ import com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -193,5 +195,114 @@ class ProjectAuthorizationApplicationServiceTest {
         )).isEmpty();
 
         verify(repository, never()).findActiveProjectIds(List.of(503L));
+    }
+
+    @Test
+    void emptyUserBatchReturnsEmptyWithoutAuthorizationQueries() {
+        assertThat(service.listAllowedUserIds(
+            503L,
+            List.of(),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).isEmpty();
+
+        verifyNoInteractions(systemRoles, repository);
+    }
+
+    @Test
+    void userBatchAuthorizationUsesOneProjectPermissionQuery() {
+        when(repository.findAllowedUserIdsForProject(
+            503L,
+            List.of(8L, 9L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(List.of(9L));
+
+        assertThat(service.listAllowedUserIds(
+            503L,
+            List.of(8L, 9L),
+            " chat:view:project ",
+            " project "
+        )).containsExactly(9L);
+
+        verify(repository).findAllowedUserIdsForProject(
+            503L,
+            List.of(8L, 9L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        );
+        verifyNoInteractions(systemRoles);
+    }
+
+    @Test
+    void userBatchAuthorizationRejectsMissingProjectBeforeAnyQuery() {
+        assertThat(service.listAllowedUserIds(
+            null,
+            List.of(8L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).isEmpty();
+
+        verifyNoInteractions(systemRoles, repository);
+    }
+
+    @Test
+    void userBatchAuthorizationRejectsNonPositiveProjectBeforeAnyQuery() {
+        assertThat(service.listAllowedUserIds(
+            0L,
+            List.of(8L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).isEmpty();
+
+        verifyNoInteractions(systemRoles, repository);
+    }
+
+    @Test
+    void userBatchAuthorizationDeduplicatesInputAndPreservesRequestedOrder() {
+        when(repository.findAllowedUserIdsForProject(
+            503L,
+            List.of(9L, 8L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(List.of(8L, 9L, 8L));
+
+        assertThat(service.listAllowedUserIds(
+            503L,
+            Arrays.asList(9L, null, 8L, 9L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).containsExactly(9L, 8L);
+    }
+
+    @Test
+    void userBatchAuthorizationResultCannotBeModified() {
+        when(repository.findAllowedUserIdsForProject(
+            503L,
+            List.of(8L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(List.of(8L));
+        Set<Long> allowed = service.listAllowedUserIds(
+            503L,
+            List.of(8L),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        );
+
+        assertThatThrownBy(() -> allowed.add(9L))
+            .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void userBatchAuthorizationRejectsUnsupportedScopeBeforeAnyQuery() {
+        assertThat(service.listAllowedUserIds(
+            503L,
+            List.of(8L),
+            "CHAT:VIEW:PROJECT",
+            "TENANT"
+        )).isEmpty();
+
+        verifyNoInteractions(systemRoles, repository);
     }
 }
