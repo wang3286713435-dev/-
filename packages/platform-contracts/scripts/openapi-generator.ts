@@ -136,6 +136,86 @@ const COLLABORATION_MESSAGING_OPERATION_GATES = [
   ]
 ] as const;
 
+const MOBILE_MESSAGING_OPERATION_GATES = [
+  [
+    '/api/mobile/v1/messaging/inbox',
+    'get',
+    'listMobileMessagingInbox',
+    'MobileMessagingInboxResponse',
+    null
+  ],
+  [
+    '/api/mobile/v1/messaging/unread-summary',
+    'get',
+    'getMobileMessagingUnreadSummary',
+    'MobileMessagingUnreadSummaryResponse',
+    null
+  ],
+  [
+    '/api/mobile/v1/messaging/mentions/me',
+    'get',
+    'listMobileMessagingMentions',
+    'MobileMessagingMentionPage',
+    null
+  ],
+  [
+    '/api/mobile/v1/messaging/notification-preference',
+    'get',
+    'getMobileMessagingNotificationPreference',
+    'MobileMessagingNotificationStatus',
+    null
+  ],
+  [
+    '/api/mobile/v1/messaging/notification-preference',
+    'put',
+    'updateMobileMessagingNotificationPreference',
+    'MobileMessagingNotificationStatus',
+    'MobileMessagingNotificationPreferenceRequest'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/conversations',
+    'get',
+    'listMobileProjectConversations',
+    'ConversationListResponse',
+    null
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/direct-conversations',
+    'post',
+    'openMobileDirectConversation',
+    'DirectConversationResponse',
+    'DirectConversationRequest'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/conversations/{conversationId}/messages',
+    'get',
+    'listMobileConversationMessages',
+    'MessagePage',
+    null
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/conversations/{conversationId}/messages',
+    'post',
+    'sendMobileConversationMessage',
+    'SendMessageResponse',
+    'SendMessageRequest'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/conversations/{conversationId}/read-position',
+    'put',
+    'updateMobileConversationReadPosition',
+    'ReadPositionResponse',
+    'ReadPositionRequest'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/mention-candidates',
+    'get',
+    'listMobileMentionCandidates',
+    'MentionCandidateListResponse',
+    null
+  ]
+] as const;
+
 const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
   'UnifiedFileErrorCode',
@@ -167,6 +247,17 @@ const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
   'UnreadSummaryResponse',
   'MentionPage',
   'MentionCandidateListResponse',
+  'MobileMessagingErrorCode',
+  'MobileNotificationDeliveryState',
+  'MobileMessagingProjectSummary',
+  'MobileMessagingInboxItem',
+  'MobileMessagingInboxResponse',
+  'MobileMessagingProjectUnreadSummary',
+  'MobileMessagingUnreadSummaryResponse',
+  'MobileMessagingMentionItem',
+  'MobileMessagingMentionPage',
+  'MobileMessagingNotificationPreferenceRequest',
+  'MobileMessagingNotificationStatus',
   'AuditTarget',
   'AuditEvent',
   'AuditEventPage'
@@ -175,6 +266,8 @@ const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
   CollaborationConversationType: 'COLLABORATION_CONVERSATION_TYPES',
   CollaborationMessageType: 'COLLABORATION_MESSAGE_TYPES',
+  MobileMessagingErrorCode: 'MOBILE_MESSAGING_ERROR_CODES',
+  MobileNotificationDeliveryState: 'MOBILE_NOTIFICATION_DELIVERY_STATES',
   FileAction: 'FILE_ACTIONS',
   UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES',
   FileSearchScope: 'FILE_SEARCH_SCOPES',
@@ -398,6 +491,110 @@ export function assertCollaborationMessagingOperations(document: OpenApiDocument
         `collaboration messaging security binding drift: ${method.toUpperCase()} ${path}`
         + ' expected one optional string X-Collaboration-Session header'
         + ' and no alternate OpenAPI security scheme'
+      );
+    }
+  }
+}
+
+export function assertMobileMessagingOperations(document: OpenApiDocument): void {
+  const schemas = document.components?.schemas;
+  if (!schemas) {
+    throw new Error('OpenAPI document has no components.schemas');
+  }
+  for (
+    const [
+      path,
+      method,
+      expectedOperationId,
+      expectedResponseSchema,
+      expectedRequestSchema
+    ]
+    of MOBILE_MESSAGING_OPERATION_GATES
+  ) {
+    const operation = document.paths?.[path]?.[method];
+    if (operation?.operationId !== expectedOperationId) {
+      throw new Error(
+        `mobile messaging operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operation?.operationId ?? 'missing'}`
+      );
+    }
+    const successfulStatuses = Object.keys(operation.responses ?? {})
+      .filter(status => /^2(?:\d{2}|XX)$/i.test(status));
+    if (successfulStatuses.length !== 1 || successfulStatuses[0] !== '200') {
+      throw new Error(
+        `mobile messaging successful response status drift:`
+        + ` ${method.toUpperCase()} ${path} expected 200, received`
+        + ` ${successfulStatuses.join(', ') || 'missing'}`
+      );
+    }
+    const expectedResponseRef =
+      `#/components/schemas/ApiResponse${expectedResponseSchema}`;
+    const responseRefs = new Set(
+      Object.values(operation.responses?.['200']?.content ?? {})
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    if (responseRefs.size !== 1 || !responseRefs.has(expectedResponseRef)) {
+      throw new Error(
+        `mobile messaging response schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const expectedDataRef = `#/components/schemas/${expectedResponseSchema}`;
+    if (
+      schemas[`ApiResponse${expectedResponseSchema}`]?.properties?.data?.$ref
+      !== expectedDataRef
+    ) {
+      throw new Error(
+        `mobile messaging response data schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const requestContent = operation.requestBody?.content ?? {};
+    const requestMediaTypes = Object.keys(requestContent);
+    const requestRefs = new Set(
+      Object.values(requestContent)
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    const expectedRequestRef = expectedRequestSchema === null
+      ? undefined
+      : `#/components/schemas/${expectedRequestSchema}`;
+    if (
+      expectedRequestRef === undefined
+        ? operation.requestBody !== undefined
+        : (
+            operation.requestBody?.required !== true
+            || requestMediaTypes.length !== 1
+            || requestMediaTypes[0] !== 'application/json'
+            || requestRefs.size !== 1
+            || !requestRefs.has(expectedRequestRef)
+          )
+    ) {
+      throw new Error(
+        `mobile messaging request schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const forbiddenWorkspaceHeader = (operation.parameters ?? []).some(
+      parameter => (
+        parameter.in === 'header'
+        && parameter.name?.toLowerCase() === 'x-collaboration-session'
+      )
+    );
+    if (forbiddenWorkspaceHeader) {
+      throw new Error(
+        `mobile messaging operations must not accept Web workspace headers:`
+        + ` ${method.toUpperCase()} ${path}`
+      );
+    }
+    assertNoForbiddenFields(
+      { $ref: expectedResponseRef },
+      `${method.toUpperCase()} ${path} response`,
+      schemas,
+      new Set()
+    );
+    if (expectedRequestRef) {
+      assertNoForbiddenFields(
+        { $ref: expectedRequestRef },
+        `${method.toUpperCase()} ${path} request`,
+        schemas,
+        new Set()
       );
     }
   }

@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import {
   assertCollaborationMessagingOperations,
+  assertMobileMessagingOperations,
   assertMobileUnifiedFileAccessOperations,
   renderCollaborationContracts,
   renderUnifiedFileContracts,
@@ -17,6 +18,7 @@ if (!response.ok) {
 const document = await response.json() as OpenApiDocument;
 assertMobileUnifiedFileAccessOperations(document);
 assertCollaborationMessagingOperations(document);
+assertMobileMessagingOperations(document);
 const unifiedFileContracts = renderUnifiedFileContracts(document);
 const collaborationContracts = renderCollaborationContracts(document);
 await Promise.all([

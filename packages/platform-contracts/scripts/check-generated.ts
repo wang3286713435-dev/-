@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import {
   assertCollaborationMessagingOperations,
+  assertMobileMessagingOperations,
   assertMobileUnifiedFileAccessOperations,
   renderCollaborationContracts,
   renderUnifiedFileContracts,
@@ -17,6 +18,7 @@ if (!response.ok) {
 const document = await response.json() as OpenApiDocument;
 assertMobileUnifiedFileAccessOperations(document);
 assertCollaborationMessagingOperations(document);
+assertMobileMessagingOperations(document);
 const [currentFileContracts, currentCollaborationContracts] = await Promise.all([
   readFile(resolve('src/generated/unified-file-contracts.ts'), 'utf8'),
   readFile(resolve('src/generated/collaboration-contracts.ts'), 'utf8')

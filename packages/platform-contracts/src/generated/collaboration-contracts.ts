@@ -107,6 +107,65 @@ export interface MentionCandidateListResponse {
   items: MemberSummary[];
 }
 
+export const MOBILE_MESSAGING_ERROR_CODES = ['MOBILE_MESSAGING_SESSION_EXPIRED', 'MOBILE_MESSAGING_ACCOUNT_DISABLED', 'MOBILE_MESSAGING_PROJECT_ACCESS_REVOKED', 'MOBILE_MESSAGING_PROJECT_INACTIVE', 'MOBILE_MESSAGING_VIEW_FORBIDDEN', 'MOBILE_MESSAGING_SEND_FORBIDDEN', 'MOBILE_MESSAGING_CONVERSATION_UNAVAILABLE', 'MOBILE_MESSAGING_MEMBER_UNAVAILABLE', 'MOBILE_MESSAGING_RATE_LIMITED', 'MOBILE_MESSAGING_IDEMPOTENCY_CONFLICT', 'MOBILE_MESSAGING_CURSOR_INVALID', 'MOBILE_MESSAGING_NOTIFICATION_UNAVAILABLE'] as const;
+export type MobileMessagingErrorCode = (typeof MOBILE_MESSAGING_ERROR_CODES)[number];
+
+export const MOBILE_NOTIFICATION_DELIVERY_STATES = ['DISABLED', 'NOT_BOUND', 'READY', 'UNAVAILABLE'] as const;
+export type MobileNotificationDeliveryState = (typeof MOBILE_NOTIFICATION_DELIVERY_STATES)[number];
+
+export interface MobileMessagingProjectSummary {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+}
+
+export interface MobileMessagingInboxItem {
+  project: MobileMessagingProjectSummary;
+  conversation: ConversationSummary;
+}
+
+export interface MobileMessagingInboxResponse {
+  items: MobileMessagingInboxItem[];
+  nextCursor: string | null;
+  incrementalCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface MobileMessagingProjectUnreadSummary {
+  project: MobileMessagingProjectSummary;
+  unreadCount: number;
+  mentionCount: number;
+}
+
+export interface MobileMessagingUnreadSummaryResponse {
+  unreadCount: number;
+  mentionCount: number;
+  projects: MobileMessagingProjectUnreadSummary[];
+}
+
+export interface MobileMessagingMentionItem {
+  project: MobileMessagingProjectSummary;
+  message: Message;
+}
+
+export interface MobileMessagingMentionPage {
+  items: MobileMessagingMentionItem[];
+  olderCursor: string | null;
+  incrementalCursor: string | null;
+  hasOlder: boolean;
+  hasMore: boolean;
+}
+
+export interface MobileMessagingNotificationPreferenceRequest {
+  enabled: boolean;
+}
+
+export interface MobileMessagingNotificationStatus {
+  enabled: boolean;
+  deliveryState: MobileNotificationDeliveryState;
+  reasonCode: string | null;
+}
+
 export interface AuditTarget {
   type: string;
   id: string;

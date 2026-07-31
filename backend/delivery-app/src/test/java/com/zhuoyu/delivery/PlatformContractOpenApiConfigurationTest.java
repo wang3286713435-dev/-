@@ -143,4 +143,59 @@ class PlatformContractOpenApiConfigurationTest {
         assertThat(((Schema<?>) components.getSchemas().get("AuditEventPage").getProperties().get("nextCursor")).getNullable())
             .isTrue();
     }
+
+    @Test
+    void publishes_mobile_messaging_error_contract() {
+        OpenAPI openApi = new OpenAPI().components(new Components());
+
+        PlatformContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(openApi.getComponents().getSchemas().get("MobileMessagingErrorCode").getEnum())
+            .containsExactly(
+                "MOBILE_MESSAGING_SESSION_EXPIRED",
+                "MOBILE_MESSAGING_ACCOUNT_DISABLED",
+                "MOBILE_MESSAGING_PROJECT_ACCESS_REVOKED",
+                "MOBILE_MESSAGING_PROJECT_INACTIVE",
+                "MOBILE_MESSAGING_VIEW_FORBIDDEN",
+                "MOBILE_MESSAGING_SEND_FORBIDDEN",
+                "MOBILE_MESSAGING_CONVERSATION_UNAVAILABLE",
+                "MOBILE_MESSAGING_MEMBER_UNAVAILABLE",
+                "MOBILE_MESSAGING_RATE_LIMITED",
+                "MOBILE_MESSAGING_IDEMPOTENCY_CONFLICT",
+                "MOBILE_MESSAGING_CURSOR_INVALID",
+                "MOBILE_MESSAGING_NOTIFICATION_UNAVAILABLE"
+            );
+    }
+
+    @Test
+    void publishes_cross_project_mobile_messaging_contract_nullability() {
+        Components components = new Components()
+            .addSchemas("MobileMessagingInboxResponse", new ObjectSchema()
+                .addProperty("items", new ArraySchema().items(new ObjectSchema()))
+                .addProperty("nextCursor", new StringSchema())
+                .addProperty("incrementalCursor", new StringSchema())
+                .addProperty("hasMore", new io.swagger.v3.oas.models.media.BooleanSchema()))
+            .addSchemas("MobileMessagingMentionPage", new ObjectSchema()
+                .addProperty("items", new ArraySchema().items(new ObjectSchema()))
+                .addProperty("olderCursor", new StringSchema())
+                .addProperty("incrementalCursor", new StringSchema()))
+            .addSchemas("MobileMessagingNotificationStatus", new ObjectSchema()
+                .addProperty("enabled", new io.swagger.v3.oas.models.media.BooleanSchema())
+                .addProperty("deliveryState", new StringSchema())
+                .addProperty("reasonCode", new StringSchema()));
+        OpenAPI openApi = new OpenAPI().components(components);
+
+        PlatformContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(components.getSchemas().get("MobileMessagingInboxResponse").getRequired())
+            .containsExactlyInAnyOrder("items", "nextCursor", "incrementalCursor", "hasMore");
+        assertThat(((Schema<?>) components.getSchemas().get("MobileMessagingInboxResponse")
+            .getProperties().get("nextCursor")).getNullable()).isTrue();
+        assertThat(((Schema<?>) components.getSchemas().get("MobileMessagingMentionPage")
+            .getProperties().get("olderCursor")).getNullable()).isTrue();
+        assertThat(((Schema<?>) components.getSchemas().get("MobileMessagingNotificationStatus")
+            .getProperties().get("reasonCode")).getNullable()).isTrue();
+        assertThat(components.getSchemas().get("MobileNotificationDeliveryState").getEnum())
+            .containsExactly("DISABLED", "NOT_BOUND", "READY", "UNAVAILABLE");
+    }
 }

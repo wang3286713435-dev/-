@@ -8,6 +8,27 @@ export const MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS = {
   content: 'readMobileFileAccessTicketContent'
 } as const;
 
+export const MOBILE_MESSAGING_PATHS = {
+  inbox: '/api/mobile/v1/messaging/inbox',
+  unreadSummary: '/api/mobile/v1/messaging/unread-summary',
+  mentions: '/api/mobile/v1/messaging/mentions/me',
+  notificationPreference: '/api/mobile/v1/messaging/notification-preference'
+} as const;
+
+export const MOBILE_MESSAGING_OPERATIONS = {
+  inbox: 'listMobileMessagingInbox',
+  unreadSummary: 'getMobileMessagingUnreadSummary',
+  mentions: 'listMobileMessagingMentions',
+  getNotificationPreference: 'getMobileMessagingNotificationPreference',
+  updateNotificationPreference: 'updateMobileMessagingNotificationPreference',
+  conversations: 'listMobileProjectConversations',
+  directConversation: 'openMobileDirectConversation',
+  messages: 'listMobileConversationMessages',
+  sendMessage: 'sendMobileConversationMessage',
+  readPosition: 'updateMobileConversationReadPosition',
+  mentionCandidates: 'listMobileMentionCandidates'
+} as const;
+
 function segment(value: string): string {
   return encodeURIComponent(value);
 }
@@ -38,4 +59,34 @@ export function mobileRevisionDownloadTicketPath(
   revisionId: string
 ): string {
   return `${mobileFilePath(projectId, fileId)}/revisions/${segment(revisionId)}/download-tickets`;
+}
+
+function mobileMessagingProjectPath(projectId: string): string {
+  return `/api/mobile/v1/projects/${segment(projectId)}`;
+}
+
+export function mobileMessagingConversationsPath(projectId: string): string {
+  return `${mobileMessagingProjectPath(projectId)}/conversations`;
+}
+
+export function mobileMessagingDirectConversationsPath(projectId: string): string {
+  return `${mobileMessagingProjectPath(projectId)}/direct-conversations`;
+}
+
+export function mobileMessagingConversationMessagesPath(
+  projectId: string,
+  conversationId: string
+): string {
+  return `${mobileMessagingConversationsPath(projectId)}/${segment(conversationId)}/messages`;
+}
+
+export function mobileMessagingReadPositionPath(
+  projectId: string,
+  conversationId: string
+): string {
+  return `${mobileMessagingConversationsPath(projectId)}/${segment(conversationId)}/read-position`;
+}
+
+export function mobileMessagingMentionCandidatesPath(projectId: string): string {
+  return `${mobileMessagingProjectPath(projectId)}/mention-candidates`;
 }

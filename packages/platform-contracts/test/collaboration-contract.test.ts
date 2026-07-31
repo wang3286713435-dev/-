@@ -4,16 +4,26 @@ import test from 'node:test';
 import type {
   ConversationSummary,
   Message,
+  MobileMessagingInboxResponse,
+  MobileMessagingNotificationStatus,
   ReadPositionResponse
 } from '../src/index.js';
 
 import {
   assertCollaborationMessagingOperations,
+  assertMobileMessagingOperations,
   assertProviderNeutralCollaborationSchemas,
   renderCollaborationContracts,
   type OpenApiDocument,
   type OpenApiSchema
 } from '../scripts/openapi-generator.js';
+import {
+  mobileMessagingConversationMessagesPath,
+  mobileMessagingConversationsPath,
+  mobileMessagingDirectConversationsPath,
+  mobileMessagingMentionCandidatesPath,
+  mobileMessagingReadPositionPath
+} from '../src/paths.js';
 
 function collaborationOperation(
   operationId: string,
@@ -147,6 +157,182 @@ test('models PUT operations in the OpenAPI path contract', () => {
     paths['/api/collaboration/projects/{projectId}/conversations/{conversationId}/read-position']
       ?.put?.operationId,
     'updateConversationReadPosition'
+  );
+});
+
+test('exports the cross-project mobile messaging contract without provider data', () => {
+  const inbox: MobileMessagingInboxResponse = {
+    items: [],
+    nextCursor: null,
+    incrementalCursor: null,
+    hasMore: false
+  };
+  const notification: MobileMessagingNotificationStatus = {
+    enabled: false,
+    deliveryState: 'NOT_BOUND',
+    reasonCode: 'WECHAT_IDENTITY_NOT_BOUND'
+  };
+
+  assert.equal(inbox.hasMore, false);
+  assert.equal(notification.deliveryState, 'NOT_BOUND');
+  assert.equal('openId' in notification, false);
+});
+
+test('freezes encoded mobile messaging project paths', () => {
+  assert.equal(
+    mobileMessagingConversationsPath('project/503'),
+    '/api/mobile/v1/projects/project%2F503/conversations'
+  );
+  assert.equal(
+    mobileMessagingDirectConversationsPath('project/503'),
+    '/api/mobile/v1/projects/project%2F503/direct-conversations'
+  );
+  assert.equal(
+    mobileMessagingConversationMessagesPath('project/503', 'conv/a'),
+    '/api/mobile/v1/projects/project%2F503/conversations/conv%2Fa/messages'
+  );
+  assert.equal(
+    mobileMessagingReadPositionPath('project/503', 'conv/a'),
+    '/api/mobile/v1/projects/project%2F503/conversations/conv%2Fa/read-position'
+  );
+  assert.equal(
+    mobileMessagingMentionCandidatesPath('project/503'),
+    '/api/mobile/v1/projects/project%2F503/mention-candidates'
+  );
+});
+
+test('requires every mobile messaging operation and rejects web workspace headers', () => {
+  const mobileOperation = (
+    operationId: string,
+    responseSchema: string,
+    requestSchema?: string
+  ) => ({
+    operationId,
+    parameters: [],
+    ...(requestSchema
+      ? {
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: `#/components/schemas/${requestSchema}` }
+              }
+            }
+          }
+        }
+      : {}),
+    responses: {
+      '200': {
+        content: {
+          '*/*': {
+            schema: { $ref: `#/components/schemas/ApiResponse${responseSchema}` }
+          }
+        }
+      }
+    }
+  });
+  const document: OpenApiDocument = {
+    components: {
+      schemas: Object.fromEntries([
+        'MobileMessagingInboxResponse',
+        'MobileMessagingUnreadSummaryResponse',
+        'MobileMessagingMentionPage',
+        'MobileMessagingNotificationStatus',
+        'MobileMessagingNotificationPreferenceRequest',
+        'ConversationListResponse',
+        'DirectConversationResponse',
+        'DirectConversationRequest',
+        'MessagePage',
+        'SendMessageResponse',
+        'SendMessageRequest',
+        'ReadPositionResponse',
+        'ReadPositionRequest',
+        'MentionCandidateListResponse'
+      ].flatMap(name => [
+        [name, { type: 'object', properties: {} }],
+        [`ApiResponse${name}`, {
+          type: 'object',
+          properties: { data: { $ref: `#/components/schemas/${name}` } }
+        }]
+      ]))
+    },
+    paths: {
+      '/api/mobile/v1/messaging/inbox': {
+        get: mobileOperation(
+          'listMobileMessagingInbox',
+          'MobileMessagingInboxResponse'
+        )
+      },
+      '/api/mobile/v1/messaging/unread-summary': {
+        get: mobileOperation(
+          'getMobileMessagingUnreadSummary',
+          'MobileMessagingUnreadSummaryResponse'
+        )
+      },
+      '/api/mobile/v1/messaging/mentions/me': {
+        get: mobileOperation(
+          'listMobileMessagingMentions',
+          'MobileMessagingMentionPage'
+        )
+      },
+      '/api/mobile/v1/messaging/notification-preference': {
+        get: mobileOperation(
+          'getMobileMessagingNotificationPreference',
+          'MobileMessagingNotificationStatus'
+        ),
+        put: mobileOperation(
+          'updateMobileMessagingNotificationPreference',
+          'MobileMessagingNotificationStatus',
+          'MobileMessagingNotificationPreferenceRequest'
+        )
+      },
+      '/api/mobile/v1/projects/{projectId}/conversations': {
+        get: mobileOperation(
+          'listMobileProjectConversations',
+          'ConversationListResponse'
+        )
+      },
+      '/api/mobile/v1/projects/{projectId}/direct-conversations': {
+        post: mobileOperation(
+          'openMobileDirectConversation',
+          'DirectConversationResponse',
+          'DirectConversationRequest'
+        )
+      },
+      '/api/mobile/v1/projects/{projectId}/conversations/{conversationId}/messages': {
+        get: mobileOperation('listMobileConversationMessages', 'MessagePage'),
+        post: mobileOperation(
+          'sendMobileConversationMessage',
+          'SendMessageResponse',
+          'SendMessageRequest'
+        )
+      },
+      '/api/mobile/v1/projects/{projectId}/conversations/{conversationId}/read-position': {
+        put: mobileOperation(
+          'updateMobileConversationReadPosition',
+          'ReadPositionResponse',
+          'ReadPositionRequest'
+        )
+      },
+      '/api/mobile/v1/projects/{projectId}/mention-candidates': {
+        get: mobileOperation(
+          'listMobileMentionCandidates',
+          'MentionCandidateListResponse'
+        )
+      }
+    }
+  };
+
+  assert.doesNotThrow(() => assertMobileMessagingOperations(document));
+  document.paths!['/api/mobile/v1/messaging/inbox']!.get!.parameters = [{
+    name: 'X-Collaboration-Session',
+    in: 'header',
+    required: false,
+    schema: { type: 'string' }
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
   );
 });
 
@@ -545,6 +731,109 @@ test('generates provider-neutral collaboration messaging types from OpenAPI', ()
       }
     }
   };
+  Object.assign(document.components!.schemas!, {
+    MobileMessagingErrorCode: {
+      type: 'string',
+      enum: ['MOBILE_MESSAGING_SESSION_EXPIRED']
+    },
+    MobileNotificationDeliveryState: {
+      type: 'string',
+      enum: ['DISABLED', 'NOT_BOUND', 'READY', 'UNAVAILABLE']
+    },
+    MobileMessagingProjectSummary: {
+      type: 'object',
+      required: ['projectId', 'projectCode', 'projectName'],
+      properties: {
+        projectId: { type: 'string' },
+        projectCode: { type: 'string' },
+        projectName: { type: 'string' }
+      }
+    },
+    MobileMessagingInboxItem: {
+      type: 'object',
+      required: ['project', 'conversation'],
+      properties: {
+        project: { $ref: '#/components/schemas/MobileMessagingProjectSummary' },
+        conversation: { $ref: '#/components/schemas/ConversationSummary' }
+      }
+    },
+    MobileMessagingInboxResponse: {
+      type: 'object',
+      required: ['items', 'nextCursor', 'incrementalCursor', 'hasMore'],
+      properties: {
+        items: {
+          type: 'array',
+          items: { $ref: '#/components/schemas/MobileMessagingInboxItem' }
+        },
+        nextCursor: { type: 'string', nullable: true },
+        incrementalCursor: { type: 'string', nullable: true },
+        hasMore: { type: 'boolean' }
+      }
+    },
+    MobileMessagingProjectUnreadSummary: {
+      type: 'object',
+      required: ['project', 'unreadCount', 'mentionCount'],
+      properties: {
+        project: { $ref: '#/components/schemas/MobileMessagingProjectSummary' },
+        unreadCount: { type: 'integer' },
+        mentionCount: { type: 'integer' }
+      }
+    },
+    MobileMessagingUnreadSummaryResponse: {
+      type: 'object',
+      required: ['unreadCount', 'mentionCount', 'projects'],
+      properties: {
+        unreadCount: { type: 'integer' },
+        mentionCount: { type: 'integer' },
+        projects: {
+          type: 'array',
+          items: {
+            $ref: '#/components/schemas/MobileMessagingProjectUnreadSummary'
+          }
+        }
+      }
+    },
+    MobileMessagingMentionItem: {
+      type: 'object',
+      required: ['project', 'message'],
+      properties: {
+        project: { $ref: '#/components/schemas/MobileMessagingProjectSummary' },
+        message: { $ref: '#/components/schemas/Message' }
+      }
+    },
+    MobileMessagingMentionPage: {
+      type: 'object',
+      required: [
+        'items', 'olderCursor', 'incrementalCursor', 'hasOlder', 'hasMore'
+      ],
+      properties: {
+        items: {
+          type: 'array',
+          items: { $ref: '#/components/schemas/MobileMessagingMentionItem' }
+        },
+        olderCursor: { type: 'string', nullable: true },
+        incrementalCursor: { type: 'string', nullable: true },
+        hasOlder: { type: 'boolean' },
+        hasMore: { type: 'boolean' }
+      }
+    },
+    MobileMessagingNotificationPreferenceRequest: {
+      type: 'object',
+      required: ['enabled'],
+      properties: { enabled: { type: 'boolean' } }
+    },
+    MobileMessagingNotificationStatus: {
+      type: 'object',
+      required: ['enabled', 'deliveryState', 'reasonCode'],
+      properties: {
+        enabled: { type: 'boolean' },
+        deliveryState: {
+          $ref: '#/components/schemas/MobileNotificationDeliveryState'
+        },
+        reasonCode: { type: 'string', nullable: true }
+      }
+    }
+  });
 
   const generated = renderCollaborationContracts(document);
   assert.match(generated, /export const COLLABORATION_MESSAGE_TYPES = \['TEXT'\]/);
@@ -561,6 +850,8 @@ test('generates provider-neutral collaboration messaging types from OpenAPI', ()
   assert.match(generated, /lastReadSequence: string;/);
   assert.match(generated, /export interface UnreadSummaryResponse/);
   assert.match(generated, /export interface AuditEventPage/);
+  assert.match(generated, /export interface MobileMessagingInboxResponse/);
+  assert.match(generated, /export interface MobileMessagingNotificationStatus/);
   assert.match(generated, /target: AuditTarget;/);
   assert.match(generated, /nextCursor: string \| null;/);
   assert.match(generated, /olderCursor: string \| null;/);

@@ -74,6 +74,15 @@ public class PlatformContractOpenApiConfiguration {
         "UnreadSummaryResponse",
         "MentionPage",
         "MentionCandidateListResponse",
+        "MobileMessagingProjectSummary",
+        "MobileMessagingInboxItem",
+        "MobileMessagingInboxResponse",
+        "MobileMessagingProjectUnreadSummary",
+        "MobileMessagingUnreadSummaryResponse",
+        "MobileMessagingMentionItem",
+        "MobileMessagingMentionPage",
+        "MobileMessagingNotificationPreferenceRequest",
+        "MobileMessagingNotificationStatus",
         "AuditTarget",
         "AuditEvent",
         "AuditEventPage"
@@ -117,6 +126,23 @@ public class PlatformContractOpenApiConfiguration {
         addEnum(contractComponents, "CollaborationConversationType", List.of(
             "PROJECT_DISCUSSION", "DIRECT"
         ));
+        addEnum(contractComponents, "MobileMessagingErrorCode", List.of(
+            "MOBILE_MESSAGING_SESSION_EXPIRED",
+            "MOBILE_MESSAGING_ACCOUNT_DISABLED",
+            "MOBILE_MESSAGING_PROJECT_ACCESS_REVOKED",
+            "MOBILE_MESSAGING_PROJECT_INACTIVE",
+            "MOBILE_MESSAGING_VIEW_FORBIDDEN",
+            "MOBILE_MESSAGING_SEND_FORBIDDEN",
+            "MOBILE_MESSAGING_CONVERSATION_UNAVAILABLE",
+            "MOBILE_MESSAGING_MEMBER_UNAVAILABLE",
+            "MOBILE_MESSAGING_RATE_LIMITED",
+            "MOBILE_MESSAGING_IDEMPOTENCY_CONFLICT",
+            "MOBILE_MESSAGING_CURSOR_INVALID",
+            "MOBILE_MESSAGING_NOTIFICATION_UNAVAILABLE"
+        ));
+        addEnum(contractComponents, "MobileNotificationDeliveryState", List.of(
+            "DISABLED", "NOT_BOUND", "READY", "UNAVAILABLE"
+        ));
         addGenericEnvelopes(contractComponents);
         addRecursiveMenuChildren(contractComponents);
 
@@ -143,6 +169,12 @@ public class PlatformContractOpenApiConfiguration {
         useEnum(components, "ProjectChangeDto", "resourceType", "ProjectChangeResourceType");
         useEnum(components, "Message", "type", "CollaborationMessageType");
         useEnum(components, "ConversationSummary", "type", "CollaborationConversationType");
+        useEnum(
+            components,
+            "MobileMessagingNotificationStatus",
+            "deliveryState",
+            "MobileNotificationDeliveryState"
+        );
 
         restrictString(components, "MobileSessionDto", "tokenType", "Bearer");
         restrictString(components, "MobileViewerLaunchDto", "entryPath", "/mobile-viewer");
@@ -287,6 +319,9 @@ public class PlatformContractOpenApiConfiguration {
         fields.put("ConversationListResponse", List.of("nextCursor", "incrementalCursor"));
         fields.put("MessagePage", List.of("olderCursor", "incrementalCursor"));
         fields.put("MentionPage", List.of("olderCursor", "incrementalCursor"));
+        fields.put("MobileMessagingInboxResponse", List.of("nextCursor", "incrementalCursor"));
+        fields.put("MobileMessagingMentionPage", List.of("olderCursor", "incrementalCursor"));
+        fields.put("MobileMessagingNotificationStatus", List.of("reasonCode"));
         fields.put("AuditEvent", List.of("traceId"));
         fields.put("AuditEventPage", List.of("nextCursor"));
         return Map.copyOf(fields);
