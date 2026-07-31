@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -34,6 +35,7 @@ public class CollaborationMessageWriteService {
     private final Clock clock;
     private final ProjectAuditService audit;
     private final ProjectAuthorizationApplicationService authorization;
+    private final MessageNotificationOutboxPort notifications;
 
     public CollaborationMessageWriteService(
         CollaborationMessagingProperties properties,
@@ -43,12 +45,34 @@ public class CollaborationMessageWriteService {
         ProjectAuditService audit,
         ProjectAuthorizationApplicationService authorization
     ) {
+        this(
+            properties,
+            repository,
+            publicIds,
+            clock,
+            audit,
+            authorization,
+            MessageNotificationOutboxPort.noop()
+        );
+    }
+
+    @Autowired
+    public CollaborationMessageWriteService(
+        CollaborationMessagingProperties properties,
+        MessagingRepository repository,
+        MessagingPublicIdGenerator publicIds,
+        Clock clock,
+        ProjectAuditService audit,
+        ProjectAuthorizationApplicationService authorization,
+        MessageNotificationOutboxPort notifications
+    ) {
         this.properties = properties;
         this.repository = repository;
         this.publicIds = publicIds;
         this.clock = clock;
         this.audit = audit;
         this.authorization = authorization;
+        this.notifications = notifications;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -117,6 +141,13 @@ public class CollaborationMessageWriteService {
                 created,
                 "SENT"
             )
+        );
+        notifications.register(
+            command.projectId(),
+            conversation,
+            currentSender,
+            created,
+            currentMentions
         );
         return new Result(conversation, created, false);
     }

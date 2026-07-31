@@ -22,6 +22,10 @@ public class MessagingPublicIdGenerator {
         return random("msg_");
     }
 
+    public String notificationId() {
+        return random("ntf_");
+    }
+
     private String random(String prefix) {
         byte[] bytes = new byte[RANDOM_BYTES];
         secureRandom.nextBytes(bytes);

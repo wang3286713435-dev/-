@@ -843,6 +843,131 @@ class CollaborationMessagingServiceTest {
         );
     }
 
+    @Test
+    void directConversationMayMentionOnlyItsCurrentCounterpart() {
+        Member target = new Member(
+            22L,
+            "mbr_ffffffffffffffffffffffffffffffff",
+            8L,
+            "李工",
+            1,
+            NOW.minusSeconds(60)
+        );
+        Conversation direct = new Conversation(
+            32L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            0,
+            actor().id(),
+            target.id()
+        );
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.of(direct));
+        when(repository.findActiveInternalMember(PROJECT_ID, target.publicId()))
+            .thenReturn(Optional.of(target));
+        when(repository.findLockedActiveInternalMember(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
+        when(repository.findIdempotentMessage(any(), any(), any(), any()))
+            .thenReturn(Optional.empty());
+        when(repository.countMessagesInWindow(eq(PROJECT_ID), eq(actor()), anyInt()))
+            .thenReturn(0);
+        var reservation = new MessagingRepository.SequenceReservation(1L, NOW);
+        when(repository.reserveNextSequence(PROJECT_ID, direct.id())).thenReturn(reservation);
+        when(publicIds.messageId()).thenReturn("msg_ffffffffffffffffffffffffffffffff");
+        String digest = MessageRequestDigest.sha256(
+            CollaborationMessageType.TEXT,
+            "@李工 请确认",
+            List.of(target.publicId())
+        );
+        StoredMessage inserted = new StoredMessage(
+            72L,
+            "msg_ffffffffffffffffffffffffffffffff",
+            CONVERSATION_ID,
+            actor(),
+            "device-1:direct-mention",
+            digest,
+            "@李工 请确认",
+            1,
+            NOW,
+            List.of(target.publicId())
+        );
+        when(repository.insertMessage(
+            PROJECT_ID,
+            direct,
+            actor(),
+            "msg_ffffffffffffffffffffffffffffffff",
+            "device-1:direct-mention",
+            digest,
+            "@李工 请确认",
+            reservation,
+            List.of(target)
+        )).thenReturn(inserted);
+
+        var response = service.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device-1:direct-mention",
+                CollaborationMessageType.TEXT,
+                "@李工 请确认",
+                List.of(target.publicId())
+            )
+        );
+
+        assertThat(response.message().mentionedMemberIds())
+            .containsExactly(target.publicId());
+    }
+
+    @Test
+    void directConversationRejectsMentioningAThirdProjectMember() {
+        Member counterpart = new Member(
+            22L,
+            "mbr_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            8L,
+            "李工",
+            1,
+            NOW.minusSeconds(60)
+        );
+        Member thirdMember = new Member(
+            33L,
+            "mbr_ffffffffffffffffffffffffffffffff",
+            9L,
+            "王工",
+            1,
+            NOW.minusSeconds(60)
+        );
+        Conversation direct = new Conversation(
+            32L,
+            CONVERSATION_ID,
+            Conversation.Type.DIRECT,
+            0,
+            actor().id(),
+            counterpart.id()
+        );
+        when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
+            .thenReturn(Optional.of(direct));
+        when(repository.findActiveInternalMember(PROJECT_ID, thirdMember.publicId()))
+            .thenReturn(Optional.of(thirdMember));
+
+        assertThatThrownBy(() -> service.sendMessage(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            null,
+            new SendMessageRequest(
+                "device-1:third-member",
+                CollaborationMessageType.TEXT,
+                "@王工",
+                List.of(thirdMember.publicId())
+            )
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("COLLAB_MESSAGE_MENTION_INVALID")
+        );
+        verify(repository, never()).insertMessage(
+            any(), any(), any(), any(), any(), any(), any(), any(), any()
+        );
+    }
+
     private static CollaborationMessagingProperties enabledProperties() {
         CollaborationMessagingProperties properties = new CollaborationMessagingProperties();
         properties.setEnabled(true);

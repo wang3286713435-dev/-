@@ -12,6 +12,7 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingDtos.ReadPositionReq
 import com.zhuoyu.delivery.collaboration.messaging.MessagingDtos.ReadPositionResponse;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingDtos.SendMessageRequest;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingDtos.SendMessageResponse;
+import com.zhuoyu.delivery.collaboration.config.CollaborationMessagingNotificationProperties;
 import com.zhuoyu.delivery.mobile.messaging.MobileMessagingAccessGuard.Action;
 import com.zhuoyu.delivery.mobile.messaging.MobileMessagingAccessGuard.ProjectAccess;
 import com.zhuoyu.delivery.mobile.messaging.MobileMessagingCursorCodec.Cursor;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -64,15 +66,36 @@ public class MobileMessagingService {
     private final MobileMessagingAccessGuard accessGuard;
     private final CollaborationMessagingService collaboration;
     private final MobileMessagingCursorCodec cursors;
+    private final MobileNotificationPreferencePort notificationPreferences;
+    private final CollaborationMessagingNotificationProperties notificationProperties;
 
     public MobileMessagingService(
         MobileMessagingAccessGuard accessGuard,
         CollaborationMessagingService collaboration,
         MobileMessagingCursorCodec cursors
     ) {
+        this(
+            accessGuard,
+            collaboration,
+            cursors,
+            MobileNotificationPreferencePort.unavailable(),
+            new CollaborationMessagingNotificationProperties()
+        );
+    }
+
+    @Autowired
+    public MobileMessagingService(
+        MobileMessagingAccessGuard accessGuard,
+        CollaborationMessagingService collaboration,
+        MobileMessagingCursorCodec cursors,
+        MobileNotificationPreferencePort notificationPreferences,
+        CollaborationMessagingNotificationProperties notificationProperties
+    ) {
         this.accessGuard = accessGuard;
         this.collaboration = collaboration;
         this.cursors = cursors;
+        this.notificationPreferences = notificationPreferences;
+        this.notificationProperties = notificationProperties;
     }
 
     public InboxResponse inbox(
@@ -166,7 +189,9 @@ public class MobileMessagingService {
 
     public NotificationStatus notificationPreference(CurrentMobileSession current) {
         accessGuard.listReadableProjects(current);
-        return notificationUnavailable();
+        return notificationStatus(
+            notificationPreferences.find(current.principal().userId())
+        );
     }
 
     public NotificationStatus updateNotificationPreference(
@@ -181,7 +206,10 @@ public class MobileMessagingService {
                 HttpStatus.BAD_REQUEST
             );
         }
-        return notificationUnavailable();
+        return notificationStatus(notificationPreferences.update(
+            current.principal().userId(),
+            request.enabled()
+        ));
     }
 
     public ConversationListResponse listConversations(
@@ -614,11 +642,36 @@ public class MobileMessagingService {
         return limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
     }
 
-    private static NotificationStatus notificationUnavailable() {
+    private NotificationStatus notificationStatus(
+        MobileNotificationPreferencePort.Preference preference
+    ) {
+        if (!preference.enabled()) {
+            return new NotificationStatus(
+                false,
+                NotificationDeliveryState.DISABLED,
+                "WECHAT_NOTIFICATION_DISABLED"
+            );
+        }
+        if (!preference.providerSubjectBound()) {
+            return new NotificationStatus(
+                true,
+                NotificationDeliveryState.NOT_BOUND,
+                "WECHAT_IDENTITY_NOT_BOUND"
+            );
+        }
+        if (!notificationProperties.isEnabled()
+            || !hasText(notificationProperties.getTemplateId())
+            || !hasText(notificationProperties.getSubjectEncryptionKey())) {
+            return new NotificationStatus(
+                true,
+                NotificationDeliveryState.UNAVAILABLE,
+                "WECHAT_NOTIFICATION_NOT_CONFIGURED"
+            );
+        }
         return new NotificationStatus(
-            false,
-            NotificationDeliveryState.UNAVAILABLE,
-            "WECHAT_NOTIFICATION_NOT_CONFIGURED"
+            true,
+            NotificationDeliveryState.READY,
+            null
         );
     }
 

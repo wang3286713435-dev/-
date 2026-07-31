@@ -978,9 +978,6 @@ public class CollaborationMessagingService {
             || mentionIds.stream().anyMatch(value -> !hasText(value))) {
             throw mentionInvalid();
         }
-        if (conversation.type() == Conversation.Type.DIRECT && !mentionIds.isEmpty()) {
-            throw mentionInvalid();
-        }
         List<Member> mentions = new ArrayList<>();
         if (!mentionIds.isEmpty()) {
             requireCentralPermission(actor.context(), CHAT_MENTION);
@@ -994,6 +991,13 @@ public class CollaborationMessagingService {
                 }
                 mentions.add(member);
             }
+        }
+        if (conversation.type() == Conversation.Type.DIRECT
+            && mentions.stream().anyMatch(member ->
+                !Objects.equals(member.id(), conversation.directMemberLowId())
+                    && !Objects.equals(member.id(), conversation.directMemberHighId())
+            )) {
+            throw mentionInvalid();
         }
         List<String> sorted = mentions.stream().map(Member::publicId).sorted().toList();
         return new ValidatedMessage(
