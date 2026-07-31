@@ -27,7 +27,7 @@ class MobileMessagingNotificationPreferenceTest {
         assertThat(service.notificationPreference(current()).deliveryState())
             .isEqualTo(NotificationDeliveryState.NOT_BOUND);
 
-        when(preferences.find(42L)).thenReturn(new Preference(true, true));
+        when(preferences.find(42L)).thenReturn(new Preference(true, false));
         CollaborationMessagingNotificationProperties missingTemplate =
             configuredProperties();
         missingTemplate.setTemplateId("");

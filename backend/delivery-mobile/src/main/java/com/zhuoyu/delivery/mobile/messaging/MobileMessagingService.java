@@ -652,18 +652,18 @@ public class MobileMessagingService {
                 "WECHAT_NOTIFICATION_DISABLED"
             );
         }
-        if (!preference.providerSubjectBound()) {
-            return new NotificationStatus(
-                true,
-                NotificationDeliveryState.NOT_BOUND,
-                "WECHAT_IDENTITY_NOT_BOUND"
-            );
-        }
         if (!notificationProperties.isDeliveryConfigured()) {
             return new NotificationStatus(
                 true,
                 NotificationDeliveryState.UNAVAILABLE,
                 "WECHAT_NOTIFICATION_NOT_CONFIGURED"
+            );
+        }
+        if (!preference.providerSubjectBound()) {
+            return new NotificationStatus(
+                true,
+                NotificationDeliveryState.NOT_BOUND,
+                "WECHAT_IDENTITY_NOT_BOUND"
             );
         }
         return new NotificationStatus(
