@@ -57,6 +57,21 @@ test('direct conversation picker exposes only server-provided project members', 
   assert.doesNotMatch(value, /userId|projectId\s*:/);
 });
 
+test('direct conversation picker announces creation progress and failures', () => {
+  const value = source('DirectConversationPicker');
+
+  assert.match(value, /:aria-busy="busyMemberId === candidate\.memberId"/);
+  assert.match(
+    value,
+    /v-if="busyMemberId"[\s\S]*role="status"[\s\S]*aria-live="polite"[\s\S]*正在创建一对一对话/s
+  );
+  assert.match(
+    value,
+    /v-else-if="errorMessage"[\s\S]*role="alert"[\s\S]*aria-live="assertive"/s
+  );
+  assert.doesNotMatch(value, /aria-hidden="true">\s*\{\{\s*busyMemberId/);
+});
+
 test('conversation list keeps cached conversations visible beside incremental errors', () => {
   const value = source('ConversationList');
 

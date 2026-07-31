@@ -25,6 +25,15 @@
     <p v-if="actionMessage" class="team-feedback team-feedback--success" role="status" aria-live="polite">
       {{ actionMessage }}
     </p>
+    <p
+      v-if="managementErrorMessage"
+      id="member-management-catalog-error"
+      class="team-feedback team-feedback--error"
+      role="alert"
+      aria-live="assertive"
+    >
+      成员通讯录已加载，但管理选项暂不可用。{{ managementErrorMessage }}
+    </p>
     <div v-if="state === 'ready' && members.length > 0" class="member-directory-search">
       <label for="member-directory-search">搜索员工</label>
       <input
@@ -35,6 +44,15 @@
         placeholder="搜索姓名、单位、角色或状态"
       />
     </div>
+    <p
+      v-if="state === 'ready' && members.length > 0"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      {{ directoryResultAnnouncement }}
+    </p>
 
     <ul v-if="state === 'loading'" class="member-list member-list--loading" role="status" aria-live="polite">
       <li v-for="index in 3" :key="index" class="member-card member-card--skeleton" aria-hidden="true">
@@ -80,6 +98,7 @@
           :class="{ 'member-card__primary--available': memberDirectoryAction(member).canStartDirectConversation }"
           type="button"
           :disabled="!memberDirectoryAction(member).canStartDirectConversation && !memberDirectoryAction(member).opensProfile"
+          :aria-busy="isDirectActionBusy(member)"
           :aria-describedby="`member-action-${member.memberId}`"
           @click="activateMember(member, $event)"
         >
@@ -110,13 +129,21 @@
             class="member-card__direct-action"
             :class="{ 'member-card__direct-action--error': member.directConversationTargetId && directActionState.errorTarget === member.directConversationTargetId }"
           >
-            <template v-if="member.directConversationTargetId && directActionState.busyTarget === member.directConversationTargetId">
+            <span
+              v-if="isDirectActionBusy(member)"
+              role="status"
+              aria-live="polite"
+            >
               正在打开对话…
-            </template>
-            <template v-else-if="member.directConversationTargetId && directActionState.errorTarget === member.directConversationTargetId">
+            </span>
+            <span
+              v-else-if="hasDirectActionError(member)"
+              role="alert"
+              aria-live="assertive"
+            >
               {{ directActionState.errorMessage }}
               <span v-if="directActionState.retryable">，点击重试</span>
-            </template>
+            </span>
             <template v-else>{{ memberDirectoryAction(member).label }}</template>
           </span>
         </button>
@@ -129,6 +156,7 @@
             class="team-button team-button--primary"
             type="button"
             :disabled="directActionState.busyTarget === member.directConversationTargetId"
+            :aria-busy="isDirectActionBusy(member)"
             @click="activateMember(member, $event)"
           >
             发消息
@@ -137,6 +165,7 @@
             <button
               class="team-button team-button--secondary"
               type="button"
+              :disabled="managementCatalogState !== 'ready'"
               @click="openUnitDialog(member, $event)"
             >
               调整单位
@@ -144,6 +173,7 @@
             <button
               class="team-button team-button--secondary"
               type="button"
+              :disabled="managementCatalogState !== 'ready'"
               @click="openRoleDialog(member, $event)"
             >
               调整角色
@@ -170,7 +200,7 @@
     >
       <div class="team-dialog__form">
         <header class="team-dialog__heading">
-          <h2 id="member-profile-dialog-title">我的项目资料</h2>
+          <h2 id="member-profile-dialog-title">项目成员资料</h2>
           <p>{{ profileMember?.displayName }}</p>
         </header>
         <dl class="member-profile">
@@ -406,6 +436,10 @@ const roles = ref<CollaborationProjectRole[]>([]);
 const units = ref<CollaborationProjectUnit[]>([]);
 const errorMessage = ref('');
 const actionMessage = ref('');
+const managementCatalogState = ref<'idle' | 'loading' | 'ready' | 'error'>(
+  props.canManage ? 'loading' : 'idle'
+);
+const managementErrorMessage = ref('');
 const searchQuery = ref('');
 const profileDialog = ref<HTMLDialogElement | null>(null);
 const profileCloseButton = ref<HTMLButtonElement | null>(null);
@@ -435,6 +469,11 @@ const disableError = ref('');
 const visibleMembers = computed(() =>
   filterProjectMembers(members.value, searchQuery.value)
 );
+const directoryResultAnnouncement = computed(() =>
+  searchQuery.value.trim()
+    ? `找到 ${visibleMembers.value.length} 名员工`
+    : `当前共 ${visibleMembers.value.length} 名员工`
+);
 const activeUnits = computed(() => units.value.filter((unit) => unit.status === 'ACTIVE'));
 const assignableRoles = computed(() => roles.value.filter((role) => {
   const isActiveNonOwner = role.status === 'ACTIVE'
@@ -442,6 +481,16 @@ const assignableRoles = computed(() => roles.value.filter((role) => {
   if (!isActiveNonOwner) return false;
   return editingMember.value?.memberType !== 'EXTERNAL' || isExternallyAssignableRole(role);
 }));
+
+function isDirectActionBusy(member: CollaborationProjectMember): boolean {
+  return Boolean(member.directConversationTargetId)
+    && props.directActionState.busyTarget === member.directConversationTargetId;
+}
+
+function hasDirectActionError(member: CollaborationProjectMember): boolean {
+  return Boolean(member.directConversationTargetId)
+    && props.directActionState.errorTarget === member.directConversationTargetId;
+}
 
 onMounted(loadMembers);
 onUnmounted(() => {
@@ -458,22 +507,45 @@ async function loadMembers(): Promise<void> {
   state.value = 'loading';
   errorMessage.value = '';
   actionMessage.value = '';
+  managementCatalogState.value = props.canManage ? 'loading' : 'idle';
+  managementErrorMessage.value = '';
   try {
-    const [nextMembers, nextRoles, nextUnits] = await Promise.all([
-      listProjectMembers(props.workspace, {
-        signal: directoryAbortController.signal
-      }),
+    const nextMembers = await listProjectMembers(props.workspace, {
+      signal: directoryAbortController.signal
+    });
+    if (generation !== loadGeneration) return;
+    members.value = nextMembers;
+    state.value = 'ready';
+    if (!props.canManage) {
+      roles.value = [];
+      units.value = [];
+      return;
+    }
+
+    const [nextRoles, nextUnits] = await Promise.allSettled([
       listProjectRoles(props.workspace),
       listProjectUnits(props.workspace)
     ]);
-    if (generation !== loadGeneration) return;
-    members.value = nextMembers;
-    roles.value = nextRoles;
-    units.value = nextUnits;
-    state.value = 'ready';
+    if (generation !== loadGeneration || !props.canManage) return;
+    roles.value = nextRoles.status === 'fulfilled' ? nextRoles.value : [];
+    units.value = nextUnits.status === 'fulfilled' ? nextUnits.value : [];
+    if (nextRoles.status === 'fulfilled' && nextUnits.status === 'fulfilled') {
+      managementCatalogState.value = 'ready';
+      return;
+    }
+
+    const catalogError = nextRoles.status === 'rejected'
+      ? nextRoles.reason
+      : nextUnits.status === 'rejected'
+        ? nextUnits.reason
+        : new Error('管理选项目录加载失败');
+    managementCatalogState.value = 'error';
+    managementErrorMessage.value = friendlyCollaborationError(catalogError);
+    emit('request-error', catalogError);
   } catch (error) {
     if (generation !== loadGeneration || isAbortError(error)) return;
     state.value = 'error';
+    managementCatalogState.value = 'idle';
     errorMessage.value = friendlyCollaborationError(error);
     emit('request-error', error);
   }
@@ -524,7 +596,11 @@ function handleProfileDialogClose(): void {
 }
 
 async function openUnitDialog(member: CollaborationProjectMember, event: MouseEvent): Promise<void> {
-  if (!props.canManage || member.status !== 'ACTIVE') return;
+  if (
+    !props.canManage
+    || managementCatalogState.value !== 'ready'
+    || member.status !== 'ACTIVE'
+  ) return;
   editingMember.value = member;
   unitSelection.value = member.unitId === null ? '' : String(member.unitId);
   unitError.value = '';
@@ -581,7 +657,11 @@ async function submitUnit(): Promise<void> {
 }
 
 async function openRoleDialog(member: CollaborationProjectMember, event: MouseEvent): Promise<void> {
-  if (!props.canManage || member.status !== 'ACTIVE') return;
+  if (
+    !props.canManage
+    || managementCatalogState.value !== 'ready'
+    || member.status !== 'ACTIVE'
+  ) return;
   editingMember.value = member;
   const configurableRoleIds = new Set(
     assignableRoles.value.map((role) => role.roleId)

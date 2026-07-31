@@ -116,11 +116,24 @@ test('member panel is a searchable real project directory without invented profi
   assert.doesNotMatch(source, /phoneMasked|在线|离线|avatar|department|position/);
 });
 
+test('member directory announces the filtered result count', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(
+    source,
+    /class="sr-only"[\s\S]*role="status"[\s\S]*aria-live="polite"[\s\S]*aria-atomic="true"[\s\S]*directoryResultAnnouncement/s
+  );
+  assert.match(
+    source,
+    /const directoryResultAnnouncement = computed\(\(\) =>[\s\S]*visibleMembers\.value\.length[\s\S]*名员工/s
+  );
+});
+
 test('member directory renders all fail-closed actions and self profile without self chat', () => {
   const source = componentSource('TeamMembersPanel');
 
   assert.match(source, /memberDirectoryAction\(member\)/);
-  assert.match(source, /我的项目资料/);
+  assert.match(source, /项目成员资料/);
   assert.match(source, />\s*发消息\s*<\/button>/);
   assert.equal(
     source.match(/@click="activateMember\(member, \$event\)"/g)?.length,
@@ -130,6 +143,23 @@ test('member directory renders all fail-closed actions and self profile without 
   assert.match(source, /directConversationTargetId/);
   assert.match(source, /ref="profileDialog"/);
   assert.doesNotMatch(source, /SELF[\s\S]*startDirectConversation/);
+});
+
+test('member direct conversation actions announce async progress and failures', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.equal(
+    source.match(/:aria-busy="isDirectActionBusy\(member\)"/g)?.length,
+    2
+  );
+  assert.match(
+    source,
+    /v-if="isDirectActionBusy\(member\)"[\s\S]*role="status"[\s\S]*aria-live="polite"[\s\S]*正在打开对话/s
+  );
+  assert.match(
+    source,
+    /v-else-if="hasDirectActionError\(member\)"[\s\S]*role="alert"[\s\S]*aria-live="assertive"/s
+  );
 });
 
 test('self profile dialog focuses its close action, closes on Escape and restores its card trigger', () => {
@@ -184,6 +214,28 @@ test('refresh clears stale action feedback before reloading team data', () => {
   assert.match(
     unitSource,
     /async function loadUnits\(\): Promise<void> \{\s*state\.value = 'loading';\s*errorMessage\.value = '';\s*actionMessage\.value = '';/s
+  );
+});
+
+test('member directory loads for viewers without management catalogs and survives catalog failures', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(
+    source,
+    /const nextMembers = await listProjectMembers\([\s\S]*?members\.value = nextMembers;\s*state\.value = 'ready';[\s\S]*?if \(!props\.canManage\) \{\s*roles\.value = \[\];\s*units\.value = \[\];\s*return;\s*\}/s
+  );
+  assert.match(
+    source,
+    /Promise\.allSettled\(\[\s*listProjectRoles\(props\.workspace\),\s*listProjectUnits\(props\.workspace\)\s*\]\)/s
+  );
+  assert.match(source, /managementCatalogState\.value = 'error'/);
+  assert.match(
+    source,
+    /id="member-management-catalog-error"[\s\S]*role="alert"[\s\S]*aria-live="assertive"/s
+  );
+  assert.equal(
+    source.match(/:disabled="managementCatalogState !== 'ready'"/g)?.length,
+    2
   );
 });
 

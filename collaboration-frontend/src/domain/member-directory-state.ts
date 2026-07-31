@@ -66,17 +66,17 @@ export function memberDirectoryAction(
     case 'SELF':
       return action(state, '我的项目资料', false, true);
     case 'EXTERNAL':
-      return action(state, '外部成员暂不支持项目聊天');
+      return action(state, '查看资料；外部成员暂不支持项目聊天', false, true);
     case 'MEMBER_DISABLED':
-      return action(state, '该成员当前不可联系');
+      return action(state, '查看资料；该成员当前不可联系', false, true);
     case 'REQUESTER_CHAT_FORBIDDEN':
-      return action(state, '当前角色无发起对话权限');
+      return action(state, '查看资料；当前角色无发起对话权限', false, true);
     case 'TARGET_CHAT_UNAVAILABLE':
-      return action(state, '该成员当前未开通项目消息');
+      return action(state, '查看资料；该成员当前未开通项目消息', false, true);
     case 'AVAILABLE':
       return action(state, '发起对话', true);
     default:
-      return action('UNKNOWN', '暂时无法联系');
+      return action('UNKNOWN', '查看资料；暂时无法联系', false, true);
   }
 }
 

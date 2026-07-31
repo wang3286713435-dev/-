@@ -63,7 +63,7 @@ test('unknown or incomplete direct-conversation data fails closed', () => {
 
   assert.equal(resolveMemberDirectConversationState(unknown), 'UNKNOWN');
   assert.equal(memberDirectoryAction(unknown).canStartDirectConversation, false);
-  assert.equal(memberDirectoryAction(unknown).label, '暂时无法联系');
+  assert.equal(memberDirectoryAction(unknown).label, '查看资料；暂时无法联系');
   assert.equal(resolveMemberDirectConversationState(missingTarget), 'UNKNOWN');
 });
 
@@ -101,10 +101,10 @@ test('AVAILABLE requires the canonical opaque member target format', () => {
 test('each frozen state has one truthful member action', () => {
   const cases = [
     ['SELF', '我的项目资料'],
-    ['EXTERNAL', '外部成员暂不支持项目聊天'],
-    ['MEMBER_DISABLED', '该成员当前不可联系'],
-    ['REQUESTER_CHAT_FORBIDDEN', '当前角色无发起对话权限'],
-    ['TARGET_CHAT_UNAVAILABLE', '该成员当前未开通项目消息'],
+    ['EXTERNAL', '查看资料；外部成员暂不支持项目聊天'],
+    ['MEMBER_DISABLED', '查看资料；该成员当前不可联系'],
+    ['REQUESTER_CHAT_FORBIDDEN', '查看资料；当前角色无发起对话权限'],
+    ['TARGET_CHAT_UNAVAILABLE', '查看资料；该成员当前未开通项目消息'],
     ['AVAILABLE', '发起对话']
   ] as const;
 
@@ -120,6 +120,33 @@ test('each frozen state has one truthful member action', () => {
     });
     assert.equal(memberDirectoryAction(item).label, label);
   }
+});
+
+test('every non-chat state still opens the minimal read-only member profile', () => {
+  for (const directConversationState of [
+    'SELF',
+    'EXTERNAL',
+    'MEMBER_DISABLED',
+    'REQUESTER_CHAT_FORBIDDEN',
+    'TARGET_CHAT_UNAVAILABLE'
+  ] as const) {
+    const item = member({
+      isCurrentUser: directConversationState === 'SELF',
+      memberType: directConversationState === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL',
+      status: directConversationState === 'MEMBER_DISABLED' ? 'DISABLED' : 'ACTIVE',
+      directConversationState,
+      directConversationTargetId: null
+    });
+    assert.equal(memberDirectoryAction(item).opensProfile, true);
+    assert.equal(memberDirectoryAction(item).canStartDirectConversation, false);
+  }
+
+  const unknown = member({
+    directConversationState: 'FUTURE_STATE' as CollaborationProjectMember['directConversationState'],
+    directConversationTargetId: null
+  });
+  assert.equal(memberDirectoryAction(unknown).opensProfile, true);
+  assert.equal(memberDirectoryAction(unknown).canStartDirectConversation, false);
 });
 
 test('directory search matches only real name, unit, role and status fields', () => {
