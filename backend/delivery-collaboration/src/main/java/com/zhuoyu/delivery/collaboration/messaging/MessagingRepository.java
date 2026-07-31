@@ -16,6 +16,8 @@ public interface MessagingRepository {
 
     Optional<Member> findActiveInternalMember(Long projectId, String memberPublicId);
 
+    int assignMissingActiveInternalMemberPublicIds(Long projectId);
+
     List<Member> listActiveInternalMembers(
         Long projectId,
         Long excludingMemberId,

@@ -118,13 +118,25 @@ public class JdbcMessagingRepository implements MessagingRepository {
     }
 
     @Override
+    public int assignMissingActiveInternalMemberPublicIds(Long projectId) {
+        return jdbc.update("""
+            UPDATE collab_project_members
+            SET public_id = CONCAT('mbr_', LOWER(HEX(RANDOM_BYTES(16))))
+            WHERE project_id = :projectId
+              AND public_id IS NULL
+              AND member_type = 'INTERNAL'
+              AND status = 'ACTIVE'
+            """, params(projectId));
+    }
+
+    @Override
     public List<Member> listActiveInternalMembers(
         Long projectId,
         Long excludingMemberId,
         String normalizedQuery,
         int limit
     ) {
-        assignMissingPublicIds(projectId);
+        assignMissingActiveInternalMemberPublicIds(projectId);
         return jdbc.query("""
             SELECT member.id, member.public_id, member.user_id, employee_user.display_name,
                    member.messaging_episode, member.messaging_episode_started_at
@@ -968,23 +980,6 @@ public class JdbcMessagingRepository implements MessagingRepository {
               AND member.messaging_episode_auth_version = member.auth_version
             """, params(projectId).addValue("memberId", memberId),
             JdbcMessagingRepository::mapMember).stream().findFirst();
-    }
-
-    private void assignMissingPublicIds(Long projectId) {
-        List<Long> missing = jdbc.queryForList("""
-            SELECT id FROM collab_project_members
-            WHERE project_id = :projectId
-              AND public_id IS NULL
-              AND member_type = 'INTERNAL'
-              AND status = 'ACTIVE'
-            """, params(projectId), Long.class);
-        missing.forEach(memberId -> jdbc.update("""
-            UPDATE collab_project_members
-            SET public_id = :publicId
-            WHERE project_id = :projectId AND id = :memberId AND public_id IS NULL
-            """, params(projectId)
-            .addValue("memberId", memberId)
-            .addValue("publicId", publicIds.memberId())));
     }
 
     private void upsertParticipant(Long projectId, Conversation conversation, Member member) {

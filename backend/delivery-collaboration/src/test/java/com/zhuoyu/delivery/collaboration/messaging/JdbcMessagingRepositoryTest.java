@@ -9,17 +9,20 @@ import static org.mockito.Mockito.spy;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Conversation;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.MessageDirection;
+import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-class JdbcMessagingRepositoryTest {
+public class JdbcMessagingRepositoryTest {
 
     private static final long PROJECT_ID = 503L;
     private static final long ACTOR_ID = 21L;
@@ -46,6 +49,122 @@ class JdbcMessagingRepositoryTest {
         insertMember(ACTOR_ID, 7L, actorPublicId(), "张工", 2L, EPISODE_STARTED_AT);
         repository = new JdbcMessagingRepository(jdbc, mock(MessagingPublicIdGenerator.class));
         clearInvocations(jdbc);
+    }
+
+    @Test
+    void assignsEveryMissingActiveInternalMemberPublicIdWithOneProjectUpdate() {
+        insertMember(22L, 8L, null, "李工", 1L, EPISODE_STARTED_AT);
+        insertMember(23L, 9L, null, "王工", 1L, EPISODE_STARTED_AT);
+        String existingPublicId = "mbr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        insertMember(24L, 10L, existingPublicId, "赵工", 1L, EPISODE_STARTED_AT);
+        clearInvocations(jdbc);
+
+        int assigned = repository.assignMissingActiveInternalMemberPublicIds(PROJECT_ID);
+
+        assertThat(assigned).isEqualTo(2);
+        assertThat(updateCallCount()).isEqualTo(1L);
+        assertThat(sqlCallCount()).isZero();
+        assertThat(jdbc.queryForList("""
+            SELECT public_id
+            FROM collab_project_members
+            WHERE project_id = :projectId AND id IN (22, 23)
+            ORDER BY id
+            """, new MapSqlParameterSource("projectId", PROJECT_ID), String.class))
+            .hasSize(2)
+            .allSatisfy(publicId -> assertThat(publicId)
+                .matches("mbr_[0-9a-f]{32}"))
+            .doesNotHaveDuplicates();
+        assertThat(jdbc.queryForObject("""
+            SELECT public_id
+            FROM collab_project_members
+            WHERE project_id = :projectId AND id = 24
+            """, new MapSqlParameterSource("projectId", PROJECT_ID), String.class))
+            .isEqualTo(existingPublicId);
+    }
+
+    @Test
+    void memberDirectoryUsesOneBatchAssignmentThenOneRead() {
+        insertMember(22L, 8L, null, "李工", 1L, EPISODE_STARTED_AT);
+        insertMember(23L, 9L, null, "王工", 1L, EPISODE_STARTED_AT);
+        clearInvocations(jdbc);
+
+        var members = repository.listActiveInternalMembers(
+            PROJECT_ID,
+            ACTOR_ID,
+            "",
+            50
+        );
+
+        assertThat(members).extracting(Member::displayName)
+            .containsExactly("李工", "王工");
+        assertThat(updateCallCount()).isEqualTo(1L);
+        assertThat(sqlCallCount()).isEqualTo(1L);
+    }
+
+    @Test
+    void batchAssignmentLeavesExternalDisabledAndOtherProjectMembersUntouched() {
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO collab_project_members (
+                id, public_id, project_id, user_id, member_type, status,
+                auth_version, messaging_episode, messaging_episode_started_at,
+                messaging_episode_auth_version
+            ) VALUES
+                (30, NULL, 503, 30, 'EXTERNAL', 'ACTIVE',
+                 1, 1, CURRENT_TIMESTAMP(6), 1),
+                (31, NULL, 503, 31, 'INTERNAL', 'DISABLED',
+                 1, 1, CURRENT_TIMESTAMP(6), 1),
+                (32, NULL, 504, 32, 'INTERNAL', 'ACTIVE',
+                 1, 1, CURRENT_TIMESTAMP(6), 1)
+            """);
+        clearInvocations(jdbc);
+
+        assertThat(repository.assignMissingActiveInternalMemberPublicIds(PROJECT_ID))
+            .isZero();
+        assertThat(updateCallCount()).isEqualTo(1L);
+        assertThat(sqlCallCount()).isZero();
+        assertThat(jdbc.queryForList("""
+            SELECT public_id
+            FROM collab_project_members
+            WHERE id IN (30, 31, 32)
+            ORDER BY id
+            """, new MapSqlParameterSource(), String.class))
+            .containsExactly(null, null, null);
+    }
+
+    @Test
+    void concurrentProjectReconciliationAssignsEveryMemberExactlyOnce() throws Exception {
+        insertMember(22L, 8L, null, "李工", 1L, EPISODE_STARTED_AT);
+        insertMember(23L, 9L, null, "王工", 1L, EPISODE_STARTED_AT);
+        clearInvocations(jdbc);
+        var ready = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var task = (java.util.concurrent.Callable<Integer>) () -> {
+                ready.countDown();
+                release.await();
+                return repository.assignMissingActiveInternalMemberPublicIds(PROJECT_ID);
+            };
+            var first = executor.submit(task);
+            var second = executor.submit(task);
+            ready.await();
+            release.countDown();
+
+            assertThat(first.get() + second.get()).isEqualTo(2);
+        }
+
+        assertThat(updateCallCount()).isEqualTo(2L);
+        assertThat(sqlCallCount()).isZero();
+        assertThat(jdbc.queryForList("""
+            SELECT public_id
+            FROM collab_project_members
+            WHERE project_id = :projectId AND id IN (22, 23)
+            ORDER BY id
+            """, new MapSqlParameterSource("projectId", PROJECT_ID), String.class))
+            .hasSize(2)
+            .allSatisfy(publicId -> assertThat(publicId)
+                .matches("mbr_[0-9a-f]{32}"))
+            .doesNotHaveDuplicates();
     }
 
     @Test
@@ -546,6 +665,12 @@ class JdbcMessagingRepositoryTest {
             .count();
     }
 
+    private long updateCallCount() {
+        return mockingDetails(jdbc).getInvocations().stream()
+            .filter(invocation -> invocation.getMethod().getName().equals("update"))
+            .count();
+    }
+
     private void insertMember(
         long memberId,
         long userId,
@@ -673,6 +798,14 @@ class JdbcMessagingRepositoryTest {
     private static void createSchema(NamedParameterJdbcTemplate jdbc) {
         var sql = jdbc.getJdbcTemplate();
         sql.execute("""
+            CREATE ALIAS RANDOM_BYTES
+            FOR 'com.zhuoyu.delivery.collaboration.messaging.JdbcMessagingRepositoryTest.randomBytes'
+            """);
+        sql.execute("""
+            CREATE ALIAS HEX
+            FOR 'com.zhuoyu.delivery.collaboration.messaging.JdbcMessagingRepositoryTest.hex'
+            """);
+        sql.execute("""
             CREATE TABLE core_projects (
                 id BIGINT PRIMARY KEY,
                 deleted INT,
@@ -689,7 +822,7 @@ class JdbcMessagingRepositoryTest {
         sql.execute("""
             CREATE TABLE collab_project_members (
                 id BIGINT PRIMARY KEY,
-                public_id VARCHAR(48),
+                public_id VARCHAR(48) UNIQUE,
                 project_id BIGINT NOT NULL,
                 user_id BIGINT NOT NULL,
                 member_type VARCHAR(16) NOT NULL,
@@ -771,5 +904,15 @@ class JdbcMessagingRepositoryTest {
                 UNIQUE (project_id, conversation_id, member_id)
             )
             """);
+    }
+
+    public static byte[] randomBytes(int length) {
+        byte[] bytes = new byte[length];
+        new SecureRandom().nextBytes(bytes);
+        return bytes;
+    }
+
+    public static String hex(byte[] bytes) {
+        return java.util.HexFormat.of().formatHex(bytes);
     }
 }
