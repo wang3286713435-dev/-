@@ -129,6 +129,19 @@ test('member directory announces the filtered result count', () => {
   );
 });
 
+test('member cards reset the legacy global member-list grid before mobile stacking', () => {
+  const source = componentSource('TeamMembersPanel');
+
+  assert.match(
+    source,
+    /\.member-list\s*>\s*\.member-card\s*\{[\s\S]*align-items:\s*stretch;[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\);[\s\S]*min-height:\s*0;[\s\S]*padding:\s*0;/s
+  );
+  assert.match(
+    source,
+    /@media \(max-width:\s*760px\)[\s\S]*\.member-card__primary\s*\{[\s\S]*grid-template-columns:\s*1fr;/s
+  );
+});
+
 test('member directory renders all fail-closed actions and self profile without self chat', () => {
   const source = componentSource('TeamMembersPanel');
 

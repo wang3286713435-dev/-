@@ -33,7 +33,11 @@ test('intermediate drawer is a focus-managed modal and closes on every boundary'
   assert.match(source, /role="dialog"/);
   assert.match(source, /aria-modal="true"/);
   assert.match(source, /aria-controls="project-navigation-drawer"/);
-  assert.match(source, /drawerController\.handleKeydown/);
+  assert.match(source, /@keydown="handleDrawerKeydown"/);
+  assert.match(
+    source,
+    /function handleDrawerKeydown\(event: KeyboardEvent\): void \{[\s\S]*drawerController\.handleKeydown\(event\)[\s\S]*drawerOpen\.value = drawerController\.isOpen/
+  );
   assert.match(source, /drawerController\.routeChanged\(\)/);
   assert.match(source, /drawerController\.wideBreakpointEntered\(\)/);
   assert.match(source, /drawerController\.dispose\(\)/);

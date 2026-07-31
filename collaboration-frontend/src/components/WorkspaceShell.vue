@@ -93,7 +93,7 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-drawer-title"
-        @keydown="drawerController.handleKeydown"
+        @keydown="handleDrawerKeydown"
       >
         <header class="project-drawer__header">
           <div class="project-brand">
@@ -332,6 +332,11 @@ function openDrawer(): void {
 
 function closeDrawer(reason: DrawerCloseReason): void {
   drawerController.close(reason);
+  drawerOpen.value = drawerController.isOpen;
+}
+
+function handleDrawerKeydown(event: KeyboardEvent): void {
+  drawerController.handleKeydown(event);
   drawerOpen.value = drawerController.isOpen;
 }
 

@@ -919,6 +919,13 @@ function isAbortError(error: unknown): boolean {
   padding: 0;
 }
 
+.member-list > .member-card {
+  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  padding: 0;
+}
+
 .member-card__primary {
   align-items: center;
   background: transparent;
