@@ -924,12 +924,10 @@ public class JdbcMessagingRepository implements MessagingRepository {
              AND own_mention.conversation_id = message.conversation_id
              AND own_mention.mentioned_member_id = :actorMemberId
             WHERE message.project_id = :projectId
-              AND conversation.conversation_type = 'PROJECT_DISCUSSION'
               AND message.sender_member_id <> :actorMemberId
-              AND message.created_at >= :episodeStartedAt
+              AND """ + visibleMessagePredicate() + """
             """ + predicate + order + " LIMIT :limit", visibilityParams(projectId, actor)
             .addValue("messageId", messageId)
-            .addValue("episodeStartedAt", actor.episodeStartedAt())
             .addValue("limit", limit));
         if (direction != MessageDirection.AFTER) {
             rows = new ArrayList<>(rows.reversed());

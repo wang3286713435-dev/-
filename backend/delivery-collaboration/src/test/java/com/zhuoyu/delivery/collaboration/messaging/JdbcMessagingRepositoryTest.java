@@ -393,6 +393,37 @@ class JdbcMessagingRepositoryTest {
     }
 
     @Test
+    void mentionsIncludeVisibleDirectConversationMessages() {
+        insertMember(
+            22L,
+            8L,
+            "mbr_ffffffffffffffffffffffffffffffff",
+            "李工",
+            1L,
+            EPISODE_STARTED_AT
+        );
+        insertDirectConversation(31L, conversationPublicId(31), ACTOR_ID, 22L, 1L);
+        insertRawMessageFrom(72L, 31L, 1L, 22L, 1L);
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO collab_message_mentions (
+                project_id, message_id, conversation_id, mentioned_member_id, created_at
+            ) VALUES (503, 72, 31, 21, CURRENT_TIMESTAMP(6))
+            """);
+
+        var mentions = repository.listMentions(
+            PROJECT_ID,
+            actor(),
+            MessageDirection.LATEST,
+            null,
+            10
+        );
+
+        assertThat(mentions)
+            .extracting(mentioned -> mentioned.message().publicId())
+            .containsExactly(messagePublicId(72));
+    }
+
+    @Test
     void rejoinedMemberCanReuseOldEpisodeIdempotencyKeyWithoutReceivingOldBody() {
         insertConversation(31L, conversationPublicId(31), 1L);
         jdbc.getJdbcTemplate().update("""
@@ -545,6 +576,31 @@ class JdbcMessagingRepositoryTest {
             ) VALUES (?, ?, 503, 'PROJECT_DISCUSSION', 1,
                       'ACTIVE', ?, CURRENT_TIMESTAMP(6), 21, CURRENT_TIMESTAMP(6))
             """, id, publicId, lastSequence);
+    }
+
+    private void insertDirectConversation(
+        long id,
+        String publicId,
+        long firstMemberId,
+        long secondMemberId,
+        long lastSequence
+    ) {
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO collab_conversations (
+                id, public_id, project_id, conversation_type,
+                direct_member_low_id, direct_member_high_id,
+                status, last_sequence, last_message_at, created_by_member_id, created_at
+            ) VALUES (?, ?, 503, 'DIRECT', ?, ?,
+                      'ACTIVE', ?, CURRENT_TIMESTAMP(6), ?, CURRENT_TIMESTAMP(6))
+            """, id, publicId, firstMemberId, secondMemberId, lastSequence, firstMemberId);
+        jdbc.getJdbcTemplate().update("""
+            INSERT INTO collab_conversation_participants (
+                project_id, conversation_id, member_id, member_episode,
+                joined_sequence, status, joined_at
+            ) VALUES
+                (503, ?, ?, 2, 0, 'ACTIVE', CURRENT_TIMESTAMP(6)),
+                (503, ?, ?, 1, 0, 'ACTIVE', CURRENT_TIMESTAMP(6))
+            """, id, firstMemberId, id, secondMemberId);
     }
 
     private void insertRawMessage(long id, long conversationId, long sequence) {
