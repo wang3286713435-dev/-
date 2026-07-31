@@ -141,60 +141,120 @@ test('direct picker restores its trigger and the thread receives a safe current 
   assert.match(source, /currentMemberId\.value = result\.message\.sender\.memberId/);
 });
 
-test('project unread badges use the aggregate endpoint and reject stale project responses', () => {
-  assert.match(source, /getUnreadSummary/);
-  assert.doesNotMatch(
+test('message page reads the shared unread store and never owns unread polling', () => {
+  assert.match(source, /import \{ projectUnreadStore \} from '@\/stores\/useProjectUnreadStore'/);
+  assert.match(
     source,
-    /controllerState\.value\.conversations\.reduce\([\s\S]*?conversation\.mentionCount/
+    /const totalMentionCount = computed\(\(\) => projectUnreadStore\.mentionCount\.value\)/
   );
   assert.match(
     source,
-    /async function refreshUnreadSummary\([\s\S]*?getUnreadSummary\([\s\S]*?result\.projectId !== expectedProjectId[\s\S]*?requestGeneration !== unreadSummaryRequestGeneration[\s\S]*?generation !== viewGeneration[\s\S]*?projectId\.value !== expectedProjectId/
+    /async function markActiveThreadRead[\s\S]*?void projectUnreadStore\.refresh\(\)/
+  );
+  assert.doesNotMatch(source, /getUnreadSummary/);
+  assert.doesNotMatch(source, /const unreadSummary\s*=\s*ref/);
+  assert.doesNotMatch(source, /refreshUnreadSummary|resetUnreadSummary|unreadSummaryRequestGeneration/);
+});
+
+test('directTarget route intent uses the executable handoff controller and opens before cleanup', () => {
+  assert.match(source, /import \{ useRoute, useRouter \} from 'vue-router'/);
+  assert.match(source, /createMessageDirectTargetController/);
+  assert.match(source, /normalizeMessageDirectTarget\(route\.query\.directTarget\)/);
+  assert.match(source, /directConversationHandoffStore\.take\(projectId, directTarget\)/);
+  assert.match(
+    source,
+    /startDirectConversation\([\s\S]*?\{ memberId: directTarget \}[\s\S]*?\{ signal \}/
   );
   assert.match(
     source,
-    /async function initializeMessages[\s\S]*?resetUnreadSummary\(\)[\s\S]*?refreshUnreadSummary\(nextProjectId, generation\)/
+    /onOpen:\s*async \(conversation,\s*intent\) => \{[\s\S]*?controller\.upsertConversation\(conversation\)[\s\S]*?await openConversation\(\s*conversation\.conversationId,[\s\S]*?intent\.signal[\s\S]*?!intent\.isCurrent\(\)/
   );
   assert.match(
     source,
-    /const poller = createPageMessagePoller\([\s\S]*?refreshUnreadSummary\(expectedProjectId, expectedGeneration, signal\)/
+    /supersedePendingDirectTargetOpen\(directTarget\)[\s\S]*?directTargetController\.activate\(activeWorkspace, directTarget\)/
+  );
+  assert.match(source, /watch\(\s*\(\) => route\.query\.directTarget/);
+});
+
+test('manual conversation selection cancels intent and cleanup preserves unrelated query', () => {
+  assert.match(source, /@select="selectConversation"/);
+  assert.match(
+    source,
+    /async function selectConversation[\s\S]*?directTargetController\.cancel\(directTarget\)[\s\S]*?else \{[\s\S]*?directTargetController\.invalidate\(\)[\s\S]*?openConversation\(conversationId\)/
   );
   assert.match(
     source,
-    /async function markActiveThreadRead[\s\S]*?refreshUnreadSummary\(expectedProjectId, generation\)/
+    /const nextQuery = \{ \.\.\.route\.query \};\s*delete nextQuery\.directTarget;[\s\S]*?query: nextQuery/
   );
   assert.match(
     source,
-    /function revokeMessagingAccess[\s\S]*?resetUnreadSummary\(\)/
+    /expectedTarget !== undefined[\s\S]*?route\.query\.directTarget !== expectedTarget[\s\S]*?return;/
   );
 });
 
-test('unread summary fails closed when the workspace is no longer ready', () => {
+test('network and 5xx direct-target failures stay local with an explicit retry', () => {
+  assert.match(source, /directTargetState\.retryable/);
+  assert.match(source, /暂时无法打开该对话，请重试/);
+  assert.match(source, /@click="retryDirectTargetIntent"/);
   assert.match(
     source,
-    /if \(state !== 'ready' \|\| typeof nextProjectId !== 'number'\) \{\s*poller\.stop\(\);\s*resetUnreadSummary\(\);\s*return;/
-  );
-  assert.match(
-    source,
-    /if \(!isWorkspaceSessionInvalid\(error\)\) return false;\s*poller\.stop\(\);\s*resetUnreadSummary\(\);/
+    /async function retryDirectTargetIntent[\s\S]*?openRouteDirectTarget\(currentProjectId, viewGeneration\)/
   );
 });
 
-test('a transient unread-summary failure cannot permanently stop initialization or thread polling', () => {
+test('workspace loss and unmount cancel direct intent while mention search also requires send access', () => {
   assert.match(
     source,
-    /catch \(error\) \{[\s\S]*?resetUnreadSummary\(\);[\s\S]*?if \(isUnreadSummaryAccessFailure\(error\)\) throw error;[\s\S]*?return false;[\s\S]*?\n\}/
+    /const canMentionMembers = computed\(\(\) => \([\s\S]*?canSendMessages\.value[\s\S]*?CHAT',\s*'MENTION'/
   );
   assert.match(
     source,
-    /function isUnreadSummaryAccessFailure\(error: unknown\): boolean \{[\s\S]*?COLLAB_ACTION_FORBIDDEN[\s\S]*?isWorkspaceSessionInvalid\(error\)/
+    /if \(state !== 'ready' \|\| typeof nextProjectId !== 'number'\) \{[\s\S]*?directTargetController\.invalidate\(\)[\s\S]*?poller\.stop\(\)/
   );
   assert.match(
     source,
-    /async function initializeMessages[\s\S]*?await refreshUnreadSummary\(nextProjectId, generation\);[\s\S]*?await openConversation\([\s\S]*?poller\.start\(\)/
+    /onBeforeUnmount\(\(\) => \{[\s\S]*?directTargetController\.invalidate\(\)[\s\S]*?poller\.stop\(\)/
   );
   assert.match(
     source,
-    /async function openConversation[\s\S]*?await markActiveThreadRead\([\s\S]*?if \(restartPolling && pageState\.value === 'ready'\) poller\.start\(\)/
+    /async function initializeMessages[\s\S]*?const generation = \+\+viewGeneration;\s*directTargetController\.invalidate\(\)/
+  );
+  assert.match(
+    source,
+    /async function initializeMessages[\s\S]*?invalidDirectTarget\.value = false;/
+  );
+});
+
+test('one page visibility bridge pauses message polling and is removed on unmount', () => {
+  assert.equal(
+    source.match(/document\.addEventListener\('visibilitychange'/g)?.length,
+    1
+  );
+  assert.equal(
+    source.match(/document\.removeEventListener\('visibilitychange'/g)?.length,
+    1
+  );
+  assert.match(
+    source,
+    /function handlePageVisibilityChange\(\): void \{\s*poller\.setVisible\(!document\.hidden\);\s*\}/
+  );
+  assert.match(
+    source,
+    /onBeforeUnmount\(\(\) => \{[\s\S]*?document\.removeEventListener\('visibilitychange', handlePageVisibilityChange\)[\s\S]*?poller\.stop\(\)/
+  );
+});
+
+test('direct-target 401 clears global workspace state while 403 only refreshes context', () => {
+  assert.match(
+    source,
+    /onForbidden:\s*async \(\) => \{\s*await loadWorkspace\(\);\s*\}/
+  );
+  const directOptions = source.match(
+    /createMessageDirectTargetController\(\{([\s\S]*?)\n\}\);/
+  )?.[1] ?? '';
+  assert.doesNotMatch(directOptions, /revokeMessagingAccess/);
+  assert.match(
+    source,
+    /async function handleDirectTargetUnauthorized[\s\S]*?directConversationHandoffStore\.clear\(\)[\s\S]*?projectUnreadStore\.stop\(\)[\s\S]*?clearActiveProjectSession\(window\.sessionStorage\)[\s\S]*?workspaceSession\.value = null[\s\S]*?context\.value = null[\s\S]*?router\.replace\('\/projects'\)/
   );
 });
