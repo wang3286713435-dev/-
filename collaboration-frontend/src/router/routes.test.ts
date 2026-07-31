@@ -50,6 +50,16 @@ test('Gate A exposes only internal employee routes by default', () => {
   assert.equal(routes.some((route) => route.path.includes('site')), false);
 });
 
+test('A2 does not turn compatibility resource routes into visible navigation entries', () => {
+  const navigation = readFileSync(
+    new URL('../components/workspace-navigation.ts', import.meta.url),
+    'utf8'
+  );
+
+  assert.doesNotMatch(navigation, /project-resources|project-files|project-models|project-bim/);
+  assert.match(navigation, /items:\s*\[\]/);
+});
+
 test('external activation requires an explicit future build flag', () => {
   const components = {
     loginView: { name: 'LoginView' },

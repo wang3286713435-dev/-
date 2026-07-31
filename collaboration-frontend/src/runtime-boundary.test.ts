@@ -42,3 +42,41 @@ test('visible collaboration copy consistently names the upstream project managem
     assert.doesNotMatch(readFileSync(path, 'utf8'), new RegExp(retiredName), path);
   }
 });
+
+test('production build validates the exact DataHub root and runtime icons remain local', () => {
+  const config = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
+  const shell = readFileSync(new URL('./components/WorkspaceShell.vue', import.meta.url), 'utf8');
+  const icon = readFileSync(new URL('./components/CollaborationIcon.vue', import.meta.url), 'utf8');
+  const license = readFileSync(
+    new URL('./assets/icons/lucide/SOURCE_AND_LICENSE.md', import.meta.url),
+    'utf8'
+  );
+
+  assert.match(config, /mode === ['"]production['"]/);
+  assert.match(config, /requireProductionDataHubRoot\(environment\.VITE_DATAHUB_BASE_URL\)/);
+  assert.match(shell, /<CollaborationIcon/);
+  assert.doesNotMatch(shell + icon, /https?:\/\/|cdn|emoji|@fortawesome|material-icons/i);
+  assert.match(license, /ISC License/);
+  assert.match(license, /npx better-icons get lucide/);
+});
+
+test('the seven local Lucide assets remain linear stroke icons without forced fills', () => {
+  const iconDirectory = fileURLToPath(new URL('./assets/icons/lucide/', import.meta.url));
+  const svgFiles = readdirSync(iconDirectory)
+    .filter((name) => name.endsWith('.svg'))
+    .sort();
+  const component = readFileSync(
+    new URL('./components/CollaborationIcon.vue', import.meta.url),
+    'utf8'
+  );
+
+  assert.equal(svgFiles.length, 7);
+  for (const name of svgFiles) {
+    assert.doesNotMatch(
+      readFileSync(join(iconDirectory, name), 'utf8'),
+      /fill="currentColor"/,
+      name
+    );
+  }
+  assert.doesNotMatch(component, /fill="currentColor"/);
+});

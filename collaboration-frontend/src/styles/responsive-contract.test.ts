@@ -38,11 +38,40 @@ test('WEB-G1 stylesheet keeps controls touchable, focus visible and motion optio
   );
 });
 
-test('BIM V1A mobile navigation remains one scrollable row with safe content clearance', () => {
+test('A2 uses the exact desktop, intermediate drawer and mobile navigation breakpoints', () => {
   const source = readFileSync(new URL('./main.css', import.meta.url), 'utf8');
 
+  assert.match(source, /\.project-sidebar\s*\{[\s\S]*width:\s*236px/);
+  assert.match(source, /@media\s*\(min-width:\s*761px\)\s*and\s*\(max-width:\s*1180px\)/);
+  assert.match(source, /\.project-topbar\s*\{[\s\S]*min-height:\s*64px/);
+  assert.match(source, /\.project-drawer\s*\{[\s\S]*max-width:\s*88vw[\s\S]*width:\s*320px/);
   assert.match(source, /\.project-bottom-nav\s*\{[\s\S]*overflow-x:\s*auto/);
   assert.match(source, /\.project-bottom-nav\s*\{[\s\S]*grid-auto-flow:\s*column/);
   assert.match(source, /\.project-bottom-nav a\s*\{[\s\S]*min-width:\s*72px/);
   assert.match(source, /\.project-main\s*\{[\s\S]*calc\(82px \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(source, /transition:\s*transform 180ms ease,\s*opacity 180ms ease/);
+  assert.match(
+    source,
+    /\.project-navigation a,\s*[\s\S]*\.workspace-utility-link\s*\{[^}]*min-height:\s*44px/s
+  );
+});
+
+test('A2 mobile keeps the drawer opener and modal backdrop available beside bottom navigation', () => {
+  const source = readFileSync(new URL('./main.css', import.meta.url), 'utf8');
+  const mobile = source.match(
+    /@media\s*\(max-width:\s*760px\)\s*\{([\s\S]*?)\n\}\n\n@media\s*\(prefers-reduced-motion/
+  )?.[1] ?? '';
+
+  assert.match(mobile, /\.project-topbar__menu\s*\{[^}]*display:\s*inline-flex/s);
+  assert.match(mobile, /\.project-drawer-backdrop\s*\{[^}]*display:\s*block/s);
+  assert.match(mobile, /\.project-bottom-nav\s*\{[^}]*display:\s*grid/s);
+});
+
+test('desktop project navigation scrolls independently when viewport height is constrained', () => {
+  const source = readFileSync(new URL('./main.css', import.meta.url), 'utf8');
+
+  assert.match(
+    source,
+    /\.project-navigation\s*\{[^}]*flex:\s*1 1 auto[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s
+  );
 });

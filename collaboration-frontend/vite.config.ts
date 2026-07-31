@@ -1,13 +1,19 @@
 import { fileURLToPath, URL } from 'node:url';
 
 import vue from '@vitejs/plugin-vue';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-export default defineConfig(() => {
-  const apiProxyTarget = process.env.VITE_API_PROXY_TARGET ?? 'http://127.0.0.1:18081';
+import { requireProductionDataHubRoot } from './src/lib/datahub-link';
+
+export default defineConfig(({ mode }) => {
+  const environment = loadEnv(mode, process.cwd(), '');
+  const apiProxyTarget = environment.VITE_API_PROXY_TARGET ?? 'http://127.0.0.1:18081';
   const collaborationOrigin = new URL(
-    process.env.VITE_COLLABORATION_ORIGIN ?? 'http://127.0.0.1:15174'
+    environment.VITE_COLLABORATION_ORIGIN ?? 'http://127.0.0.1:15174'
   ).origin;
+  if (mode === 'production') {
+    requireProductionDataHubRoot(environment.VITE_DATAHUB_BASE_URL);
+  }
 
   return {
     plugins: [vue()],

@@ -16,6 +16,10 @@ import {
   readProjectSession,
   saveProjectSession
 } from '@/lib/session';
+import {
+  projectWorkspaceLifecycleStore,
+  type createProjectWorkspaceLifecycleStore
+} from '@/stores/useProjectWorkspaceLifecycleStore';
 import type {
   CollaborationProjectContext,
   CollaborationProjectSession
@@ -37,6 +41,7 @@ export type UseProjectWorkspaceOptions = {
   fetchContext?: (
     projectId: number
   ) => Promise<CollaborationProjectContext>;
+  lifecycleStore?: ReturnType<typeof createProjectWorkspaceLifecycleStore>;
 };
 
 export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
@@ -45,6 +50,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     ?? computed(() => route?.params.projectId as ProjectIdSource);
   const storage = options.storage ?? window.sessionStorage;
   const fetchContext = options.fetchContext ?? fetchCollaborationProjectContext;
+  const lifecycleStore = options.lifecycleStore ?? projectWorkspaceLifecycleStore;
 
   const projectId = computed(() => parseProjectId(toValue(projectSource)));
   const validProjectId = computed(
@@ -55,17 +61,20 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
   const context = ref<CollaborationProjectContext | null>(null);
   const errorMessage = ref('');
   let loadRequestId = 0;
+  let lifecycleGeneration = 0;
 
   watch(projectId, () => {
     void loadWorkspace();
   }, { immediate: true });
   onScopeDispose(() => {
     loadRequestId += 1;
+    lifecycleStore.release(lifecycleGeneration);
   });
 
   async function loadWorkspace(): Promise<void> {
     const requestedProjectId = projectId.value;
     const requestId = ++loadRequestId;
+    lifecycleGeneration = lifecycleStore.begin();
     workspaceSession.value = null;
     context.value = null;
     errorMessage.value = '';
@@ -94,6 +103,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       saveProjectSession(storage, publicSession);
       workspaceSession.value = publicSession;
       context.value = nextContext;
+      lifecycleStore.publish(lifecycleGeneration, publicSession, nextContext);
       pageState.value = 'ready';
     } catch (error) {
       if (!isCurrentRequest(requestId, requestedProjectId)) return;
