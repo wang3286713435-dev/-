@@ -145,6 +145,67 @@ class PlatformContractOpenApiConfigurationTest {
     }
 
     @Test
+    void publishes_collaboration_project_member_directory_contract() {
+        Components components = new Components()
+            .addSchemas("CollaborationProjectMemberDirectoryEntry", new ObjectSchema()
+                .addProperty("memberId", new IntegerSchema())
+                .addProperty("userId", new IntegerSchema())
+                .addProperty("displayName", new StringSchema())
+                .addProperty("phoneMasked", new StringSchema())
+                .addProperty("memberType", new StringSchema())
+                .addProperty("unitId", new IntegerSchema())
+                .addProperty("unitName", new StringSchema())
+                .addProperty("roleIds", new ArraySchema().items(new IntegerSchema()))
+                .addProperty("roleNames", new ArraySchema().items(new StringSchema()))
+                .addProperty("status", new StringSchema())
+                .addProperty("authVersion", new IntegerSchema())
+                .addProperty("directConversationState", new StringSchema())
+                .addProperty("directConversationTargetId", new StringSchema())
+                .addProperty("isCurrentUser", new io.swagger.v3.oas.models.media.BooleanSchema()));
+        OpenAPI openApi = new OpenAPI().components(components);
+
+        PlatformContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(components.getSchemas().get("DirectConversationState").getEnum())
+            .containsExactly(
+                "AVAILABLE",
+                "SELF",
+                "REQUESTER_CHAT_FORBIDDEN",
+                "TARGET_CHAT_UNAVAILABLE",
+                "EXTERNAL",
+                "MEMBER_DISABLED"
+            );
+        Schema<?> directory = components.getSchemas()
+            .get("CollaborationProjectMemberDirectoryEntry");
+        assertThat(directory.getRequired()).containsExactlyInAnyOrder(
+            "memberId",
+            "userId",
+            "displayName",
+            "phoneMasked",
+            "memberType",
+            "unitId",
+            "unitName",
+            "roleIds",
+            "roleNames",
+            "status",
+            "authVersion",
+            "directConversationState",
+            "directConversationTargetId",
+            "isCurrentUser"
+        );
+        assertThat(((Schema<?>) directory.getProperties().get("phoneMasked")).getNullable())
+            .isTrue();
+        assertThat(((Schema<?>) directory.getProperties().get("unitId")).getNullable())
+            .isTrue();
+        assertThat(((Schema<?>) directory.getProperties().get("unitName")).getNullable())
+            .isTrue();
+        assertThat(((Schema<?>) directory.getProperties().get("directConversationTargetId")).getNullable())
+            .isTrue();
+        assertThat(((Schema<?>) directory.getProperties().get("directConversationState")).get$ref())
+            .isEqualTo("#/components/schemas/DirectConversationState");
+    }
+
+    @Test
     void publishes_mobile_messaging_error_contract() {
         OpenAPI openApi = new OpenAPI().components(new Components());
 

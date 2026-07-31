@@ -16,22 +16,30 @@ export type OpenApiSchema = {
 export type OpenApiDocument = {
   components?: {
     schemas?: Record<string, OpenApiSchema>;
+    parameters?: Record<string, OpenApiParameter>;
   };
-  paths?: Record<string, {
-    get?: OpenApiOperation;
-    post?: OpenApiOperation;
-    put?: OpenApiOperation;
-  }>;
+  security?: Array<Record<string, string[]>>;
+  paths?: Record<string, OpenApiPathItem>;
+};
+
+type OpenApiParameter = {
+  $ref?: string;
+  name?: string;
+  in?: string;
+  required?: boolean;
+  schema?: OpenApiSchema;
+};
+
+type OpenApiPathItem = {
+  parameters?: OpenApiParameter[];
+  get?: OpenApiOperation;
+  post?: OpenApiOperation;
+  put?: OpenApiOperation;
 };
 
 type OpenApiOperation = {
   operationId?: string;
-  parameters?: Array<{
-    name?: string;
-    in?: string;
-    required?: boolean;
-    schema?: OpenApiSchema;
-  }>;
+  parameters?: OpenApiParameter[];
   security?: Array<Record<string, string[]>>;
   requestBody?: {
     required?: boolean;
@@ -231,6 +239,8 @@ const CONTRACT_SCHEMA_NAMES = [
 ] as const;
 
 const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
+  'DirectConversationState',
+  'CollaborationProjectMemberDirectoryEntry',
   'CollaborationMessageType',
   'CollaborationConversationType',
   'MemberSummary',
@@ -263,9 +273,48 @@ const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
   'AuditEventPage'
 ] as const;
 
+const PROJECT_MEMBER_DIRECTORY_FIELDS = [
+  'memberId',
+  'userId',
+  'displayName',
+  'phoneMasked',
+  'memberType',
+  'unitId',
+  'unitName',
+  'roleIds',
+  'roleNames',
+  'status',
+  'authVersion',
+  'directConversationState',
+  'directConversationTargetId',
+  'isCurrentUser'
+] as const;
+
+const PROJECT_MEMBER_DIRECTORY_NULLABLE_FIELDS = new Set([
+  'phoneMasked',
+  'unitId',
+  'unitName',
+  'directConversationTargetId'
+]);
+
+const PROJECT_MEMBER_DIRECTORY_SCALAR_TYPES: Record<string, string> = {
+  memberId: 'integer',
+  userId: 'integer',
+  displayName: 'string',
+  phoneMasked: 'string',
+  memberType: 'string',
+  unitId: 'integer',
+  unitName: 'string',
+  status: 'string',
+  authVersion: 'integer',
+  directConversationTargetId: 'string',
+  isCurrentUser: 'boolean'
+};
+
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
   CollaborationConversationType: 'COLLABORATION_CONVERSATION_TYPES',
   CollaborationMessageType: 'COLLABORATION_MESSAGE_TYPES',
+  DirectConversationState: 'DIRECT_CONVERSATION_STATES',
   MobileMessagingErrorCode: 'MOBILE_MESSAGING_ERROR_CODES',
   MobileNotificationDeliveryState: 'MOBILE_NOTIFICATION_DELIVERY_STATES',
   FileAction: 'FILE_ACTIONS',
@@ -297,7 +346,8 @@ const OPAQUE_COLLABORATION_ID_FIELDS = new Set([
   'conversationid',
   'lastreadmessageid',
   'memberid',
-  'messageid'
+  'messageid',
+  'userid'
 ]);
 
 export function renderUnifiedFileContracts(document: OpenApiDocument): string {
@@ -326,7 +376,7 @@ export function renderCollaborationContracts(document: OpenApiDocument): string 
   const missing = COLLABORATION_CONTRACT_SCHEMA_NAMES.filter(name => !schemas[name]);
   if (missing.length > 0) {
     throw new Error(
-      `OpenAPI is missing collaboration messaging schemas: ${missing.join(', ')}`
+      `OpenAPI is missing collaboration schemas: ${missing.join(', ')}`
     );
   }
   assertProviderNeutralCollaborationSchemas(document);
@@ -345,6 +395,7 @@ export function assertProviderNeutralCollaborationSchemas(
   document: OpenApiDocument
 ): void {
   const schemas = document.components?.schemas ?? {};
+  assertExactProjectMemberDirectorySchema(schemas);
   for (const schemaName of COLLABORATION_CONTRACT_SCHEMA_NAMES) {
     const schema = schemas[schemaName];
     if (schema) {
@@ -369,6 +420,86 @@ export function assertCollaborationMessagingOperations(document: OpenApiDocument
   const schemas = document.components?.schemas;
   if (!schemas) {
     throw new Error('OpenAPI document has no components.schemas');
+  }
+  assertExactProjectMemberDirectorySchema(schemas);
+  const directoryPath = '/api/collaboration/projects/{projectId}/members';
+  const directoryOperation = document.paths?.[directoryPath]?.get;
+  if (directoryOperation?.operationId !== 'members') {
+    throw new Error(
+      'project member directory operation drift:'
+      + ' GET /api/collaboration/projects/{projectId}/members'
+      + ` expected members, received ${directoryOperation?.operationId ?? 'missing'}`
+    );
+  }
+  const directorySuccessfulStatuses = Object.keys(directoryOperation.responses ?? {})
+    .filter(status => /^2(?:\d{2}|XX)$/i.test(status));
+  if (
+    directorySuccessfulStatuses.length !== 1
+    || directorySuccessfulStatuses[0] !== '200'
+  ) {
+    throw new Error(
+      'project member directory successful response status drift:'
+      + ' GET /api/collaboration/projects/{projectId}/members'
+      + ` expected 200, received ${directorySuccessfulStatuses.join(', ') || 'missing'}`
+    );
+  }
+  const directoryResponseRefs = new Set(
+    Object.values(directoryOperation.responses?.['200']?.content ?? {})
+      .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+  );
+  const directoryResponseRef = [...directoryResponseRefs][0];
+  const directoryResponseSchema = directoryResponseRefs.size === 1
+    && directoryResponseRef !== undefined
+    && directoryResponseRef !== 'inline'
+    ? schemas[localSchemaReferenceName(directoryResponseRef)]
+    : undefined;
+  const directoryDataSchema = directoryResponseSchema?.properties?.data;
+  if (
+    !directoryDataSchema
+    || !schemaIncludesType(directoryDataSchema, 'array')
+    || directoryDataSchema.items?.$ref
+      !== '#/components/schemas/CollaborationProjectMemberDirectoryEntry'
+  ) {
+    throw new Error(
+      'project member directory response data schema drift:'
+      + ' GET /api/collaboration/projects/{projectId}/members'
+      + ' expected an array of CollaborationProjectMemberDirectoryEntry'
+    );
+  }
+  assertNoForbiddenFields(
+    { $ref: directoryResponseRef },
+    'GET /api/collaboration/projects/{projectId}/members response',
+    schemas,
+    new Set()
+  );
+  const directoryEffectiveParameters = effectiveOperationParameters(
+    document,
+    directoryPath,
+    directoryOperation
+  );
+  const directorySessionParameters = directoryEffectiveParameters.filter(
+    parameter => parameter.name === 'X-Collaboration-Session'
+  );
+  const directoryHeaderParameters = directoryEffectiveParameters.filter(
+    parameter => parameter.in === 'header'
+  );
+  const directorySessionParameter = directorySessionParameters[0];
+  const directoryEffectiveSecurity =
+    directoryOperation.security ?? document.security ?? [];
+  if (
+    directorySessionParameters.length !== 1
+    || directoryHeaderParameters.length !== 1
+    || directorySessionParameter?.in !== 'header'
+    || directorySessionParameter.required !== false
+    || directorySessionParameter.schema?.type !== 'string'
+    || directoryEffectiveSecurity.length !== 0
+  ) {
+    throw new Error(
+      'project member directory security binding drift:'
+      + ' GET /api/collaboration/projects/{projectId}/members'
+      + ' expected one optional string X-Collaboration-Session header'
+      + ' and no alternate OpenAPI security scheme'
+    );
   }
   for (
     const [
@@ -471,13 +602,19 @@ export function assertCollaborationMessagingOperations(document: OpenApiDocument
         new Set()
       );
     }
-    const sessionParameters = (operation?.parameters ?? []).filter(
+    const effectiveParameters = effectiveOperationParameters(
+      document,
+      path,
+      operation
+    );
+    const sessionParameters = effectiveParameters.filter(
       parameter => parameter.name === 'X-Collaboration-Session'
     );
-    const headerParameters = (operation?.parameters ?? []).filter(
+    const headerParameters = effectiveParameters.filter(
       parameter => parameter.in === 'header'
     );
     const sessionParameter = sessionParameters[0];
+    const effectiveSecurity = operation?.security ?? document.security ?? [];
     if (
       sessionParameters.length !== 1
       || headerParameters.length !== 1
@@ -485,7 +622,7 @@ export function assertCollaborationMessagingOperations(document: OpenApiDocument
       || sessionParameter.required !== false
       || !sessionParameter.schema
       || sessionParameter.schema.type !== 'string'
-      || (operation?.security?.length ?? 0) !== 0
+      || effectiveSecurity.length !== 0
     ) {
       throw new Error(
         `collaboration messaging security binding drift: ${method.toUpperCase()} ${path}`
@@ -571,7 +708,11 @@ export function assertMobileMessagingOperations(document: OpenApiDocument): void
         `mobile messaging request schema drift: ${method.toUpperCase()} ${path}`
       );
     }
-    const forbiddenWorkspaceHeader = (operation.parameters ?? []).some(
+    const forbiddenWorkspaceHeader = effectiveOperationParameters(
+      document,
+      path,
+      operation
+    ).some(
       parameter => (
         parameter.in === 'header'
         && parameter.name?.toLowerCase() === 'x-collaboration-session'
@@ -597,6 +738,163 @@ export function assertMobileMessagingOperations(document: OpenApiDocument): void
         new Set()
       );
     }
+  }
+}
+
+function effectiveOperationParameters(
+  document: OpenApiDocument,
+  path: string,
+  operation: OpenApiOperation | undefined
+): OpenApiParameter[] {
+  const effective = new Map<string, OpenApiParameter>();
+  const pathParameters = resolveUniqueParameterLevel(
+    document,
+    document.paths?.[path]?.parameters ?? [],
+    'path'
+  );
+  const operationParameters = resolveUniqueParameterLevel(
+    document,
+    operation?.parameters ?? [],
+    'operation'
+  );
+  for (const resolved of pathParameters) {
+    effective.set(`${resolved.in ?? ''}:${resolved.name ?? ''}`, resolved);
+  }
+  for (const resolved of operationParameters) {
+    effective.set(`${resolved.in ?? ''}:${resolved.name ?? ''}`, resolved);
+  }
+  return [...effective.values()];
+}
+
+function resolveUniqueParameterLevel(
+  document: OpenApiDocument,
+  parameters: OpenApiParameter[],
+  level: 'path' | 'operation'
+): OpenApiParameter[] {
+  const resolvedParameters: OpenApiParameter[] = [];
+  const keys = new Set<string>();
+  for (const parameter of parameters) {
+    const resolved = resolveOpenApiParameter(document, parameter, new Set());
+    const key = `${resolved.in ?? ''}:${resolved.name ?? ''}`;
+    if (keys.has(key)) {
+      throw new Error(`duplicate OpenAPI ${level} parameter ${key}`);
+    }
+    keys.add(key);
+    resolvedParameters.push(resolved);
+  }
+  return resolvedParameters;
+}
+
+function resolveOpenApiParameter(
+  document: OpenApiDocument,
+  parameter: OpenApiParameter,
+  activeReferences: ReadonlySet<string>
+): OpenApiParameter {
+  if (!parameter.$ref) {
+    return parameter;
+  }
+  const prefix = '#/components/parameters/';
+  if (!parameter.$ref.startsWith(prefix)) {
+    throw new Error(`unsafe OpenAPI parameter reference ${parameter.$ref}`);
+  }
+  const encodedName = parameter.$ref.slice(prefix.length);
+  if (!encodedName || encodedName.includes('/')) {
+    throw new Error(`unsafe OpenAPI parameter reference ${parameter.$ref}`);
+  }
+  const name = encodedName.replace(/~1/g, '/').replace(/~0/g, '~');
+  if (activeReferences.has(name)) {
+    throw new Error(`cyclic OpenAPI parameter reference ${parameter.$ref}`);
+  }
+  const resolved = document.components?.parameters?.[name];
+  if (!resolved) {
+    throw new Error(`missing OpenAPI parameter reference ${parameter.$ref}`);
+  }
+  return resolveOpenApiParameter(
+    document,
+    resolved,
+    new Set([...activeReferences, name])
+  );
+}
+
+function assertExactProjectMemberDirectorySchema(
+  schemas: Record<string, OpenApiSchema>
+): void {
+  const directory = schemas.CollaborationProjectMemberDirectoryEntry;
+  if (!directory) {
+    return;
+  }
+  const expectedProperties = [...PROJECT_MEMBER_DIRECTORY_FIELDS].sort();
+  const actualProperties = Object.keys(directory.properties ?? {}).sort();
+  if (
+    expectedProperties.length !== actualProperties.length
+    || expectedProperties.some((name, index) => name !== actualProperties[index])
+  ) {
+    throw new Error(
+      'project member directory properties drift:'
+      + ` expected ${expectedProperties.join(', ')},`
+      + ` received ${actualProperties.join(', ') || 'missing'}`
+    );
+  }
+  const actualRequired = [...(directory.required ?? [])].sort();
+  if (
+    expectedProperties.length !== actualRequired.length
+    || expectedProperties.some((name, index) => name !== actualRequired[index])
+  ) {
+    throw new Error(
+      'project member directory required fields drift:'
+      + ` expected ${expectedProperties.join(', ')},`
+      + ` received ${actualRequired.join(', ') || 'missing'}`
+    );
+  }
+  for (const fieldName of PROJECT_MEMBER_DIRECTORY_FIELDS) {
+    const fieldSchema = directory.properties![fieldName]!;
+    const expectedNullable = PROJECT_MEMBER_DIRECTORY_NULLABLE_FIELDS.has(fieldName);
+    const actualNullable = fieldSchema.nullable === true
+      || (Array.isArray(fieldSchema.type) && fieldSchema.type.includes('null'));
+    if (actualNullable !== expectedNullable) {
+      throw new Error(
+        'project member directory nullability drift:'
+        + ` ${fieldName} expected ${expectedNullable ? 'nullable' : 'non-nullable'}`
+      );
+    }
+  }
+  for (const [fieldName, expectedType] of Object.entries(
+    PROJECT_MEMBER_DIRECTORY_SCALAR_TYPES
+  )) {
+    const fieldSchema = directory.properties![fieldName]!;
+    const actualTypes = (
+      Array.isArray(fieldSchema.type) ? fieldSchema.type : [fieldSchema.type]
+    ).filter(type => type !== undefined && type !== 'null');
+    if (actualTypes.length !== 1 || actualTypes[0] !== expectedType) {
+      throw new Error(
+        `project member directory field type drift: ${fieldName}`
+        + ` expected ${expectedType}`
+      );
+    }
+  }
+  for (const [fieldName, expectedItemType] of [
+    ['roleIds', 'integer'],
+    ['roleNames', 'string']
+  ] as const) {
+    const fieldSchema = directory.properties![fieldName]!;
+    if (
+      fieldSchema.type !== 'array'
+      || fieldSchema.items?.type !== expectedItemType
+    ) {
+      throw new Error(
+        `project member directory field type drift: ${fieldName}`
+        + ` expected ${expectedItemType}[]`
+      );
+    }
+  }
+  if (
+    directory.properties!.directConversationState?.$ref
+      !== '#/components/schemas/DirectConversationState'
+  ) {
+    throw new Error(
+      'project member directory field type drift: directConversationState'
+      + ' expected DirectConversationState'
+    );
   }
 }
 
@@ -639,23 +937,37 @@ function assertNoForbiddenFields(
   }
   for (const [fieldName, fieldSchema] of Object.entries(schema.properties ?? {})) {
     const fieldPath = `${path}.${fieldName}`;
-    if (FORBIDDEN_COLLABORATION_PUBLIC_FIELDS.has(fieldName.toLowerCase())) {
+    const normalizedFieldName = fieldName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const numericDirectoryCompatibilityField =
+      schema === schemas.CollaborationProjectMemberDirectoryEntry
+      && (
+        normalizedFieldName === 'memberid'
+        || normalizedFieldName === 'userid'
+      )
+      && schemaIncludesType(fieldSchema, 'integer');
+    if (
+      FORBIDDEN_COLLABORATION_PUBLIC_FIELDS.has(normalizedFieldName)
+      || normalizedFieldName.endsWith('token')
+    ) {
       throw new Error(`forbidden public field ${fieldPath}`);
     }
     if (
-      fieldName.toLowerCase().endsWith('sequence')
+      normalizedFieldName.endsWith('sequence')
       && !schemaIncludesType(fieldSchema, 'string')
     ) {
       throw new Error(`public sequence ${fieldPath} must be a string`);
     }
     if (
-      OPAQUE_COLLABORATION_ID_FIELDS.has(fieldName.toLowerCase())
+      OPAQUE_COLLABORATION_ID_FIELDS.has(normalizedFieldName)
+      && !numericDirectoryCompatibilityField
       && !schemaIncludesType(fieldSchema, 'string')
     ) {
       throw new Error(`opaque public id ${fieldPath} must be a string`);
     }
     if (
-      fieldName.toLowerCase() === 'mentionedmemberids'
+      normalizedFieldName === 'mentionedmemberids'
       && (
         !schemaIncludesType(fieldSchema, 'array')
         || !fieldSchema.items

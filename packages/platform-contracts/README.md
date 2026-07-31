@@ -12,9 +12,10 @@ PLATFORM_OPENAPI_URL=http://127.0.0.1:18184/v3/api-docs corepack pnpm check:gene
 
 Do not point generation at the formal `8080` service. The Java definitions in
 `delivery-shared` and the OpenAPI customizer in `delivery-app` are the source of
-truth; clients consume the generated unified-file and collaboration messaging
-TypeScript files. Generation fails closed when a frozen messaging route,
-operation ID, request DTO, response envelope, response DTO, or session-security
-binding drifts. Public messaging requests and responses are scanned through
-local recursive OpenAPI references, so a referenced wrapper or nested schema
-cannot expose a storage locator, credential, or database identifier.
+truth; clients consume the generated unified-file and collaboration TypeScript
+files. Generation fails closed when the project member directory or a frozen
+messaging route, operation ID, request DTO, response envelope, response DTO, or
+session-security binding drifts. Public collaboration responses and messaging
+requests are scanned through local recursive OpenAPI references, so a referenced
+wrapper or nested schema cannot expose a storage locator, credential, or
+database identifier.
