@@ -55,7 +55,9 @@ class MobileRegistrationAdminServiceTest {
 
         assertThat(result.state()).isEqualTo(RegistrationState.APPROVED);
         assertThat(result.employeeId()).isEqualTo(42L);
-        verify(store).insertEmployee(any());
+        var ordered = org.mockito.Mockito.inOrder(store);
+        ordered.verify(store).lockApprovalAuthorization(assignments);
+        ordered.verify(store).insertEmployee(any());
         verify(store).insertProjectAssignments(42L, assignments, 1L);
         verify(store).bindWechatIdentity("wx-app", "subject-hash", 42L, 1L, now);
         verify(store).markApproved(88L, 42L, 10L, 20L, 1L, now);
@@ -65,6 +67,45 @@ class MobileRegistrationAdminServiceTest {
             eq("EMPLOYEE_REGISTRATION"), eq("88"), eq(1L), details.capture());
         assertThat(details.getValue().toString())
             .doesNotContain("13800138000", "subject-hash", "{bcrypt}hash");
+    }
+
+    @Test
+    void approvalRechecksCurrentSuperAdminBeforeLockingTheRegistrationRow() {
+        MobileRegistrationAdminStore store = mock(MobileRegistrationAdminStore.class);
+        Instant now = Instant.parse("2026-07-20T05:00:00Z");
+        when(store.findOperator(1L)).thenReturn(Optional.of(
+            new MobileRegistrationAdminStore.OperatorRecord(1L, "admin")
+        ));
+        when(store.findForUpdate(88L)).thenReturn(Optional.of(
+            new MobileRegistrationAdminStore.ApprovalRecord(
+                88L, "WECHAT_MINIPROGRAM", "wx-app", "subject-hash",
+                "13800138000", "张三", "小张", "交付部",
+                "{bcrypt}hash", "PENDING", now.minusSeconds(60)
+            )
+        ));
+        var assignments = List.of(new ProjectRoleAssignmentRequest(7L, 3L));
+        when(store.validateApprovalSelections(10L, 20L, assignments)).thenReturn(
+            new MobileRegistrationAdminStore.ApprovalSelection("数字交付部", "交付工程师")
+        );
+        when(store.insertEmployee(any())).thenReturn(42L);
+        SystemRoleApplicationService systemRoles = superAdminRoles();
+        var service = new MobileRegistrationAdminService(
+            store,
+            mock(AuditLogApplicationService.class),
+            Clock.fixed(now, ZoneOffset.UTC),
+            systemRoles
+        );
+
+        service.approve(
+            1L,
+            88L,
+            new ApproveEmployeeRegistrationRequest(null, 10L, 20L, assignments)
+        );
+
+        var ordered = org.mockito.Mockito.inOrder(systemRoles, store);
+        ordered.verify(systemRoles)
+            .lockSuperAdminManagementWrite(1L, List.of());
+        ordered.verify(store).findForUpdate(88L);
     }
 
     @Test
@@ -148,6 +189,32 @@ class MobileRegistrationAdminServiceTest {
         verify(store).markRejected(88L, "请补充组织信息", 1L, now);
         verify(audit).record(eq(null), eq("mobile"), eq("mobile.registration.reject"),
             eq("EMPLOYEE_REGISTRATION"), eq("88"), eq(1L), any());
+    }
+
+    @Test
+    void rejectionRechecksCurrentSuperAdminBeforeLockingTheRegistrationRow() {
+        MobileRegistrationAdminStore store = mock(MobileRegistrationAdminStore.class);
+        Instant now = Instant.parse("2026-07-20T05:00:00Z");
+        when(store.findOperator(1L)).thenReturn(Optional.of(
+            new MobileRegistrationAdminStore.OperatorRecord(1L, "admin")
+        ));
+        when(store.findForUpdate(88L)).thenReturn(Optional.of(
+            registration(88L, "13800138000", now.minusSeconds(60))
+        ));
+        SystemRoleApplicationService systemRoles = superAdminRoles();
+        var service = new MobileRegistrationAdminService(
+            store,
+            mock(AuditLogApplicationService.class),
+            Clock.fixed(now, ZoneOffset.UTC),
+            systemRoles
+        );
+
+        service.reject(1L, 88L, "请补充组织信息");
+
+        var ordered = org.mockito.Mockito.inOrder(systemRoles, store);
+        ordered.verify(systemRoles)
+            .lockSuperAdminManagementWrite(1L, List.of());
+        ordered.verify(store).findForUpdate(88L);
     }
 
     private SystemRoleApplicationService superAdminRoles() {

@@ -58,6 +58,29 @@
         v-else-if="pageState === 'ready' && workspaceSession && context"
         class="messages-workspace"
       >
+        <div
+          v-if="directTargetErrorMessage"
+          class="form-message form-message--error"
+          role="alert"
+        >
+          <p>{{ directTargetErrorMessage }}</p>
+          <button
+            v-if="directTargetState.retryable"
+            class="text-button"
+            type="button"
+            :disabled="Boolean(directTargetState.busyTarget)"
+            @click="retryDirectTargetIntent"
+          >
+            {{ directTargetState.busyTarget ? '正在重试…' : '重试' }}
+          </button>
+        </div>
+        <p
+          v-else-if="directTargetState.busyTarget"
+          class="form-message"
+          role="status"
+        >
+          正在打开一对一会话…
+        </p>
         <p
           v-if="readOnlyMessages"
           class="messages-workspace__read-only"
@@ -75,7 +98,7 @@
           :can-start-direct="canSendMessages"
           :has-more="controllerState.conversationsHasMore"
           :loading-more="controllerState.conversationsHistoryLoading"
-          @select="openConversation"
+          @select="selectConversation"
           @retry="reloadConversations"
           @start-direct="openDirectPicker"
           @load-more="loadMoreConversations"
@@ -212,9 +235,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import {
-  getUnreadSummary,
   listConversationMessages,
   listMentionCandidates,
   listMyMentions,
@@ -242,6 +265,12 @@ import {
 } from '@/components/messages/message-workspace-controller';
 import { createPageMessagePoller } from '@/components/messages/page-message-poller';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
+import {
+  createMessageDirectTargetController,
+  normalizeMessageDirectTarget,
+  type MessageDirectTargetOutcome,
+  type MessageDirectTargetState
+} from '@/domain/message-direct-target-controller';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { ApiError } from '@/lib/api';
 import { hasProjectPermission } from '@/lib/project-roles';
@@ -249,6 +278,8 @@ import {
   clearActiveProjectSession,
   isWorkspaceSessionInvalid
 } from '@/lib/session';
+import { directConversationHandoffStore } from '@/stores/direct-conversation-handoff';
+import { projectUnreadStore } from '@/stores/useProjectUnreadStore';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type {
   CollaborationMessage,
@@ -256,6 +287,8 @@ import type {
   CollaborationMentionCandidate
 } from '@/types/messages';
 
+const route = useRoute();
+const router = useRouter();
 const workspace = useProjectWorkspace();
 const {
   projectId,
@@ -311,15 +344,79 @@ const controllerState = computed(() => {
   void controllerRevision.value;
   return controller.state;
 });
+const directTargetState = ref<MessageDirectTargetState>({
+  busyTarget: null,
+  errorTarget: null,
+  error: null,
+  retryable: false
+});
+const invalidDirectTarget = ref(false);
+const directTargetErrorMessage = computed(() => {
+  if (invalidDirectTarget.value) return '暂时无法打开该对话';
+  if (!directTargetState.value.errorTarget) return '';
+  return directTargetState.value.retryable
+    ? '暂时无法打开该对话，请重试'
+    : '暂时无法打开该对话';
+});
+let pendingDirectTargetOpen: {
+  directTarget: string;
+  conversationId: string;
+  fallbackConversationId: string | null;
+} | null = null;
+const directTargetController = createMessageDirectTargetController({
+  takeHandoff: (projectId, directTarget) =>
+    directConversationHandoffStore.take(projectId, directTarget),
+  startRequest: (activeWorkspace, directTarget, signal) =>
+    startDirectConversation(
+      activeWorkspace,
+      { memberId: directTarget },
+      { signal }
+    ),
+  onOpen: async (conversation, intent) => {
+    const directTarget = conversation.counterpart?.memberId;
+    if (!directTarget) {
+      throw new DOMException('Direct target became stale', 'AbortError');
+    }
+    const pendingOpen = {
+      directTarget,
+      conversationId: conversation.conversationId,
+      fallbackConversationId: fallbackConversationId(conversation.conversationId)
+    };
+    pendingDirectTargetOpen = pendingOpen;
+    try {
+      controller.upsertConversation(conversation);
+      syncController();
+      const opened = await openConversation(
+        conversation.conversationId,
+        true,
+        true,
+        intent.signal
+      );
+      if (!opened || !intent.isCurrent()) {
+        throw new DOMException('Direct target became stale', 'AbortError');
+      }
+    } finally {
+      if (pendingDirectTargetOpen === pendingOpen) pendingDirectTargetOpen = null;
+    }
+  },
+  onRemoveIntent: (directTarget) => removeDirectTargetIntent(directTarget),
+  onUnauthorized: handleDirectTargetUnauthorized,
+  onForbidden: async () => {
+    await loadWorkspace();
+  },
+  onStateChange: (state) => {
+    directTargetState.value = state;
+  }
+});
 const activeConversation = computed(() => controllerState.value.conversations.find(
   (conversation) => conversation.conversationId === controllerState.value.activeConversationId
 ) ?? null);
 const canMentionMembers = computed(() => (
-  hasProjectPermission(context.value?.permissions, 'CHAT', 'MENTION')
+  canSendMessages.value
+  && hasProjectPermission(context.value?.permissions, 'CHAT', 'MENTION')
   && activeConversation.value?.type === 'PROJECT_DISCUSSION'
 ));
-const unreadSummary = ref({ unreadCount: 0, mentionCount: 0 });
-const totalMentionCount = computed(() => unreadSummary.value.mentionCount);
+const totalMentionCount = computed(() => projectUnreadStore.mentionCount.value);
 const mentionCandidates = ref<CollaborationMentionCandidate[]>([]);
 const candidatesLoading = ref(false);
 const candidateError = ref('');
@@ -344,13 +441,13 @@ const mentionsHistoryLoading = ref(false);
 const mentionToggleButton = ref<HTMLButtonElement | null>(null);
 const mentionInboxElement = ref<HTMLElement | null>(null);
 let viewGeneration = 0;
-let unreadSummaryRequestGeneration = 0;
 let sendRequestGeneration = 0;
 let olderRequestGeneration = 0;
 let directPickerGeneration = 0;
 let mentionPanelGeneration = 0;
 let mentionInitialController: AbortController | null = null;
 let mentionHistoryController: AbortController | null = null;
+let directTargetCleanupDepth = 0;
 const MEMBER_SEARCH_DEBOUNCE_MS = 250;
 const sendAttemptTracker = createMessageSendAttemptTracker({
   createKey: createClientMessageKey
@@ -415,12 +512,10 @@ const poller = createPageMessagePoller({
           await markActiveThreadRead(
             expectedProjectId,
             expectedConversationId,
-            expectedGeneration,
-            false
+            expectedGeneration
           );
         }
       }
-      await refreshUnreadSummary(expectedProjectId, expectedGeneration, signal);
       if (mentionInboxOpen.value && mentionLiveCursor.value) {
         await refreshMentions(
           expectedProjectId,
@@ -444,8 +539,8 @@ watch(
   ],
   ([state, nextProjectId]) => {
     if (state !== 'ready' || typeof nextProjectId !== 'number') {
+      directTargetController.invalidate();
       poller.stop();
-      resetUnreadSummary();
       return;
     }
     if (!hasProjectPermission(context.value?.permissions, 'CHAT', 'VIEW')) {
@@ -455,22 +550,47 @@ watch(
     void initializeMessages(nextProjectId);
   }
 );
+watch(
+  () => route.query.directTarget,
+  () => {
+    const currentProjectId = projectId.value;
+    if (
+      workspacePageState.value !== 'ready'
+      || !currentProjectId
+      || controller.state.projectId !== currentProjectId
+      || controller.state.conversationsLoading
+    ) return;
+    if (route.query.directTarget === undefined) {
+      if (directTargetCleanupDepth === 0) {
+        supersedePendingDirectTargetOpen(null);
+        directTargetController.invalidate();
+      }
+      return;
+    }
+    void openRouteDirectTarget(currentProjectId, viewGeneration);
+  }
+);
 
 onMounted(() => {
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-  poller.setVisible(!document.hidden);
+  document.addEventListener('visibilitychange', handlePageVisibilityChange);
+  handlePageVisibilityChange();
 });
+
 onBeforeUnmount(() => {
   viewGeneration += 1;
+  directTargetController.invalidate();
+  pendingDirectTargetOpen = null;
   candidateSearch.cancel();
   cancelMentionInboxRequests();
+  document.removeEventListener('visibilitychange', handlePageVisibilityChange);
   poller.stop();
-  document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 
 async function initializeMessages(nextProjectId: number): Promise<void> {
   const generation = ++viewGeneration;
-  resetUnreadSummary();
+  directTargetController.invalidate();
+  pendingDirectTargetOpen = null;
+  invalidDirectTarget.value = false;
   poller.stop();
   closeDirectPicker(false);
   cancelMentionInboxRequests();
@@ -492,15 +612,119 @@ async function initializeMessages(nextProjectId: number): Promise<void> {
     const loaded = await controller.loadConversations();
     syncController();
     if (!loaded || generation !== viewGeneration || projectId.value !== nextProjectId) return;
-    await refreshUnreadSummary(nextProjectId, generation);
-    const firstConversation = controller.state.conversations.find(
-      (conversation) => conversation.type === 'PROJECT_DISCUSSION'
-    ) ?? controller.state.conversations[0];
-    if (firstConversation) await openConversation(firstConversation.conversationId, false);
+    const directOutcome = await openRouteDirectTarget(nextProjectId, generation);
+    if (generation !== viewGeneration || projectId.value !== nextProjectId) return;
+    if (directOutcome !== 'opened' && directOutcome !== 'unauthorized') {
+      const firstConversation = controller.state.conversations.find(
+        (conversation) => conversation.type === 'PROJECT_DISCUSSION'
+      ) ?? controller.state.conversations[0];
+      if (firstConversation) await openConversation(firstConversation.conversationId, false);
+    }
     if (generation === viewGeneration && pageState.value === 'ready') poller.start();
   } catch (error) {
     handleRequestError(error, nextProjectId, null, generation);
   }
+}
+
+async function openRouteDirectTarget(
+  expectedProjectId: number,
+  generation: number
+): Promise<MessageDirectTargetOutcome | 'absent'> {
+  const rawTarget = route.query.directTarget;
+  if (rawTarget === undefined) return 'absent';
+  const directTarget = normalizeMessageDirectTarget(route.query.directTarget);
+  if (!directTarget) {
+    supersedePendingDirectTargetOpen(null);
+    directTargetController.invalidate();
+    invalidDirectTarget.value = true;
+    await removeDirectTargetIntent();
+    return 'discarded';
+  }
+  const activeWorkspace = workspaceSession.value;
+  if (
+    generation !== viewGeneration
+    || projectId.value !== expectedProjectId
+    || !activeWorkspace
+    || activeWorkspace.projectId !== expectedProjectId
+  ) return 'stale';
+  invalidDirectTarget.value = false;
+  supersedePendingDirectTargetOpen(directTarget);
+  return directTargetController.activate(activeWorkspace, directTarget);
+}
+
+function supersedePendingDirectTargetOpen(nextTarget: string | null): void {
+  const pendingOpen = pendingDirectTargetOpen;
+  if (!pendingOpen || pendingOpen.directTarget === nextTarget) return;
+  pendingDirectTargetOpen = null;
+  if (
+    !pendingOpen.fallbackConversationId
+    || controller.state.activeConversationId !== pendingOpen.conversationId
+  ) return;
+  void openConversation(pendingOpen.fallbackConversationId);
+}
+
+function fallbackConversationId(excludedConversationId: string): string | null {
+  const activeConversationId = controller.state.activeConversationId;
+  if (activeConversationId && activeConversationId !== excludedConversationId) {
+    return activeConversationId;
+  }
+  return controller.state.conversations.find(
+    (conversation) =>
+      conversation.conversationId !== excludedConversationId
+      && conversation.type === 'PROJECT_DISCUSSION'
+  )?.conversationId
+    ?? controller.state.conversations.find(
+      (conversation) => conversation.conversationId !== excludedConversationId
+    )?.conversationId
+    ?? null;
+}
+
+async function removeDirectTargetIntent(
+  expectedTarget?: string
+): Promise<void> {
+  if (!Object.hasOwn(route.query, 'directTarget')) return;
+  if (
+    expectedTarget !== undefined
+    && route.query.directTarget !== expectedTarget
+  ) return;
+  const nextQuery = { ...route.query };
+  delete nextQuery.directTarget;
+  directTargetCleanupDepth += 1;
+  try {
+    await router.replace({
+      path: route.path,
+      query: nextQuery,
+      hash: route.hash
+    });
+  } finally {
+    directTargetCleanupDepth -= 1;
+  }
+}
+
+async function retryDirectTargetIntent(): Promise<void> {
+  const currentProjectId = projectId.value;
+  if (!currentProjectId || workspacePageState.value !== 'ready') return;
+  await openRouteDirectTarget(currentProjectId, viewGeneration);
+}
+
+async function handleDirectTargetUnauthorized(error: unknown): Promise<void> {
+  directConversationHandoffStore.clear();
+  projectUnreadStore.stop();
+  clearActiveProjectSession(window.sessionStorage);
+  workspaceSession.value = null;
+  context.value = null;
+  viewGeneration += 1;
+  pendingDirectTargetOpen = null;
+  poller.stop();
+  controller.revokeAccess();
+  syncController();
+  localSessionError.value = friendlyCollaborationError(error);
+  localSessionExpired.value = true;
+  await router.replace('/projects');
+}
+
+function handlePageVisibilityChange(): void {
+  poller.setVisible(!document.hidden);
 }
 
 async function reloadConversations(): Promise<void> {
@@ -532,10 +756,15 @@ async function loadMoreConversations(): Promise<void> {
   }
 }
 
-async function openConversation(conversationId: string, restartPolling = true): Promise<void> {
+async function openConversation(
+  conversationId: string,
+  restartPolling = true,
+  propagateError = false,
+  signal?: AbortSignal
+): Promise<boolean> {
   const currentProjectId = projectId.value;
   const generation = viewGeneration;
-  if (!currentProjectId) return;
+  if (!currentProjectId) return false;
   poller.stop();
   closeDirectPicker(false);
   if (controller.state.activeConversationId !== conversationId) {
@@ -543,14 +772,34 @@ async function openConversation(conversationId: string, restartPolling = true): 
   }
   lastReadSequence.value = '0';
   try {
-    const opened = await controller.openConversation(conversationId);
+    const opened = await controller.openConversation(conversationId, signal);
     syncController();
-    if (!opened || !isCurrentView(currentProjectId, conversationId, generation)) return;
+    if (!opened || !isCurrentView(currentProjectId, conversationId, generation)) return false;
     await markActiveThreadRead(currentProjectId, conversationId, generation);
-    if (restartPolling && pageState.value === 'ready') poller.start();
+    return true;
   } catch (error) {
     handleRequestError(error, currentProjectId, conversationId, generation);
+    if (propagateError) throw error;
+    return false;
+  } finally {
+    if (restartPolling && pageState.value === 'ready') poller.start();
   }
+}
+
+async function selectConversation(conversationId: string): Promise<void> {
+  const directTarget = normalizeMessageDirectTarget(route.query.directTarget);
+  if (directTarget) {
+    pendingDirectTargetOpen = null;
+    await directTargetController.cancel(directTarget);
+  } else {
+    pendingDirectTargetOpen = null;
+    directTargetController.invalidate();
+    if (Object.hasOwn(route.query, 'directTarget')) {
+      await removeDirectTargetIntent();
+    }
+  }
+  invalidDirectTarget.value = false;
+  await openConversation(conversationId);
 }
 
 async function retryActiveConversation(): Promise<void> {
@@ -659,7 +908,7 @@ async function createDirectConversation(memberId: string): Promise<void> {
     ) return;
     controller.upsertConversation(result.conversation);
     syncController();
-    await openConversation(result.conversation.conversationId);
+    await selectConversation(result.conversation.conversationId);
   } catch (error) {
     if (
       generation === viewGeneration
@@ -755,8 +1004,7 @@ async function sendDraft(input: {
 async function markActiveThreadRead(
   expectedProjectId: number,
   expectedConversationId: string,
-  generation: number,
-  refreshSummary = true
+  generation: number
 ): Promise<void> {
   if (readOnlyMessages.value) return;
   const latest = controller.state.messages.at(-1);
@@ -774,56 +1022,8 @@ async function markActiveThreadRead(
   ) throw new Error('已读位置与当前会话不一致');
   if (isCurrentView(expectedProjectId, expectedConversationId, generation)) {
     lastReadSequence.value = result.lastReadSequence;
-    if (refreshSummary) await refreshUnreadSummary(expectedProjectId, generation);
+    void projectUnreadStore.refresh();
   }
-}
-
-async function refreshUnreadSummary(
-  expectedProjectId: number,
-  generation: number,
-  signal?: AbortSignal
-): Promise<boolean> {
-  const requestGeneration = ++unreadSummaryRequestGeneration;
-  try {
-    const result = await getUnreadSummary(
-      requireWorkspace(expectedProjectId),
-      { signal }
-    );
-    if (result.projectId !== expectedProjectId) {
-      throw new Error('未读汇总与当前项目不一致');
-    }
-    if (
-      requestGeneration !== unreadSummaryRequestGeneration
-      || generation !== viewGeneration
-      || projectId.value !== expectedProjectId
-      || controller.state.projectId !== expectedProjectId
-    ) return false;
-    unreadSummary.value = {
-      unreadCount: result.unreadCount,
-      mentionCount: result.mentionCount
-    };
-    return true;
-  } catch (error) {
-    if (
-      requestGeneration === unreadSummaryRequestGeneration
-      && generation === viewGeneration
-      && projectId.value === expectedProjectId
-    ) resetUnreadSummary();
-    if (isUnreadSummaryAccessFailure(error)) throw error;
-    return false;
-  }
-}
-
-function isUnreadSummaryAccessFailure(error: unknown): boolean {
-  return (
-    error instanceof ApiError
-    && error.code === 'COLLAB_ACTION_FORBIDDEN'
-  ) || isWorkspaceSessionInvalid(error);
-}
-
-function resetUnreadSummary(): void {
-  unreadSummaryRequestGeneration += 1;
-  unreadSummary.value = { unreadCount: 0, mentionCount: 0 };
 }
 
 async function toggleMentionInbox(): Promise<void> {
@@ -1004,15 +1204,11 @@ function resetThreadOperationState(): void {
 
 async function openMention(conversationId: string): Promise<void> {
   closeMentionInbox();
-  await openConversation(conversationId);
+  await selectConversation(conversationId);
 }
 
 function mergeMentions(items: CollaborationMessage[]): CollaborationMessage[] {
   return [...new Map(items.map((message) => [message.messageId, message])).values()];
-}
-
-function handleVisibilityChange(): void {
-  poller.setVisible(!document.hidden);
 }
 
 function handleRequestError(
@@ -1036,7 +1232,6 @@ function handleRequestError(
   ) return false;
   if (!isWorkspaceSessionInvalid(error)) return false;
   poller.stop();
-  resetUnreadSummary();
   clearActiveProjectSession(window.sessionStorage);
   localSessionError.value = friendlyCollaborationError(error);
   localSessionExpired.value = true;
@@ -1047,12 +1242,12 @@ function revokeMessagingAccess(): void {
   if (localActionForbidden.value) return;
   localActionForbidden.value = true;
   viewGeneration += 1;
+  directTargetController.invalidate();
   poller.stop();
   closeDirectPicker(false);
   cancelCandidateSearch();
   cancelMentionInboxRequests();
   resetThreadOperationState();
-  resetUnreadSummary();
   mentionInboxOpen.value = false;
   mentions.value = [];
   mentionHistoryCursor.value = null;

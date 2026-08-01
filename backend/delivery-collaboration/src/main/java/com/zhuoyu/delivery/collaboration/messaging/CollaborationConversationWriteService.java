@@ -5,6 +5,8 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Conversat
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.ReadPosition;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMessage;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -27,13 +29,19 @@ public class CollaborationConversationWriteService {
 
     private final MessagingRepository repository;
     private final ProjectAuthorizationApplicationService authorization;
+    private final ProjectSpaceRepository projectSpaces;
+    private final CoreProjectMembershipSource coreMemberships;
 
     public CollaborationConversationWriteService(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization
+        ProjectAuthorizationApplicationService authorization,
+        ProjectSpaceRepository projectSpaces,
+        CoreProjectMembershipSource coreMemberships
     ) {
         this.repository = repository;
         this.authorization = authorization;
+        this.projectSpaces = projectSpaces;
+        this.coreMemberships = coreMemberships;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -46,24 +54,19 @@ public class CollaborationConversationWriteService {
             );
         }
         Member requestedTarget = command.target();
-        Member actor = MessagingWriteAccessGuard.lockAndRequire(
-            repository,
-            authorization,
-            command.projectId(),
-            command.context(),
-            command.actor(),
-            List.of(requestedTarget),
-            "CHAT:SEND:PROJECT"
-        );
-        Member target = repository.findLockedActiveInternalMember(
-            command.projectId(),
-            requestedTarget.id()
-        ).orElseThrow(CollaborationConversationWriteService::memberNotFound);
-        if (!Objects.equals(target.id(), requestedTarget.id())
-            || !Objects.equals(target.userId(), requestedTarget.userId())
-            || target.messagingEpisode() != requestedTarget.messagingEpisode()) {
-            throw memberNotFound();
-        }
+        MessagingWriteAccessGuard.DirectMembers direct =
+            MessagingWriteAccessGuard.lockDirectOpenAndRequire(
+                repository,
+                authorization,
+                projectSpaces,
+                coreMemberships,
+                command.projectId(),
+                command.context(),
+                command.actor(),
+                requestedTarget
+            );
+        Member actor = direct.actor();
+        Member target = direct.target();
         Conversation conversation = repository.openDirect(command.projectId(), actor, target);
         ConversationView view = repository.describeVisibleConversation(
             command.projectId(),
@@ -103,14 +106,6 @@ public class CollaborationConversationWriteService {
             command.readAt()
         );
         return new AdvanceReadResult(conversation, position);
-    }
-
-    private static BusinessException memberNotFound() {
-        return new BusinessException(
-            "COLLAB_MEMBER_NOT_FOUND",
-            "目标成员不存在或不属于当前项目",
-            HttpStatus.NOT_FOUND
-        );
     }
 
     private static BusinessException conversationNotFound() {

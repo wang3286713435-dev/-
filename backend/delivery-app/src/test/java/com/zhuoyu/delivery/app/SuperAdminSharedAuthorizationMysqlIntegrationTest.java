@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zhuoyu.delivery.core.project.repository.ProjectAccessRepository;
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.auth.repository.JdbcUnifiedSessionRevocationRepository;
+import com.zhuoyu.delivery.core.auth.repository.JdbcAuthorizationMutationLockRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.core.user.repository.EmployeeManagementRepository;
@@ -37,6 +39,9 @@ class SuperAdminSharedAuthorizationMysqlIntegrationTest {
             new SystemRoleRepository(jdbc),
             new UnifiedSessionRevocationService(
                 new JdbcUnifiedSessionRevocationRepository(jdbc)
+            ),
+            new AuthorizationMutationLockService(
+                new JdbcAuthorizationMutationLockRepository(jdbc)
             )
         );
         var projectAccess = new ProjectAccessRepository(jdbc);

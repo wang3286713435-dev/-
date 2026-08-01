@@ -1,5 +1,25 @@
 // Generated from the backend OpenAPI document. Do not edit by hand.
 
+export const DIRECT_CONVERSATION_STATES = ['AVAILABLE', 'SELF', 'REQUESTER_CHAT_FORBIDDEN', 'TARGET_CHAT_UNAVAILABLE', 'EXTERNAL', 'MEMBER_DISABLED'] as const;
+export type DirectConversationState = (typeof DIRECT_CONVERSATION_STATES)[number];
+
+export interface CollaborationProjectMemberDirectoryEntry {
+  memberId: number;
+  userId: number;
+  displayName: string;
+  phoneMasked: string | null;
+  memberType: string;
+  unitId: number | null;
+  unitName: string | null;
+  roleIds: number[];
+  roleNames: string[];
+  status: string;
+  authVersion: number;
+  directConversationState: DirectConversationState;
+  directConversationTargetId: string | null;
+  isCurrentUser: boolean;
+}
+
 export const COLLABORATION_MESSAGE_TYPES = ['TEXT'] as const;
 export type CollaborationMessageType = (typeof COLLABORATION_MESSAGE_TYPES)[number];
 

@@ -6,6 +6,7 @@ import { effectScope, nextTick, ref } from 'vue';
 import { useProjectWorkspace } from './useProjectWorkspace';
 import { ApiError } from '@/lib/api';
 import { saveProjectSession } from '@/lib/session';
+import { createProjectWorkspaceLifecycleStore } from '@/stores/useProjectWorkspaceLifecycleStore';
 import type {
   CollaborationProjectContext,
   CollaborationProjectSession
@@ -260,4 +261,45 @@ test('a disposed workspace request cannot mutate public cache used by the next p
     storage.getItem('zhuoyu:collaboration:workspace:active')
   )) as { projectId: number };
   assert.equal(stored.projectId, 504);
+});
+
+test('ready workspace publishes public lifecycle and clears it on project change and disposal', async () => {
+  const projectParam = ref('503');
+  const lifecycleStore = createProjectWorkspaceLifecycleStore();
+  const nextProject = deferred<CollaborationProjectContext>();
+  const scope = effectScope();
+  const workspace = scope.run(() => useProjectWorkspace({
+    projectId: projectParam,
+    storage: createStorage(),
+    lifecycleStore,
+    fetchContext: async (projectId) => projectId === 504
+      ? nextProject.promise
+      : {
+        ...context(projectId),
+        permissions: ['COLLAB:ENTER:PROJECT', 'CHAT:VIEW:PROJECT']
+      }
+  }));
+  assert.ok(workspace);
+  await flushWorkspace();
+  assert.equal(lifecycleStore.active.value?.projectId, 503);
+  assert.deepEqual(
+    lifecycleStore.active.value?.permissions,
+    ['COLLAB:ENTER:PROJECT', 'CHAT:VIEW:PROJECT']
+  );
+
+  projectParam.value = '504';
+  await nextTick();
+  assert.equal(lifecycleStore.active.value, null);
+  nextProject.resolve({
+    ...context(504),
+    permissions: ['COLLAB:ENTER:PROJECT', 'CHAT:VIEW:PROJECT']
+  });
+  await flushWorkspace();
+  assert.equal(
+    (lifecycleStore.active.value as { projectId: number } | null)?.projectId,
+    504
+  );
+
+  scope.stop();
+  assert.equal(lifecycleStore.active.value, null);
 });

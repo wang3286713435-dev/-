@@ -147,6 +147,38 @@ public class ProjectAuthorizationApplicationService {
         return Collections.unmodifiableSet(allowedProjectIds);
     }
 
+    public Set<Long> listAllowedUserIds(
+        Long projectId,
+        Collection<Long> userIds,
+        String permissionCode,
+        String requestedScope
+    ) {
+        if (projectId == null || projectId <= 0) {
+            return Set.of();
+        }
+        LinkedHashSet<Long> requestedUserIds = new LinkedHashSet<>();
+        if (userIds != null) {
+            userIds.stream().filter(java.util.Objects::nonNull).forEach(requestedUserIds::add);
+        }
+        if (requestedUserIds.isEmpty()) {
+            return Set.of();
+        }
+        String normalizedPermission = normalize(permissionCode);
+        String normalizedScope = normalize(requestedScope);
+        if (normalizedPermission.isEmpty() || !SUPPORTED_SCOPES.contains(normalizedScope)) {
+            return Set.of();
+        }
+        Set<Long> allowed = new HashSet<>(repository.findAllowedUserIdsForProject(
+            projectId,
+            List.copyOf(requestedUserIds),
+            normalizedPermission,
+            normalizedScope
+        ));
+        LinkedHashSet<Long> ordered = new LinkedHashSet<>();
+        requestedUserIds.stream().filter(allowed::contains).forEach(ordered::add);
+        return Collections.unmodifiableSet(ordered);
+    }
+
     private static <T> Set<T> safeSet(Set<T> values) {
         return values == null ? Set.of() : values;
     }

@@ -53,16 +53,21 @@ public class ProjectTeamWriteGuard {
     }
 
     private ProjectMembership requireLockedManager(Long actorUserId, Long projectId) {
+        coreMemberships.lockProjectForShare(projectId);
         ProjectSpace space = projectSpaces.findByProjectIdForUpdate(projectId)
             .filter(candidate -> candidate.status() == ProjectSpace.Status.ACTIVE)
             .orElseThrow(ProjectTeamWriteGuard::managerRequired);
         if (!projectId.equals(space.projectId())) {
             throw managerRequired();
         }
+        boolean currentProjectAdmin = coreMemberships
+            .lockActiveProjectMembersInOrder(projectId, java.util.List.of(actorUserId))
+            .stream()
+            .anyMatch(role -> actorUserId.equals(role.userId())
+                && "PROJECT_ADMIN".equals(role.roleCode()));
         ProjectMembership actor = memberships.findInternalByProjectAndUserForUpdate(projectId, actorUserId)
             .filter(ProjectMembership::isActive)
             .orElseThrow(ProjectTeamWriteGuard::managerRequired);
-        boolean currentProjectAdmin = coreMemberships.isActiveProjectAdmin(projectId, actorUserId);
         boolean currentProjectOwner = roles.memberHasRole(
             projectId,
             actor.id(),

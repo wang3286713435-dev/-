@@ -60,7 +60,7 @@ public class CollaborationPortalController {
     }
 
     @GetMapping("/api/collaboration/projects/{projectId}/members")
-    public ResponseEntity<ApiResponse<List<PortalDtos.ProjectMember>>> members(
+    public ResponseEntity<ApiResponse<List<PortalDtos.CollaborationProjectMemberDirectoryEntry>>> members(
         @PathVariable Long projectId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
     ) {

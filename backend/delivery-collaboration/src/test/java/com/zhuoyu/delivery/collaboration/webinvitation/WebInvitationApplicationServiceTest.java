@@ -329,9 +329,15 @@ class WebInvitationApplicationServiceTest {
             new WebInvitationRepository.AssignableRole(
                 81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false
             ));
-        when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.of(
-            new WebInvitationAccountGateway.ExistingAccount(41L, "company-hash", "ACTIVE", "COMPANY")
-        ));
+        var companyAccount = new WebInvitationAccountGateway.ExistingAccount(
+            41L, "company-hash", "ACTIVE", "COMPANY"
+        );
+        when(accounts.findByNormalizedPhone("+8613800138000"))
+            .thenReturn(Optional.of(companyAccount));
+        when(accounts.lockByIdAndNormalizedPhoneForActivation(
+            41L,
+            "+8613800138000"
+        )).thenReturn(Optional.of(companyAccount));
         var service = service(
             invitations,
             accounts,
@@ -370,11 +376,15 @@ class WebInvitationApplicationServiceTest {
                 null, 82L, "ISSUED", now.plusSeconds(3600), null, null, 8L
             ),
             new WebInvitationRepository.AssignableRole(82L, "OBSERVER", "只读观察者", false));
-        when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.of(
-            new WebInvitationAccountGateway.ExistingAccount(
-                42L, "{bcrypt}existing-hash", "ACTIVE", "COLLAB_EXTERNAL"
-            )
-        ));
+        var existingAccount = new WebInvitationAccountGateway.ExistingAccount(
+            42L, "{bcrypt}existing-hash", "ACTIVE", "COLLAB_EXTERNAL"
+        );
+        when(accounts.findByNormalizedPhone("+8613800138000"))
+            .thenReturn(Optional.of(existingAccount));
+        when(accounts.lockByIdAndNormalizedPhoneForActivation(
+            42L,
+            "+8613800138000"
+        )).thenReturn(Optional.of(existingAccount));
         when(passwordEncoder.matches("OriginalPwd!8", "{bcrypt}existing-hash")).thenReturn(true);
         when(invitations.markActivated(504L, 91L, 42L, now)).thenReturn(true);
         when(accounts.upsertExternalMember(504L, 42L, null, 8L)).thenReturn(62L);
@@ -402,6 +412,66 @@ class WebInvitationApplicationServiceTest {
         verify(passwordEncoder, never()).encode(any());
         verify(accounts).ensureProjectViewerAccess(42L, 504L, 8L);
         verify(accounts).replaceMemberRole(504L, 62L, 82L, 8L);
+    }
+
+    @Test
+    void existingExternalAccountRejectsOldPasswordAfterLockedCredentialRefresh() {
+        Instant now = Instant.parse("2026-07-13T08:00:00Z");
+        var tokenCodec = new CollaborationTokenCodec();
+        String activationId = tokenCodec.randomToken();
+        var hasher = new ProviderSubjectHasher("test-web-invitation-pepper");
+        WebInvitationRepository invitations = mock(WebInvitationRepository.class);
+        WebInvitationAccountGateway accounts = mock(WebInvitationAccountGateway.class);
+        PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+        stubActivation(invitations, tokenCodec, activationId,
+            new WebInvitationRepository.ActivationInvitation(
+                91L, 504L, "乙项目", "张工",
+                hasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000"),
+                null, 82L, "ISSUED", now.plusSeconds(3600), null, null, 8L
+            ),
+            new WebInvitationRepository.AssignableRole(
+                82L, "OBSERVER", "只读观察者", false
+            ));
+        when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(
+            Optional.of(new WebInvitationAccountGateway.ExistingAccount(
+                42L, "{bcrypt}old-hash", "ACTIVE", "COLLAB_EXTERNAL"
+            ))
+        );
+        when(accounts.lockByIdAndNormalizedPhoneForActivation(
+            42L,
+            "+8613800138000"
+        )).thenReturn(Optional.of(new WebInvitationAccountGateway.ExistingAccount(
+            42L, "{bcrypt}new-hash", "ACTIVE", "COLLAB_EXTERNAL"
+        )));
+        var service = service(
+            invitations,
+            accounts,
+            tokenCodec,
+            hasher,
+            new PhoneNumberNormalizer(),
+            passwordEncoder,
+            Clock.fixed(now, ZoneOffset.UTC),
+            mock(ProjectAuditService.class)
+        );
+
+        assertThatThrownBy(() -> service.activate(
+            activationId,
+            new WebInvitationDtos.ActivationRequest(
+                "13800138000",
+                "张工",
+                "OriginalPwd!8"
+            )
+        ))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode())
+                    .isEqualTo("COLLAB_WEB_INVITATION_UNAVAILABLE")
+            );
+
+        verify(passwordEncoder).matches("OriginalPwd!8", "{bcrypt}new-hash");
+        verify(invitations, never()).markActivated(any(), any(), any(), any());
+        verify(accounts, never()).ensureProjectViewerAccess(any(), any(), any());
+        verify(accounts, never()).upsertExternalMember(any(), any(), any(), any());
+        verify(accounts, never()).replaceMemberRole(any(), any(), any(), any());
     }
 
     @ParameterizedTest

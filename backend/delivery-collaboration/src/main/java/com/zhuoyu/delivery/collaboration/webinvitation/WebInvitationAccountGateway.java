@@ -6,6 +6,11 @@ public interface WebInvitationAccountGateway {
 
     Optional<ExistingAccount> findByNormalizedPhone(String normalizedPhone);
 
+    Optional<ExistingAccount> lockByIdAndNormalizedPhoneForActivation(
+        Long userId,
+        String normalizedPhone
+    );
+
     Long createExternalAccount(NewExternalAccount account);
 
     void ensureProjectViewerAccess(Long userId, Long projectId, Long actorUserId);

@@ -96,7 +96,7 @@ test('gate A keeps viewer disabled and never exposes a viewer launch action', ()
   assert.doesNotMatch(bim, /createViewerSession|GlandarCollaborationViewer|viewerTicket|workspace\.token/);
 });
 
-test('team composes a read-only authoritative project directory', () => {
+test('team composes the authoritative project contacts directory and direct handoff', () => {
   const source = viewSource('ProjectTeamView');
 
   assert.match(source, /<TeamTabs/);
@@ -106,9 +106,81 @@ test('team composes a read-only authoritative project directory', () => {
   assert.match(source, /useProjectWorkspace\(\)/);
   assert.match(source, /:show-invitations="false"/);
   assert.match(source, /:can-manage="false"/);
-  assert.match(source, /项目管理平台统一维护，本页只读展示/);
+  assert.match(source, /<h1>项目通讯录<\/h1>/);
+  assert.match(source, /当前项目内的员工/);
+  assert.match(source, /@start-direct="handleStartDirectConversation"/);
+  assert.match(source, /createMemberDirectConversationController/);
+  assert.match(source, /startDirectConversation\([\s\S]*\{\s*signal\s*\}/s);
+  assert.match(source, /directConversationHandoffStore\.write\(/);
+  assert.match(source, /name:\s*'project-messages'[\s\S]*query:\s*\{\s*directTarget\s*\}/s);
+  assert.match(source, /clearActiveProjectSession\(window\.sessionStorage\)/);
+  assert.match(source, /router\.replace\('\/projects'\)/);
   assert.doesNotMatch(source, /readProjectSession|fetchCollaborationProjectContext|workspace\.token/);
   assert.doesNotMatch(source, /TeamInvitationsPanel|TEAM['"],\s*['"]MANAGE|roleCode\s*===\s*['"]PROJECT_(?:OWNER|ADMIN)['"]|createWebInvitation|localStorage|console\./);
+});
+
+test('team clears only its matching handoff version when message navigation fails', () => {
+  const source = viewSource('ProjectTeamView');
+
+  assert.match(
+    source,
+    /const handoffVersion = directConversationHandoffStore\.write\([\s\S]*const navigationFailure = await router\.push\(/s
+  );
+  assert.match(
+    source,
+    /if \(navigationFailure\) \{\s*clearPreparedHandoff\(handoffVersion\);\s*\}/s
+  );
+  assert.match(
+    source,
+    /catch \(error\) \{\s*clearPreparedHandoff\(handoffVersion\);\s*throw error/s
+  );
+  assert.match(
+    source,
+    /function clearPreparedHandoff\(\s*version: DirectConversationHandoffVersion\s*\): void \{\s*directConversationHandoffStore\.clear\(version\);\s*if \(pendingHandoffVersion === version\) \{\s*pendingHandoffVersion = null;\s*\}\s*\}/s
+  );
+});
+
+test('team preserves a prepared target handoff on navigation unmount and clears an ordinary unmount', () => {
+  const source = viewSource('ProjectTeamView');
+
+  assert.match(
+    source,
+    /const handoffVersion = directConversationHandoffStore\.write\([\s\S]*pendingHandoffVersion = handoffVersion;\s*try \{/s
+  );
+  assert.match(
+    source,
+    /onUnmounted\(\(\) => \{\s*directController\.invalidate\(\);\s*if \(pendingHandoffVersion === null\) \{\s*directConversationHandoffStore\.clear\(\);\s*\}\s*\}\)/s
+  );
+});
+
+test('new intent and workspace changes clear only the currently pending handoff version', () => {
+  const source = viewSource('ProjectTeamView');
+
+  assert.match(
+    source,
+    /function clearPendingHandoff\(\): void \{\s*const version = pendingHandoffVersion;\s*if \(version === null\) \{\s*directConversationHandoffStore\.clear\(\);\s*return;\s*\}\s*clearPreparedHandoff\(version\);\s*\}/s
+  );
+  assert.match(
+    source,
+    /function handleStartDirectConversation\([\s\S]*clearPendingHandoff\(\);\s*void directController\.start\(/s
+  );
+  assert.match(
+    source,
+    /\(nextSession, previousSession\) => \{[\s\S]*if \(nextSession === previousSession\) return;\s*directController\.invalidate\(\);\s*clearPendingHandoff\(\);/s
+  );
+  assert.match(
+    source,
+    /onUnauthorized: async \(\) => \{\s*clearActiveProjectSession\(window\.sessionStorage\);\s*clearPendingHandoff\(\);/s
+  );
+});
+
+test('a direct-message 403 refreshes context and then forces the member directory to reload', () => {
+  const source = viewSource('ProjectTeamView');
+
+  assert.match(
+    source,
+    /onForbidden: async \(\) => \{\s*await loadTeam\(\);\s*if \(workspacePageState\.value === 'ready'\) \{\s*panelRevision\.value \+= 1;\s*\}\s*\}/s
+  );
 });
 
 test('direct team access checks project-wide directory permission before mounting any team panel', () => {

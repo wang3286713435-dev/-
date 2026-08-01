@@ -60,6 +60,7 @@ public class PlatformContractOpenApiConfiguration {
         "MobileViewerSessionDto",
         "PendingDownloadDto",
         "PendingDownloadListResponse",
+        "CollaborationProjectMemberDirectoryEntry",
         "MemberSummary",
         "Message",
         "ConversationSummary",
@@ -143,6 +144,14 @@ public class PlatformContractOpenApiConfiguration {
         addEnum(contractComponents, "MobileNotificationDeliveryState", List.of(
             "DISABLED", "NOT_BOUND", "READY", "UNAVAILABLE"
         ));
+        addEnum(contractComponents, "DirectConversationState", List.of(
+            "AVAILABLE",
+            "SELF",
+            "REQUESTER_CHAT_FORBIDDEN",
+            "TARGET_CHAT_UNAVAILABLE",
+            "EXTERNAL",
+            "MEMBER_DISABLED"
+        ));
         addGenericEnvelopes(contractComponents);
         addRecursiveMenuChildren(contractComponents);
 
@@ -174,6 +183,12 @@ public class PlatformContractOpenApiConfiguration {
             "MobileMessagingNotificationStatus",
             "deliveryState",
             "MobileNotificationDeliveryState"
+        );
+        useEnum(
+            components,
+            "CollaborationProjectMemberDirectoryEntry",
+            "directConversationState",
+            "DirectConversationState"
         );
 
         restrictString(components, "MobileSessionDto", "tokenType", "Bearer");
@@ -315,6 +330,9 @@ public class PlatformContractOpenApiConfiguration {
         ));
         fields.put("MobileViewerSessionDto", List.of("fileName", "viewerTicket", "returnPath"));
         fields.put("PendingDownloadDto", List.of("webUrl"));
+        fields.put("CollaborationProjectMemberDirectoryEntry", List.of(
+            "phoneMasked", "unitId", "unitName", "directConversationTargetId"
+        ));
         fields.put("ConversationSummary", List.of("counterpart", "lastMessage"));
         fields.put("ConversationListResponse", List.of("nextCursor", "incrementalCursor"));
         fields.put("MessagePage", List.of("olderCursor", "incrementalCursor"));

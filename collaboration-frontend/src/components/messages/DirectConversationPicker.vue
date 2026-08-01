@@ -17,10 +17,24 @@
       placeholder="输入姓名"
       @input="handleSearch"
     />
-    <div v-if="loading" class="direct-conversation-picker__loading" role="status">
+    <p
+      v-if="busyMemberId"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      正在创建一对一对话…
+    </p>
+    <div v-if="loading" class="direct-conversation-picker__loading" role="status" aria-live="polite">
       正在读取项目成员…
     </div>
-    <p v-else-if="errorMessage" class="form-message form-message--error" role="alert">
+    <p
+      v-else-if="errorMessage"
+      class="form-message form-message--error"
+      role="alert"
+      aria-live="assertive"
+    >
       {{ errorMessage }}
     </p>
     <ul v-else class="direct-conversation-picker__list">
@@ -28,6 +42,7 @@
         <button
           type="button"
           :disabled="busyMemberId === candidate.memberId"
+          :aria-busy="busyMemberId === candidate.memberId"
           @click="$emit('select', candidate.memberId)"
         >
           <span class="direct-conversation-picker__avatar" aria-hidden="true">
@@ -37,7 +52,8 @@
             <strong>{{ candidate.displayName }}</strong>
             <small>项目成员</small>
           </span>
-          <span aria-hidden="true">{{ busyMemberId === candidate.memberId ? '创建中…' : '对话' }}</span>
+          <span v-if="busyMemberId === candidate.memberId" aria-hidden="true">创建中…</span>
+          <span v-else aria-hidden="true">对话</span>
         </button>
       </li>
     </ul>

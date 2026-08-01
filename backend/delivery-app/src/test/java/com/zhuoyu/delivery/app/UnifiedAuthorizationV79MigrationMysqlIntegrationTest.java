@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.app;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
@@ -92,7 +93,8 @@ class UnifiedAuthorizationV79MigrationMysqlIntegrationTest {
         var roleRepository = new SystemRoleRepository(jdbc);
         var systemRoles = new SystemRoleApplicationService(
             roleRepository,
-            mock(UnifiedSessionRevocationService.class)
+            mock(UnifiedSessionRevocationService.class),
+            mock(AuthorizationMutationLockService.class)
         );
         var authorization = new ProjectAuthorizationApplicationService(
             new PermissionRepository(jdbc),

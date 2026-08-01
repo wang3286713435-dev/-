@@ -5,12 +5,13 @@ import com.zhuoyu.delivery.collaboration.identity.repository.ProviderIdentityBin
 import com.zhuoyu.delivery.collaboration.identity.repository.ProviderIdentityBindingRepository.IdentityBinding;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import com.zhuoyu.delivery.shared.exception.BusinessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -59,9 +60,8 @@ public class CollaborationMobileIdentityStore implements MobileIdentityStore {
             }
         }
         Map<Long, UserAccount> matches = new LinkedHashMap<>();
-        for (String candidate : candidates) {
-            users.findByPhoneNumber(candidate).ifPresent(user -> matches.putIfAbsent(user.id(), user));
-        }
+        users.findActiveByPhoneNumbers(List.copyOf(candidates))
+            .forEach(user -> matches.putIfAbsent(user.id(), user));
         if (matches.size() > 1) {
             throw new BusinessException(
                 "MOBILE_IDENTITY_PHONE_CONFLICT",

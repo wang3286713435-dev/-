@@ -245,8 +245,11 @@ test('message send uses the frozen route and never submits project or sender ide
 test('direct conversation creation submits only one opaque project member id', async () => {
   let capturedInput: RequestInfo | URL | undefined;
   let capturedInit: RequestInit | undefined;
+  const abortController = new AbortController();
   await startDirectConversation(workspace, {
     memberId: 'mbr_0123456789abcdef0123456789abcdef'
+  }, {
+    signal: abortController.signal
   }, async (input, init) => {
     capturedInput = input;
     capturedInit = init;
@@ -270,6 +273,7 @@ test('direct conversation creation submits only one opaque project member id', a
 
   assert.equal(capturedInput, '/api/collaboration/projects/503/direct-conversations');
   assert.equal(capturedInit?.method, 'POST');
+  assert.equal(capturedInit?.signal, abortController.signal);
   assert.deepEqual(JSON.parse(String(capturedInit?.body)), {
     memberId: 'mbr_0123456789abcdef0123456789abcdef'
   });

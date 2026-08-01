@@ -149,6 +149,81 @@ public class PermissionRepository {
         return result;
     }
 
+    public List<Long> findAllowedUserIdsForProject(
+        Long projectId,
+        Collection<Long> userIds,
+        String permissionCode,
+        String requestedScope
+    ) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbcTemplate.query("""
+            SELECT DISTINCT candidate.id
+            FROM core_users candidate
+            JOIN core_projects project
+              ON project.id = :projectId
+             AND project.deleted = 0
+             AND project.status = 'ACTIVE'
+             AND COALESCE(project.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            WHERE candidate.id IN (:userIds)
+              AND candidate.account_type = 'COMPANY'
+              AND candidate.status = 'ACTIVE'
+              AND candidate.deleted = 0
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM core_user_project_roles user_role
+                      JOIN core_roles role
+                        ON role.id = user_role.role_id
+                       AND role.deleted = 0
+                       AND role.template_status = 'ACTIVE'
+                      JOIN core_role_permissions assignment
+                        ON assignment.role_id = role.id
+                       AND assignment.deleted = 0
+                      JOIN core_permissions permission
+                        ON permission.id = assignment.permission_id
+                       AND permission.deleted = 0
+                      WHERE user_role.user_id = candidate.id
+                        AND user_role.project_id = project.id
+                        AND user_role.deleted = 0
+                        AND permission.code = :permissionCode
+                        AND (
+                            assignment.data_scope = 'PROJECT'
+                            OR assignment.data_scope = :requestedScope
+                            OR (
+                                :requestedScope = 'SELF'
+                                AND assignment.data_scope IN (
+                                    'UNIT', 'DISCIPLINE', 'SHARED'
+                                )
+                            )
+                        )
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM core_user_system_roles system_assignment
+                      JOIN core_system_roles system_role
+                        ON system_role.id = system_assignment.system_role_id
+                       AND system_role.code = 'SUPER_ADMIN'
+                       AND system_role.deleted = 0
+                      JOIN core_permissions catalog_permission
+                        ON catalog_permission.code = :permissionCode
+                       AND catalog_permission.deleted = 0
+                      WHERE system_assignment.user_id = candidate.id
+                        AND system_assignment.deleted = 0
+                  )
+              )
+            ORDER BY candidate.id
+            """,
+            new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("userIds", userIds)
+                .addValue("permissionCode", permissionCode)
+                .addValue("requestedScope", requestedScope),
+            (resultSet, rowNum) -> resultSet.getLong("id")
+        );
+    }
+
     public List<ScopedPermissionGrant> findAllEffective() {
         return jdbcTemplate.query("""
             SELECT code, name, 'PROJECT' AS data_scopes

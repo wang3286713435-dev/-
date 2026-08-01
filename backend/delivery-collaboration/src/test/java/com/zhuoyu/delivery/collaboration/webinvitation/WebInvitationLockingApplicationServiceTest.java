@@ -124,7 +124,7 @@ class WebInvitationLockingApplicationServiceTest {
     }
 
     @Test
-    void activationReadsProjectWithoutLockThenLocksProjectInvitationRoleAndUnitInOrder() {
+    void activationLocksProjectBeforeSpaceInvitationRoleAndUnit() {
         String activationId = tokenCodec.randomToken();
         String tokenHash = tokenCodec.sha256(activationId);
         String phoneHash = subjectHasher.hash("PHONE", "COLLAB_WEB_INVITATION", "+8613800138000");
@@ -143,11 +143,15 @@ class WebInvitationLockingApplicationServiceTest {
             new WebInvitationRepository.AssignableRole(81L, "EXTERNAL_PARTICIPANT", "受邀外部方", false)
         ));
         when(invitations.isAssignableUnitForUpdate(503L, 71L)).thenReturn(true);
-        when(accounts.findByNormalizedPhone("+8613800138000")).thenReturn(Optional.of(
-            new WebInvitationAccountGateway.ExistingAccount(
-                42L, "{bcrypt}existing", "ACTIVE", "COLLAB_EXTERNAL"
-            )
-        ));
+        var existingAccount = new WebInvitationAccountGateway.ExistingAccount(
+            42L, "{bcrypt}existing", "ACTIVE", "COLLAB_EXTERNAL"
+        );
+        when(accounts.findByNormalizedPhone("+8613800138000"))
+            .thenReturn(Optional.of(existingAccount));
+        when(accounts.lockByIdAndNormalizedPhoneForActivation(
+            42L,
+            "+8613800138000"
+        )).thenReturn(Optional.of(existingAccount));
         when(passwordEncoder.matches("OriginalPwd!8", "{bcrypt}existing")).thenReturn(true);
         when(invitations.markActivated(503L, 91L, 42L, NOW)).thenReturn(true);
         when(accounts.upsertExternalMember(503L, 42L, 71L, 7L)).thenReturn(61L);
@@ -160,15 +164,15 @@ class WebInvitationLockingApplicationServiceTest {
         assertThat(response.projectId()).isEqualTo(503L);
         InOrder order = inOrder(invitations, projectSpaces);
         order.verify(invitations).findProjectIdByTokenHash(tokenHash);
-        order.verify(projectSpaces).findByProjectIdForUpdate(503L);
         order.verify(invitations).isActiveCoreProjectForUpdate(503L);
+        order.verify(projectSpaces).findByProjectIdForUpdate(503L);
         order.verify(invitations).findForUpdate(503L, tokenHash);
         order.verify(invitations).findAssignableRoleForUpdate(503L, 81L);
         order.verify(invitations).isAssignableUnitForUpdate(503L, 71L);
     }
 
     @Test
-    void unavailableCoreProjectStopsAfterProjectSpaceLockBeforeInvitationAndAccountSideEffects() {
+    void unavailableCoreProjectStopsBeforeSpaceInvitationAndAccountSideEffects() {
         String activationId = tokenCodec.randomToken();
         String tokenHash = tokenCodec.sha256(activationId);
         when(invitations.findProjectIdByTokenHash(tokenHash)).thenReturn(Optional.of(503L));
@@ -186,8 +190,8 @@ class WebInvitationLockingApplicationServiceTest {
 
         InOrder order = inOrder(invitations, projectSpaces);
         order.verify(invitations).findProjectIdByTokenHash(tokenHash);
-        order.verify(projectSpaces).findByProjectIdForUpdate(503L);
         order.verify(invitations).isActiveCoreProjectForUpdate(503L);
+        verify(projectSpaces, never()).findByProjectIdForUpdate(any());
         verify(invitations, never()).findForUpdate(any(), any());
         verifyNoInteractions(accounts);
     }

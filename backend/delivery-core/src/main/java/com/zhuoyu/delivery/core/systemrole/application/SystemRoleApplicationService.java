@@ -1,11 +1,14 @@
 package com.zhuoyu.delivery.core.systemrole.application;
 
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -13,13 +16,16 @@ public class SystemRoleApplicationService {
 
     private final SystemRoleRepository repository;
     private final UnifiedSessionRevocationService sessionRevocations;
+    private final AuthorizationMutationLockService authorizationLocks;
 
     public SystemRoleApplicationService(
         SystemRoleRepository repository,
-        UnifiedSessionRevocationService sessionRevocations
+        UnifiedSessionRevocationService sessionRevocations,
+        AuthorizationMutationLockService authorizationLocks
     ) {
         this.repository = repository;
         this.sessionRevocations = sessionRevocations;
+        this.authorizationLocks = authorizationLocks;
     }
 
     public boolean isSuperAdmin(Long userId) {
@@ -40,18 +46,38 @@ public class SystemRoleApplicationService {
         }
     }
 
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockSuperAdminManagementWrite(
+        Long operatorId,
+        Collection<Long> targetUserIds
+    ) {
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockAllExistingProjectsForSuperAdminMutation();
+        List<Long> userIds = java.util.stream.Stream.concat(
+                java.util.stream.Stream.of(operatorId),
+                targetUserIds == null
+                    ? java.util.stream.Stream.empty()
+                    : targetUserIds.stream()
+            )
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .sorted()
+            .toList();
+        authorizationLocks.lockCompanyUsersForManagementMutation(userIds);
+        requireSuperAdmin(operatorId);
+    }
+
     public List<String> listSystemRoleCodes(Long userId) {
         return List.copyOf(repository.findActiveRoleCodes(userId));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<String> updateSuperAdmin(
         Long operatorId,
         Long userId,
         boolean enabled,
         boolean confirmed
     ) {
-        requireSuperAdmin(operatorId);
         if (!confirmed) {
             throw new BusinessException(
                 "CORE_SYSTEM_ROLE_CONFIRMATION_REQUIRED",
@@ -59,6 +85,21 @@ public class SystemRoleApplicationService {
                 HttpStatus.BAD_REQUEST
             );
         }
+        authorizationLocks.lockSuperAdminMutex();
+        List<Long> projectIds =
+            authorizationLocks.lockAllActiveProjectsForSuperAdminMutation();
+        Long projectAdminRoleId = repository.findProjectAdminRoleId();
+        List<Long> lockedUsers = java.util.stream.Stream.of(operatorId, userId)
+            .distinct()
+            .sorted()
+            .toList();
+        authorizationLocks.lockUsersForSuperAdminMutation(lockedUsers);
+        requireSuperAdmin(operatorId);
+        authorizationLocks.lockSuperAdminChildren(
+            List.of(userId),
+            projectIds,
+            projectAdminRoleId
+        );
         if (!repository.isActiveCompanyUser(userId)) {
             throw new BusinessException(
                 "CORE_SYSTEM_ROLE_TARGET_INVALID",
@@ -94,7 +135,84 @@ public class SystemRoleApplicationService {
 
     @Transactional
     public void grantActiveSuperAdminsToProject(Long projectId, Long operatorId) {
-        repository.grantActiveSuperAdminsToProject(projectId, operatorId);
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockProjectsForSuperAdminMutation(List.of(projectId));
+        FrozenSuperAdmins frozen = freezeActiveSuperAdminsAfterProjectLocked();
+        materializeFrozenProjectGrant(frozen, projectId, operatorId);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockSuperAdminProjectMutation() {
+        authorizationLocks.lockSuperAdminMutex();
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockAllExistingProjectsBeforeSuperAdminUsers() {
+        authorizationLocks.lockAllExistingProjectsForSuperAdminMutation();
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public FrozenSuperAdmins freezeActiveSuperAdminsAfterProjectLocked() {
+        List<Long> userIds = repository.findActiveRoleUserIds(
+            SystemRoleRepository.SUPER_ADMIN
+        );
+        authorizationLocks.lockUsersForSuperAdminMutation(userIds);
+        return new FrozenSuperAdmins(
+            List.copyOf(userIds),
+            repository.findProjectAdminRoleId()
+        );
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void materializeFrozenProjectGrant(
+        FrozenSuperAdmins frozen,
+        Long projectId,
+        Long operatorId
+    ) {
+        authorizationLocks.lockSuperAdminChildren(
+            frozen.userIds(),
+            List.of(projectId),
+            frozen.projectAdminRoleId()
+        );
+        repository.grantUsersProjectAdmin(frozen.userIds(), projectId, operatorId);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockAccountStateChange(Long userId, boolean becomingActive) {
+        if (becomingActive) {
+            sessionRevocations.lockAuthorizationChange(userId);
+            return;
+        }
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockUsersForSuperAdminMutation(List.of(userId));
+        boolean assignedAfterLock = repository.hasAssignedRole(
+            userId,
+            SystemRoleRepository.SUPER_ADMIN
+        );
+        if (!becomingActive
+            && assignedAfterLock
+            && repository.hasActiveRole(userId, SystemRoleRepository.SUPER_ADMIN)
+            && repository.countActiveRole(SystemRoleRepository.SUPER_ADMIN) <= 1) {
+            throw new BusinessException(
+                "CORE_SUPER_ADMIN_LAST_ROLE_FORBIDDEN",
+                "必须至少保留一名启用中的超级管理员",
+                HttpStatus.CONFLICT
+            );
+        }
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockAccountDeletion(Long userId) {
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockAccountDeletion(userId);
+        if (repository.hasActiveRole(userId, SystemRoleRepository.SUPER_ADMIN)
+            && repository.countActiveRole(SystemRoleRepository.SUPER_ADMIN) <= 1) {
+            throw new BusinessException(
+                "CORE_SUPER_ADMIN_LAST_ROLE_FORBIDDEN",
+                "必须至少保留一名启用中的超级管理员",
+                HttpStatus.CONFLICT
+            );
+        }
     }
 
     @Transactional
@@ -104,5 +222,8 @@ public class SystemRoleApplicationService {
             operatorId,
             "PROJECT_ROLE_CHANGED"
         );
+    }
+
+    public record FrozenSuperAdmins(List<Long> userIds, Long projectAdminRoleId) {
     }
 }

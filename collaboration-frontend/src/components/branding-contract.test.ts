@@ -39,6 +39,15 @@ test('the shared brand component uses the official transparent mark as a decorat
   assert.match(content, /@error="hideBrokenImage"/);
 });
 
+test('workspace brand uses the official mark at the fixed 40 by 40 navigation size', () => {
+  const shell = source('./WorkspaceShell.vue');
+  const styles = source('../styles/main.css');
+
+  assert.match(shell, /<ZhuoyuBrandMark class="project-brand__logo"\s*\/>/);
+  assert.match(styles, /\.project-brand__logo\s*\{[^}]*height:\s*40px[^}]*width:\s*40px/s);
+  assert.match(shell, /卓羽项目协同/);
+});
+
 test('official brand assets retain their source bytes and are wired as browser icons', () => {
   assert.equal(
     sha256('../../public/zhuoyusmart/logo-mark.png'),

@@ -14,6 +14,10 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingDtos.SendMessageRequ
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Conversation;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedMember;
+import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource.CoreProjectMemberRole;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureGate;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
@@ -23,6 +27,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -79,6 +84,9 @@ class CollaborationMessagingTransactionPoolTest {
             ProjectAuthorizationApplicationService authorization =
                 mock(ProjectAuthorizationApplicationService.class);
             MessagingRepository repository = mock(MessagingRepository.class);
+            ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+            CoreProjectMembershipSource coreMemberships =
+                mock(CoreProjectMembershipSource.class);
             MessagingPublicIdGenerator publicIds = mock(MessagingPublicIdGenerator.class);
             CollaborationMessagingProperties properties = new CollaborationMessagingProperties();
             properties.setEnabled(true);
@@ -87,6 +95,21 @@ class CollaborationMessagingTransactionPoolTest {
             Member sender = actor();
             Conversation conversation = discussion();
             when(workspaceAccess.requireProjectAccess(PROJECT_ID, null)).thenReturn(context());
+            when(projectSpaces.findByProjectIdForUpdate(PROJECT_ID)).thenReturn(Optional.of(
+                new ProjectSpace(1L, PROJECT_ID, ProjectSpace.Status.ACTIVE, 7L, NOW)
+            ));
+            when(coreMemberships.lockActiveProjectMembersInOrder(
+                PROJECT_ID,
+                List.of(sender.userId())
+            )).thenReturn(List.of(
+                new CoreProjectMemberRole(sender.userId(), "DELIVERY_ENGINEER")
+            ));
+            when(authorization.listAllowedUserIds(
+                org.mockito.ArgumentMatchers.eq(PROJECT_ID),
+                org.mockito.ArgumentMatchers.eq(List.of(sender.userId())),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq("PROJECT")
+            )).thenReturn(Set.of(sender.userId()));
             when(repository.lockCoreUsersInOrder(List.of(sender.userId())))
                 .thenReturn(List.of(sender.userId()));
             when(repository.lockInternalMembersInOrder(PROJECT_ID, List.of(sender.id())))
@@ -115,7 +138,9 @@ class CollaborationMessagingTransactionPoolTest {
                     publicIds,
                     Clock.fixed(NOW, ZoneOffset.UTC),
                     audit,
-                    authorization
+                    authorization,
+                    projectSpaces,
+                    coreMemberships
                 ),
                 transactionManager
             );
@@ -132,7 +157,12 @@ class CollaborationMessagingTransactionPoolTest {
                     Clock.fixed(NOW, ZoneOffset.UTC),
                     audit,
                     writer,
-                    new CollaborationConversationWriteService(repository, authorization)
+                    new CollaborationConversationWriteService(
+                        repository,
+                        authorization,
+                        projectSpaces,
+                        coreMemberships
+                    )
                 ),
                 transactionManager
             );

@@ -14,6 +14,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -94,12 +95,39 @@ class CollaborationMobileIdentityStoreTest {
     }
 
     @Test
-    void rejectsEquivalentPhoneRowsInsteadOfAutoMergingTwoEmployees() {
+    void resolvesTheOnlyCurrentActiveEmployeeWhenHistoricalRowsShareThePhone() {
         ProviderIdentityBindingRepository bindings = mock(ProviderIdentityBindingRepository.class);
         UserAccountRepository users = mock(UserAccountRepository.class);
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
-        when(users.findByPhoneNumber("+8613800138000")).thenReturn(Optional.of(employee(42L, "+8613800138000")));
-        when(users.findByPhoneNumber("13800138000")).thenReturn(Optional.of(employee(43L, "13800138000")));
+        when(users.findActiveByPhoneNumbers(List.of(
+            "+8613800138000",
+            "13800138000",
+            "8613800138000"
+        ))).thenReturn(List.of(employee(488L, "13800138000")));
+        CollaborationMobileIdentityStore store = new CollaborationMobileIdentityStore(
+            bindings,
+            users,
+            jdbc,
+            Clock.systemUTC()
+        );
+
+        assertThat(store.findByEquivalentPhone("+8613800138000"))
+            .hasValueSatisfying(employee -> assertThat(employee.userId()).isEqualTo(488L));
+    }
+
+    @Test
+    void rejectsDuplicateCurrentActiveEmployeesInsteadOfSelectingTheFirstMatch() {
+        ProviderIdentityBindingRepository bindings = mock(ProviderIdentityBindingRepository.class);
+        UserAccountRepository users = mock(UserAccountRepository.class);
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(users.findActiveByPhoneNumbers(List.of(
+            "+8613800138000",
+            "13800138000",
+            "8613800138000"
+        ))).thenReturn(List.of(
+            employee(42L, "13800138000"),
+            employee(43L, "13800138000")
+        ));
         CollaborationMobileIdentityStore store = new CollaborationMobileIdentityStore(
             bindings,
             users,

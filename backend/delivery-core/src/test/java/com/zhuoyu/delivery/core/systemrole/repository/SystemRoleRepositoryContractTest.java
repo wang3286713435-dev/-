@@ -13,7 +13,7 @@ class SystemRoleRepositoryContractTest {
     );
 
     @Test
-    void lastSuperAdminCheckLocksActiveAssignmentsBeforeRevocation() throws Exception {
+    void lastSuperAdminCheckUsesConsistentReadUnderTheMutationMutex() throws Exception {
         String source = Files.readString(SOURCE);
         int methodStart = source.indexOf("public int countActiveRole");
         int methodEnd = source.indexOf("public boolean isActiveCompanyUser", methodStart);
@@ -21,7 +21,7 @@ class SystemRoleRepositoryContractTest {
         assertThat(methodStart).isGreaterThanOrEqualTo(0);
         assertThat(methodEnd).isGreaterThan(methodStart);
         assertThat(source.substring(methodStart, methodEnd))
-            .contains("FOR UPDATE");
+            .doesNotContain("FOR SHARE", "FOR UPDATE");
     }
 
     @Test

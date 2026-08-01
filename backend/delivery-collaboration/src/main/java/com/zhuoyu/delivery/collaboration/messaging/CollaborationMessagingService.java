@@ -241,7 +241,7 @@ public class CollaborationMessagingService {
                 HttpStatus.BAD_REQUEST
             );
         }
-        Member target = repository.findActiveInternalMember(projectId, targetPublicId)
+        Member target = repository.findActiveInternalMemberSnapshot(projectId, targetPublicId)
             .orElseThrow(CollaborationMessagingService::memberNotFound);
         var result = conversationWriteService.openDirect(
             new CollaborationConversationWriteService.OpenDirectCommand(
@@ -449,9 +449,23 @@ public class CollaborationMessagingService {
         SendMessageRequest request
     ) {
         Conversation conversation = null;
+        boolean currentActorDirect = MessagingAuditDetails.isConversationPublicId(
+            conversationId
+        ) && repository.isCurrentActorDirectConversation(
+            projectId,
+            conversationId.trim(),
+            actor.member()
+        );
         try {
             conversation = requireConversation(projectId, conversationId, actor.member());
-            ValidatedMessage validated = validateMessage(request, conversation, actor);
+            CollaborationMessageWriteService.DirectParticipantSnapshot directParticipants =
+                directParticipantSnapshot(projectId, conversation, actor.member());
+            ValidatedMessage validated = validateMessage(
+                request,
+                conversation,
+                actor,
+                directParticipants
+            );
             String digest = MessageRequestDigest.sha256(
                 validated.type(),
                 validated.text(),
@@ -466,7 +480,8 @@ public class CollaborationMessagingService {
                     validated.clientMessageKey(),
                     digest,
                     validated.text(),
-                    validated.mentions()
+                    validated.mentions(),
+                    directParticipants
                 )
             );
             conversation = result.conversation();
@@ -495,9 +510,25 @@ public class CollaborationMessagingService {
             String result = "COLLAB_MESSAGE_IDEMPOTENCY_CONFLICT".equals(exception.getCode())
                 ? "IDEMPOTENCY_CONFLICT"
                 : "REJECTED";
-            auditSendBestEffort(actor.context(), conversationId, null, result);
+            if (!isDirectConversationUnavailable(
+                conversation,
+                currentActorDirect,
+                exception
+            )) {
+                auditSendBestEffort(actor.context(), conversationId, null, result);
+            }
             throw exception;
         }
+    }
+
+    private static boolean isDirectConversationUnavailable(
+        Conversation conversation,
+        boolean currentActorDirect,
+        BusinessException exception
+    ) {
+        return (currentActorDirect
+            || (conversation != null && conversation.type() == Conversation.Type.DIRECT))
+            && "COLLAB_CONVERSATION_NOT_FOUND".equals(exception.getCode());
     }
 
     private void auditSendBestEffort(
@@ -950,7 +981,8 @@ public class CollaborationMessagingService {
     private ValidatedMessage validateMessage(
         SendMessageRequest request,
         Conversation conversation,
-        Actor actor
+        Actor actor,
+        CollaborationMessageWriteService.DirectParticipantSnapshot directParticipants
     ) {
         if (request == null
             || request.type() != CollaborationMessageType.TEXT
@@ -981,23 +1013,28 @@ public class CollaborationMessagingService {
         List<Member> mentions = new ArrayList<>();
         if (!mentionIds.isEmpty()) {
             requireCentralPermission(actor.context(), CHAT_MENTION);
-            for (String publicId : mentionIds) {
-                Member member = repository.findActiveInternalMember(
-                    actor.context().projectId(),
-                    publicId
-                ).orElseThrow(CollaborationMessagingService::mentionInvalid);
-                if (member.id().equals(actor.member().id())) {
+            if (conversation.type() == Conversation.Type.DIRECT) {
+                if (directParticipants == null
+                    || mentionIds.size() != 1
+                    || !Objects.equals(
+                        mentionIds.getFirst(),
+                        directParticipants.target().publicId()
+                    )) {
                     throw mentionInvalid();
                 }
-                mentions.add(member);
+                mentions.add(directParticipants.target());
+            } else {
+                for (String publicId : mentionIds) {
+                    Member member = repository.findActiveInternalMember(
+                        actor.context().projectId(),
+                        publicId
+                    ).orElseThrow(CollaborationMessagingService::mentionInvalid);
+                    if (member.id().equals(actor.member().id())) {
+                        throw mentionInvalid();
+                    }
+                    mentions.add(member);
+                }
             }
-        }
-        if (conversation.type() == Conversation.Type.DIRECT
-            && mentions.stream().anyMatch(member ->
-                !Objects.equals(member.id(), conversation.directMemberLowId())
-                    && !Objects.equals(member.id(), conversation.directMemberHighId())
-            )) {
-            throw mentionInvalid();
         }
         List<String> sorted = mentions.stream().map(Member::publicId).sorted().toList();
         return new ValidatedMessage(
@@ -1006,6 +1043,35 @@ public class CollaborationMessagingService {
             request.text(),
             List.copyOf(mentions),
             sorted
+        );
+    }
+
+    private CollaborationMessageWriteService.DirectParticipantSnapshot directParticipantSnapshot(
+        Long projectId,
+        Conversation conversation,
+        Member actor
+    ) {
+        if (conversation.type() != Conversation.Type.DIRECT) {
+            return null;
+        }
+        Long lowMemberId = conversation.directMemberLowId();
+        Long highMemberId = conversation.directMemberHighId();
+        if (lowMemberId == null
+            || highMemberId == null
+            || lowMemberId >= highMemberId
+            || (!Objects.equals(actor.id(), lowMemberId)
+                && !Objects.equals(actor.id(), highMemberId))) {
+            throw conversationNotFound();
+        }
+        Long targetMemberId = Objects.equals(actor.id(), lowMemberId)
+            ? highMemberId
+            : lowMemberId;
+        Member target = repository.findActiveInternalMemberSnapshot(projectId, targetMemberId)
+            .orElseThrow(CollaborationMessagingService::conversationNotFound);
+        return new CollaborationMessageWriteService.DirectParticipantSnapshot(
+            target,
+            lowMemberId,
+            highMemberId
         );
     }
 

@@ -93,6 +93,28 @@ class UserAccountRepositoryTest {
     }
 
     @Test
+    void findActiveByPhoneNumbersFiltersDeletedAndInactiveHistory() throws Exception {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        when(jdbcTemplate.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class)))
+            .thenAnswer(invocation -> {
+                executedSql.set(invocation.getArgument(0));
+                @SuppressWarnings("unchecked")
+                RowMapper<Object> rowMapper = invocation.getArgument(2);
+                return List.of(rowMapper.mapRow(userRow("COMPANY"), 0));
+            });
+
+        var matches = new UserAccountRepository(jdbcTemplate)
+            .findActiveByPhoneNumbers(List.of("+8613800138000", "13800138000"));
+
+        assertThat(matches).hasSize(1);
+        assertThat(executedSql.get())
+            .contains("phone_number IN (:phoneNumbers)")
+            .contains("deleted = 0")
+            .contains("status = 'ACTIVE'");
+    }
+
+    @Test
     void registeredEmployeeIsExplicitlyInsertedAsCompanyAccount() {
         NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
         AtomicReference<String> executedSql = new AtomicReference<>();

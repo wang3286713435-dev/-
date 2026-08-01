@@ -61,7 +61,8 @@ public class CollaborationApplicationService {
     private static final Duration LAUNCH_TTL = Duration.ofSeconds(60);
     private static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
     private static final Duration VIEWER_TTL = Duration.ofMinutes(10);
-    private static final Set<String> PROJECT_CONTEXT_CHAT_PERMISSIONS = Set.of(
+    private static final Set<String> PROJECT_CONTEXT_CENTRAL_PERMISSIONS = Set.of(
+        "TEAM:VIEW:PROJECT",
         "CHAT:VIEW:PROJECT",
         "CHAT:SEND:PROJECT",
         "CHAT:MENTION:PROJECT"
@@ -201,6 +202,20 @@ public class CollaborationApplicationService {
         teamWriteGuard.requireManager(context.session().userId(), projectId);
         return new WorkspaceAuthorization(
             context.session().userId(),
+            context.project(),
+            context.session().expiresAt()
+        );
+    }
+
+    public ProjectDirectoryWorkspaceAuthorization requireProjectDirectoryWorkspace(
+        Long projectId,
+        String sessionToken
+    ) {
+        ValidatedContext context = requireWorkspace(projectId, sessionToken);
+        return new ProjectDirectoryWorkspaceAuthorization(
+            context.session().userId(),
+            context.member().id(),
+            context.member().memberType(),
             context.project(),
             context.session().expiresAt()
         );
@@ -478,17 +493,19 @@ public class CollaborationApplicationService {
         java.util.List<com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission> localPermissions
     ) {
         LinkedHashSet<String> permissions = new LinkedHashSet<>();
+        boolean internalMember = context.member().memberType() == ProjectMembership.MemberType.INTERNAL;
         localPermissions.stream()
             .map(permission -> permission.moduleCode() + ":" + permission.actionCode() + ":" + permission.dataScope())
-            .filter(permission -> !permission.startsWith("CHAT:"))
+            .filter(permission -> !permission.startsWith("CHAT:")
+                && (!internalMember || !permission.startsWith("TEAM:")))
             .forEach(permissions::add);
-        if (context.member().memberType() == ProjectMembership.MemberType.INTERNAL
-            && messagingFeatureGate.isEnabled()) {
+        if (internalMember) {
             projectAuthorization.listEffectivePermissions(
                 context.session().userId(),
                 context.project().id()
             ).stream()
-                .filter(grant -> PROJECT_CONTEXT_CHAT_PERMISSIONS.contains(grant.code()))
+                .filter(grant -> PROJECT_CONTEXT_CENTRAL_PERMISSIONS.contains(grant.code()))
+                .filter(grant -> !grant.code().startsWith("CHAT:") || messagingFeatureGate.isEnabled())
                 .filter(grant -> grant.dataScopes().stream().anyMatch(
                     scope -> "PROJECT".equalsIgnoreCase(scope)
                 ))
@@ -1100,6 +1117,15 @@ public class CollaborationApplicationService {
 
     public record WorkspaceAuthorization(
         Long userId,
+        AccessibleProject project,
+        Instant expiresAt
+    ) {
+    }
+
+    public record ProjectDirectoryWorkspaceAuthorization(
+        Long userId,
+        Long memberId,
+        ProjectMembership.MemberType memberType,
         AccessibleProject project,
         Instant expiresAt
     ) {

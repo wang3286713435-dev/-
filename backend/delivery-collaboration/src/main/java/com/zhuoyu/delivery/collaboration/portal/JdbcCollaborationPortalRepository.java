@@ -117,12 +117,20 @@ public class JdbcCollaborationPortalRepository {
     }
 
     public List<PortalDtos.ProjectMember> findProjectMembers(Long projectId) {
+        return findProjectDirectoryRows(projectId).stream()
+            .map(ProjectDirectoryRow::member)
+            .toList();
+    }
+
+    public List<ProjectDirectoryRow> findProjectDirectoryRows(Long projectId) {
         Map<Long, MemberAccumulator> members = new LinkedHashMap<>();
         jdbcTemplate.query("""
             SELECT m.id AS member_id,
+                   m.public_id AS member_public_id,
                    m.user_id,
                    u.display_name,
                    u.phone_number,
+                   u.status AS user_status,
                    m.member_type,
                    m.unit_id,
                    unit.name AS unit_name,
@@ -143,9 +151,11 @@ public class JdbcCollaborationPortalRepository {
             ORDER BY m.id, r.id
             """, new MapSqlParameterSource("projectId", projectId), resultSet -> {
                 Long memberId = resultSet.getLong("member_id");
+                String memberPublicId = resultSet.getString("member_public_id");
                 Long userId = resultSet.getLong("user_id");
                 String displayName = resultSet.getString("display_name");
                 String phoneMasked = maskPhone(resultSet.getString("phone_number"));
+                String userStatus = resultSet.getString("user_status");
                 String memberType = resultSet.getString("member_type");
                 Long unitId = (Long) resultSet.getObject("unit_id");
                 String unitName = resultSet.getString("unit_name");
@@ -153,9 +163,11 @@ public class JdbcCollaborationPortalRepository {
                 Long authVersion = resultSet.getLong("auth_version");
                 MemberAccumulator member = members.computeIfAbsent(memberId, ignored -> new MemberAccumulator(
                     memberId,
+                    memberPublicId,
                     userId,
                     displayName,
                     phoneMasked,
+                    userStatus,
                     memberType,
                     unitId,
                     unitName,
@@ -167,7 +179,7 @@ public class JdbcCollaborationPortalRepository {
                     member.addRole(roleId, resultSet.getString("role_name"));
                 }
             });
-        return members.values().stream().map(MemberAccumulator::toResponse).toList();
+        return members.values().stream().map(MemberAccumulator::toDirectoryRow).toList();
     }
 
     public List<PortalDtos.ProjectRole> findProjectRoles(Long projectId) {
@@ -276,9 +288,11 @@ public class JdbcCollaborationPortalRepository {
 
     private static final class MemberAccumulator {
         private final Long memberId;
+        private final String memberPublicId;
         private final Long userId;
         private final String displayName;
         private final String phoneMasked;
+        private final String userStatus;
         private final String memberType;
         private final Long unitId;
         private final String unitName;
@@ -288,9 +302,11 @@ public class JdbcCollaborationPortalRepository {
 
         private MemberAccumulator(
             Long memberId,
+            String memberPublicId,
             Long userId,
             String displayName,
             String phoneMasked,
+            String userStatus,
             String memberType,
             Long unitId,
             String unitName,
@@ -298,9 +314,11 @@ public class JdbcCollaborationPortalRepository {
             Long authVersion
         ) {
             this.memberId = memberId;
+            this.memberPublicId = memberPublicId;
             this.userId = userId;
             this.displayName = displayName;
             this.phoneMasked = phoneMasked;
+            this.userStatus = userStatus;
             this.memberType = memberType;
             this.unitId = unitId;
             this.unitName = unitName;
@@ -327,6 +345,17 @@ public class JdbcCollaborationPortalRepository {
                 authVersion
             );
         }
+
+        private ProjectDirectoryRow toDirectoryRow() {
+            return new ProjectDirectoryRow(toResponse(), memberPublicId, userStatus);
+        }
+    }
+
+    public record ProjectDirectoryRow(
+        PortalDtos.ProjectMember member,
+        String memberPublicId,
+        String userStatus
+    ) {
     }
 
     private static final class RoleAccumulator {

@@ -19,6 +19,7 @@ import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -41,13 +42,14 @@ public class MobileRegistrationAdminService {
         this.systemRoles = systemRoles;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeRegistrationDecisionDto approve(
         Long operatorId,
         Long registrationId,
         ApproveEmployeeRegistrationRequest request
     ) {
         requireAdmin(operatorId);
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of());
         var registration = requirePending(registrationId);
         List<ProjectRoleAssignmentRequest> assignments = normalizeAssignments(request.projectAssignments());
         var selection = store.validateApprovalSelections(
@@ -55,6 +57,7 @@ public class MobileRegistrationAdminService {
             request.positionId(),
             assignments
         );
+        store.lockApprovalAuthorization(assignments);
         Instant now = clock.instant();
         Long employeeId;
         try {
@@ -158,9 +161,10 @@ public class MobileRegistrationAdminService {
         );
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeRegistrationDecisionDto reject(Long operatorId, Long registrationId, String reason) {
         requireAdmin(operatorId);
+        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of());
         requirePending(registrationId);
         String normalizedReason = reason == null ? "" : reason.trim();
         if (normalizedReason.isEmpty() || normalizedReason.length() > 500) {

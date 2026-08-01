@@ -92,8 +92,11 @@ class ProjectTeamCommittedReconciliationTransactionTest {
         reset(coreMemberships, userAccounts, projectAccess);
         createSchema();
         seedOldOwnerAndSessions();
-        when(coreMemberships.findActiveProjectMemberRoles(503L, 7L))
-            .thenReturn(List.of("DELIVERY_ENGINEER"));
+        when(coreMemberships.lockActiveProjectMembersInOrder(503L, List.of(7L)))
+            .thenReturn(List.of(new CoreProjectMembershipSource.CoreProjectMemberRole(
+                7L,
+                "DELIVERY_ENGINEER"
+            )));
         when(userAccounts.findById(7L)).thenReturn(Optional.of(activeCompanyUser()));
         when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(accessibleProject());
     }

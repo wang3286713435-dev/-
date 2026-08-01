@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type {
+  CollaborationProjectMemberDirectoryEntry,
   ConversationSummary,
   Message,
   MobileMessagingInboxResponse,
   MobileMessagingNotificationStatus,
   ReadPositionResponse
 } from '../src/index.js';
+import { DIRECT_CONVERSATION_STATES } from '../src/index.js';
 
 import {
   assertCollaborationMessagingOperations,
@@ -32,6 +34,7 @@ function collaborationOperation(
 ) {
   return {
     operationId,
+    security: [],
     parameters: [
       {
         name: 'X-Collaboration-Session',
@@ -93,9 +96,63 @@ function collaborationOperationDocument(): OpenApiDocument {
       }
     };
   }
+  schemas.DirectConversationState = {
+    type: 'string',
+    enum: [
+      'AVAILABLE',
+      'SELF',
+      'REQUESTER_CHAT_FORBIDDEN',
+      'TARGET_CHAT_UNAVAILABLE',
+      'EXTERNAL',
+      'MEMBER_DISABLED'
+    ]
+  };
+  schemas.CollaborationProjectMemberDirectoryEntry = {
+    type: 'object',
+    required: [
+      'memberId', 'userId', 'displayName', 'phoneMasked', 'memberType',
+      'unitId', 'unitName', 'roleIds', 'roleNames', 'status', 'authVersion',
+      'directConversationState', 'directConversationTargetId', 'isCurrentUser'
+    ],
+    properties: {
+      memberId: { type: 'integer' },
+      userId: { type: 'integer' },
+      displayName: { type: 'string' },
+      phoneMasked: { type: 'string', nullable: true },
+      memberType: { type: 'string' },
+      unitId: { type: 'integer', nullable: true },
+      unitName: { type: 'string', nullable: true },
+      roleIds: { type: 'array', items: { type: 'integer' } },
+      roleNames: { type: 'array', items: { type: 'string' } },
+      status: { type: 'string' },
+      authVersion: { type: 'integer' },
+      directConversationState: {
+        $ref: '#/components/schemas/DirectConversationState'
+      },
+      directConversationTargetId: { type: 'string', nullable: true },
+      isCurrentUser: { type: 'boolean' }
+    }
+  };
+  schemas.ApiResponseListCollaborationProjectMemberDirectoryEntry = {
+    type: 'object',
+    properties: {
+      data: {
+        type: 'array',
+        items: {
+          $ref: '#/components/schemas/CollaborationProjectMemberDirectoryEntry'
+        }
+      }
+    }
+  };
   return {
     components: { schemas },
     paths: {
+      '/api/collaboration/projects/{projectId}/members': {
+        get: collaborationOperation(
+          'members',
+          'ListCollaborationProjectMemberDirectoryEntry'
+        )
+      },
       '/api/collaboration/projects/{projectId}/conversations': {
         get: collaborationOperation(
           'listCollaborationConversations',
@@ -334,6 +391,43 @@ test('requires every mobile messaging operation and rejects web workspace header
     () => assertMobileMessagingOperations(document),
     /must not accept Web workspace headers/
   );
+
+  document.paths!['/api/mobile/v1/messaging/inbox']!.get!.parameters = [];
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [{
+    name: 'X-Collaboration-Session',
+    in: 'header',
+    required: false,
+    schema: { type: 'string' }
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
+
+  document.components!.parameters = {
+    WorkspaceSessionHeader: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    }
+  };
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [{
+    $ref: '#/components/parameters/WorkspaceSessionHeader'
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
+
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [];
+  document.paths!['/api/mobile/v1/messaging/inbox']!.get!.parameters = [{
+    $ref: '#/components/parameters/WorkspaceSessionHeader'
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
 });
 
 test('requires project audit events in the approved collaboration contract', () => {
@@ -347,6 +441,280 @@ test('requires project audit events in the approved collaboration contract', () 
     ...document,
     paths: withoutAuditEvents
   }));
+});
+
+test('requires the project member directory route in the approved collaboration contract', () => {
+  const document = collaborationOperationDocument();
+  const paths = { ...document.paths };
+  delete paths['/api/collaboration/projects/{projectId}/members'];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations({ ...document, paths }),
+    /project member directory operation drift/
+  );
+});
+
+test('rejects an additional successful response on the project member directory route', () => {
+  const document = collaborationOperationDocument();
+  const members = document.paths?.[
+    '/api/collaboration/projects/{projectId}/members'
+  ]?.get as Record<string, unknown>;
+  const responses = members.responses as Record<string, unknown>;
+  responses['201'] = responses['200'];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory successful response status drift/
+  );
+});
+
+test('requires project member directory response data to be an array of directory entries', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!
+    .ApiResponseListCollaborationProjectMemberDirectoryEntry!.properties!.data = {
+      type: 'array',
+      items: { $ref: '#/components/schemas/MemberSummary' }
+    };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory response data schema drift/
+  );
+});
+
+test('requires the frozen collaboration session binding on the project member directory route', () => {
+  const document = collaborationOperationDocument();
+  const members = document.paths?.[
+    '/api/collaboration/projects/{projectId}/members'
+  ]?.get as Record<string, unknown>;
+  members.parameters = [];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory security binding drift/
+  );
+});
+
+test('rejects inherited root security when the directory operation omits an explicit override', () => {
+  const document = collaborationOperationDocument();
+  (document as Record<string, unknown>).security = [{ bearerAuth: [] }];
+  const members = document.paths?.[
+    '/api/collaboration/projects/{projectId}/members'
+  ]?.get as Record<string, unknown>;
+  delete members.security;
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory security binding drift/
+  );
+});
+
+test('accepts omitted operation security when the OpenAPI root is also unsecured', () => {
+  const document = collaborationOperationDocument();
+  const members = document.paths?.[
+    '/api/collaboration/projects/{projectId}/members'
+  ]?.get as Record<string, unknown>;
+  delete members.security;
+
+  assert.doesNotThrow(() => assertCollaborationMessagingOperations(document));
+});
+
+test('allows explicit empty operation security to override secured OpenAPI root', () => {
+  const document = collaborationOperationDocument();
+  document.security = [{ bearerAuth: [] }];
+
+  assert.doesNotThrow(() => assertCollaborationMessagingOperations(document));
+});
+
+test('rejects an extra path-level header resolved through a component reference', () => {
+  const document = collaborationOperationDocument();
+  const components = document.components as Record<string, unknown>;
+  components.parameters = {
+    AuthorizationHeader: {
+      name: 'Authorization',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    }
+  };
+  const memberPath = document.paths?.[
+    '/api/collaboration/projects/{projectId}/members'
+  ] as Record<string, unknown>;
+  memberPath.parameters = [
+    { $ref: '#/components/parameters/AuthorizationHeader' }
+  ];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory security binding drift/
+  );
+});
+
+test('lets an operation parameter override a matching path-level parameter reference', () => {
+  const document = collaborationOperationDocument();
+  document.components!.parameters = {
+    SessionHeader: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: true,
+      schema: { type: 'string' }
+    }
+  };
+  document.paths!['/api/collaboration/projects/{projectId}/members']!.parameters = [
+    { $ref: '#/components/parameters/SessionHeader' }
+  ];
+
+  assert.doesNotThrow(() => assertCollaborationMessagingOperations(document));
+});
+
+test('rejects duplicate effective parameter keys within path and operation levels', () => {
+  const pathDuplicate = collaborationOperationDocument();
+  pathDuplicate.components!.parameters = {
+    SessionHeaderA: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    },
+    SessionHeaderB: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    }
+  };
+  pathDuplicate.paths![
+    '/api/collaboration/projects/{projectId}/members'
+  ]!.parameters = [
+    { $ref: '#/components/parameters/SessionHeaderA' },
+    { $ref: '#/components/parameters/SessionHeaderB' }
+  ];
+  assert.throws(
+    () => assertCollaborationMessagingOperations(pathDuplicate),
+    /duplicate OpenAPI path parameter header:X-Collaboration-Session/
+  );
+
+  const operationDuplicate = collaborationOperationDocument();
+  operationDuplicate.components!.parameters = {
+    SessionHeaderAlias: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    }
+  };
+  operationDuplicate.paths![
+    '/api/collaboration/projects/{projectId}/members'
+  ]!.get!.parameters!.push({
+    $ref: '#/components/parameters/SessionHeaderAlias'
+  });
+  assert.throws(
+    () => assertCollaborationMessagingOperations(operationDuplicate),
+    /duplicate OpenAPI operation parameter header:X-Collaboration-Session/
+  );
+});
+
+test('rejects a missing local OpenAPI parameter reference', () => {
+  const document = collaborationOperationDocument();
+  document.paths!['/api/collaboration/projects/{projectId}/members']!.parameters = [
+    { $ref: '#/components/parameters/MissingSessionHeader' }
+  ];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /missing OpenAPI parameter reference #\/components\/parameters\/MissingSessionHeader/
+  );
+});
+
+test('rejects a cyclic local OpenAPI parameter reference', () => {
+  const document = collaborationOperationDocument();
+  document.components!.parameters = {
+    SessionHeaderA: {
+      $ref: '#/components/parameters/SessionHeaderB'
+    },
+    SessionHeaderB: {
+      $ref: '#/components/parameters/SessionHeaderA'
+    }
+  };
+  document.paths!['/api/collaboration/projects/{projectId}/members']!.parameters = [
+    { $ref: '#/components/parameters/SessionHeaderA' }
+  ];
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /cyclic OpenAPI parameter reference #\/components\/parameters\/SessionHeaderA/
+  );
+});
+
+test('rejects workspace tokens added to the project member directory response envelope', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!
+    .ApiResponseListCollaborationProjectMemberDirectoryEntry!.properties!.workspaceToken = {
+      type: 'string'
+    };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /forbidden public field .*ApiResponseListCollaborationProjectMemberDirectoryEntry\.workspaceToken/
+  );
+});
+
+test('rejects extra project member directory properties', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!
+    .CollaborationProjectMemberDirectoryEntry!.properties!.internalLabel = {
+      type: 'string'
+    };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory properties drift/
+  );
+});
+
+test('rejects missing required project member directory fields', () => {
+  const document = collaborationOperationDocument();
+  const directory = document.components!.schemas!
+    .CollaborationProjectMemberDirectoryEntry!;
+  directory.required = directory.required!.filter(name => name !== 'isCurrentUser');
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory required fields drift/
+  );
+});
+
+test('rejects project member directory nullability drift in either direction', () => {
+  const missingNullable = collaborationOperationDocument();
+  missingNullable.components!.schemas!
+    .CollaborationProjectMemberDirectoryEntry!.properties!.phoneMasked!.nullable = false;
+  assert.throws(
+    () => assertCollaborationMessagingOperations(missingNullable),
+    /project member directory nullability drift/
+  );
+
+  const widenedNullable = collaborationOperationDocument();
+  widenedNullable.components!.schemas!
+    .CollaborationProjectMemberDirectoryEntry!.properties!.displayName!.nullable = true;
+  assert.throws(
+    () => assertCollaborationMessagingOperations(widenedNullable),
+    /project member directory nullability drift/
+  );
+});
+
+test('rejects a numeric direct conversation target identifier', () => {
+  const document = collaborationOperationDocument();
+  document.components!.schemas!
+    .CollaborationProjectMemberDirectoryEntry!.properties!
+    .directConversationTargetId = {
+      type: 'integer',
+      nullable: true
+    };
+
+  assert.throws(
+    () => assertCollaborationMessagingOperations(document),
+    /project member directory field type drift: directConversationTargetId/
+  );
 });
 
 test('rejects a collaboration operation bound to the wrong response DTO', () => {
@@ -509,11 +877,22 @@ test('rejects an alternate authorization header on collaboration operations', ()
   );
 });
 
-test('generates provider-neutral collaboration messaging types from OpenAPI', () => {
+test('generates provider-neutral collaboration types from OpenAPI', () => {
   const nullableString = { type: 'string', nullable: true };
   const document: OpenApiDocument = {
     components: {
       schemas: {
+        DirectConversationState: {
+          type: 'string',
+          enum: [
+            'AVAILABLE',
+            'SELF',
+            'REQUESTER_CHAT_FORBIDDEN',
+            'TARGET_CHAT_UNAVAILABLE',
+            'EXTERNAL',
+            'MEMBER_DISABLED'
+          ]
+        },
         CollaborationMessageType: {
           type: 'string',
           enum: ['TEXT']
@@ -521,6 +900,32 @@ test('generates provider-neutral collaboration messaging types from OpenAPI', ()
         CollaborationConversationType: {
           type: 'string',
           enum: ['PROJECT_DISCUSSION', 'DIRECT']
+        },
+        CollaborationProjectMemberDirectoryEntry: {
+          type: 'object',
+          required: [
+            'memberId', 'userId', 'displayName', 'phoneMasked', 'memberType',
+            'unitId', 'unitName', 'roleIds', 'roleNames', 'status', 'authVersion',
+            'directConversationState', 'directConversationTargetId', 'isCurrentUser'
+          ],
+          properties: {
+            memberId: { type: 'integer' },
+            userId: { type: 'integer' },
+            displayName: { type: 'string' },
+            phoneMasked: { type: 'string', nullable: true },
+            memberType: { type: 'string' },
+            unitId: { type: 'integer', nullable: true },
+            unitName: { type: 'string', nullable: true },
+            roleIds: { type: 'array', items: { type: 'integer' } },
+            roleNames: { type: 'array', items: { type: 'string' } },
+            status: { type: 'string' },
+            authVersion: { type: 'integer' },
+            directConversationState: {
+              $ref: '#/components/schemas/DirectConversationState'
+            },
+            directConversationTargetId: { type: 'string', nullable: true },
+            isCurrentUser: { type: 'boolean' }
+          }
         },
         MemberSummary: {
           type: 'object',
@@ -836,6 +1241,19 @@ test('generates provider-neutral collaboration messaging types from OpenAPI', ()
   });
 
   const generated = renderCollaborationContracts(document);
+  assert.match(
+    generated,
+    /export const DIRECT_CONVERSATION_STATES = \['AVAILABLE', 'SELF', 'REQUESTER_CHAT_FORBIDDEN', 'TARGET_CHAT_UNAVAILABLE', 'EXTERNAL', 'MEMBER_DISABLED'\]/
+  );
+  assert.match(generated, /export interface CollaborationProjectMemberDirectoryEntry/);
+  assert.match(generated, /memberId: number;/);
+  assert.match(generated, /userId: number;/);
+  assert.match(generated, /phoneMasked: string \| null;/);
+  assert.match(generated, /unitId: number \| null;/);
+  assert.match(generated, /unitName: string \| null;/);
+  assert.match(generated, /directConversationState: DirectConversationState;/);
+  assert.match(generated, /directConversationTargetId: string \| null;/);
+  assert.match(generated, /isCurrentUser: boolean;/);
   assert.match(generated, /export const COLLABORATION_MESSAGE_TYPES = \['TEXT'\]/);
   assert.match(
     generated,
@@ -909,6 +1327,42 @@ test('rejects forbidden fields hidden behind a referenced collaboration schema',
   );
 });
 
+test('rejects normalized snake-case storage fields hidden behind nested references', () => {
+  for (const fieldName of [
+    'nas_path',
+    'object_key',
+    'storage_object_id',
+    'database_id',
+    'details_json',
+    'internal_id',
+    'minio_key'
+  ]) {
+    const document: OpenApiDocument = {
+      components: {
+        schemas: {
+          MemberSummary: {
+            type: 'object',
+            properties: {
+              metadata: { $ref: '#/components/schemas/InternalMemberMetadata' }
+            }
+          },
+          InternalMemberMetadata: {
+            type: 'object',
+            properties: {
+              [fieldName]: { type: 'string' }
+            }
+          }
+        }
+      }
+    };
+
+    assert.throws(
+      () => assertProviderNeutralCollaborationSchemas(document),
+      new RegExp(`forbidden public field .*InternalMemberMetadata\\.${fieldName}`)
+    );
+  }
+});
+
 test('rejects forbidden fields added to an operation response envelope', () => {
   const document = collaborationOperationDocument();
   document.components!.schemas!.ApiResponseConversationListResponse!.properties = {
@@ -960,6 +1414,28 @@ test('rejects numeric public conversation, message, and member identifiers', () 
     () => assertProviderNeutralCollaborationSchemas(document),
     /opaque public id Message\.conversationId must be a string/
   );
+});
+
+test('keeps numeric member and user identifier compatibility scoped to the directory DTO', () => {
+  for (const fieldName of ['memberId', 'userId']) {
+    const document: OpenApiDocument = {
+      components: {
+        schemas: {
+          MemberSummary: {
+            type: 'object',
+            properties: {
+              [fieldName]: { type: 'integer' }
+            }
+          }
+        }
+      }
+    };
+
+    assert.throws(
+      () => assertProviderNeutralCollaborationSchemas(document),
+      new RegExp(`opaque public id MemberSummary\\.${fieldName} must be a string`)
+    );
+  }
 });
 
 test('rejects non-string mentioned member identifiers', () => {
@@ -1016,4 +1492,34 @@ test('exports opaque messaging DTOs with BIGINT sequences encoded as strings', (
 
   assert.equal(conversation.lastMessage?.sequence, '9223372036854775807');
   assert.equal(readPosition.lastReadSequence, '9223372036854775807');
+});
+
+test('exports the generated project member directory contract', () => {
+  const entry: CollaborationProjectMemberDirectoryEntry = {
+    memberId: 81,
+    userId: 7,
+    displayName: '张工',
+    phoneMasked: null,
+    memberType: 'INTERNAL',
+    unitId: null,
+    unitName: null,
+    roleIds: [901],
+    roleNames: ['项目成员'],
+    status: 'ACTIVE',
+    authVersion: 4,
+    directConversationState: 'AVAILABLE',
+    directConversationTargetId: 'member_opaque',
+    isCurrentUser: false
+  };
+
+  assert.deepEqual(DIRECT_CONVERSATION_STATES, [
+    'AVAILABLE',
+    'SELF',
+    'REQUESTER_CHAT_FORBIDDEN',
+    'TARGET_CHAT_UNAVAILABLE',
+    'EXTERNAL',
+    'MEMBER_DISABLED'
+  ]);
+  assert.equal(entry.memberId, 81);
+  assert.equal(entry.directConversationTargetId, 'member_opaque');
 });

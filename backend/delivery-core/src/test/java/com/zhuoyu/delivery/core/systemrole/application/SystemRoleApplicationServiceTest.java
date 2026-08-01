@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
+import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
@@ -23,12 +24,18 @@ class SystemRoleApplicationServiceTest {
     private SystemRoleRepository repository;
     @Mock
     private UnifiedSessionRevocationService sessionRevocations;
+    @Mock
+    private AuthorizationMutationLockService authorizationLocks;
 
     private SystemRoleApplicationService service;
 
     @BeforeEach
     void setUp() {
-        service = new SystemRoleApplicationService(repository, sessionRevocations);
+        service = new SystemRoleApplicationService(
+            repository,
+            sessionRevocations,
+            authorizationLocks
+        );
     }
 
     @Test
@@ -49,8 +56,16 @@ class SystemRoleApplicationServiceTest {
 
         service.updateSuperAdmin(1L, 9L, true, true);
 
-        verify(repository).grantSuperAdmin(9L, 1L);
-        verify(sessionRevocations).revokeAllTerminals(
+        var ordered = org.mockito.Mockito.inOrder(
+            authorizationLocks,
+            repository,
+            sessionRevocations
+        );
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockAllActiveProjectsForSuperAdminMutation();
+        ordered.verify(authorizationLocks).lockUsersForSuperAdminMutation(List.of(1L, 9L));
+        ordered.verify(repository).grantSuperAdmin(9L, 1L);
+        ordered.verify(sessionRevocations).revokeAllTerminals(
             9L,
             1L,
             "SYSTEM_ROLE_CHANGED"
@@ -67,8 +82,16 @@ class SystemRoleApplicationServiceTest {
 
         service.updateSuperAdmin(1L, 9L, false, true);
 
-        verify(repository).revokeSuperAdminAndSystemProjectGrants(9L, 1L);
-        verify(sessionRevocations).revokeAllTerminals(
+        var ordered = org.mockito.Mockito.inOrder(
+            authorizationLocks,
+            repository,
+            sessionRevocations
+        );
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockAllActiveProjectsForSuperAdminMutation();
+        ordered.verify(authorizationLocks).lockUsersForSuperAdminMutation(List.of(1L, 9L));
+        ordered.verify(repository).revokeSuperAdminAndSystemProjectGrants(9L, 1L);
+        ordered.verify(sessionRevocations).revokeAllTerminals(
             9L,
             1L,
             "SYSTEM_ROLE_CHANGED"
@@ -92,8 +115,6 @@ class SystemRoleApplicationServiceTest {
 
     @Test
     void roleChangeRequiresExplicitConfirmation() {
-        when(repository.hasActiveRole(1L, "SUPER_ADMIN")).thenReturn(true);
-
         assertThatThrownBy(() -> service.updateSuperAdmin(1L, 9L, true, false))
             .isInstanceOf(BusinessException.class)
             .extracting("code")
@@ -116,5 +137,61 @@ class SystemRoleApplicationServiceTest {
         assertThat(service.isCompanyManagement(9L)).isTrue();
 
         verify(repository).hasEffectiveRole(9L, "COMPANY_MANAGEMENT");
+    }
+
+    @Test
+    void ordinaryAccountDeletionStillLocksProjectsUserAndAssignments() {
+        service.lockAccountDeletion(9L);
+
+        var ordered = org.mockito.Mockito.inOrder(authorizationLocks);
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockAccountDeletion(9L);
+        verify(sessionRevocations, never()).lockAuthorizationChange(9L);
+    }
+
+    @Test
+    void operatorIsRecheckedAfterMutexProjectsAndSortedUserLocks() {
+        when(repository.hasActiveRole(1L, "SUPER_ADMIN")).thenReturn(false);
+        when(authorizationLocks.lockAllActiveProjectsForSuperAdminMutation())
+            .thenReturn(List.of(7L));
+
+        assertThatThrownBy(() -> service.updateSuperAdmin(1L, 9L, true, true))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_SYSTEM_ROLE_MANAGE_FORBIDDEN");
+
+        var ordered = org.mockito.Mockito.inOrder(authorizationLocks, repository);
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockAllActiveProjectsForSuperAdminMutation();
+        ordered.verify(authorizationLocks).lockUsersForSuperAdminMutation(List.of(1L, 9L));
+        ordered.verify(repository).hasActiveRole(1L, "SUPER_ADMIN");
+        verify(repository, never()).grantSuperAdmin(9L, 1L);
+    }
+
+    @Test
+    void disablingAlwaysTakesSuperAdminMutexBeforeTheCurrentUserLock() {
+        when(repository.hasAssignedRole(9L, "SUPER_ADMIN")).thenReturn(false);
+
+        service.lockAccountStateChange(9L, false);
+
+        var ordered = org.mockito.Mockito.inOrder(authorizationLocks);
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockUsersForSuperAdminMutation(List.of(9L));
+        verify(sessionRevocations, never()).lockAuthorizationChange(9L);
+    }
+
+    @Test
+    void managementWriteLocksMutexProjectsAndSortedCompanyUsersBeforeRecheckingOperator() {
+        when(repository.hasActiveRole(7L, "SUPER_ADMIN")).thenReturn(true);
+
+        service.lockSuperAdminManagementWrite(7L, List.of(9L, 3L));
+
+        var ordered = org.mockito.Mockito.inOrder(authorizationLocks, repository);
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks)
+            .lockAllExistingProjectsForSuperAdminMutation();
+        ordered.verify(authorizationLocks)
+            .lockCompanyUsersForManagementMutation(List.of(3L, 7L, 9L));
+        ordered.verify(repository).hasActiveRole(7L, "SUPER_ADMIN");
     }
 }

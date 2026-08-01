@@ -1,3 +1,10 @@
+import type {
+  CollaborationProjectMemberDirectoryEntry,
+  DirectConversationState
+} from '@zhuoyu/platform-contracts';
+
+export type { DirectConversationState };
+
 export type ApiResponse<T> = {
   code: string;
   message: string;
@@ -115,18 +122,12 @@ export type ProjectInvitationResult = {
 export type CollaborationMemberType = 'INTERNAL' | 'EXTERNAL';
 export type CollaborationMemberStatus = 'ACTIVE' | 'DISABLED';
 
-export type CollaborationProjectMember = {
-  memberId: number;
-  userId: number;
-  displayName: string;
-  phoneMasked: string | null;
+export type CollaborationProjectMember = Omit<
+  CollaborationProjectMemberDirectoryEntry,
+  'memberType' | 'status'
+> & {
   memberType: CollaborationMemberType;
-  unitId: number | null;
-  unitName: string | null;
-  roleIds: number[];
-  roleNames: string[];
   status: CollaborationMemberStatus;
-  authVersion: number;
 };
 
 export type UpdateProjectMemberUnitRequest = {
