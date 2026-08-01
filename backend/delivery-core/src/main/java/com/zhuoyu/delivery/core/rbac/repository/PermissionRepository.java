@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -155,6 +156,76 @@ public class PermissionRepository {
             WHERE deleted = 0
             ORDER BY code
             """, new MapSqlParameterSource(), PermissionRepository::mapScopedPermission);
+    }
+
+    public Set<String> findDeniedPermissionCodes(Long userId, Long projectId) {
+        return Set.copyOf(jdbcTemplate.query("""
+            SELECT DISTINCT permission.code
+            FROM core_user_permission_denials denial
+            JOIN core_permissions permission
+              ON permission.id = denial.permission_id
+             AND permission.deleted = 0
+            WHERE denial.user_id = :userId
+              AND denial.deleted = 0
+              AND (denial.project_id IS NULL OR denial.project_id = :projectId)
+            ORDER BY permission.code
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectId", projectId),
+            (resultSet, rowNum) -> resultSet.getString("code")));
+    }
+
+    public boolean isProjectDenied(Long userId, Long projectId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(*)
+            FROM core_user_project_denials
+            WHERE user_id = :userId
+              AND project_id = :projectId
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectId", projectId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    public Set<Long> findDeniedProjectIds(
+        Long userId,
+        Collection<Long> projectIds,
+        String permissionCode
+    ) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbcTemplate.query("""
+            SELECT denied.project_id
+            FROM (
+                SELECT project_denial.project_id
+                FROM core_user_project_denials project_denial
+                WHERE project_denial.user_id = :userId
+                  AND project_denial.project_id IN (:projectIds)
+                  AND project_denial.deleted = 0
+                UNION
+                SELECT project.id
+                FROM core_projects project
+                JOIN core_user_permission_denials permission_denial
+                  ON permission_denial.user_id = :userId
+                 AND permission_denial.deleted = 0
+                 AND (
+                     permission_denial.project_id IS NULL
+                     OR permission_denial.project_id = project.id
+                 )
+                JOIN core_permissions permission
+                  ON permission.id = permission_denial.permission_id
+                 AND permission.deleted = 0
+                 AND permission.code = :permissionCode
+                WHERE project.id IN (:projectIds)
+            ) denied
+            ORDER BY denied.project_id
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("projectIds", projectIds)
+            .addValue("permissionCode", permissionCode),
+            (resultSet, rowNum) -> resultSet.getLong("project_id")));
     }
 
     public boolean existsActivePermission(String permissionCode) {

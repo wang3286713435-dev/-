@@ -34,4 +34,19 @@ class SystemRoleRepositoryContractTest {
             .doesNotContain("UPDATE mobile_device_sessions")
             .doesNotContain("UPDATE collab_workspace_sessions");
     }
+
+    @Test
+    void managementRoleLookupCombinesDirectAndDepartmentAssignments() throws Exception {
+        String source = Files.readString(SOURCE);
+        int methodStart = source.indexOf("public boolean hasEffectiveRole");
+        int methodEnd = source.indexOf("public int countActiveRole", methodStart);
+
+        assertThat(methodStart).isGreaterThanOrEqualTo(0);
+        assertThat(methodEnd).isGreaterThan(methodStart);
+        assertThat(source.substring(methodStart, methodEnd))
+            .contains("core_user_system_roles")
+            .contains("core_organization_unit_system_roles")
+            .contains("organization_unit_id")
+            .doesNotContain("ORDER BY role.code");
+    }
 }

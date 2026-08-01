@@ -26,6 +26,10 @@ public class SystemRoleApplicationService {
         return repository.hasActiveRole(userId, SystemRoleRepository.SUPER_ADMIN);
     }
 
+    public boolean isCompanyManagement(Long userId) {
+        return repository.hasEffectiveRole(userId, SystemRoleRepository.COMPANY_MANAGEMENT);
+    }
+
     public void requireSuperAdmin(Long userId) {
         if (!isSuperAdmin(userId)) {
             throw new BusinessException(

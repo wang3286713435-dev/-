@@ -13,6 +13,7 @@ import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationServ
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -112,6 +113,52 @@ class ProjectAuthorizationApplicationServiceTest {
     }
 
     @Test
+    void companyManagementReceivesCatalogPermissionsExceptPersonalDenials() {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(7L)).thenReturn(true);
+        when(repository.isActiveProject(503L)).thenReturn(true);
+        when(repository.findAllEffective()).thenReturn(List.of(
+            new ScopedPermissionGrant("DATA_STEWARD_FILE_READ", "文件查看", List.of("PROJECT")),
+            new ScopedPermissionGrant("DATA_STEWARD_FILE_MANAGE", "文件管理", List.of("PROJECT"))
+        ));
+        when(repository.findDeniedPermissionCodes(7L, 503L))
+            .thenReturn(Set.of("DATA_STEWARD_FILE_MANAGE"));
+
+        assertThat(service.listEffectivePermissions(7L, 503L))
+            .extracting(ScopedPermissionGrant::code)
+            .containsExactly("DATA_STEWARD_FILE_READ");
+    }
+
+    @Test
+    void personalProjectDenialOverridesCompanyManagementAndProjectRoles() {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(7L)).thenReturn(true);
+        when(repository.isActiveProject(503L)).thenReturn(true);
+        when(repository.isProjectDenied(7L, 503L)).thenReturn(true);
+
+        assertThat(service.listEffectivePermissions(7L, 503L)).isEmpty();
+
+        verify(repository, never()).findAllEffective();
+        verify(repository, never()).findEffectiveByUserAndProject(7L, 503L);
+    }
+
+    @Test
+    void personalPermissionDenialAlsoOverridesOrdinaryProjectRoleUnion() {
+        when(systemRoles.isSuperAdmin(8L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(8L)).thenReturn(false);
+        when(repository.findEffectiveByUserAndProject(8L, 503L)).thenReturn(List.of(
+            new ScopedPermissionGrant("DATA_STEWARD_FILE_READ", "文件查看", List.of("PROJECT")),
+            new ScopedPermissionGrant("DATA_STEWARD_FILE_MANAGE", "文件管理", List.of("PROJECT"))
+        ));
+        when(repository.findDeniedPermissionCodes(8L, 503L))
+            .thenReturn(Set.of("DATA_STEWARD_FILE_MANAGE"));
+
+        assertThat(service.listEffectivePermissions(8L, 503L))
+            .extracting(ScopedPermissionGrant::code)
+            .containsExactly("DATA_STEWARD_FILE_READ");
+    }
+
+    @Test
     void missingPermissionFailsClosedWithStableCode() {
         when(systemRoles.isSuperAdmin(8L)).thenReturn(false);
         when(repository.findEffectiveByUserAndProject(8L, 503L)).thenReturn(List.of());
@@ -163,6 +210,33 @@ class ProjectAuthorizationApplicationServiceTest {
 
         verify(repository, never()).findEffectiveScopesByUserAndProjects(
             1L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT"
+        );
+    }
+
+    @Test
+    void companyManagementBatchAuthorizationIncludesFutureProjectsExceptPersonalDenials() {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(7L)).thenReturn(true);
+        when(repository.findDeniedProjectIds(
+            7L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT"
+        )).thenReturn(Set.of(504L));
+        when(repository.existsActivePermission("COLLAB:ENTER:PROJECT")).thenReturn(true);
+        when(repository.findActiveProjectIds(List.of(503L, 504L, 505L)))
+            .thenReturn(List.of(503L, 504L, 505L));
+
+        assertThat(service.listAllowedProjectIds(
+            7L,
+            List.of(503L, 504L, 505L),
+            "COLLAB:ENTER:PROJECT",
+            "PROJECT"
+        )).containsExactly(503L, 505L);
+
+        verify(repository, never()).findEffectiveScopesByUserAndProjects(
+            7L,
             List.of(503L, 504L, 505L),
             "COLLAB:ENTER:PROJECT"
         );

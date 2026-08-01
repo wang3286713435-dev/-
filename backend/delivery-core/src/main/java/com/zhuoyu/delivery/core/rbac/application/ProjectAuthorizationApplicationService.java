@@ -40,7 +40,20 @@ public class ProjectAuthorizationApplicationService {
             }
             return repository.findAllEffective();
         }
-        return repository.findEffectiveByUserAndProject(userId, projectId);
+        boolean companyManagement = systemRoles.isCompanyManagement(userId);
+        if ((companyManagement && !repository.isActiveProject(projectId))
+            || repository.isProjectDenied(userId, projectId)) {
+            return List.of();
+        }
+        Set<String> deniedPermissionCodes = safeSet(
+            repository.findDeniedPermissionCodes(userId, projectId)
+        );
+        List<ScopedPermissionGrant> granted = companyManagement
+            ? repository.findAllEffective()
+            : repository.findEffectiveByUserAndProject(userId, projectId);
+        return granted.stream()
+            .filter(permission -> !deniedPermissionCodes.contains(permission.code()))
+            .toList();
     }
 
     public boolean isAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
@@ -94,6 +107,26 @@ public class ProjectAuthorizationApplicationService {
                 .forEach(allowedProjectIds::add);
             return Collections.unmodifiableSet(allowedProjectIds);
         }
+        boolean companyManagement = systemRoles.isCompanyManagement(userId);
+        Set<Long> deniedProjectIds = safeSet(repository.findDeniedProjectIds(
+            userId,
+            List.copyOf(requestedProjectIds),
+            normalizedPermission
+        ));
+        if (companyManagement) {
+            if (!repository.existsActivePermission(normalizedPermission)) {
+                return Set.of();
+            }
+            Set<Long> activeProjectIds = new HashSet<>(
+                repository.findActiveProjectIds(List.copyOf(requestedProjectIds))
+            );
+            LinkedHashSet<Long> allowedProjectIds = new LinkedHashSet<>();
+            requestedProjectIds.stream()
+                .filter(activeProjectIds::contains)
+                .filter(projectId -> !deniedProjectIds.contains(projectId))
+                .forEach(allowedProjectIds::add);
+            return Collections.unmodifiableSet(allowedProjectIds);
+        }
         Map<Long, List<String>> scopesByProject = repository.findEffectiveScopesByUserAndProjects(
             userId,
             List.copyOf(requestedProjectIds),
@@ -101,6 +134,9 @@ public class ProjectAuthorizationApplicationService {
         );
         LinkedHashSet<Long> allowedProjectIds = new LinkedHashSet<>();
         requestedProjectIds.forEach(projectId -> {
+            if (deniedProjectIds.contains(projectId)) {
+                return;
+            }
             boolean allowed = scopesByProject.getOrDefault(projectId, List.of()).stream()
                 .map(ProjectAuthorizationApplicationService::normalize)
                 .anyMatch(grantedScope -> scopeAllows(grantedScope, normalizedScope));
@@ -109,6 +145,10 @@ public class ProjectAuthorizationApplicationService {
             }
         });
         return Collections.unmodifiableSet(allowedProjectIds);
+    }
+
+    private static <T> Set<T> safeSet(Set<T> values) {
+        return values == null ? Set.of() : values;
     }
 
     private static boolean scopeAllows(String grantedScope, String requestedScope) {

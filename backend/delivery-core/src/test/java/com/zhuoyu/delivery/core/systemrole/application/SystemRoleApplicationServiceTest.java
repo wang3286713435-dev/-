@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.core.systemrole.application;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -106,5 +107,14 @@ class SystemRoleApplicationServiceTest {
         service.listSystemRoleCodes(9L);
 
         verify(repository).findActiveRoleCodes(9L);
+    }
+
+    @Test
+    void companyManagementUsesDirectOrDepartmentEffectiveAssignment() {
+        when(repository.hasEffectiveRole(9L, "COMPANY_MANAGEMENT")).thenReturn(true);
+
+        assertThat(service.isCompanyManagement(9L)).isTrue();
+
+        verify(repository).hasEffectiveRole(9L, "COMPANY_MANAGEMENT");
     }
 }

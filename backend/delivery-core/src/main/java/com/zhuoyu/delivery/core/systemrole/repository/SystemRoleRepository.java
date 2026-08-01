@@ -9,6 +9,7 @@ import org.springframework.stereotype.Repository;
 public class SystemRoleRepository {
 
     public static final String SUPER_ADMIN = "SUPER_ADMIN";
+    public static final String COMPANY_MANAGEMENT = "COMPANY_MANAGEMENT";
     public static final String SYSTEM_SUPER_ADMIN_SOURCE = "SYSTEM_SUPER_ADMIN";
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -39,20 +40,75 @@ public class SystemRoleRepository {
 
     public List<String> findActiveRoleCodes(Long userId) {
         return jdbc.query("""
-            SELECT role.code
-            FROM core_user_system_roles assignment
-            JOIN core_system_roles role
-              ON role.id = assignment.system_role_id
-             AND role.deleted = 0
-            JOIN core_users employee
-              ON employee.id = assignment.user_id
-             AND employee.status = 'ACTIVE'
-             AND employee.deleted = 0
-            WHERE assignment.user_id = :userId
-              AND assignment.deleted = 0
-            ORDER BY role.code
+            SELECT effective.code
+            FROM (
+                SELECT role.code
+                FROM core_user_system_roles assignment
+                JOIN core_system_roles role
+                  ON role.id = assignment.system_role_id
+                 AND role.deleted = 0
+                JOIN core_users employee
+                  ON employee.id = assignment.user_id
+                 AND employee.status = 'ACTIVE'
+                 AND employee.deleted = 0
+                WHERE assignment.user_id = :userId
+                  AND assignment.deleted = 0
+                UNION
+                SELECT role.code
+                FROM core_users employee
+                JOIN core_organization_units organization
+                  ON organization.id = employee.organization_unit_id
+                 AND organization.status = 'ACTIVE'
+                JOIN core_organization_unit_system_roles assignment
+                  ON assignment.organization_unit_id = organization.id
+                 AND assignment.deleted = 0
+                JOIN core_system_roles role
+                  ON role.id = assignment.system_role_id
+                 AND role.deleted = 0
+                WHERE employee.id = :userId
+                  AND employee.status = 'ACTIVE'
+                  AND employee.deleted = 0
+            ) effective
+            ORDER BY effective.code
             """, new MapSqlParameterSource("userId", userId),
             (resultSet, rowNum) -> resultSet.getString("code"));
+    }
+
+    public boolean hasEffectiveRole(Long userId, String roleCode) {
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(1)
+            FROM (
+                SELECT assignment.user_id
+                FROM core_user_system_roles assignment
+                JOIN core_system_roles role
+                  ON role.id = assignment.system_role_id
+                 AND role.deleted = 0
+                WHERE assignment.user_id = :userId
+                  AND assignment.deleted = 0
+                  AND role.code = :roleCode
+                UNION
+                SELECT employee.id
+                FROM core_users employee
+                JOIN core_organization_units organization
+                  ON organization.id = employee.organization_unit_id
+                 AND organization.status = 'ACTIVE'
+                JOIN core_organization_unit_system_roles assignment
+                  ON assignment.organization_unit_id = organization.id
+                 AND assignment.deleted = 0
+                JOIN core_system_roles role
+                  ON role.id = assignment.system_role_id
+                 AND role.deleted = 0
+                WHERE employee.id = :userId
+                  AND role.code = :roleCode
+            ) effective
+            JOIN core_users employee
+              ON employee.id = effective.user_id
+             AND employee.status = 'ACTIVE'
+             AND employee.deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("userId", userId)
+            .addValue("roleCode", roleCode), Integer.class);
+        return count != null && count > 0;
     }
 
     public int countActiveRole(String roleCode) {
