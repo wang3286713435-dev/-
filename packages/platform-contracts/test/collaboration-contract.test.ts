@@ -391,6 +391,43 @@ test('requires every mobile messaging operation and rejects web workspace header
     () => assertMobileMessagingOperations(document),
     /must not accept Web workspace headers/
   );
+
+  document.paths!['/api/mobile/v1/messaging/inbox']!.get!.parameters = [];
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [{
+    name: 'X-Collaboration-Session',
+    in: 'header',
+    required: false,
+    schema: { type: 'string' }
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
+
+  document.components!.parameters = {
+    WorkspaceSessionHeader: {
+      name: 'X-Collaboration-Session',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' }
+    }
+  };
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [{
+    $ref: '#/components/parameters/WorkspaceSessionHeader'
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
+
+  document.paths!['/api/mobile/v1/messaging/inbox']!.parameters = [];
+  document.paths!['/api/mobile/v1/messaging/inbox']!.get!.parameters = [{
+    $ref: '#/components/parameters/WorkspaceSessionHeader'
+  }];
+  assert.throws(
+    () => assertMobileMessagingOperations(document),
+    /must not accept Web workspace headers/
+  );
 });
 
 test('requires project audit events in the approved collaboration contract', () => {

@@ -48,6 +48,7 @@ final class MessagingWriteAccessGuard {
             context,
             requestedActor,
             requestedTarget,
+            false,
             MessagingWriteAccessGuard::memberNotFound
         );
     }
@@ -62,6 +63,31 @@ final class MessagingWriteAccessGuard {
         Member requestedActor,
         Member requestedTarget
     ) {
+        return lockDirectSendAndRequire(
+            repository,
+            authorization,
+            projectSpaces,
+            coreMemberships,
+            projectId,
+            context,
+            requestedActor,
+            requestedTarget,
+            List.of()
+        );
+    }
+
+    static DirectMembers lockDirectSendAndRequire(
+        MessagingRepository repository,
+        ProjectAuthorizationApplicationService authorization,
+        ProjectSpaceRepository projectSpaces,
+        CoreProjectMembershipSource coreMemberships,
+        Long projectId,
+        WorkspaceAccessContext context,
+        Member requestedActor,
+        Member requestedTarget,
+        List<Member> requestedMentions
+    ) {
+        requireDirectMentionsMatch(requestedTarget, requestedMentions);
         return lockDirectAndRequire(
             repository,
             authorization,
@@ -71,6 +97,7 @@ final class MessagingWriteAccessGuard {
             context,
             requestedActor,
             requestedTarget,
+            requestedMentions != null && !requestedMentions.isEmpty(),
             MessagingWriteAccessGuard::conversationNotFound
         );
     }
@@ -180,6 +207,7 @@ final class MessagingWriteAccessGuard {
         WorkspaceAccessContext context,
         Member requestedActor,
         Member requestedTarget,
+        boolean requireMentionPermission,
         java.util.function.Supplier<BusinessException> targetUnavailable
     ) {
         coreMemberships.lockProjectForShare(projectId);
@@ -221,6 +249,17 @@ final class MessagingWriteAccessGuard {
         if (!chatViewUsers.contains(requestedTarget.userId())) {
             throw targetUnavailable.get();
         }
+        if (requireMentionPermission) {
+            Set<Long> chatMentionUsers = authorization.listAllowedUserIds(
+                projectId,
+                List.of(requestedActor.userId()),
+                "CHAT:MENTION:PROJECT",
+                PROJECT_SCOPE
+            );
+            if (!chatMentionUsers.contains(requestedActor.userId())) {
+                throw actionForbidden();
+            }
+        }
         List<Long> memberIds = lockSet.stream().map(Member::id).distinct().sorted().toList();
         List<LockedMember> lockedMembers = repository.lockInternalMembersInOrder(
             projectId,
@@ -249,6 +288,26 @@ final class MessagingWriteAccessGuard {
             targetUnavailable
         );
         return new DirectMembers(actor, target);
+    }
+
+    private static void requireDirectMentionsMatch(
+        Member requestedTarget,
+        List<Member> requestedMentions
+    ) {
+        if (requestedMentions == null || requestedMentions.isEmpty()) {
+            return;
+        }
+        if (requestedMentions.size() != 1) {
+            throw mentionInvalid();
+        }
+        Member mention = requestedMentions.getFirst();
+        if (mention == null
+            || !Objects.equals(mention.id(), requestedTarget.id())
+            || !Objects.equals(mention.userId(), requestedTarget.userId())
+            || !Objects.equals(mention.publicId(), requestedTarget.publicId())
+            || mention.messagingEpisode() != requestedTarget.messagingEpisode()) {
+            throw mentionInvalid();
+        }
     }
 
     static Member lockAndRequire(

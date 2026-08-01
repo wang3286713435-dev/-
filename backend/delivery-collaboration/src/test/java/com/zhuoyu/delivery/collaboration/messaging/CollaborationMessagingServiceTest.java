@@ -267,6 +267,14 @@ class CollaborationMessagingServiceTest {
 
     @Test
     void directConversationRejectsMentionIdsWithoutSilentlyIgnoringThem() {
+        Member target = new Member(
+            22L,
+            "mbr_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            8L,
+            "李工",
+            1,
+            NOW.minusSeconds(60)
+        );
         Conversation direct = new Conversation(
             32L,
             CONVERSATION_ID,
@@ -277,6 +285,8 @@ class CollaborationMessagingServiceTest {
         );
         when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
             .thenReturn(Optional.of(direct));
+        when(repository.findActiveInternalMemberSnapshot(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
         SendMessageRequest request = new SendMessageRequest(
             "device-1:message-2",
             CollaborationMessageType.TEXT,
@@ -1103,8 +1113,30 @@ class CollaborationMessagingServiceTest {
             .thenReturn(Optional.of(direct));
         when(repository.findActiveInternalMember(PROJECT_ID, target.publicId()))
             .thenReturn(Optional.of(target));
+        when(repository.findActiveInternalMemberSnapshot(PROJECT_ID, target.id()))
+            .thenReturn(Optional.of(target));
         when(repository.findLockedActiveInternalMember(PROJECT_ID, target.id()))
             .thenReturn(Optional.of(target));
+        when(repository.findLockedDirectConversation(
+            PROJECT_ID,
+            CONVERSATION_ID,
+            actor().id(),
+            target.id()
+        )).thenReturn(Optional.of(direct));
+        when(repository.lockActiveParticipantsInOrder(
+            PROJECT_ID,
+            direct.id(),
+            List.of(actor().id(), target.id())
+        )).thenReturn(List.of(
+            new MessagingRepository.LockedParticipant(
+                actor().id(),
+                actor().messagingEpisode()
+            ),
+            new MessagingRepository.LockedParticipant(
+                target.id(),
+                target.messagingEpisode()
+            )
+        ));
         when(repository.findIdempotentMessage(any(), any(), any(), any()))
             .thenReturn(Optional.empty());
         when(repository.countMessagesInWindow(eq(PROJECT_ID), eq(actor()), anyInt()))
@@ -1185,8 +1217,8 @@ class CollaborationMessagingServiceTest {
         );
         when(repository.findVisibleConversation(PROJECT_ID, CONVERSATION_ID, actor()))
             .thenReturn(Optional.of(direct));
-        when(repository.findActiveInternalMember(PROJECT_ID, thirdMember.publicId()))
-            .thenReturn(Optional.of(thirdMember));
+        when(repository.findActiveInternalMemberSnapshot(PROJECT_ID, counterpart.id()))
+            .thenReturn(Optional.of(counterpart));
 
         assertThatThrownBy(() -> service.sendMessage(
             PROJECT_ID,
@@ -1203,6 +1235,10 @@ class CollaborationMessagingServiceTest {
         );
         verify(repository, never()).insertMessage(
             any(), any(), any(), any(), any(), any(), any(), any(), any()
+        );
+        verify(repository, never()).findActiveInternalMember(
+            PROJECT_ID,
+            thirdMember.publicId()
         );
     }
 

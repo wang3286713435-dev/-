@@ -633,114 +633,6 @@ export function assertCollaborationMessagingOperations(document: OpenApiDocument
   }
 }
 
-export function assertMobileMessagingOperations(document: OpenApiDocument): void {
-  const schemas = document.components?.schemas;
-  if (!schemas) {
-    throw new Error('OpenAPI document has no components.schemas');
-  }
-  for (
-    const [
-      path,
-      method,
-      expectedOperationId,
-      expectedResponseSchema,
-      expectedRequestSchema
-    ]
-    of MOBILE_MESSAGING_OPERATION_GATES
-  ) {
-    const operation = document.paths?.[path]?.[method];
-    if (operation?.operationId !== expectedOperationId) {
-      throw new Error(
-        `mobile messaging operation drift: ${method.toUpperCase()} ${path}`
-        + ` expected ${expectedOperationId}, received ${operation?.operationId ?? 'missing'}`
-      );
-    }
-    const successfulStatuses = Object.keys(operation.responses ?? {})
-      .filter(status => /^2(?:\d{2}|XX)$/i.test(status));
-    if (successfulStatuses.length !== 1 || successfulStatuses[0] !== '200') {
-      throw new Error(
-        `mobile messaging successful response status drift:`
-        + ` ${method.toUpperCase()} ${path} expected 200, received`
-        + ` ${successfulStatuses.join(', ') || 'missing'}`
-      );
-    }
-    const expectedResponseRef =
-      `#/components/schemas/ApiResponse${expectedResponseSchema}`;
-    const responseRefs = new Set(
-      Object.values(operation.responses?.['200']?.content ?? {})
-        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
-    );
-    if (responseRefs.size !== 1 || !responseRefs.has(expectedResponseRef)) {
-      throw new Error(
-        `mobile messaging response schema drift: ${method.toUpperCase()} ${path}`
-      );
-    }
-    const expectedDataRef = `#/components/schemas/${expectedResponseSchema}`;
-    if (
-      schemas[`ApiResponse${expectedResponseSchema}`]?.properties?.data?.$ref
-      !== expectedDataRef
-    ) {
-      throw new Error(
-        `mobile messaging response data schema drift: ${method.toUpperCase()} ${path}`
-      );
-    }
-    const requestContent = operation.requestBody?.content ?? {};
-    const requestMediaTypes = Object.keys(requestContent);
-    const requestRefs = new Set(
-      Object.values(requestContent)
-        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
-    );
-    const expectedRequestRef = expectedRequestSchema === null
-      ? undefined
-      : `#/components/schemas/${expectedRequestSchema}`;
-    if (
-      expectedRequestRef === undefined
-        ? operation.requestBody !== undefined
-        : (
-            operation.requestBody?.required !== true
-            || requestMediaTypes.length !== 1
-            || requestMediaTypes[0] !== 'application/json'
-            || requestRefs.size !== 1
-            || !requestRefs.has(expectedRequestRef)
-          )
-    ) {
-      throw new Error(
-        `mobile messaging request schema drift: ${method.toUpperCase()} ${path}`
-      );
-    }
-    const forbiddenWorkspaceHeader = effectiveOperationParameters(
-      document,
-      path,
-      operation
-    ).some(
-      parameter => (
-        parameter.in === 'header'
-        && parameter.name?.toLowerCase() === 'x-collaboration-session'
-      )
-    );
-    if (forbiddenWorkspaceHeader) {
-      throw new Error(
-        `mobile messaging operations must not accept Web workspace headers:`
-        + ` ${method.toUpperCase()} ${path}`
-      );
-    }
-    assertNoForbiddenFields(
-      { $ref: expectedResponseRef },
-      `${method.toUpperCase()} ${path} response`,
-      schemas,
-      new Set()
-    );
-    if (expectedRequestRef) {
-      assertNoForbiddenFields(
-        { $ref: expectedRequestRef },
-        `${method.toUpperCase()} ${path} request`,
-        schemas,
-        new Set()
-      );
-    }
-  }
-}
-
 function effectiveOperationParameters(
   document: OpenApiDocument,
   path: string,
@@ -895,6 +787,114 @@ function assertExactProjectMemberDirectorySchema(
       'project member directory field type drift: directConversationState'
       + ' expected DirectConversationState'
     );
+  }
+}
+
+export function assertMobileMessagingOperations(document: OpenApiDocument): void {
+  const schemas = document.components?.schemas;
+  if (!schemas) {
+    throw new Error('OpenAPI document has no components.schemas');
+  }
+  for (
+    const [
+      path,
+      method,
+      expectedOperationId,
+      expectedResponseSchema,
+      expectedRequestSchema
+    ]
+    of MOBILE_MESSAGING_OPERATION_GATES
+  ) {
+    const operation = document.paths?.[path]?.[method];
+    if (operation?.operationId !== expectedOperationId) {
+      throw new Error(
+        `mobile messaging operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operation?.operationId ?? 'missing'}`
+      );
+    }
+    const successfulStatuses = Object.keys(operation.responses ?? {})
+      .filter(status => /^2(?:\d{2}|XX)$/i.test(status));
+    if (successfulStatuses.length !== 1 || successfulStatuses[0] !== '200') {
+      throw new Error(
+        `mobile messaging successful response status drift:`
+        + ` ${method.toUpperCase()} ${path} expected 200, received`
+        + ` ${successfulStatuses.join(', ') || 'missing'}`
+      );
+    }
+    const expectedResponseRef =
+      `#/components/schemas/ApiResponse${expectedResponseSchema}`;
+    const responseRefs = new Set(
+      Object.values(operation.responses?.['200']?.content ?? {})
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    if (responseRefs.size !== 1 || !responseRefs.has(expectedResponseRef)) {
+      throw new Error(
+        `mobile messaging response schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const expectedDataRef = `#/components/schemas/${expectedResponseSchema}`;
+    if (
+      schemas[`ApiResponse${expectedResponseSchema}`]?.properties?.data?.$ref
+      !== expectedDataRef
+    ) {
+      throw new Error(
+        `mobile messaging response data schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const requestContent = operation.requestBody?.content ?? {};
+    const requestMediaTypes = Object.keys(requestContent);
+    const requestRefs = new Set(
+      Object.values(requestContent)
+        .map(mediaType => mediaType.schema?.$ref ?? 'inline')
+    );
+    const expectedRequestRef = expectedRequestSchema === null
+      ? undefined
+      : `#/components/schemas/${expectedRequestSchema}`;
+    if (
+      expectedRequestRef === undefined
+        ? operation.requestBody !== undefined
+        : (
+            operation.requestBody?.required !== true
+            || requestMediaTypes.length !== 1
+            || requestMediaTypes[0] !== 'application/json'
+            || requestRefs.size !== 1
+            || !requestRefs.has(expectedRequestRef)
+          )
+    ) {
+      throw new Error(
+        `mobile messaging request schema drift: ${method.toUpperCase()} ${path}`
+      );
+    }
+    const forbiddenWorkspaceHeader = effectiveOperationParameters(
+      document,
+      path,
+      operation
+    ).some(
+      parameter => (
+        parameter.in === 'header'
+        && parameter.name?.toLowerCase() === 'x-collaboration-session'
+      )
+    );
+    if (forbiddenWorkspaceHeader) {
+      throw new Error(
+        `mobile messaging operations must not accept Web workspace headers:`
+        + ` ${method.toUpperCase()} ${path}`
+      );
+    }
+    assertNoForbiddenFields(
+      { $ref: expectedResponseRef },
+      `${method.toUpperCase()} ${path} response`,
+      schemas,
+      new Set()
+    );
+    if (expectedRequestRef) {
+      assertNoForbiddenFields(
+        { $ref: expectedRequestRef },
+        `${method.toUpperCase()} ${path} request`,
+        schemas,
+        new Set()
+      );
+    }
   }
 }
 

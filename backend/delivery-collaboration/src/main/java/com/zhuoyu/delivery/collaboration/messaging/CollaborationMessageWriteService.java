@@ -91,9 +91,6 @@ public class CollaborationMessageWriteService {
         List<Member> currentMentions;
         Conversation conversation;
         if (command.directParticipants() != null) {
-            if (!command.mentions().isEmpty()) {
-                throw mentionInvalid();
-            }
             DirectParticipantSnapshot direct = command.directParticipants();
             MessagingWriteAccessGuard.DirectMembers current =
                 MessagingWriteAccessGuard.lockDirectSendAndRequire(
@@ -104,7 +101,8 @@ public class CollaborationMessageWriteService {
                     command.projectId(),
                     command.context(),
                     command.sender(),
-                    direct.target()
+                    direct.target(),
+                    command.mentions()
                 );
             currentSender = current.actor();
             List<Long> directMemberIds = List.of(
@@ -128,7 +126,9 @@ public class CollaborationMessageWriteService {
                 current.target(),
                 directMemberIds
             );
-            currentMentions = List.of();
+            currentMentions = command.mentions().isEmpty()
+                ? List.of()
+                : List.of(current.target());
         } else {
             MessagingWriteAccessGuard.MessageMembers current =
                 MessagingWriteAccessGuard.lockDiscussionSendAndRequire(

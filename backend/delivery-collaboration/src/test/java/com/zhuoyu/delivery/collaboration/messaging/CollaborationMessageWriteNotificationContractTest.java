@@ -13,6 +13,10 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.LockedMem
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.Member;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.SequenceReservation;
 import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMessage;
+import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
+import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource.CoreProjectMemberRole;
+import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
 import java.time.Clock;
@@ -20,6 +24,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class CollaborationMessageWriteNotificationContractTest {
@@ -63,6 +68,9 @@ class CollaborationMessageWriteNotificationContractTest {
         MessageNotificationOutboxPort outbox = mock(MessageNotificationOutboxPort.class);
         ProjectAuthorizationApplicationService authorization =
             mock(ProjectAuthorizationApplicationService.class);
+        ProjectSpaceRepository projectSpaces = mock(ProjectSpaceRepository.class);
+        CoreProjectMembershipSource coreMemberships =
+            mock(CoreProjectMembershipSource.class);
         Member sender = sender();
         Conversation conversation = conversation();
         StoredMessage created = message();
@@ -72,6 +80,27 @@ class CollaborationMessageWriteNotificationContractTest {
             .thenReturn(List.of(new LockedMember(sender.id(), context().memberAuthVersion())));
         when(repository.findLockedActiveInternalMember(PROJECT_ID, sender.id()))
             .thenReturn(Optional.of(sender));
+        when(projectSpaces.findByProjectIdForUpdate(PROJECT_ID)).thenReturn(Optional.of(
+            new ProjectSpace(1L, PROJECT_ID, ProjectSpace.Status.ACTIVE, 101L, NOW)
+        ));
+        when(coreMemberships.lockActiveProjectMembersInOrder(
+            PROJECT_ID,
+            List.of(sender.userId())
+        )).thenReturn(List.of(
+            new CoreProjectMemberRole(sender.userId(), "PROJECT_VIEWER")
+        ));
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            List.of(sender.userId()),
+            "CHAT:VIEW:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.of(sender.userId()));
+        when(authorization.listAllowedUserIds(
+            PROJECT_ID,
+            List.of(sender.userId()),
+            "CHAT:SEND:PROJECT",
+            "PROJECT"
+        )).thenReturn(Set.of(sender.userId()));
         when(repository.findVisibleConversation(PROJECT_ID, conversation.publicId(), sender))
             .thenReturn(Optional.of(conversation));
         when(repository.findIdempotentMessage(
@@ -106,6 +135,8 @@ class CollaborationMessageWriteNotificationContractTest {
             Clock.fixed(NOW, ZoneOffset.UTC),
             mock(ProjectAuditService.class),
             authorization,
+            projectSpaces,
+            coreMemberships,
             outbox
         );
         return new Fixture(service, outbox, sender, conversation, created);
