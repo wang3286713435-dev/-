@@ -8,7 +8,7 @@ import {
   type AxiosResponse
 } from 'axios';
 
-import { http } from './http';
+import { ApiRequestError, http } from './http';
 import { readSession, writeSession } from './session';
 import { switchProject } from '@/modules/auth/api/auth';
 
@@ -74,6 +74,39 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+test('preserves backend error code and status for authorization conflicts', async () => {
+  installBrowser();
+  const originalAdapter = http.defaults.adapter;
+  http.defaults.adapter = async (config) => {
+    const rejected = response(config, 409, {
+      code: 'CORE_AUTHORIZATION_VERSION_CONFLICT',
+      message: '员工权限已被其他操作更新，请刷新后重试',
+      data: null,
+      traceId: 'trace-conflict',
+      timestamp: '2026-08-01T00:00:00Z'
+    });
+    return Promise.reject(new AxiosError(
+      'Request failed with status code 409',
+      AxiosError.ERR_BAD_REQUEST,
+      config,
+      undefined,
+      rejected
+    ));
+  };
+
+  try {
+    await assert.rejects(http.post('/api/core/authorization-changes:commit'), (error) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.apiCode, 'CORE_AUTHORIZATION_VERSION_CONFLICT');
+      assert.equal(error.status, 409);
+      assert.equal(error.traceId, 'trace-conflict');
+      return true;
+    });
+  } finally {
+    http.defaults.adapter = originalAdapter;
+  }
+});
 
 function accessToken(claims: {
   sid: string;

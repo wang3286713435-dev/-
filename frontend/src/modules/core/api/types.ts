@@ -36,6 +36,7 @@ export interface CurrentUser {
   projects: ProjectSummary[];
   permissions: string[];
   menus: MenuItem[];
+  systemRoleCodes: string[];
 }
 
 export interface SessionTokenResponse {
@@ -79,6 +80,9 @@ export interface EmployeeSummary {
   departmentName: string | null;
   status: 'ACTIVE' | 'DISABLED';
   projectCount: number;
+  projectRoleCount: number;
+  systemRoleCodes: string[];
+  directSystemRoleCodes: string[];
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -88,7 +92,7 @@ export interface EmployeeProjectRoleAssignment {
   projectId: number;
   projectCode: string;
   projectName: string;
-  roleCode: 'PROJECT_VIEWER' | 'DELIVERY_ENGINEER' | 'PROJECT_ADMIN';
+  roleCode: string;
   roleName: string;
 }
 
@@ -103,12 +107,14 @@ export interface EmployeeDetail {
   createdAt: string;
   updatedAt: string;
   projectRoles: EmployeeProjectRoleAssignment[];
+  systemRoleCodes: string[];
+  directSystemRoleCodes: string[];
 }
 
 export interface EmployeeProjectRoleUpdatePayload {
   assignments: Array<{
     projectId: number;
-    roleCode: 'PROJECT_VIEWER' | 'DELIVERY_ENGINEER' | 'PROJECT_ADMIN';
+    roleCode: string;
   }>;
   confirmed: true;
 }
@@ -130,7 +136,129 @@ export interface AssignableProject {
 }
 
 export interface ProjectRoleOption {
-  code: 'PROJECT_VIEWER' | 'DELIVERY_ENGINEER' | 'PROJECT_ADMIN';
+  code: string;
   name: string;
   description: string;
+}
+
+export interface EmployeeProjectDenial {
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  reason: string;
+}
+
+export interface EmployeePermissionDenial {
+  permissionCode: string;
+  permissionName: string;
+  moduleKey: string;
+  projectId: number | null;
+  projectCode: string | null;
+  projectName: string | null;
+  reason: string;
+}
+
+export interface EmployeeAuthorizationExceptions {
+  userId: number;
+  authVersion: number;
+  projectDenials: EmployeeProjectDenial[];
+  permissionDenials: EmployeePermissionDenial[];
+}
+
+export interface OrganizationUnitAuthorization {
+  organizationUnitId: number;
+  code: string;
+  name: string;
+  status: string;
+  activeMemberCount: number;
+  managementDepartment: boolean;
+  rowVersion: number;
+}
+
+export interface ProjectPermission {
+  permissionCode: string;
+  name: string;
+  moduleCode: string;
+  actionCode: string;
+}
+
+export interface ProjectRolePermission extends ProjectPermission {
+  dataScope: string;
+}
+
+export interface ProjectRoleTemplate {
+  code: string;
+  name: string;
+  description: string;
+  type: string;
+  status: string;
+  protected: boolean;
+  sortOrder: number;
+  permissions: ProjectRolePermission[];
+  assignmentCount: number;
+  rowVersion: number;
+}
+
+export interface AuthorizationProjectRoleAssignment {
+  projectId: number;
+  roleCodes: string[];
+}
+
+export interface AuthorizationProjectDenialInput {
+  projectId: number;
+  reason: string;
+}
+
+export interface AuthorizationPermissionDenialInput {
+  permissionCode: string;
+  projectId: number | null;
+  reason: string;
+}
+
+export interface ProjectRoleTemplateChange {
+  code: string;
+  name: string;
+  description: string;
+  status: string;
+  permissions: Array<{
+    permissionCode: string;
+    dataScope: string;
+  }>;
+}
+
+export interface AuthorizationChange {
+  changeType:
+    | 'EMPLOYEE_PROJECT_ROLES'
+    | 'EMPLOYEE_DENIALS'
+    | 'ORGANIZATION_MANAGEMENT'
+    | 'EMPLOYEE_SYSTEM_ROLES'
+    | 'PROJECT_ROLE_TEMPLATE';
+  targetUserId: number | null;
+  assignments: AuthorizationProjectRoleAssignment[];
+  projectDenials: AuthorizationProjectDenialInput[];
+  permissionDenials: AuthorizationPermissionDenialInput[];
+  targetOrganizationUnitId: number | null;
+  managementEnabled: boolean | null;
+  systemRoleCodes: string[];
+  roleTemplate: ProjectRoleTemplateChange | null;
+}
+
+export interface AuthorizationChangeSummary {
+  changeType: AuthorizationChange['changeType'];
+  targetUserId: number | null;
+  targetDisplayName: string | null;
+  projectCount: number;
+  roleAssignmentCount: number;
+  roleCodes: string[];
+  targetType: string;
+  targetOrganizationUnitId: number | null;
+  affectedUserCount: number | null;
+  managementEnabled: boolean | null;
+}
+
+export interface AuthorizationChangePreview {
+  changeToken: string;
+  expiresAt: string;
+  targetAuthVersion: number;
+  summary: AuthorizationChangeSummary;
 }

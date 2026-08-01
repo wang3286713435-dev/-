@@ -43,6 +43,18 @@ export class StaleSessionResponseError extends Error {
   }
 }
 
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly apiCode: string,
+    readonly status: number | undefined,
+    readonly traceId: string | undefined
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
 export function isStaleSessionResponseError(
   error: unknown
 ): error is StaleSessionResponseError {
@@ -310,6 +322,14 @@ http.interceptors.response.use(
       ? error.response?.data as ApiResponse<unknown> | undefined
       : undefined;
     const message = data?.message ?? (error instanceof Error ? error.message : '请求失败');
+    if (data?.code) {
+      return Promise.reject(new ApiRequestError(
+        message,
+        data.code,
+        axios.isAxiosError(error) ? error.response?.status : undefined,
+        data.traceId
+      ));
+    }
     return Promise.reject(new Error(message));
   }
 );

@@ -46,7 +46,8 @@
             <el-input v-model.trim="profileForm.displayName" maxlength="128" placeholder="请输入姓名" />
           </el-form-item>
           <el-form-item label="部门">
-            <el-input v-model.trim="profileForm.departmentName" maxlength="128" placeholder="请输入部门" />
+            <el-input v-model="profileForm.departmentName" disabled />
+            <div class="field-note">部门由管理中心统一维护。</div>
           </el-form-item>
           <el-button type="primary" :loading="profileSaving" @click="saveProfile">保存资料</el-button>
         </el-form>
@@ -208,6 +209,12 @@ function formatDate(value: string | null) {
   display: block;
   font-size: var(--zy-fs-sm);
   margin-top: 4px;
+}
+
+.field-note {
+  color: var(--zy-text-muted);
+  font-size: var(--zy-fs-xs);
+  margin-top: 6px;
 }
 
 .profile-avatar {
