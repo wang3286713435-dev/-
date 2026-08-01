@@ -231,6 +231,7 @@ import type {
   EmployeeSummary,
   ProjectRoleOption
 } from '@/modules/core/api/types';
+import { confirmProjectAuthorizationChange } from '@/modules/core/utils/projectAuthorizationChange';
 import { useAuthStore } from '@/stores/auth';
 
 type EmployeeStatus = 'ACTIVE' | 'DISABLED';
@@ -382,13 +383,33 @@ async function saveAssignments() {
     ElMessage.error('请补齐项目和角色');
     return;
   }
-  saving.value = true;
+  const employee = detail.value;
+  const currentAssignments = employee.projectRoles.map((item) => ({
+    projectId: item.projectId,
+    roleCode: item.roleCode
+  }));
+  const nextAssignments = assignmentDrafts.value.map((item) => ({
+    projectId: Number(item.projectId),
+    roleCode: item.roleCode
+  }));
+
   try {
-    const updated = await updateEmployeeProjectRoles(detail.value.userId, {
-      assignments: assignmentDrafts.value.map((item) => ({
-        projectId: Number(item.projectId),
-        roleCode: item.roleCode
-      }))
+    const updated = await confirmProjectAuthorizationChange({
+      currentAssignments,
+      nextAssignments,
+      confirm: (message) => ElMessageBox.confirm(message, '确认项目授权', {
+        type: 'warning',
+        confirmButtonText: '确认保存',
+        cancelButtonText: '取消'
+      }),
+      write: async (payload) => {
+        saving.value = true;
+        try {
+          return await updateEmployeeProjectRoles(employee.userId, payload);
+        } finally {
+          saving.value = false;
+        }
+      }
     });
     detail.value = updated;
     assignmentDrafts.value = updated.projectRoles.map((item) => ({
@@ -398,9 +419,9 @@ async function saveAssignments() {
     await loadEmployees();
     ElMessage.success('项目授权已保存');
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '项目授权保存失败');
-  } finally {
-    saving.value = false;
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(error instanceof Error ? error.message : '项目授权保存失败');
+    }
   }
 }
 

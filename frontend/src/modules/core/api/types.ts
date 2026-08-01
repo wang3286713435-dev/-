@@ -110,6 +110,7 @@ export interface EmployeeProjectRoleUpdatePayload {
     projectId: number;
     roleCode: 'PROJECT_VIEWER' | 'DELIVERY_ENGINEER' | 'PROJECT_ADMIN';
   }>;
+  confirmed: true;
 }
 
 export interface EmployeeCreatePayload {
