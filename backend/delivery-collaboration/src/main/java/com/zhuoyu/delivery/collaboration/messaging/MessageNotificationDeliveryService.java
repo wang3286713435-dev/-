@@ -6,7 +6,7 @@ import com.zhuoyu.delivery.collaboration.identity.provider.WeChatMiniProgramClie
 import com.zhuoyu.delivery.collaboration.messaging.MessageNotificationDeliveryRepository.ClaimedNotification;
 import com.zhuoyu.delivery.collaboration.messaging.MessageNotificationDeliveryRepository.DeliverySnapshot;
 import com.zhuoyu.delivery.collaboration.messaging.MessageNotificationOutboxRepository.NotificationType;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +30,7 @@ public class MessageNotificationDeliveryService {
             .withZone(ZoneId.of("Asia/Shanghai"));
 
     private final MessageNotificationDeliveryRepository repository;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final WeChatMiniProgramClient client;
     private final ProviderSubjectCipher cipher;
     private final CollaborationMessagingNotificationProperties properties;
@@ -38,7 +38,7 @@ public class MessageNotificationDeliveryService {
 
     public MessageNotificationDeliveryService(
         MessageNotificationDeliveryRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         WeChatMiniProgramClient client,
         ProviderSubjectCipher cipher,
         CollaborationMessagingNotificationProperties properties,

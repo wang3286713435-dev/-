@@ -24,7 +24,7 @@ import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureG
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceProjectReadAccess;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
 import java.time.Instant;
@@ -57,7 +57,7 @@ public class CollaborationMessagingService {
     private static final int MAX_MENTIONS = 50;
 
     private final WorkspaceAccessService workspaceAccess;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final CollaborationMessagingFeatureGate featureGate;
     private final MessagingRepository repository;
     private final MessagingCursorCodec cursorCodec;
@@ -68,7 +68,7 @@ public class CollaborationMessagingService {
 
     public CollaborationMessagingService(
         WorkspaceAccessService workspaceAccess,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         CollaborationMessagingFeatureGate featureGate,
         MessagingRepository repository,
         MessagingCursorCodec cursorCodec,

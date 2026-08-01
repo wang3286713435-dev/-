@@ -8,7 +8,7 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMes
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
 import java.util.List;
@@ -28,13 +28,13 @@ import org.springframework.transaction.annotation.Transactional;
 public class CollaborationConversationWriteService {
 
     private final MessagingRepository repository;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final ProjectSpaceRepository projectSpaces;
     private final CoreProjectMembershipSource coreMemberships;
 
     public CollaborationConversationWriteService(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships
     ) {

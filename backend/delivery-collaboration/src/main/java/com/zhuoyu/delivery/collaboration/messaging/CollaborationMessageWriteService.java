@@ -10,7 +10,7 @@ import com.zhuoyu.delivery.collaboration.messaging.MessagingRepository.StoredMes
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
 import java.util.List;
@@ -34,7 +34,7 @@ public class CollaborationMessageWriteService {
     private final MessagingPublicIdGenerator publicIds;
     private final Clock clock;
     private final ProjectAuditService audit;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final ProjectSpaceRepository projectSpaces;
     private final CoreProjectMembershipSource coreMemberships;
     private final MessageNotificationOutboxPort notifications;
@@ -45,7 +45,7 @@ public class CollaborationMessageWriteService {
         MessagingPublicIdGenerator publicIds,
         Clock clock,
         ProjectAuditService audit,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships
     ) {
@@ -69,7 +69,7 @@ public class CollaborationMessageWriteService {
         MessagingPublicIdGenerator publicIds,
         Clock clock,
         ProjectAuditService audit,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         MessageNotificationOutboxPort notifications

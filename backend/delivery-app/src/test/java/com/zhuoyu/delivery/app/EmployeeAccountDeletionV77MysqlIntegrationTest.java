@@ -28,6 +28,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "{noop}old-password",
             "待删除员工",
             "交付部",
+            null,
             1L
         );
         repository.softDeleteUser(deletedUserId, 1L);
@@ -38,6 +39,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "{noop}new-password",
             "重新创建员工",
             "BIM 部",
+            null,
             1L
         );
 
@@ -61,6 +63,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "{noop}duplicate",
             "重复账号",
             null,
+            null,
             1L
         )).isInstanceOf(DuplicateKeyException.class);
         assertThatThrownBy(() -> repository.insertEmployee(
@@ -68,6 +71,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "18900000001",
             "{noop}duplicate",
             "重复手机号",
+            null,
             null,
             1L
         )).isInstanceOf(DuplicateKeyException.class);
@@ -93,6 +97,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "{noop}legacy",
             "历史删除员工",
             "项目部",
+            null,
             1L
         );
         jdbc.update("""
@@ -117,6 +122,7 @@ class EmployeeAccountDeletionV77MysqlIntegrationTest {
             "{noop}replacement",
             "新员工",
             "项目部",
+            null,
             1L
         );
         assertThat(recreatedUserId).isNotEqualTo(deletedUserId);

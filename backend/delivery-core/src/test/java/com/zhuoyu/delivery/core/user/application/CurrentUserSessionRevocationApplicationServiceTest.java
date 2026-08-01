@@ -7,7 +7,7 @@ import static org.mockito.Mockito.when;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
-import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
@@ -33,7 +33,7 @@ class CurrentUserSessionRevocationApplicationServiceTest {
         CurrentUserApplicationService service = new CurrentUserApplicationService(
             users,
             mock(ProjectAccessApplicationService.class),
-            mock(PermissionApplicationService.class),
+            mock(AuthorizationGateway.class),
             passwords,
             mock(AuditLogApplicationService.class),
             mock(SystemRoleApplicationService.class),
@@ -66,7 +66,7 @@ class CurrentUserSessionRevocationApplicationServiceTest {
         CurrentUserApplicationService service = new CurrentUserApplicationService(
             users,
             mock(ProjectAccessApplicationService.class),
-            mock(PermissionApplicationService.class),
+            mock(AuthorizationGateway.class),
             mock(PasswordEncoder.class),
             audit,
             mock(SystemRoleApplicationService.class),

@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.core.user.application;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -21,6 +22,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -80,12 +82,15 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     @Test
     void employeeCreationRechecksCurrentManagementRoleImmediatelyBeforeInsert() {
         when(passwordEncoder.encode("StrongPwd!8")).thenReturn("{bcrypt}encoded");
+        when(repository.findOrCreateActiveOrganizationUnitId("BIM"))
+            .thenReturn(Optional.of(77L));
         when(repository.insertEmployee(
             "employee.two",
             "13800138001",
             "{bcrypt}encoded",
             "员工二",
             "BIM",
+            77L,
             1L
         )).thenReturn(2L);
         when(repository.findEmployeeBase(2L))
@@ -105,13 +110,44 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
         var ordered = org.mockito.Mockito.inOrder(systemRoles, repository);
         ordered.verify(systemRoles)
             .lockManagementWrite(1L, List.of());
+        ordered.verify(repository).findOrCreateActiveOrganizationUnitId("BIM");
         ordered.verify(repository).insertEmployee(
             "employee.two",
             "13800138001",
             "{bcrypt}encoded",
             "员工二",
             "BIM",
+            77L,
             1L
+        );
+    }
+
+    @Test
+    void employeeCreationFailsClosedWhenTheNamedDepartmentIsDisabled() {
+        when(repository.findOrCreateActiveOrganizationUnitId("停用部门"))
+            .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.createEmployee(
+            1L,
+            new EmployeeCreateRequest(
+                "employee.disabled.department",
+                "13800138003",
+                "员工三",
+                "停用部门",
+                "StrongPwd!8"
+            )
+        )).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getCode()).isEqualTo("CORE_ORGANIZATION_UNIT_UNAVAILABLE")
+        );
+
+        verify(repository, never()).insertEmployee(
+            eq("employee.disabled.department"),
+            eq("13800138003"),
+            org.mockito.ArgumentMatchers.anyString(),
+            eq("员工三"),
+            eq("停用部门"),
+            org.mockito.ArgumentMatchers.anyLong(),
+            eq(1L)
         );
     }
 
@@ -220,6 +256,21 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
             .extracting(EmployeeProjectRoleItem::roleCode)
             .containsExactly("BIM_LEAD", "DELIVERY_MEMBER");
         ordered.verify(systemRoles).invalidateAuthorizationSessions(2L, 1L);
+    }
+
+    @Test
+    void employeeDetailSeparatesEffectiveAndDirectSystemRoleSources() {
+        when(repository.findEmployeeBase(2L))
+            .thenReturn(java.util.Optional.of(employee(2L)));
+        when(repository.findProjectRoleAssignments(2L)).thenReturn(List.of());
+        when(systemRoles.listSystemRoleCodes(2L))
+            .thenReturn(List.of("COMPANY_MANAGEMENT"));
+        when(systemRoles.listDirectSystemRoleCodes(2L)).thenReturn(List.of());
+
+        var detail = service.getEmployee(1L, 2L);
+
+        assertThat(detail.systemRoleCodes()).containsExactly("COMPANY_MANAGEMENT");
+        assertThat(detail.directSystemRoleCodes()).isEmpty();
     }
 
     @Test

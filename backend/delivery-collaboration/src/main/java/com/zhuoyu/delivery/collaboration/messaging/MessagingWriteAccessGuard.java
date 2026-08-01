@@ -7,7 +7,7 @@ import com.zhuoyu.delivery.collaboration.project.domain.ProjectSpace;
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Objects;
 import java.util.ArrayList;
@@ -31,7 +31,7 @@ final class MessagingWriteAccessGuard {
 
     static DirectMembers lockDirectOpenAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         Long projectId,
@@ -55,7 +55,7 @@ final class MessagingWriteAccessGuard {
 
     static DirectMembers lockDirectSendAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         Long projectId,
@@ -78,7 +78,7 @@ final class MessagingWriteAccessGuard {
 
     static DirectMembers lockDirectSendAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         Long projectId,
@@ -104,7 +104,7 @@ final class MessagingWriteAccessGuard {
 
     static MessageMembers lockDiscussionSendAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         Long projectId,
@@ -200,7 +200,7 @@ final class MessagingWriteAccessGuard {
 
     private static DirectMembers lockDirectAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         CoreProjectMembershipSource coreMemberships,
         Long projectId,
@@ -312,7 +312,7 @@ final class MessagingWriteAccessGuard {
 
     static Member lockAndRequire(
         MessagingRepository repository,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         Long projectId,
         WorkspaceAccessContext context,
         Member requestedActor,
@@ -360,7 +360,7 @@ final class MessagingWriteAccessGuard {
     }
 
     static void requirePermission(
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         WorkspaceAccessContext context,
         Long projectId,
         String permission

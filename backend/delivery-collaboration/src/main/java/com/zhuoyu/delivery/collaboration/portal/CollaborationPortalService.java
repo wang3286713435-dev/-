@@ -11,7 +11,7 @@ import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceReposito
 import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureGate;
 import com.zhuoyu.delivery.collaboration.webauth.CollaborationWebAuthService;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.LinkedHashSet;
@@ -27,7 +27,7 @@ public class CollaborationPortalService {
     private final CollaborationApplicationService collaborationService;
     private final JdbcCollaborationPortalRepository repository;
     private final ProjectAccessApplicationService projectAccess;
-    private final ProjectAuthorizationApplicationService projectAuthorization;
+    private final AuthorizationGateway projectAuthorization;
     private final ProjectSpaceRepository projectSpaces;
     private final ProjectTeamReconciliationService reconciliation;
     private final MessagingRepository messagingRepository;
@@ -38,7 +38,7 @@ public class CollaborationPortalService {
         CollaborationApplicationService collaborationService,
         JdbcCollaborationPortalRepository repository,
         ProjectAccessApplicationService projectAccess,
-        ProjectAuthorizationApplicationService projectAuthorization,
+        AuthorizationGateway projectAuthorization,
         ProjectSpaceRepository projectSpaces,
         ProjectTeamReconciliationService reconciliation,
         MessagingRepository messagingRepository,

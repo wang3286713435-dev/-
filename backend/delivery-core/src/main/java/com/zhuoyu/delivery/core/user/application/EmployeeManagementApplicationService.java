@@ -146,8 +146,18 @@ public class EmployeeManagementApplicationService {
         String username = normalizeUsername(request.username());
         String phoneNumber = normalizePhoneNumber(request.phoneNumber());
         String displayName = request.displayName().trim();
-        String departmentName = request.departmentName() == null ? null : request.departmentName().trim();
+        String departmentName = request.departmentName() == null || request.departmentName().isBlank()
+            ? null
+            : request.departmentName().trim();
         systemRoles.lockManagementWrite(operatorId, List.of());
+        Long organizationUnitId = departmentName == null
+            ? null
+            : employeeManagementRepository.findOrCreateActiveOrganizationUnitId(departmentName)
+                .orElseThrow(() -> new BusinessException(
+                    "CORE_ORGANIZATION_UNIT_UNAVAILABLE",
+                    "所选部门已停用或不可用，请由超级管理员检查部门设置",
+                    HttpStatus.CONFLICT
+                ));
         Long userId;
         try {
             userId = employeeManagementRepository.insertEmployee(
@@ -156,6 +166,7 @@ public class EmployeeManagementApplicationService {
                 passwordEncoder.encode(request.password()),
                 displayName,
                 departmentName,
+                organizationUnitId,
                 operatorId
             );
         } catch (DuplicateKeyException exception) {
@@ -368,7 +379,8 @@ public class EmployeeManagementApplicationService {
             user.createdAt(),
             user.updatedAt(),
             employeeManagementRepository.findProjectRoleAssignments(userId),
-            systemRoles.listSystemRoleCodes(userId)
+            systemRoles.listSystemRoleCodes(userId),
+            systemRoles.listDirectSystemRoleCodes(userId)
         );
     }
 

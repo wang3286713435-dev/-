@@ -60,6 +60,31 @@ public class ProjectAccessRepository {
         return jdbcTemplate.query(sql, new MapSqlParameterSource("userId", userId), PROJECT_ROW_MAPPER);
     }
 
+    public List<AccessibleProject> findAllActiveProjects() {
+        return jdbcTemplate.query("""
+            SELECT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
+                   NULL AS role_code, NULL AS role_name
+            FROM core_projects p
+            WHERE p.deleted = 0
+              AND p.status = 'ACTIVE'
+              AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            ORDER BY p.id
+            """, new MapSqlParameterSource(), PROJECT_ROW_MAPPER);
+    }
+
+    public Optional<AccessibleProject> findActiveProject(Long projectId) {
+        List<AccessibleProject> projects = jdbcTemplate.query("""
+            SELECT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,
+                   NULL AS role_code, NULL AS role_name
+            FROM core_projects p
+            WHERE p.id = :projectId
+              AND p.deleted = 0
+              AND p.status = 'ACTIVE'
+              AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED'
+            """, new MapSqlParameterSource("projectId", projectId), PROJECT_ROW_MAPPER);
+        return projects.stream().findFirst();
+    }
+
     public Optional<AccessibleProject> findAccessibleProject(Long userId, Long projectId) {
         String sql = """
             SELECT DISTINCT p.id, p.code, p.name, p.industry_type, p.status, p.project_manager_name,

@@ -5,7 +5,7 @@ import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
 import com.zhuoyu.delivery.core.project.dto.ProjectSummaryResponse;
-import com.zhuoyu.delivery.core.rbac.application.PermissionApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.core.user.dto.CurrentUserResponse;
 import com.zhuoyu.delivery.core.user.dto.MenuItemResponse;
@@ -14,10 +14,8 @@ import com.zhuoyu.delivery.core.user.dto.UserProfileUpdateRequest;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -26,11 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class CurrentUserApplicationService {
 
-    private static final Set<String> MANAGEMENT_PERMISSIONS = Set.of("CORE_USER_MANAGE", "CORE_PROJECT_ROLE_MANAGE");
-
     private final UserAccountRepository userAccountRepository;
     private final ProjectAccessApplicationService projectAccessApplicationService;
-    private final PermissionApplicationService permissionApplicationService;
+    private final AuthorizationGateway authorization;
     private final PasswordEncoder passwordEncoder;
     private final AuditLogApplicationService auditLogApplicationService;
     private final SystemRoleApplicationService systemRoles;
@@ -39,7 +35,7 @@ public class CurrentUserApplicationService {
     public CurrentUserApplicationService(
         UserAccountRepository userAccountRepository,
         ProjectAccessApplicationService projectAccessApplicationService,
-        PermissionApplicationService permissionApplicationService,
+        AuthorizationGateway authorization,
         PasswordEncoder passwordEncoder,
         AuditLogApplicationService auditLogApplicationService,
         SystemRoleApplicationService systemRoles,
@@ -47,7 +43,7 @@ public class CurrentUserApplicationService {
     ) {
         this.userAccountRepository = userAccountRepository;
         this.projectAccessApplicationService = projectAccessApplicationService;
-        this.permissionApplicationService = permissionApplicationService;
+        this.authorization = authorization;
         this.passwordEncoder = passwordEncoder;
         this.auditLogApplicationService = auditLogApplicationService;
         this.systemRoles = systemRoles;
@@ -83,10 +79,12 @@ public class CurrentUserApplicationService {
                 .filter(project -> project.id().equals(currentProjectId))
                 .findFirst()
                 .orElse(projects.getFirst());
-        List<String> permissions = normalizeManagementPermissions(
-            permissionApplicationService.listPermissionCodes(userId, currentProject.id()),
-            systemRoleCodes.contains("SUPER_ADMIN")
-        );
+        List<String> permissions = authorization
+            .listEffectivePermissions(userId, currentProject.id())
+            .stream()
+            .map(com.zhuoyu.delivery.core.rbac.domain.ScopedPermissionGrant::code)
+            .distinct()
+            .toList();
         List<ProjectSummaryResponse> responses = projects.stream()
             .map(projectAccessApplicationService::toResponse)
             .toList();
@@ -109,8 +107,7 @@ public class CurrentUserApplicationService {
     public CurrentUserResponse updateProfile(Long userId, Long currentProjectId, UserProfileUpdateRequest request) {
         var user = requireActiveUser(userId);
         String displayName = normalizeRequired(request.displayName(), "请输入姓名");
-        String departmentName = request.departmentName() == null ? null : request.departmentName().trim();
-        userAccountRepository.updateProfile(user.id(), displayName, departmentName);
+        userAccountRepository.updateProfile(user.id(), displayName, user.departmentName());
         auditLogApplicationService.record(
             currentProjectId,
             "core.user.profile.update",
@@ -180,19 +177,6 @@ public class CurrentUserApplicationService {
             throw new BusinessException("CORE_REQUEST_INVALID", message, HttpStatus.BAD_REQUEST);
         }
         return value.trim();
-    }
-
-    private List<String> normalizeManagementPermissions(List<String> permissions, boolean superAdmin) {
-        LinkedHashSet<String> normalized = new LinkedHashSet<>();
-        for (String permission : permissions) {
-            if (superAdmin || !MANAGEMENT_PERMISSIONS.contains(permission)) {
-                normalized.add(permission);
-            }
-        }
-        if (superAdmin) {
-            normalized.addAll(MANAGEMENT_PERMISSIONS);
-        }
-        return List.copyOf(normalized);
     }
 
     private List<MenuItemResponse> buildMenus(List<String> permissions) {

@@ -5,7 +5,6 @@ import com.zhuoyu.delivery.core.user.application.AuthorizationChangeApplicationS
 import com.zhuoyu.delivery.core.user.dto.AuthorizationChangeCommitRequest;
 import com.zhuoyu.delivery.core.user.dto.AuthorizationChangePreviewRequest;
 import com.zhuoyu.delivery.core.user.dto.AuthorizationChangePreviewResponse;
-import com.zhuoyu.delivery.core.user.dto.EmployeeDetailResponse;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,7 +36,7 @@ public class AuthorizationChangeController {
     }
 
     @PostMapping("/authorization-changes:commit")
-    public ApiResponse<EmployeeDetailResponse> commit(
+    public ApiResponse<Object> commit(
         @Valid @RequestBody AuthorizationChangeCommitRequest request
     ) {
         var principal = principals.requireCurrentPrincipal();

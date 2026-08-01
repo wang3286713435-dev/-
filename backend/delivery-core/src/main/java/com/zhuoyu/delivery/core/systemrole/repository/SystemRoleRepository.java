@@ -74,6 +74,20 @@ public class SystemRoleRepository {
             (resultSet, rowNum) -> resultSet.getString("code"));
     }
 
+    public List<String> findDirectActiveRoleCodes(Long userId) {
+        return jdbc.query("""
+            SELECT role.code
+            FROM core_user_system_roles assignment
+            JOIN core_system_roles role
+              ON role.id = assignment.system_role_id
+             AND role.deleted = 0
+            WHERE assignment.user_id = :userId
+              AND assignment.deleted = 0
+            ORDER BY role.code
+            """, new MapSqlParameterSource("userId", userId),
+            (resultSet, rowNum) -> resultSet.getString("code"));
+    }
+
     public boolean hasEffectiveRole(Long userId, String roleCode) {
         Integer count = jdbc.queryForObject("""
             SELECT COUNT(1)
@@ -235,6 +249,38 @@ public class SystemRoleRepository {
               AND deleted = 0
             """, parameters(userId, operatorId));
         return revoked > 0;
+    }
+
+    public boolean grantDirectCompanyManagement(Long userId, Long operatorId) {
+        boolean alreadyActive = findDirectActiveRoleCodes(userId)
+            .contains(COMPANY_MANAGEMENT);
+        jdbc.update("""
+            INSERT INTO core_user_system_roles (
+                user_id, system_role_id, assignment_source, created_by, updated_by, deleted
+            )
+            SELECT :userId, role.id, 'MANUAL', :operatorId, :operatorId, 0
+            FROM core_system_roles role
+            WHERE role.code = 'COMPANY_MANAGEMENT'
+              AND role.deleted = 0
+            ON DUPLICATE KEY UPDATE
+                assignment_source = 'MANUAL',
+                deleted = 0,
+                updated_by = :operatorId
+            """, parameters(userId, operatorId));
+        return !alreadyActive;
+    }
+
+    public boolean revokeDirectCompanyManagement(Long userId, Long operatorId) {
+        return jdbc.update("""
+            UPDATE core_user_system_roles assignment
+            JOIN core_system_roles role ON role.id = assignment.system_role_id
+            SET assignment.deleted = 1,
+                assignment.updated_by = :operatorId
+            WHERE assignment.user_id = :userId
+              AND assignment.deleted = 0
+              AND role.code = 'COMPANY_MANAGEMENT'
+              AND role.deleted = 0
+            """, parameters(userId, operatorId)) > 0;
     }
 
     public void grantActiveSuperAdminsToProject(Long projectId, Long operatorId) {

@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import javax.crypto.SecretKey;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -26,6 +27,7 @@ public class AuthorizationChangeTokenService {
     private final SecretKey secretKey;
     private final Clock clock;
 
+    @Autowired
     public AuthorizationChangeTokenService(JwtProperties properties) {
         this(properties, Clock.systemUTC());
     }

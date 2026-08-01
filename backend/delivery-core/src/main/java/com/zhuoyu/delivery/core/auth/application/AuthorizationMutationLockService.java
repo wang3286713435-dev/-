@@ -140,6 +140,14 @@ public class AuthorizationMutationLockService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public void lockUsersForAuthorizationMutation(Collection<Long> userIds) {
+        List<Long> normalized = normalized(userIds);
+        if (repository.lockUsersForUpdate(normalized).size() != normalized.size()) {
+            throw userNotFound();
+        }
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public void lockProjectsForSuperAdminMutation(Collection<Long> projectIds) {
         List<Long> normalizedProjects = normalized(projectIds);
         requireAllPresent(

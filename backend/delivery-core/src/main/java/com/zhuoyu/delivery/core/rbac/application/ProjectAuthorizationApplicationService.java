@@ -77,14 +77,17 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
             );
     }
 
+    @Override
     public List<ScopedPermissionGrant> listEffectivePermissions(Long userId, Long projectId) {
         return resolveEffectiveAuthorization(userId, projectId).permissions();
     }
 
+    @Override
     public boolean isAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
         return authorize(userId, projectId, permissionCode, requestedScope).allowed();
     }
 
+    @Override
     public void requireAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
         AuthorizationDecision decision = authorize(
             userId,
@@ -101,6 +104,7 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         }
     }
 
+    @Override
     public Set<Long> listAllowedProjectIds(
         Long userId,
         Collection<Long> projectIds,
@@ -175,6 +179,7 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         return Collections.unmodifiableSet(allowedProjectIds);
     }
 
+    @Override
     public Set<Long> listAllowedUserIds(
         Long projectId,
         Collection<Long> userIds,

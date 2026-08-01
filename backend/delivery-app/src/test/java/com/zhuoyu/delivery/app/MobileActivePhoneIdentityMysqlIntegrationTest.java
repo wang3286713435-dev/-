@@ -32,6 +32,7 @@ class MobileActivePhoneIdentityMysqlIntegrationTest {
             "{noop}historical",
             "历史员工",
             "交付部",
+            null,
             1L
         );
         employees.softDeleteUser(historicalId, 1L);
@@ -46,6 +47,7 @@ class MobileActivePhoneIdentityMysqlIntegrationTest {
             "{noop}current",
             "当前员工",
             "交付部",
+            null,
             1L
         );
 
@@ -78,6 +80,7 @@ class MobileActivePhoneIdentityMysqlIntegrationTest {
             "{noop}first",
             "冲突员工甲",
             "项目部",
+            null,
             1L
         );
         employees.insertEmployee(
@@ -86,6 +89,7 @@ class MobileActivePhoneIdentityMysqlIntegrationTest {
             "{noop}second",
             "冲突员工乙",
             "项目部",
+            null,
             1L
         );
 

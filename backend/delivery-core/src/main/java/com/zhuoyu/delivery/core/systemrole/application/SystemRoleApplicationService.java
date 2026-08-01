@@ -6,6 +6,7 @@ import com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -67,10 +68,10 @@ public class SystemRoleApplicationService {
                 HttpStatus.FORBIDDEN
             );
         }
-        if (isSuperAdmin(targetUserId)) {
+        if (isSuperAdmin(targetUserId) || isCompanyManagement(targetUserId)) {
             throw new BusinessException(
                 "CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN",
-                "公司管理层不能修改超级管理员账号",
+                "公司管理层不能修改超级管理员或其他管理层账号",
                 HttpStatus.FORBIDDEN
             );
         }
@@ -126,20 +127,104 @@ public class SystemRoleApplicationService {
                     HttpStatus.FORBIDDEN
                 );
             }
-            boolean targetsSuperAdmin = targets.stream()
-                .anyMatch(target -> repository.hasActiveRole(target, SystemRoleRepository.SUPER_ADMIN));
-            if (targetsSuperAdmin) {
+            boolean targetsProtectedManagement = targets.stream()
+                .anyMatch(target ->
+                    repository.hasActiveRole(target, SystemRoleRepository.SUPER_ADMIN)
+                        || repository.hasEffectiveRole(
+                            target,
+                            SystemRoleRepository.COMPANY_MANAGEMENT
+                        ));
+            if (targetsProtectedManagement) {
                 throw new BusinessException(
                     "CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN",
-                    "公司管理层不能修改超级管理员账号",
+                    "公司管理层不能修改超级管理员或其他管理层账号",
                     HttpStatus.FORBIDDEN
                 );
             }
         }
     }
 
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockRoleTemplateWrite(
+        Long operatorId,
+        Collection<Long> affectedUserIds
+    ) {
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockAllExistingProjectsForSuperAdminMutation();
+        List<Long> lockedUsers = java.util.stream.Stream.concat(
+                java.util.stream.Stream.of(operatorId),
+                affectedUserIds == null
+                    ? java.util.stream.Stream.empty()
+                    : affectedUserIds.stream()
+            )
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .sorted()
+            .toList();
+        authorizationLocks.lockUsersForAuthorizationMutation(lockedUsers);
+        requireManagement(operatorId);
+    }
+
     public List<String> listSystemRoleCodes(Long userId) {
         return List.copyOf(repository.findActiveRoleCodes(userId));
+    }
+
+    public List<String> listDirectSystemRoleCodes(Long userId) {
+        return List.copyOf(repository.findDirectActiveRoleCodes(userId));
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean replaceDirectSystemRolesAfterLock(
+        Long operatorId,
+        Long userId,
+        List<String> requestedRoleCodes
+    ) {
+        Set<String> desired = requestedRoleCodes == null
+            ? Set.of()
+            : Set.copyOf(requestedRoleCodes);
+        if (!Set.of(
+            SystemRoleRepository.SUPER_ADMIN,
+            SystemRoleRepository.COMPANY_MANAGEMENT
+        ).containsAll(desired)) {
+            throw new BusinessException(
+                "CORE_SYSTEM_ROLE_INVALID",
+                "当前系统角色不受支持",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        if (!repository.isActiveCompanyUser(userId)) {
+            throw new BusinessException(
+                "CORE_SYSTEM_ROLE_TARGET_INVALID",
+                "系统角色只能授予启用中的公司员工",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        Set<String> current = Set.copyOf(repository.findDirectActiveRoleCodes(userId));
+        if (current.contains(SystemRoleRepository.SUPER_ADMIN)
+            && !desired.contains(SystemRoleRepository.SUPER_ADMIN)
+            && repository.countActiveRole(SystemRoleRepository.SUPER_ADMIN) <= 1) {
+            throw new BusinessException(
+                "CORE_SUPER_ADMIN_LAST_ROLE_FORBIDDEN",
+                "必须至少保留一名启用中的超级管理员",
+                HttpStatus.CONFLICT
+            );
+        }
+        boolean changed = false;
+        if (desired.contains(SystemRoleRepository.SUPER_ADMIN)
+            && !current.contains(SystemRoleRepository.SUPER_ADMIN)) {
+            changed |= repository.grantSuperAdmin(userId, operatorId);
+        } else if (!desired.contains(SystemRoleRepository.SUPER_ADMIN)
+            && current.contains(SystemRoleRepository.SUPER_ADMIN)) {
+            changed |= repository.revokeSuperAdminAndSystemProjectGrants(userId, operatorId);
+        }
+        if (desired.contains(SystemRoleRepository.COMPANY_MANAGEMENT)
+            && !current.contains(SystemRoleRepository.COMPANY_MANAGEMENT)) {
+            changed |= repository.grantDirectCompanyManagement(userId, operatorId);
+        } else if (!desired.contains(SystemRoleRepository.COMPANY_MANAGEMENT)
+            && current.contains(SystemRoleRepository.COMPANY_MANAGEMENT)) {
+            changed |= repository.revokeDirectCompanyManagement(userId, operatorId);
+        }
+        return changed;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -288,10 +373,18 @@ public class SystemRoleApplicationService {
 
     @Transactional
     public void invalidateAuthorizationSessions(Long userId, Long operatorId) {
+        invalidateAuthorizationSessions(userId, operatorId, "PROJECT_ROLE_CHANGED");
+    }
+
+    public void invalidateAuthorizationSessions(
+        Long userId,
+        Long operatorId,
+        String reason
+    ) {
         sessionRevocations.revokeAllTerminals(
             userId,
             operatorId,
-            "PROJECT_ROLE_CHANGED"
+            reason
         );
     }
 

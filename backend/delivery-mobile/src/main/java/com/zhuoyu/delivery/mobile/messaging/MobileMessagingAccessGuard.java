@@ -8,7 +8,7 @@ import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceReposito
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
@@ -32,7 +32,7 @@ public class MobileMessagingAccessGuard {
 
     private final UserAccountRepository userAccounts;
     private final ProjectAccessApplicationService projectAccess;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final ProjectSpaceRepository projectSpaces;
     private final ProjectTeamReconciliationService teamReconciliation;
     private final ProjectMembershipGuard membershipGuard;
@@ -40,7 +40,7 @@ public class MobileMessagingAccessGuard {
     public MobileMessagingAccessGuard(
         UserAccountRepository userAccounts,
         ProjectAccessApplicationService projectAccess,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectSpaceRepository projectSpaces,
         ProjectTeamReconciliationService teamReconciliation,
         ProjectMembershipGuard membershipGuard

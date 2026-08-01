@@ -8,11 +8,11 @@ import org.springframework.stereotype.Service;
 public class PermissionApplicationService {
 
     private final PermissionRepository permissionRepository;
-    private final ProjectAuthorizationApplicationService projectAuthorization;
+    private final AuthorizationGateway projectAuthorization;
 
     public PermissionApplicationService(
         PermissionRepository permissionRepository,
-        ProjectAuthorizationApplicationService projectAuthorization
+        AuthorizationGateway projectAuthorization
     ) {
         this.permissionRepository = permissionRepository;
         this.projectAuthorization = projectAuthorization;

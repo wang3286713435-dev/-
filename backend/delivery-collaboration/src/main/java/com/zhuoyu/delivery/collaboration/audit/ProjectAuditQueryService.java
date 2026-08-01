@@ -9,7 +9,7 @@ import com.zhuoyu.delivery.collaboration.audit.ProjectAuditRepository.ProjectAud
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -38,13 +38,13 @@ public class ProjectAuditQueryService {
     private static final ObjectMapper AUDIT_JSON = new ObjectMapper();
 
     private final WorkspaceAccessService workspaceAccess;
-    private final ProjectAuthorizationApplicationService authorization;
+    private final AuthorizationGateway authorization;
     private final ProjectAuditRepository repository;
     private final ProjectAuditCursorCodec cursorCodec;
 
     public ProjectAuditQueryService(
         WorkspaceAccessService workspaceAccess,
-        ProjectAuthorizationApplicationService authorization,
+        AuthorizationGateway authorization,
         ProjectAuditRepository repository,
         ProjectAuditCursorCodec cursorCodec
     ) {

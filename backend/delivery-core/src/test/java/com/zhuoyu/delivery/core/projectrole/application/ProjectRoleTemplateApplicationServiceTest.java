@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.zhuoyu.delivery.core.projectrole.dto.ProjectPermissionResponse;
 import com.zhuoyu.delivery.core.projectrole.dto.ProjectRoleTemplateResponse;
 import com.zhuoyu.delivery.core.projectrole.repository.ProjectRoleTemplateRepository;
+import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.List;
@@ -26,21 +27,23 @@ class ProjectRoleTemplateApplicationServiceTest {
 
     @Mock
     private SystemRoleApplicationService systemRoles;
+    @Mock
+    private AuditLogApplicationService audit;
 
     private ProjectRoleTemplateApplicationService service;
 
     @BeforeEach
     void setUp() {
-        service = new ProjectRoleTemplateApplicationService(repository, systemRoles);
+        service = new ProjectRoleTemplateApplicationService(repository, systemRoles, audit);
     }
 
     @Test
-    void templateCatalogRequiresPersistedSuperAdminRole() {
+    void templateCatalogIsAvailableToTheUnifiedManagementRole() {
         when(repository.findTemplates()).thenReturn(List.of());
 
         assertThat(service.listTemplates(7L)).isEmpty();
 
-        verify(systemRoles).requireSuperAdmin(7L);
+        verify(systemRoles).requireManagement(7L);
     }
 
     @Test
@@ -60,7 +63,7 @@ class ProjectRoleTemplateApplicationServiceTest {
 
         assertThat(service.getTemplate(7L, " bim_lead ")).isEqualTo(expected);
 
-        verify(systemRoles).requireSuperAdmin(7L);
+        verify(systemRoles).requireManagement(7L);
     }
 
     @Test
@@ -74,7 +77,7 @@ class ProjectRoleTemplateApplicationServiceTest {
     }
 
     @Test
-    void permissionCatalogUsesSameSuperAdminBoundary() {
+    void permissionCatalogUsesTheSameManagementBoundary() {
         ProjectPermissionResponse permission = new ProjectPermissionResponse(
             "DATA_STEWARD_FILE_READ",
             "查看文件资源",
@@ -85,6 +88,6 @@ class ProjectRoleTemplateApplicationServiceTest {
 
         assertThat(service.listPermissions(7L)).containsExactly(permission);
 
-        verify(systemRoles).requireSuperAdmin(7L);
+        verify(systemRoles).requireManagement(7L);
     }
 }

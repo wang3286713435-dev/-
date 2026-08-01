@@ -163,6 +163,19 @@ class SystemRoleApplicationServiceTest {
     }
 
     @Test
+    void companyManagementCannotModifyAnotherManagementIdentity() {
+        when(repository.hasActiveRole(7L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasEffectiveRole(7L, "COMPANY_MANAGEMENT")).thenReturn(true);
+        when(repository.hasActiveRole(9L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasEffectiveRole(9L, "COMPANY_MANAGEMENT")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.requireCanManageEmployee(7L, 9L))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN");
+    }
+
+    @Test
     void ordinaryAccountDeletionStillLocksProjectsUserAndAssignments() {
         service.lockAccountDeletion(9L);
 
@@ -236,5 +249,40 @@ class SystemRoleApplicationServiceTest {
         ordered.verify(repository).hasEffectiveRole(7L, "COMPANY_MANAGEMENT");
         ordered.verify(repository).hasActiveRole(3L, "SUPER_ADMIN");
         ordered.verify(repository).hasActiveRole(9L, "SUPER_ADMIN");
+    }
+
+    @Test
+    void replacingDirectRolesKeepsTheLastSuperAdminProtection() {
+        when(repository.isActiveCompanyUser(9L)).thenReturn(true);
+        when(repository.findDirectActiveRoleCodes(9L)).thenReturn(List.of("SUPER_ADMIN"));
+        when(repository.countActiveRole("SUPER_ADMIN")).thenReturn(1);
+
+        assertThatThrownBy(() -> service.replaceDirectSystemRolesAfterLock(
+            1L,
+            9L,
+            List.of("COMPANY_MANAGEMENT")
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_SUPER_ADMIN_LAST_ROLE_FORBIDDEN");
+
+        verify(repository, never()).revokeSuperAdminAndSystemProjectGrants(9L, 1L);
+    }
+
+    @Test
+    void replacingDirectRolesCanGrantCompanyManagementWithoutProjectGrantRows() {
+        when(repository.isActiveCompanyUser(9L)).thenReturn(true);
+        when(repository.findDirectActiveRoleCodes(9L)).thenReturn(List.of());
+        when(repository.grantDirectCompanyManagement(9L, 1L)).thenReturn(true);
+
+        boolean changed = service.replaceDirectSystemRolesAfterLock(
+            1L,
+            9L,
+            List.of("COMPANY_MANAGEMENT")
+        );
+
+        assertThat(changed).isTrue();
+        verify(repository).grantDirectCompanyManagement(9L, 1L);
+        verify(repository, never()).grantSuperAdmin(9L, 1L);
     }
 }

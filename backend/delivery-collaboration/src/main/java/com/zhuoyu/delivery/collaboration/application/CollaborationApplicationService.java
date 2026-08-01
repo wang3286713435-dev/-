@@ -35,7 +35,7 @@ import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.core.auth.repository.WebSessionStore;
 import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
 import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
-import com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
@@ -70,7 +70,7 @@ public class CollaborationApplicationService {
 
     private final SecurityPrincipalAccessor principalAccessor;
     private final ProjectAccessApplicationService projectAccess;
-    private final ProjectAuthorizationApplicationService projectAuthorization;
+    private final AuthorizationGateway projectAuthorization;
     private final UserAccountRepository userAccounts;
     private final WebSessionStore webSessions;
     private final LightweightJobRepository jobs;
@@ -96,7 +96,7 @@ public class CollaborationApplicationService {
     public CollaborationApplicationService(
         SecurityPrincipalAccessor principalAccessor,
         ProjectAccessApplicationService projectAccess,
-        ProjectAuthorizationApplicationService projectAuthorization,
+        AuthorizationGateway projectAuthorization,
         UserAccountRepository userAccounts,
         WebSessionStore webSessions,
         LightweightJobRepository jobs,

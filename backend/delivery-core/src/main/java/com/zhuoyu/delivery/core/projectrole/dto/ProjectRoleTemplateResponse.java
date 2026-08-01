@@ -12,9 +12,35 @@ public record ProjectRoleTemplateResponse(
     @JsonProperty("protected") boolean protectedTemplate,
     int sortOrder,
     List<ProjectRolePermissionResponse> permissions,
-    long assignmentCount
+    long assignmentCount,
+    long rowVersion
 ) {
     public ProjectRoleTemplateResponse {
         permissions = permissions == null ? List.of() : List.copyOf(permissions);
+    }
+
+    public ProjectRoleTemplateResponse(
+        String code,
+        String name,
+        String description,
+        String type,
+        String status,
+        boolean protectedTemplate,
+        int sortOrder,
+        List<ProjectRolePermissionResponse> permissions,
+        long assignmentCount
+    ) {
+        this(
+            code,
+            name,
+            description,
+            type,
+            status,
+            protectedTemplate,
+            sortOrder,
+            permissions,
+            assignmentCount,
+            1L
+        );
     }
 }

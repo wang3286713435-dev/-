@@ -32,11 +32,13 @@ class EmployeeManagementRepositoryTest {
             "hash",
             "员工",
             "项目部",
+            42L,
             1L
         );
 
         assertThat(executedSql.get())
             .contains("account_type")
+            .contains("organization_unit_id")
             .contains("'COMPANY'");
     }
 
