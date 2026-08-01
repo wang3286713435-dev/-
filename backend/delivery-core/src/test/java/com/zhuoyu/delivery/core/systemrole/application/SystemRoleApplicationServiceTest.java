@@ -140,6 +140,29 @@ class SystemRoleApplicationServiceTest {
     }
 
     @Test
+    void companyManagementCanOpenTheEmployeeAuthorizationCenter() {
+        when(repository.hasActiveRole(7L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasEffectiveRole(7L, "COMPANY_MANAGEMENT")).thenReturn(true);
+
+        service.requireManagement(7L);
+
+        verify(repository).hasActiveRole(7L, "SUPER_ADMIN");
+        verify(repository).hasEffectiveRole(7L, "COMPANY_MANAGEMENT");
+    }
+
+    @Test
+    void companyManagementCannotPrepareChangesForASuperAdminTarget() {
+        when(repository.hasActiveRole(7L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasEffectiveRole(7L, "COMPANY_MANAGEMENT")).thenReturn(true);
+        when(repository.hasActiveRole(9L, "SUPER_ADMIN")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.requireCanManageEmployee(7L, 9L))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN");
+    }
+
+    @Test
     void ordinaryAccountDeletionStillLocksProjectsUserAndAssignments() {
         service.lockAccountDeletion(9L);
 
@@ -193,5 +216,25 @@ class SystemRoleApplicationServiceTest {
         ordered.verify(authorizationLocks)
             .lockCompanyUsersForManagementMutation(List.of(3L, 7L, 9L));
         ordered.verify(repository).hasActiveRole(7L, "SUPER_ADMIN");
+    }
+
+    @Test
+    void companyManagementWriteLocksTheSameBoundaryAndRejectsNoOrdinaryTarget() {
+        when(repository.hasActiveRole(7L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasEffectiveRole(7L, "COMPANY_MANAGEMENT")).thenReturn(true);
+        when(repository.hasActiveRole(3L, "SUPER_ADMIN")).thenReturn(false);
+        when(repository.hasActiveRole(9L, "SUPER_ADMIN")).thenReturn(false);
+
+        service.lockManagementWrite(7L, List.of(9L, 3L));
+
+        var ordered = org.mockito.Mockito.inOrder(authorizationLocks, repository);
+        ordered.verify(authorizationLocks).lockSuperAdminMutex();
+        ordered.verify(authorizationLocks).lockAllExistingProjectsForSuperAdminMutation();
+        ordered.verify(authorizationLocks)
+            .lockCompanyUsersForManagementMutation(List.of(3L, 7L, 9L));
+        ordered.verify(repository).hasActiveRole(7L, "SUPER_ADMIN");
+        ordered.verify(repository).hasEffectiveRole(7L, "COMPANY_MANAGEMENT");
+        ordered.verify(repository).hasActiveRole(3L, "SUPER_ADMIN");
+        ordered.verify(repository).hasActiveRole(9L, "SUPER_ADMIN");
     }
 }

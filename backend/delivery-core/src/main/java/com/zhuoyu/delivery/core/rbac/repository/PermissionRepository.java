@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -24,6 +25,18 @@ public class PermissionRepository {
 
     public PermissionRepository(NamedParameterJdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public Optional<Long> findActiveUserAuthVersion(Long userId) {
+        List<Long> versions = jdbcTemplate.query("""
+            SELECT auth_version
+            FROM core_users
+            WHERE id = :userId
+              AND status = 'ACTIVE'
+              AND deleted = 0
+            """, new MapSqlParameterSource("userId", userId),
+            (resultSet, rowNum) -> resultSet.getLong("auth_version"));
+        return versions.stream().findFirst();
     }
 
     public List<PermissionGrant> findByUserAndProject(Long userId, Long projectId) {
@@ -170,47 +183,98 @@ public class PermissionRepository {
               AND candidate.account_type = 'COMPANY'
               AND candidate.status = 'ACTIVE'
               AND candidate.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_permissions catalog_permission
+                  WHERE catalog_permission.code = :permissionCode
+                    AND catalog_permission.deleted = 0
+              )
               AND (
                   EXISTS (
-                      SELECT 1
-                      FROM core_user_project_roles user_role
-                      JOIN core_roles role
-                        ON role.id = user_role.role_id
-                       AND role.deleted = 0
-                       AND role.template_status = 'ACTIVE'
-                      JOIN core_role_permissions assignment
-                        ON assignment.role_id = role.id
-                       AND assignment.deleted = 0
-                      JOIN core_permissions permission
-                        ON permission.id = assignment.permission_id
-                       AND permission.deleted = 0
-                      WHERE user_role.user_id = candidate.id
-                        AND user_role.project_id = project.id
-                        AND user_role.deleted = 0
-                        AND permission.code = :permissionCode
-                        AND (
-                            assignment.data_scope = 'PROJECT'
-                            OR assignment.data_scope = :requestedScope
-                            OR (
-                                :requestedScope = 'SELF'
-                                AND assignment.data_scope IN (
-                                    'UNIT', 'DISCIPLINE', 'SHARED'
-                                )
-                            )
-                        )
-                  )
-                  OR EXISTS (
                       SELECT 1
                       FROM core_user_system_roles system_assignment
                       JOIN core_system_roles system_role
                         ON system_role.id = system_assignment.system_role_id
                        AND system_role.code = 'SUPER_ADMIN'
                        AND system_role.deleted = 0
-                      JOIN core_permissions catalog_permission
-                        ON catalog_permission.code = :permissionCode
-                       AND catalog_permission.deleted = 0
                       WHERE system_assignment.user_id = candidate.id
                         AND system_assignment.deleted = 0
+                  )
+                  OR (
+                      NOT EXISTS (
+                          SELECT 1
+                          FROM core_user_project_denials project_denial
+                          WHERE project_denial.user_id = candidate.id
+                            AND project_denial.project_id = project.id
+                            AND project_denial.deleted = 0
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM core_user_permission_denials permission_denial
+                          JOIN core_permissions denied_permission
+                            ON denied_permission.id = permission_denial.permission_id
+                           AND denied_permission.deleted = 0
+                           AND denied_permission.code = :permissionCode
+                          WHERE permission_denial.user_id = candidate.id
+                            AND permission_denial.deleted = 0
+                            AND (
+                                permission_denial.project_id IS NULL
+                                OR permission_denial.project_id = project.id
+                            )
+                      )
+                      AND (
+                          EXISTS (
+                              SELECT 1
+                              FROM core_user_project_roles user_role
+                              JOIN core_roles role
+                                ON role.id = user_role.role_id
+                               AND role.deleted = 0
+                               AND role.template_status = 'ACTIVE'
+                              JOIN core_role_permissions assignment
+                                ON assignment.role_id = role.id
+                               AND assignment.deleted = 0
+                              JOIN core_permissions permission
+                                ON permission.id = assignment.permission_id
+                               AND permission.deleted = 0
+                              WHERE user_role.user_id = candidate.id
+                                AND user_role.project_id = project.id
+                                AND user_role.deleted = 0
+                                AND permission.code = :permissionCode
+                                AND (
+                                    assignment.data_scope = 'PROJECT'
+                                    OR assignment.data_scope = :requestedScope
+                                    OR (
+                                        :requestedScope = 'SELF'
+                                        AND assignment.data_scope IN (
+                                            'UNIT', 'DISCIPLINE', 'SHARED'
+                                        )
+                                    )
+                                )
+                          )
+                          OR EXISTS (
+                              SELECT 1
+                              FROM core_user_system_roles management_assignment
+                              JOIN core_system_roles management_role
+                                ON management_role.id = management_assignment.system_role_id
+                               AND management_role.code = 'COMPANY_MANAGEMENT'
+                               AND management_role.deleted = 0
+                              WHERE management_assignment.user_id = candidate.id
+                                AND management_assignment.deleted = 0
+                          )
+                          OR EXISTS (
+                              SELECT 1
+                              FROM core_organization_units organization
+                              JOIN core_organization_unit_system_roles organization_assignment
+                                ON organization_assignment.organization_unit_id = organization.id
+                               AND organization_assignment.deleted = 0
+                              JOIN core_system_roles inherited_role
+                                ON inherited_role.id = organization_assignment.system_role_id
+                               AND inherited_role.code = 'COMPANY_MANAGEMENT'
+                               AND inherited_role.deleted = 0
+                              WHERE organization.id = candidate.organization_unit_id
+                                AND organization.status = 'ACTIVE'
+                          )
+                      )
                   )
               )
             ORDER BY candidate.id

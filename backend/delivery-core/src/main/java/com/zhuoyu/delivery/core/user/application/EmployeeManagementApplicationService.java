@@ -3,6 +3,8 @@ package com.zhuoyu.delivery.core.user.application;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.UnifiedSessionRevocationService;
 import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
+import com.zhuoyu.delivery.core.auth.infrastructure.WebSessionSecrets;
+import com.zhuoyu.delivery.core.user.dto.AuthorizationChangeSummary;
 import com.zhuoyu.delivery.core.user.dto.AssignableProjectResponse;
 import com.zhuoyu.delivery.core.user.dto.EmployeeCreateRequest;
 import com.zhuoyu.delivery.core.user.dto.EmployeeDetailResponse;
@@ -68,6 +70,76 @@ public class EmployeeManagementApplicationService {
         return getEmployeeDetail(userId);
     }
 
+    public PreparedProjectRoleChange prepareProjectRoleChange(
+        Long operatorId,
+        Long userId,
+        List<EmployeeProjectRoleItem> requestedAssignments
+    ) {
+        requireEmployee(operatorId);
+        systemRoles.requireCanManageEmployee(operatorId, userId);
+        EmployeeBaseRecord user = requireEmployee(userId);
+        if (!"ACTIVE".equals(user.status())) {
+            throw new BusinessException(
+                "CORE_SYSTEM_ROLE_TARGET_INVALID",
+                "只能修改启用中的公司员工授权",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        List<EmployeeProjectRoleItem> assignments = normalizeAssignments(requestedAssignments);
+        if (operatorId.equals(userId) && assignments.isEmpty()) {
+            throw new BusinessException(
+                "CORE_PROJECT_ROLE_SELF_CLEAR_FORBIDDEN",
+                "不能清空自己的全部项目权限",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        validateAssignments(assignments);
+        List<String> requestedRoleCodes = assignments.stream()
+            .map(EmployeeProjectRoleItem::roleCode)
+            .distinct()
+            .sorted()
+            .toList();
+        Map<String, Long> roleIds = employeeManagementRepository
+            .resolveActiveTemplateRoleIds(requestedRoleCodes);
+        if (!roleIds.keySet().containsAll(requestedRoleCodes)) {
+            throw new BusinessException(
+                "CORE_PROJECT_ROLE_INVALID",
+                "项目角色不存在或已停用",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        List<EmployeeProjectRoleItem> canonicalAssignments = assignments.stream()
+            .sorted(java.util.Comparator
+                .comparing(EmployeeProjectRoleItem::projectId)
+                .thenComparing(EmployeeProjectRoleItem::roleCode))
+            .toList();
+        String canonicalRequest = canonicalAssignments.stream()
+            .map(item -> item.projectId() + ":" + item.roleCode())
+            .collect(java.util.stream.Collectors.joining(";"));
+        String requestDigest = WebSessionSecrets.sha256Base64Url(
+            AuthorizationChangeApplicationService.EMPLOYEE_PROJECT_ROLES
+                + "|" + userId + "|" + canonicalRequest
+        );
+        var summary = new AuthorizationChangeSummary(
+            AuthorizationChangeApplicationService.EMPLOYEE_PROJECT_ROLES,
+            userId,
+            user.displayName(),
+            (int) canonicalAssignments.stream()
+                .map(EmployeeProjectRoleItem::projectId)
+                .distinct()
+                .count(),
+            canonicalAssignments.size(),
+            requestedRoleCodes
+        );
+        return new PreparedProjectRoleChange(
+            userId,
+            user.authVersion(),
+            canonicalAssignments,
+            requestDigest,
+            summary
+        );
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeDetailResponse createEmployee(Long operatorId, EmployeeCreateRequest request) {
         requireManagementPermission(operatorId);
@@ -75,7 +147,7 @@ public class EmployeeManagementApplicationService {
         String phoneNumber = normalizePhoneNumber(request.phoneNumber());
         String displayName = request.displayName().trim();
         String departmentName = request.departmentName() == null ? null : request.departmentName().trim();
-        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of());
+        systemRoles.lockManagementWrite(operatorId, List.of());
         Long userId;
         try {
             userId = employeeManagementRepository.insertEmployee(
@@ -110,7 +182,7 @@ public class EmployeeManagementApplicationService {
         if (!ALLOWED_USER_STATUS.contains(status)) {
             throw new BusinessException("CORE_USER_STATUS_INVALID", "账号状态只能是 ACTIVE 或 DISABLED", HttpStatus.BAD_REQUEST);
         }
-        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
+        systemRoles.lockManagementWrite(operatorId, List.of(userId));
         EmployeeBaseRecord user = requireEmployee(userId);
         if (status.equals(user.status())) {
             return getEmployeeDetail(userId);
@@ -141,7 +213,7 @@ public class EmployeeManagementApplicationService {
         if (operatorId.equals(userId)) {
             throw new BusinessException("CORE_USER_SELF_DELETE_FORBIDDEN", "不能删除自己的账号", HttpStatus.FORBIDDEN);
         }
-        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
+        systemRoles.lockManagementWrite(operatorId, List.of(userId));
         systemRoles.lockAccountDeletion(userId);
         EmployeeBaseRecord user = requireEmployee(userId);
         sessionRevocations.revokeAllTerminals(
@@ -167,7 +239,6 @@ public class EmployeeManagementApplicationService {
         EmployeeProjectRoleUpdateRequest request
     ) {
         requireManagementPermission(operatorId);
-        EmployeeBaseRecord user = requireEmployee(userId);
         if (!request.confirmed()) {
             throw new BusinessException(
                 "CORE_PROJECT_ROLE_CONFIRMATION_REQUIRED",
@@ -175,25 +246,54 @@ public class EmployeeManagementApplicationService {
                 HttpStatus.BAD_REQUEST
             );
         }
-        List<EmployeeProjectRoleItem> assignments = normalizeAssignments(request.assignments());
-        if (operatorId.equals(userId) && assignments.isEmpty()) {
-            throw new BusinessException("CORE_PROJECT_ROLE_SELF_CLEAR_FORBIDDEN", "不能清空自己的全部项目权限", HttpStatus.FORBIDDEN);
-        }
-        validateAssignments(assignments);
+        PreparedProjectRoleChange prepared = prepareProjectRoleChange(
+            operatorId,
+            userId,
+            request.assignments()
+        );
+        return applyPreparedProjectRoleChange(
+            operatorId,
+            prepared,
+            prepared.targetAuthVersion()
+        );
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public EmployeeDetailResponse applyPreparedProjectRoleChange(
+        Long operatorId,
+        PreparedProjectRoleChange prepared,
+        long expectedAuthVersion
+    ) {
+        requireManagementPermission(operatorId);
+        Long userId = prepared.targetUserId();
+        List<EmployeeProjectRoleItem> assignments = prepared.assignments();
         List<String> requestedRoleCodes = assignments.stream()
             .map(EmployeeProjectRoleItem::roleCode)
             .distinct()
             .toList();
-        Map<String, Long> roleIds = employeeManagementRepository.resolveActiveTemplateRoleIds(requestedRoleCodes);
+        Map<String, Long> roleIds = employeeManagementRepository
+            .resolveActiveTemplateRoleIds(requestedRoleCodes);
         if (!roleIds.keySet().containsAll(requestedRoleCodes)) {
-            throw new BusinessException("CORE_PROJECT_ROLE_INVALID", "项目角色不存在或已停用", HttpStatus.BAD_REQUEST);
+            throw new BusinessException(
+                "CORE_PROJECT_ROLE_INVALID",
+                "项目角色不存在或已停用",
+                HttpStatus.BAD_REQUEST
+            );
         }
-        systemRoles.lockSuperAdminManagementWrite(operatorId, List.of(userId));
+        systemRoles.lockManagementWrite(operatorId, List.of(userId));
         authorizationLocks.lockProjectRoleChange(
             userId,
             assignments.stream().map(EmployeeProjectRoleItem::projectId).toList(),
             roleIds.values()
         );
+        EmployeeBaseRecord user = requireEmployee(userId);
+        if (user.authVersion() != expectedAuthVersion) {
+            throw new BusinessException(
+                "CORE_AUTHORIZATION_VERSION_CONFLICT",
+                "员工权限已被其他操作更新，请刷新后重试",
+                HttpStatus.CONFLICT
+            );
+        }
         employeeManagementRepository.replaceProjectRoles(userId, assignments, roleIds, operatorId);
         systemRoles.invalidateAuthorizationSessions(userId, operatorId);
         auditLogApplicationService.record(
@@ -252,7 +352,7 @@ public class EmployeeManagementApplicationService {
 
     private void requireManagementPermission(Long operatorId) {
         requireEmployee(operatorId);
-        systemRoles.requireSuperAdmin(operatorId);
+        systemRoles.requireManagement(operatorId);
     }
 
     private EmployeeDetailResponse getEmployeeDetail(Long userId) {

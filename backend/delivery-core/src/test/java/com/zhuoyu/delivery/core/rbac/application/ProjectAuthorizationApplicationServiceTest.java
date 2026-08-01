@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.core.rbac.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +15,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,54 @@ class ProjectAuthorizationApplicationServiceTest {
     @BeforeEach
     void setUp() {
         service = new ProjectAuthorizationApplicationService(repository, systemRoles);
+        lenient().when(repository.findActiveUserAuthVersion(org.mockito.ArgumentMatchers.anyLong()))
+            .thenReturn(Optional.of(1L));
+        lenient().when(repository.isActiveProject(org.mockito.ArgumentMatchers.anyLong()))
+            .thenReturn(true);
+    }
+
+    @Test
+    void inactiveAccountIsRejectedBeforeRolesOrProjectPermissionsAreRead() {
+        when(repository.findActiveUserAuthVersion(8L)).thenReturn(Optional.empty());
+
+        AuthorizationDecision decision = service.authorize(
+            8L,
+            503L,
+            "DATA_STEWARD_FILE_READ",
+            "PROJECT"
+        );
+
+        assertThat(decision.allowed()).isFalse();
+        assertThat(decision.reasonCode()).isEqualTo("CORE_ACCOUNT_INACTIVE");
+        assertThat(decision.authVersion()).isZero();
+        verifyNoInteractions(systemRoles);
+    }
+
+    @Test
+    void ordinaryProjectRoleDecisionCarriesAuthorizationVersionScopeAndSource() {
+        when(repository.findActiveUserAuthVersion(8L)).thenReturn(Optional.of(7L));
+        when(repository.isActiveProject(503L)).thenReturn(true);
+        when(systemRoles.isSuperAdmin(8L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(8L)).thenReturn(false);
+        when(repository.findEffectiveByUserAndProject(8L, 503L)).thenReturn(List.of(
+            new ScopedPermissionGrant(
+                "DATA_STEWARD_FILE_READ",
+                "文件查看",
+                List.of("SELF", "DISCIPLINE")
+            )
+        ));
+
+        AuthorizationDecision decision = service.authorize(
+            8L,
+            503L,
+            "DATA_STEWARD_FILE_READ",
+            "SELF"
+        );
+
+        assertThat(decision.allowed()).isTrue();
+        assertThat(decision.authVersion()).isEqualTo(7L);
+        assertThat(decision.effectiveDataScopes()).containsExactlyInAnyOrder("SELF", "DISCIPLINE");
+        assertThat(decision.sourceSummary()).containsExactly("PROJECT_ROLE");
     }
 
     @Test
@@ -102,7 +152,6 @@ class ProjectAuthorizationApplicationServiceTest {
 
     @Test
     void superAdminDoesNotBypassInactiveProjectBoundary() {
-        when(systemRoles.isSuperAdmin(1L)).thenReturn(true);
         when(repository.isActiveProject(999L)).thenReturn(false);
 
         assertThat(service.isAllowed(
@@ -141,6 +190,23 @@ class ProjectAuthorizationApplicationServiceTest {
 
         verify(repository, never()).findAllEffective();
         verify(repository, never()).findEffectiveByUserAndProject(7L, 503L);
+    }
+
+    @Test
+    void requireAllowedPreservesPersonalProjectDenialReason() {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(false);
+        when(systemRoles.isCompanyManagement(7L)).thenReturn(true);
+        when(repository.isProjectDenied(7L, 503L)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.requireAllowed(
+            7L,
+            503L,
+            "DATA_STEWARD_FILE_READ",
+            "PROJECT"
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_PROJECT_ACCESS_DENIED_BY_EXCEPTION");
     }
 
     @Test

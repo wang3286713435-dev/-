@@ -71,7 +71,7 @@ export AUTH_RBAC_V79_TEST_PASSWORD="${DB_PASSWORD}"
 
 "${BACKEND_DIR}/mvnw" -f "${BACKEND_DIR}/pom.xml" \
   -pl delivery-app -am \
-  -Dtest=UnifiedAuthorizationV79MigrationContractTest,UnifiedAuthorizationV79MigrationMysqlIntegrationTest,ProjectAuthorizationApplicationServiceTest,SystemRoleApplicationServiceTest,SystemRoleRepositoryContractTest \
+  -Dtest=UnifiedAuthorizationV79MigrationContractTest,UnifiedAuthorizationV79MigrationMysqlIntegrationTest,AuthorizationChangeTokenServiceTest,AuthorizationChangeApplicationServiceTest,AuthorizationChangeControllerContractTest,ProjectAuthorizationApplicationServiceTest,PermissionRepositoryTest,SystemRoleApplicationServiceTest,SystemRoleRepositoryContractTest,EmployeeManagementMultiRoleApplicationServiceTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
 for database in "${FRESH_DB}" "${UPGRADE_DB}"; do

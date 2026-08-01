@@ -43,6 +43,10 @@ class PermissionRepositoryTest {
             .contains("core_users")
             .contains("core_user_project_roles")
             .contains("core_user_system_roles")
+            .contains("core_organization_unit_system_roles")
+            .contains("COMPANY_MANAGEMENT")
+            .contains("core_user_permission_denials")
+            .contains("core_user_project_denials")
             .contains("core_permissions");
         assertThat(executedParameters.get().getValue("projectId")).isEqualTo(503L);
         assertThat(executedParameters.get().getValue("userIds")).isEqualTo(List.of(8L, 9L));

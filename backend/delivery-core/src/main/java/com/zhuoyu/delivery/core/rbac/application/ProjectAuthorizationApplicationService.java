@@ -16,7 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-public class ProjectAuthorizationApplicationService {
+public class ProjectAuthorizationApplicationService implements AuthorizationGateway {
 
     private static final Set<String> SUPPORTED_SCOPES = Set.of(
         "SELF", "UNIT", "DISCIPLINE", "SHARED", "PROJECT"
@@ -33,44 +33,69 @@ public class ProjectAuthorizationApplicationService {
         this.systemRoles = systemRoles;
     }
 
-    public List<ScopedPermissionGrant> listEffectivePermissions(Long userId, Long projectId) {
-        if (systemRoles.isSuperAdmin(userId)) {
-            if (!repository.isActiveProject(projectId)) {
-                return List.of();
-            }
-            return repository.findAllEffective();
+    @Override
+    public AuthorizationDecision authorize(
+        Long userId,
+        Long projectId,
+        String permissionCode,
+        String requestedDataScope
+    ) {
+        if (userId == null || userId <= 0) {
+            return AuthorizationDecision.denied("CORE_ACCOUNT_INACTIVE", 0L);
         }
-        boolean companyManagement = systemRoles.isCompanyManagement(userId);
-        if ((companyManagement && !repository.isActiveProject(projectId))
-            || repository.isProjectDenied(userId, projectId)) {
-            return List.of();
-        }
-        Set<String> deniedPermissionCodes = safeSet(
-            repository.findDeniedPermissionCodes(userId, projectId)
-        );
-        List<ScopedPermissionGrant> granted = companyManagement
-            ? repository.findAllEffective()
-            : repository.findEffectiveByUserAndProject(userId, projectId);
-        return granted.stream()
-            .filter(permission -> !deniedPermissionCodes.contains(permission.code()))
-            .toList();
-    }
-
-    public boolean isAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
         String normalizedPermission = normalize(permissionCode);
-        String normalizedScope = normalize(requestedScope);
-        return listEffectivePermissions(userId, projectId).stream()
+        String normalizedScope = normalize(requestedDataScope);
+        if (normalizedPermission.isEmpty() || !SUPPORTED_SCOPES.contains(normalizedScope)) {
+            return AuthorizationDecision.denied("CORE_PROJECT_PERMISSION_FORBIDDEN", 0L);
+        }
+        EffectiveAuthorization effective = resolveEffectiveAuthorization(userId, projectId);
+        if (effective.denialReason() != null) {
+            return AuthorizationDecision.denied(effective.denialReason(), effective.authVersion());
+        }
+        if (effective.deniedPermissionCodes().contains(normalizedPermission)) {
+            return AuthorizationDecision.denied(
+                "CORE_PERMISSION_DENIED_BY_EXCEPTION",
+                effective.authVersion()
+            );
+        }
+        Set<String> effectiveScopes = effective.permissions().stream()
             .filter(permission -> permission.code().equals(normalizedPermission))
             .flatMap(permission -> permission.dataScopes().stream())
             .map(ProjectAuthorizationApplicationService::normalize)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        boolean allowed = effectiveScopes.stream()
             .anyMatch(grantedScope -> scopeAllows(grantedScope, normalizedScope));
+        return allowed
+            ? AuthorizationDecision.allowed(
+                effectiveScopes,
+                effective.authVersion(),
+                effective.sourceSummary()
+            )
+            : AuthorizationDecision.denied(
+                "CORE_PROJECT_PERMISSION_FORBIDDEN",
+                effective.authVersion()
+            );
+    }
+
+    public List<ScopedPermissionGrant> listEffectivePermissions(Long userId, Long projectId) {
+        return resolveEffectiveAuthorization(userId, projectId).permissions();
+    }
+
+    public boolean isAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
+        return authorize(userId, projectId, permissionCode, requestedScope).allowed();
     }
 
     public void requireAllowed(Long userId, Long projectId, String permissionCode, String requestedScope) {
-        if (!isAllowed(userId, projectId, permissionCode, requestedScope)) {
+        AuthorizationDecision decision = authorize(
+            userId,
+            projectId,
+            permissionCode,
+            requestedScope
+        );
+        if (!decision.allowed()) {
             throw new BusinessException(
-                "CORE_PROJECT_PERMISSION_FORBIDDEN",
-                "当前项目角色没有执行该操作的权限",
+                decision.reasonCode(),
+                denialMessage(decision.reasonCode()),
                 HttpStatus.FORBIDDEN
             );
         }
@@ -92,6 +117,9 @@ public class ProjectAuthorizationApplicationService {
         String normalizedPermission = normalize(permissionCode);
         String normalizedScope = normalize(requestedScope);
         if (normalizedPermission.isEmpty() || !SUPPORTED_SCOPES.contains(normalizedScope)) {
+            return Set.of();
+        }
+        if (userId == null || repository.findActiveUserAuthVersion(userId).isEmpty()) {
             return Set.of();
         }
         if (systemRoles.isSuperAdmin(userId)) {
@@ -196,5 +224,105 @@ public class ProjectAuthorizationApplicationService {
 
     private static String normalize(String value) {
         return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String denialMessage(String reasonCode) {
+        return switch (reasonCode) {
+            case "CORE_ACCOUNT_INACTIVE" -> "当前账号已停用或不存在";
+            case "CORE_PROJECT_ACCESS_DENIED_BY_EXCEPTION" ->
+                "当前账号已被单独禁止访问该项目";
+            case "CORE_PERMISSION_DENIED_BY_EXCEPTION" ->
+                "当前账号已被单独禁止执行该功能";
+            default -> "当前项目角色没有执行该操作的权限";
+        };
+    }
+
+    private EffectiveAuthorization resolveEffectiveAuthorization(Long userId, Long projectId) {
+        if (userId == null || userId <= 0) {
+            return EffectiveAuthorization.denied(0L, "CORE_ACCOUNT_INACTIVE");
+        }
+        var authVersion = repository.findActiveUserAuthVersion(userId);
+        if (authVersion.isEmpty()) {
+            return EffectiveAuthorization.denied(0L, "CORE_ACCOUNT_INACTIVE");
+        }
+        if (projectId != null && (projectId <= 0 || !repository.isActiveProject(projectId))) {
+            return EffectiveAuthorization.denied(
+                authVersion.get(),
+                "CORE_PROJECT_PERMISSION_FORBIDDEN"
+            );
+        }
+        boolean superAdmin = systemRoles.isSuperAdmin(userId);
+        if (superAdmin) {
+            return EffectiveAuthorization.allowed(
+                authVersion.get(),
+                repository.findAllEffective(),
+                Set.of("SUPER_ADMIN"),
+                Set.of()
+            );
+        }
+        boolean companyManagement = systemRoles.isCompanyManagement(userId);
+        if (projectId != null && repository.isProjectDenied(userId, projectId)) {
+            return EffectiveAuthorization.denied(
+                authVersion.get(),
+                "CORE_PROJECT_ACCESS_DENIED_BY_EXCEPTION"
+            );
+        }
+        Set<String> deniedPermissionCodes = safeSet(
+            repository.findDeniedPermissionCodes(userId, projectId)
+        );
+        List<ScopedPermissionGrant> granted;
+        Set<String> sourceSummary;
+        if (companyManagement) {
+            granted = repository.findAllEffective();
+            sourceSummary = Set.of("COMPANY_MANAGEMENT");
+        } else if (projectId != null) {
+            granted = repository.findEffectiveByUserAndProject(userId, projectId);
+            sourceSummary = granted.isEmpty() ? Set.of() : Set.of("PROJECT_ROLE");
+        } else {
+            granted = List.of();
+            sourceSummary = Set.of();
+        }
+        List<ScopedPermissionGrant> effectivePermissions = granted.stream()
+            .filter(permission -> !deniedPermissionCodes.contains(permission.code()))
+            .toList();
+        return EffectiveAuthorization.allowed(
+            authVersion.get(),
+            effectivePermissions,
+            sourceSummary,
+            deniedPermissionCodes
+        );
+    }
+
+    private record EffectiveAuthorization(
+        long authVersion,
+        List<ScopedPermissionGrant> permissions,
+        Set<String> sourceSummary,
+        Set<String> deniedPermissionCodes,
+        String denialReason
+    ) {
+        private static EffectiveAuthorization allowed(
+            long authVersion,
+            List<ScopedPermissionGrant> permissions,
+            Set<String> sourceSummary,
+            Set<String> deniedPermissionCodes
+        ) {
+            return new EffectiveAuthorization(
+                authVersion,
+                List.copyOf(permissions),
+                Set.copyOf(sourceSummary),
+                Set.copyOf(deniedPermissionCodes),
+                null
+            );
+        }
+
+        private static EffectiveAuthorization denied(long authVersion, String reasonCode) {
+            return new EffectiveAuthorization(
+                authVersion,
+                List.of(),
+                Set.of(),
+                Set.of(),
+                reasonCode
+            );
+        }
     }
 }

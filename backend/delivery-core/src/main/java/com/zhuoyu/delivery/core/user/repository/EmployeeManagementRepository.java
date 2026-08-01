@@ -63,7 +63,7 @@ public class EmployeeManagementRepository {
     public Optional<EmployeeBaseRecord> findEmployeeBase(Long userId) {
         String sql = """
             SELECT id, username, phone_number, display_name, department_name,
-                   status, last_login_at, created_at, updated_at
+                   status, last_login_at, created_at, updated_at, auth_version
             FROM core_users
             WHERE id = :userId AND deleted = 0
             """;
@@ -300,7 +300,8 @@ public class EmployeeManagementRepository {
         String status,
         Instant lastLoginAt,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        long authVersion
     ) {
     }
 
@@ -329,7 +330,8 @@ public class EmployeeManagementRepository {
             rs.getString("status"),
             timestampToInstant(rs.getTimestamp("last_login_at")),
             timestampToInstant(rs.getTimestamp("created_at")),
-            timestampToInstant(rs.getTimestamp("updated_at"))
+            timestampToInstant(rs.getTimestamp("updated_at")),
+            rs.getLong("auth_version")
         );
     }
 

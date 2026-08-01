@@ -78,7 +78,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
-    void employeeCreationRechecksCurrentSuperAdminImmediatelyBeforeInsert() {
+    void employeeCreationRechecksCurrentManagementRoleImmediatelyBeforeInsert() {
         when(passwordEncoder.encode("StrongPwd!8")).thenReturn("{bcrypt}encoded");
         when(repository.insertEmployee(
             "employee.two",
@@ -104,7 +104,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
 
         var ordered = org.mockito.Mockito.inOrder(systemRoles, repository);
         ordered.verify(systemRoles)
-            .lockSuperAdminManagementWrite(1L, List.of());
+            .lockManagementWrite(1L, List.of());
         ordered.verify(repository).insertEmployee(
             "employee.two",
             "13800138001",
@@ -116,7 +116,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
-    void statusWriteLocksAndRechecksCurrentSuperAdminBeforeTargetStateRules() {
+    void statusWriteLocksAndRechecksCurrentManagementRoleBeforeTargetStateRules() {
         when(repository.findEmployeeBase(2L))
             .thenReturn(java.util.Optional.of(employee(2L)));
 
@@ -124,7 +124,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
 
         var ordered = org.mockito.Mockito.inOrder(systemRoles, repository);
         ordered.verify(systemRoles)
-            .lockSuperAdminManagementWrite(1L, List.of(2L));
+            .lockManagementWrite(1L, List.of(2L));
         ordered.verify(systemRoles).lockAccountStateChange(2L, false);
         ordered.verify(repository).updateUserStatus(2L, "DISABLED", 1L);
     }
@@ -136,7 +136,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
 
         service.updateStatus(1L, 2L, new EmployeeStatusUpdateRequest("DISABLED"));
 
-        verify(systemRoles).lockSuperAdminManagementWrite(1L, List.of(2L));
+        verify(systemRoles).lockManagementWrite(1L, List.of(2L));
         verify(systemRoles, never()).lockAccountStateChange(2L, false);
         verify(repository, never()).updateUserStatus(2L, "DISABLED", 1L);
         verify(sessionRevocations, never()).revokeAllTerminals(
@@ -163,7 +163,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
-    void deletionRechecksCurrentSuperAdminUnderTheCommonManagementPrefix() {
+    void deletionRechecksCurrentManagementRoleUnderTheCommonManagementPrefix() {
         when(repository.findEmployeeBase(2L))
             .thenReturn(java.util.Optional.of(employee(2L)));
 
@@ -171,7 +171,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
 
         var ordered = org.mockito.Mockito.inOrder(systemRoles, repository);
         ordered.verify(systemRoles)
-            .lockSuperAdminManagementWrite(1L, List.of(2L));
+            .lockManagementWrite(1L, List.of(2L));
         ordered.verify(systemRoles).lockAccountDeletion(2L);
         ordered.verify(repository).softDeleteUser(2L, 1L);
     }
@@ -223,7 +223,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
-    void projectRoleWriteRechecksCurrentSuperAdminBeforeAuthorizationRows() {
+    void projectRoleWriteRechecksCurrentManagementRoleBeforeAuthorizationRows() {
         when(repository.findEmployeeBase(2L)).thenReturn(java.util.Optional.of(employee(2L)));
         when(repository.findAllActiveProjectIds()).thenReturn(List.of(503L));
         when(repository.resolveActiveTemplateRoleIds(List.of("BIM_LEAD")))
@@ -244,7 +244,7 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
 
         var ordered = org.mockito.Mockito.inOrder(systemRoles, authorizationLocks);
         ordered.verify(systemRoles)
-            .lockSuperAdminManagementWrite(1L, List.of(2L));
+            .lockManagementWrite(1L, List.of(2L));
         ordered.verify(authorizationLocks).lockProjectRoleChange(
             eq(2L),
             eq(List.of(503L)),
@@ -253,9 +253,55 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
-    void projectRoleReplacementRequiresExplicitConfirmation() {
-        when(repository.findEmployeeBase(2L)).thenReturn(java.util.Optional.of(employee(2L)));
+    void projectRoleCommitRejectsAChangedTargetVersionAfterTheWriteLocks() {
+        var assignments = List.of(new EmployeeProjectRoleItem(503L, "BIM_LEAD"));
+        var prepared = new PreparedProjectRoleChange(
+            2L,
+            7L,
+            assignments,
+            "request-digest",
+            new com.zhuoyu.delivery.core.user.dto.AuthorizationChangeSummary(
+                "EMPLOYEE_PROJECT_ROLES",
+                2L,
+                "员工",
+                1,
+                1,
+                List.of("BIM_LEAD")
+            )
+        );
+        when(repository.resolveActiveTemplateRoleIds(List.of("BIM_LEAD")))
+            .thenReturn(Map.of("BIM_LEAD", 12L));
+        when(repository.findEmployeeBase(2L))
+            .thenReturn(java.util.Optional.of(employee(2L, "ACTIVE", 8L)));
 
+        assertThatThrownBy(() -> service.applyPreparedProjectRoleChange(
+            1L,
+            prepared,
+            7L
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("CORE_AUTHORIZATION_VERSION_CONFLICT");
+
+        var ordered = org.mockito.Mockito.inOrder(systemRoles, authorizationLocks, repository);
+        ordered.verify(systemRoles).lockManagementWrite(1L, List.of(2L));
+        ordered.verify(authorizationLocks).lockProjectRoleChange(
+            eq(2L),
+            eq(List.of(503L)),
+            org.mockito.ArgumentMatchers.anyCollection()
+        );
+        ordered.verify(repository).findEmployeeBase(2L);
+        verify(repository, never()).replaceProjectRoles(
+            org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyList(),
+            org.mockito.ArgumentMatchers.anyMap(),
+            org.mockito.ArgumentMatchers.anyLong()
+        );
+        verify(systemRoles, never()).invalidateAuthorizationSessions(2L, 1L);
+    }
+
+    @Test
+    void projectRoleReplacementRequiresExplicitConfirmation() {
         assertThatThrownBy(() -> service.updateProjectRoles(
             1L,
             2L,
@@ -316,6 +362,10 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     private static EmployeeBaseRecord employee(Long id, String status) {
+        return employee(id, status, 1L);
+    }
+
+    private static EmployeeBaseRecord employee(Long id, String status, long authVersion) {
         Instant now = Instant.parse("2026-07-26T00:00:00Z");
         return new EmployeeBaseRecord(
             id,
@@ -326,7 +376,8 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
             status,
             now,
             now,
-            now
+            now,
+            authVersion
         );
     }
 }

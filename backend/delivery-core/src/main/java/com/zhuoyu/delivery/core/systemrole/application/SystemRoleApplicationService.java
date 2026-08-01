@@ -46,6 +46,36 @@ public class SystemRoleApplicationService {
         }
     }
 
+    public void requireManagement(Long userId) {
+        if (!isSuperAdmin(userId) && !isCompanyManagement(userId)) {
+            throw new BusinessException(
+                "CORE_MANAGEMENT_ACCESS_FORBIDDEN",
+                "仅公司管理层或超级管理员可执行该操作",
+                HttpStatus.FORBIDDEN
+            );
+        }
+    }
+
+    public void requireCanManageEmployee(Long operatorId, Long targetUserId) {
+        if (isSuperAdmin(operatorId)) {
+            return;
+        }
+        if (!isCompanyManagement(operatorId)) {
+            throw new BusinessException(
+                "CORE_MANAGEMENT_ACCESS_FORBIDDEN",
+                "仅公司管理层或超级管理员可执行该操作",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        if (isSuperAdmin(targetUserId)) {
+            throw new BusinessException(
+                "CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN",
+                "公司管理层不能修改超级管理员账号",
+                HttpStatus.FORBIDDEN
+            );
+        }
+    }
+
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void lockSuperAdminManagementWrite(
         Long operatorId,
@@ -65,6 +95,47 @@ public class SystemRoleApplicationService {
             .toList();
         authorizationLocks.lockCompanyUsersForManagementMutation(userIds);
         requireSuperAdmin(operatorId);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockManagementWrite(Long operatorId, Collection<Long> targetUserIds) {
+        authorizationLocks.lockSuperAdminMutex();
+        authorizationLocks.lockAllExistingProjectsForSuperAdminMutation();
+        List<Long> targets = targetUserIds == null
+            ? List.of()
+            : targetUserIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        List<Long> lockedUsers = java.util.stream.Stream.concat(
+                java.util.stream.Stream.of(operatorId),
+                targets.stream()
+            )
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .sorted()
+            .toList();
+        authorizationLocks.lockCompanyUsersForManagementMutation(lockedUsers);
+        boolean superAdmin = isSuperAdmin(operatorId);
+        if (!superAdmin) {
+            if (!isCompanyManagement(operatorId)) {
+                throw new BusinessException(
+                    "CORE_MANAGEMENT_ACCESS_FORBIDDEN",
+                    "仅公司管理层或超级管理员可执行该操作",
+                    HttpStatus.FORBIDDEN
+                );
+            }
+            boolean targetsSuperAdmin = targets.stream()
+                .anyMatch(target -> repository.hasActiveRole(target, SystemRoleRepository.SUPER_ADMIN));
+            if (targetsSuperAdmin) {
+                throw new BusinessException(
+                    "CORE_MANAGEMENT_ROLE_CHANGE_FORBIDDEN",
+                    "公司管理层不能修改超级管理员账号",
+                    HttpStatus.FORBIDDEN
+                );
+            }
+        }
     }
 
     public List<String> listSystemRoleCodes(Long userId) {

@@ -108,6 +108,33 @@ class UnifiedAuthorizationV79MigrationMysqlIntegrationTest {
             .doesNotContain("CORE_PROJECT_SWITCH")
             .isNotEmpty();
         assertThat(authorization.listEffectivePermissions(2L, 2L)).isEmpty();
+        var managementDecision = authorization.authorize(
+            2L,
+            1L,
+            "DATA_STEWARD_FILE_READ",
+            "PROJECT"
+        );
+        assertThat(managementDecision.allowed()).isTrue();
+        assertThat(managementDecision.sourceSummary()).containsExactly("COMPANY_MANAGEMENT");
+        assertThat(managementDecision.authVersion()).isPositive();
+        assertThat(authorization.listAllowedUserIds(
+            1L,
+            List.of(1L, 2L),
+            "DATA_STEWARD_FILE_READ",
+            "PROJECT"
+        )).containsExactly(1L, 2L);
+        assertThat(authorization.listAllowedUserIds(
+            1L,
+            List.of(1L, 2L),
+            "CORE_PROJECT_SWITCH",
+            "PROJECT"
+        )).containsExactly(1L);
+        assertThat(authorization.listAllowedUserIds(
+            2L,
+            List.of(1L, 2L),
+            "DATA_STEWARD_FILE_READ",
+            "PROJECT"
+        )).containsExactly(1L);
     }
 
     @Test
