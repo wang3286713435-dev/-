@@ -551,6 +551,19 @@ watch(
   }
 );
 watch(
+  () => route.query.conversationId,
+  () => {
+    const currentProjectId = projectId.value;
+    if (
+      workspacePageState.value !== 'ready'
+      || !currentProjectId
+      || controller.state.projectId !== currentProjectId
+      || controller.state.conversationsLoading
+    ) return;
+    void openRouteConversation(currentProjectId, viewGeneration);
+  }
+);
+watch(
   () => route.query.directTarget,
   () => {
     const currentProjectId = projectId.value;
@@ -559,6 +572,7 @@ watch(
       || !currentProjectId
       || controller.state.projectId !== currentProjectId
       || controller.state.conversationsLoading
+      || route.query.conversationId !== undefined
     ) return;
     if (route.query.directTarget === undefined) {
       if (directTargetCleanupDepth === 0) {
@@ -612,9 +626,16 @@ async function initializeMessages(nextProjectId: number): Promise<void> {
     const loaded = await controller.loadConversations();
     syncController();
     if (!loaded || generation !== viewGeneration || projectId.value !== nextProjectId) return;
-    const directOutcome = await openRouteDirectTarget(nextProjectId, generation);
+    const conversationOutcome = await openRouteConversation(nextProjectId, generation);
+    const directOutcome = conversationOutcome !== 'opened'
+      ? await openRouteDirectTarget(nextProjectId, generation)
+      : 'absent';
     if (generation !== viewGeneration || projectId.value !== nextProjectId) return;
-    if (directOutcome !== 'opened' && directOutcome !== 'unauthorized') {
+    if (
+      conversationOutcome !== 'opened'
+      && directOutcome !== 'opened'
+      && directOutcome !== 'unauthorized'
+    ) {
       const firstConversation = controller.state.conversations.find(
         (conversation) => conversation.type === 'PROJECT_DISCUSSION'
       ) ?? controller.state.conversations[0];
@@ -624,6 +645,43 @@ async function initializeMessages(nextProjectId: number): Promise<void> {
   } catch (error) {
     handleRequestError(error, nextProjectId, null, generation);
   }
+}
+
+async function openRouteConversation(
+  expectedProjectId: number,
+  generation: number
+): Promise<'opened' | 'absent' | 'discarded' | 'failed' | 'stale'> {
+  const rawConversationId = route.query.conversationId;
+  if (rawConversationId === undefined) return 'absent';
+  const conversationId = normalizeLaunchConversationId(route.query.conversationId);
+  if (!conversationId) {
+    await removeConversationIntent();
+    return 'discarded';
+  }
+  if (
+    generation !== viewGeneration
+    || projectId.value !== expectedProjectId
+    || controller.state.projectId !== expectedProjectId
+  ) return 'stale';
+  try {
+    const opened = await openConversation(conversationId, false, true);
+    return opened ? 'opened' : 'stale';
+  } catch {
+    return 'failed';
+  }
+}
+
+async function removeConversationIntent(): Promise<void> {
+  if (!Object.hasOwn(route.query, 'conversationId')) return;
+  const nextQuery = { ...route.query };
+  delete nextQuery.conversationId;
+  await router.replace({ path: route.path, query: nextQuery, hash: route.hash });
+}
+
+function normalizeLaunchConversationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim();
+  return /^cnv_[0-9a-f]{32}$/.test(normalized) ? normalized : null;
 }
 
 async function openRouteDirectTarget(
@@ -787,6 +845,9 @@ async function openConversation(
 }
 
 async function selectConversation(conversationId: string): Promise<void> {
+  if (Object.hasOwn(route.query, 'conversationId')) {
+    await removeConversationIntent();
+  }
   const directTarget = normalizeMessageDirectTarget(route.query.directTarget);
   if (directTarget) {
     pendingDirectTargetOpen = null;

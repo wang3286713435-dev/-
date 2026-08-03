@@ -176,6 +176,20 @@ test('directTarget route intent uses the executable handoff controller and opens
   assert.match(source, /watch\(\s*\(\) => route\.query\.directTarget/);
 });
 
+test('opaque conversationId launch intent opens the exact visible conversation before fallback', () => {
+  assert.match(source, /normalizeLaunchConversationId\(route\.query\.conversationId\)/);
+  assert.match(source, /watch\(\s*\(\) => route\.query\.conversationId/);
+  assert.match(
+    source,
+    /const conversationOutcome = await openRouteConversation\(nextProjectId, generation\)[\s\S]*?conversationOutcome !== 'opened'[\s\S]*?openRouteDirectTarget/
+  );
+  assert.match(
+    source,
+    /async function openRouteConversation[\s\S]*?await openConversation\(conversationId, false, true\)/
+  );
+  assert.match(source, /\^cnv_\[0-9a-f\]\{32\}\$/);
+});
+
 test('manual conversation selection cancels intent and cleanup preserves unrelated query', () => {
   assert.match(source, /@select="selectConversation"/);
   assert.match(
