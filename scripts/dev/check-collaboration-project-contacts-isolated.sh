@@ -11,12 +11,20 @@ umask 077
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MODE="${1:-run}"
 APP_JAR="${APP_JAR:-${ROOT_DIR}/backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar}"
+MIGRATION_DIR="${ROOT_DIR}/backend/delivery-app/src/main/resources/db/migration"
+LATEST_MIGRATION_VERSION="$(
+  find "${MIGRATION_DIR}" -maxdepth 1 -type f -name 'V*.sql' -print \
+    | sed -nE 's#^.*/V([0-9]+)__.*#\1#p' \
+    | sort -n \
+    | tail -n 1
+)"
 MYSQL_IMAGE="${MYSQL_IMAGE:-mysql:8.4}"
 CANDIDATE_PORT="${CANDIDATE_PORT:-18184}"
 DB_PORT="${DB_PORT:-13326}"
 FRONTEND_PORT="${FRONTEND_PORT:-15174}"
 BASE_URL="http://127.0.0.1:${CANDIDATE_PORT}"
 COLLAB_ORIGIN="http://127.0.0.1:${FRONTEND_PORT}"
+DATAHUB_REVIEW_ORIGIN="${DATAHUB_REVIEW_ORIGIN:-http://127.0.0.1:15175}"
 FORMAL_DB_CONTAINER="${FORMAL_DB_CONTAINER:-delivery-mysql}"
 FORMAL_DB_NAME="${FORMAL_DB_NAME:-delivery_platform}"
 FORMAL_COLLAB_BASE_URL="${FORMAL_COLLAB_BASE_URL:-https://collab.zhuoyusmart.top}"
@@ -640,10 +648,8 @@ self_test() {
     || die "self-test: all candidate phase logs are not scanned"
   ! rg -q 'tail -[0-9]+ .*LOG_FILE.*>&2' "$0" \
     || die "self-test: raw startup logs may expose generated secrets"
-  rg -Fq 'fresh V1→V78' "$0" \
-    || die "self-test: fresh migration gate is missing"
-  rg -Fq 'V77→V78' "$0" \
-    || die "self-test: upgrade migration gate is missing"
+  rg -Fq 'LATEST_MIGRATION_VERSION' "$0" \
+    || die "self-test: current latest migration gate is missing"
   rg -Fq 'ALTER DATABASE \`${DB_NAME}\`' "$0" \
     || die "self-test: platform database collation normalization is missing"
   rg -Fq 'delivery.cors.allowed-origins=${COLLAB_ORIGIN}' "$0" \
@@ -701,6 +707,8 @@ fi
   usage >&2
   exit 2
 }
+[[ "${LATEST_MIGRATION_VERSION}" =~ ^[1-9][0-9]*$ ]] \
+  || die "无法从仓库迁移目录读取当前最高版本"
 
 for command in corepack curl docker htpasswd jq lsof openssl python3 rg \
   shasum java; do
@@ -860,7 +868,7 @@ spring.flyway.validate-on-migrate=true
 ${target_property}
 spring.task.scheduling.enabled=false
 delivery.security.jwt.secret=${jwt_secret}
-delivery.cors.allowed-origins=${COLLAB_ORIGIN}
+delivery.cors.allowed-origins=${COLLAB_ORIGIN},${DATAHUB_REVIEW_ORIGIN}
 delivery.asset.job-worker.enabled=false
 delivery.asset.nas-scan-patrol.enabled=false
 delivery.storage.objectification.queue-worker.enabled=false
@@ -955,10 +963,10 @@ UPGRADE_STATE="$(db_exec "${UPGRADE_DB_NAME}" "
   )
   FROM flyway_schema_history WHERE version IS NOT NULL;
 ")"
-[[ "${UPGRADE_STATE}" == "1:1:0:78" ]] \
-  || die "V77→V78 升级迁移异常：${UPGRADE_STATE}"
-stop_candidate || die "无法按精确 PID 停止 V78 升级候选"
-pass "MySQL 8.4 V77→V78 升级链通过"
+[[ "${UPGRADE_STATE}" == "1:1:0:${LATEST_MIGRATION_VERSION}" ]] \
+  || die "V77→V${LATEST_MIGRATION_VERSION} 升级迁移异常：${UPGRADE_STATE}"
+stop_candidate || die "无法按精确 PID 停止 V${LATEST_MIGRATION_VERSION} 升级候选"
+pass "MySQL 8.4 V77→V${LATEST_MIGRATION_VERSION} 升级链通过"
 
 start_candidate "${DB_NAME}"
 FRESH_STATE="$(db_exec "${DB_NAME}" "
@@ -969,9 +977,9 @@ FRESH_STATE="$(db_exec "${DB_NAME}" "
   )
   FROM flyway_schema_history WHERE version IS NOT NULL;
 ")"
-[[ "${FRESH_STATE}" == "1:0:78" ]] \
-  || die "fresh V1→V78 迁移异常：${FRESH_STATE}"
-pass "MySQL 8.4 fresh V1→V78 迁移链通过"
+[[ "${FRESH_STATE}" == "1:0:${LATEST_MIGRATION_VERSION}" ]] \
+  || die "fresh V1→V${LATEST_MIGRATION_VERSION} 迁移异常：${FRESH_STATE}"
+pass "MySQL 8.4 fresh V1→V${LATEST_MIGRATION_VERSION} 迁移链通过"
 
 VITE_BIN="${ROOT_DIR}/collaboration-frontend/node_modules/vite/bin/vite.js"
 [[ -f "${VITE_BIN}" ]] || die "Collaboration Vite 依赖未安装"
@@ -1027,10 +1035,11 @@ FULL_ROLE_ID="$(db_exec "${DB_NAME}" "
     ON assignment.role_id=role.id AND assignment.deleted=0
   JOIN core_permissions permission
     ON permission.id=assignment.permission_id AND permission.deleted=0
-  WHERE role.code='PROJECT_VIEWER'
+  WHERE role.code='DELIVERY_ENGINEER'
     AND role.template_status='ACTIVE'
     AND role.deleted=0
     AND permission.code IN (
+      'CORE_PROJECT_SWITCH',
       'COLLAB:ENTER:PROJECT',
       'TEAM:VIEW:PROJECT',
       'CHAT:VIEW:PROJECT',
@@ -1038,11 +1047,11 @@ FULL_ROLE_ID="$(db_exec "${DB_NAME}" "
       'CHAT:MENTION:PROJECT'
     )
   GROUP BY role.id
-  HAVING COUNT(DISTINCT permission.code)=5
+  HAVING COUNT(DISTINCT permission.code)=6
   LIMIT 1;
 ")"
 [[ "${FULL_ROLE_ID}" =~ ^[1-9][0-9]*$ ]] \
-  || die "候选缺少具备 COLLAB/TEAM/CHAT 的 PROJECT_VIEWER 模板"
+  || die "候选缺少具备项目切换、COLLAB、TEAM 和 CHAT 的 DELIVERY_ENGINEER 模板"
 
 db_exec "${DB_NAME}" "
   INSERT INTO core_roles (
@@ -1061,7 +1070,8 @@ db_exec "${DB_NAME}" "
   SELECT @role_no_send, permission.id, 'PROJECT', 0
   FROM core_permissions permission
   WHERE permission.code IN (
-    'COLLAB:ENTER:PROJECT', 'TEAM:VIEW:PROJECT', 'CHAT:VIEW:PROJECT'
+    'CORE_PROJECT_SWITCH', 'COLLAB:ENTER:PROJECT',
+    'TEAM:VIEW:PROJECT', 'CHAT:VIEW:PROJECT'
   ) AND permission.deleted=0;
   INSERT INTO core_role_permissions (
     role_id, permission_id, data_scope, deleted
@@ -1069,7 +1079,7 @@ db_exec "${DB_NAME}" "
   SELECT @role_no_chat, permission.id, 'PROJECT', 0
   FROM core_permissions permission
   WHERE permission.code IN (
-    'COLLAB:ENTER:PROJECT', 'TEAM:VIEW:PROJECT'
+    'CORE_PROJECT_SWITCH', 'COLLAB:ENTER:PROJECT', 'TEAM:VIEW:PROJECT'
   ) AND permission.deleted=0;
 
   INSERT INTO core_users (

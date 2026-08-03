@@ -98,6 +98,10 @@ self_test() {
     || die "self-test: formal Origin was accepted"
   rg -Fq '/api/collaboration/projects/{projectId}/members' "$0" \
     || die "self-test: member directory OpenAPI gate is missing"
+  rg -Fq '/api/core/collaboration/messages/inbox' "$0" \
+    || die "self-test: DataHub message inbox gate is missing"
+  rg -Fq 'targetPath' "$0" \
+    || die "self-test: exact conversation launch exchange gate is missing"
   rg -Fq 'assert-zero-write' "$0" \
     || die "self-test: revoked zero-write hook is missing"
   pass "contract URL, Origin, OpenAPI and revoked-write guards are present"
@@ -214,6 +218,9 @@ required_operations = {
         "listCollaborationMessages",
     ("post", "/api/collaboration/projects/{projectId}/conversations/{conversationId}/messages"):
         "sendCollaborationMessage",
+    ("get", "/api/core/collaboration/messages/inbox"): "inbox",
+    ("get", "/api/core/collaboration/messages/unread-summary"):
+        "unreadSummary",
 }
 for (method, path), operation_id in required_operations.items():
     actual = paths.get(path, {}).get(method, {}).get("operationId")
@@ -270,6 +277,7 @@ import json
 import os
 import secrets
 import stat
+import urllib.parse
 
 PHASE = os.environ["PHASE"]
 BASE = urlsplit(os.environ["BASE_URL"])
@@ -346,6 +354,29 @@ def api(method, path, session=None, body=None):
     return status, response_headers, payload
 
 
+def core_api(method, path, token=None, body=None):
+    connection = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=20)
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    encoded = None
+    if body is not None:
+        encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(encoded))
+    connection.request(method, path, body=encoded, headers=headers)
+    response = connection.getresponse()
+    raw = response.read()
+    response_headers = {key.lower(): value for key, value in response.getheaders()}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        payload = {"code": "NON_JSON"}
+    status = response.status
+    connection.close()
+    return status, response_headers, payload
+
+
 def expect(method, path, session=None, body=None, status=200, code="OK"):
     actual, headers, payload = api(method, path, session, body)
     actual_code = payload.get("code") if isinstance(payload, dict) else "INVALID"
@@ -375,6 +406,24 @@ def login(name):
     with SECRETS_PATH.open("a", encoding="utf-8") as handle:
         handle.write(cookie.value + "\n" + csrf + "\n")
     return Session(name, cookie.value, csrf)
+
+
+def core_login(name):
+    fixture = config["users"][name]
+    status, _, payload = core_api(
+        "POST",
+        "/api/core/auth/login",
+        body={"username": fixture["username"], "password": fixture["password"]},
+    )
+    token = payload.get("data", {}).get("accessToken")
+    if status != 200 or payload.get("code") != "OK" or not token:
+        reject(
+            f"{name} DataHub login failed: HTTP {status} "
+            f"{payload.get('code', 'UNKNOWN')}"
+        )
+    with SECRETS_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(token + "\n")
+    return token
 
 
 def enter(session, project_id):
@@ -529,6 +578,129 @@ def initial():
     ):
         reject("DIRECT idempotent replay did not reuse one message")
 
+    core_token = core_login("alpha")
+    status, headers, payload = core_api(
+        "GET",
+        "/api/core/collaboration/messages/unread-summary",
+        core_token,
+    )
+    unread = payload.get("data", {})
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or "no-store" not in headers.get("cache-control", "")
+        or not isinstance(unread.get("unreadCount"), int)
+        or not isinstance(unread.get("mentionCount"), int)
+    ):
+        reject("DataHub cross-project unread summary contract failed")
+
+    status, headers, payload = core_api(
+        "GET",
+        "/api/core/collaboration/messages/inbox?limit=20",
+        core_token,
+    )
+    inbox = payload.get("data", {})
+    items = inbox.get("items", [])
+    direct_item = next(
+        (
+            item for item in items
+            if item.get("project", {}).get("projectId") == config["projectA"]
+            and item.get("conversation", {}).get("conversationId")
+            == conversation_id
+        ),
+        None,
+    )
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or "no-store" not in headers.get("cache-control", "")
+        or direct_item is None
+    ):
+        reject("DataHub cross-project inbox omitted the visible DIRECT conversation")
+
+    status, _, payload = core_api(
+        "GET",
+        "/api/core/collaboration/messages/inbox?limit=1",
+        core_token,
+    )
+    first_page = payload.get("data", {})
+    next_cursor = first_page.get("nextCursor")
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or not first_page.get("hasMore")
+        or not isinstance(next_cursor, str)
+        or not next_cursor
+        or len(first_page.get("items", [])) != 1
+    ):
+        reject("DataHub cross-project inbox did not return one signed page cursor")
+    quoted_cursor = urllib.parse.quote(next_cursor, safe="")
+    status, _, payload = core_api(
+        "GET",
+        f"/api/core/collaboration/messages/inbox?limit=1&cursor={quoted_cursor}",
+        core_token,
+    )
+    second_page = payload.get("data", {})
+    first_identity = (
+        first_page["items"][0]["project"]["projectId"],
+        first_page["items"][0]["conversation"]["conversationId"],
+    )
+    second_items = second_page.get("items", [])
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or len(second_items) != 1
+        or (
+            second_items[0]["project"]["projectId"],
+            second_items[0]["conversation"]["conversationId"],
+        ) == first_identity
+    ):
+        reject("DataHub cross-project inbox cursor repeated the prior row")
+
+    status, headers, payload = core_api(
+        "POST",
+        f"/api/core/projects/{config['projectA']}/collaboration-launch-tickets",
+        core_token,
+        {"target": "MESSAGES", "conversationId": conversation_id},
+    )
+    launch = payload.get("data", {})
+    launch_url = launch.get("launchUrl")
+    parsed_launch = urllib.parse.urlparse(launch_url or "")
+    launch_params = urllib.parse.parse_qs(parsed_launch.fragment)
+    launch_id = (launch_params.get("launchId") or [""])[0]
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or "no-store" not in headers.get("cache-control", "")
+        or f"{parsed_launch.scheme}://{parsed_launch.netloc}" != ORIGIN
+        or parsed_launch.path != "/launch"
+        or not launch_id
+    ):
+        reject("DataHub exact-conversation launch ticket contract failed")
+
+    status, headers, payload = api(
+        "POST",
+        "/api/collaboration/auth/exchange",
+        body={"launchId": launch_id},
+    )
+    target_path = payload.get("data", {}).get("targetPath")
+    cookies = SimpleCookie()
+    cookies.load(headers.get("set-cookie", ""))
+    exchanged_cookie = cookies.get("ZHUOYU_COLLAB_LOBBY")
+    exchanged_csrf = payload.get("data", {}).get("csrfToken")
+    if (
+        status != 200
+        or payload.get("code") != "OK"
+        or target_path
+        != f"/p/{config['projectA']}/messages?conversationId={conversation_id}"
+        or exchanged_cookie is None
+        or not exchanged_cookie.value
+        or not exchanged_csrf
+    ):
+        reject("exact conversation launch exchange did not preserve targetPath")
+    with SECRETS_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(exchanged_cookie.value + "\n" + exchanged_csrf + "\n")
+
     save_state({
         "projectA": config["projectA"],
         "conversationId": conversation_id,
@@ -538,6 +710,7 @@ def initial():
     })
     print("  [PASS] six directory states, cross-project rejection and DIRECT handoff passed")
     print("  [PASS] DIRECT baseline send and idempotent replay passed")
+    print("  [PASS] DataHub message tabs, cursor and exact conversation launch passed")
 
 
 def revoked():
