@@ -1284,6 +1284,7 @@ import {
   fetchCatalogFiles,
   fetchFileAsset,
   fetchFilePreview,
+  fetchPreviewArtifacts,
   fetchFileDownloadStrategy,
   preparePreviewArtifact,
   createFileAccessTicket,
@@ -1312,6 +1313,10 @@ import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
 import FileOwnershipTreePanel from '@/modules/data-steward/components/FileOwnershipTreePanel.vue';
 import { useAuthStore } from '@/stores/auth';
+import {
+  FilePreviewSessionCache,
+  previewSourceIdentity
+} from '@/modules/core/utils/filePreviewSessionCache';
 import {
   conversionStatusLabel,
   previewActionHint,
@@ -1376,6 +1381,9 @@ const inspectorPreviewTicket = ref<FileAccessTicket | null>(null);
 const inspectorPreviewObjectUrl = ref('');
 const inspectorPreviewLoading = ref(false);
 const inspectorPreviewError = ref('');
+const inspectorPreviewCache = new FilePreviewSessionCache<FilePreview, FileAccessTicket>(8, objectUrl => {
+  if (objectUrl && typeof URL !== 'undefined') URL.revokeObjectURL(objectUrl);
+});
 const qualityFiles = ref<CatalogFile[]>([]);
 const qualityFilesLoading = ref(false);
 const qualityFilesPage = reactive({
@@ -2217,6 +2225,7 @@ onUnmounted(() => {
   stopChecksumJobPolling();
   stopFileInspectorDrag();
   unbindFileInspectorOutsideClose();
+  inspectorPreviewCache.clear();
 });
 
 async function loadPage() {
@@ -2347,6 +2356,7 @@ function handleQualityPageSizeChange() {
 }
 
 function resetProjectData() {
+  inspectorPreviewCache.clear();
   project.value = null;
   businessProfile.value = null;
   businessProfileDialogVisible.value = false;
@@ -2481,9 +2491,9 @@ function handleFileInspectorOutsidePointerDown(event: PointerEvent) {
 
 function resetInspectorPreview() {
   inspectorPreviewRequestId += 1;
-  revokeInspectorPreviewObjectUrl();
   inspectorPreview.value = null;
   inspectorPreviewTicket.value = null;
+  inspectorPreviewObjectUrl.value = '';
   inspectorPreviewError.value = '';
   inspectorPreviewLoading.value = false;
 }
@@ -2491,6 +2501,16 @@ function resetInspectorPreview() {
 async function loadInspectorPreview(file: CatalogFile) {
   if (!file.fileId) {
     inspectorPreviewError.value = '未登记文件无法创建预览票据。';
+    return;
+  }
+  const sourceIdentity = previewSourceIdentity(file.fileId, file.checksum, file.sizeBytes, file.updatedAt);
+  const cached = inspectorPreviewCache.get(file.fileId, sourceIdentity);
+  if (cached) {
+    inspectorPreview.value = cached.preview;
+    inspectorPreviewTicket.value = cached.ticket;
+    inspectorPreviewObjectUrl.value = cached.objectUrl;
+    inspectorPreviewError.value = '';
+    inspectorPreviewLoading.value = false;
     return;
   }
   const requestId = ++inspectorPreviewRequestId;
@@ -2502,19 +2522,32 @@ async function loadInspectorPreview(file: CatalogFile) {
     if (requestId !== inspectorPreviewRequestId) return;
     inspectorPreview.value = preview;
     if (canOpenPreview(preview) && isInlinePreviewExt(file.fileExt || file.fileName)) {
-      await preparePreviewArtifact(file.fileId);
+      await ensurePreviewArtifactReady(file.fileId);
       if (requestId !== inspectorPreviewRequestId) return;
       const ticket = await createFileAccessTicket(file.fileId, 'PREVIEW');
       if (requestId !== inspectorPreviewRequestId) return;
       inspectorPreviewTicket.value = ticket;
+      let objectUrl = '';
       if (normalizeFileExt(file.fileExt || file.fileName) === 'pdf') {
-        const objectUrl = await createInspectorPdfObjectUrl(ticket.accessUrl);
+        objectUrl = await createInspectorPdfObjectUrl(ticket.accessUrl);
         if (requestId !== inspectorPreviewRequestId) {
           URL.revokeObjectURL(objectUrl);
           return;
         }
         inspectorPreviewObjectUrl.value = objectUrl;
       }
+      const parsedExpiry = Date.parse(ticket.expiresAt);
+      const cacheExpiry = Number.isFinite(parsedExpiry)
+        ? Math.min(parsedExpiry, Date.now() + 5 * 60 * 1000)
+        : Date.now() + 5 * 60 * 1000;
+      inspectorPreviewCache.set(
+        file.fileId,
+        sourceIdentity,
+        preview,
+        ticket,
+        objectUrl,
+        cacheExpiry
+      );
     }
   } catch (error) {
     if (requestId !== inspectorPreviewRequestId) return;
@@ -2527,7 +2560,6 @@ async function loadInspectorPreview(file: CatalogFile) {
 }
 
 async function createInspectorPdfObjectUrl(accessUrl: string) {
-  revokeInspectorPreviewObjectUrl();
   const response = await fetch(accessUrl, { credentials: 'same-origin' });
   if (!response.ok) {
     throw new Error('PDF 缩略预览读取失败');
@@ -2536,10 +2568,15 @@ async function createInspectorPdfObjectUrl(accessUrl: string) {
   return URL.createObjectURL(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }));
 }
 
-function revokeInspectorPreviewObjectUrl() {
-  if (inspectorPreviewObjectUrl.value) {
-    URL.revokeObjectURL(inspectorPreviewObjectUrl.value);
-    inspectorPreviewObjectUrl.value = '';
+async function ensurePreviewArtifactReady(fileId: number) {
+  const artifacts = await fetchPreviewArtifacts(fileId);
+  const reusable = artifacts.some(artifact =>
+    artifact.previewStatus === 'AVAILABLE'
+    && artifact.storageState === 'OBJECT_STORED'
+    && artifact.generationStatus === 'COMPLETED'
+  );
+  if (!reusable) {
+    await preparePreviewArtifact(fileId);
   }
 }
 
@@ -2627,7 +2664,7 @@ async function openFileAccess(action: 'PREVIEW' | 'DOWNLOAD', fileId?: number) {
   accessActionLoading.value = action;
   try {
     if (action === 'PREVIEW') {
-      await preparePreviewArtifact(targetFileId);
+      await ensurePreviewArtifactReady(targetFileId);
     }
     const ticket = action === 'DOWNLOAD'
       ? await createDownloadTicketForFile(preview.fileId)

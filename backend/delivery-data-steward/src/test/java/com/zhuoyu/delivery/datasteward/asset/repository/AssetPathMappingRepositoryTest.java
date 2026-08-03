@@ -1,0 +1,121 @@
+package com.zhuoyu.delivery.datasteward.asset.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+class AssetPathMappingRepositoryTest {
+
+    @Test
+    void selectsDueProductionStabilityFollowUpsAndExcludesSampleProjects() {
+        NamedParameterJdbcTemplate jdbc = testDatabase();
+        JdbcTemplate schema = jdbc.getJdbcTemplate();
+        insertProject(schema, 1L, "P1", "Production project", "FORMAL");
+        insertProject(schema, 2L, "P2", "Sample project", "SAMPLE");
+        insertProject(schema, 3L, "P3", "巡检测试项目", "FORMAL");
+        insertMapping(schema, 11L, 1L, "/nas/p1");
+        insertMapping(schema, 12L, 2L, "/nas/p2");
+        insertMapping(schema, 13L, 3L, "/nas/p3");
+        Instant dueAt = Instant.parse("2026-08-04T00:00:00Z");
+        insertPendingBinding(schema, 11L, 1L, dueAt);
+        insertPendingBinding(schema, 12L, 2L, dueAt);
+        insertPendingBinding(schema, 13L, 3L, dueAt);
+
+        var rows = new AssetPathMappingRepository(jdbc).listStabilityFollowUpMappings(
+            10,
+            dueAt.plusSeconds(300),
+            dueAt.plusSeconds(300)
+        );
+
+        assertThat(rows).extracting(row -> row.id()).containsExactly(11L);
+    }
+
+    private static NamedParameterJdbcTemplate testDatabase() {
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+            "jdbc:h2:mem:path-mapping-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
+            "sa",
+            ""
+        );
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        jdbc.execute("""
+            CREATE TABLE core_projects (
+                id BIGINT PRIMARY KEY,
+                code VARCHAR(64) NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                status VARCHAR(32),
+                asset_status VARCHAR(32),
+                asset_source VARCHAR(32),
+                deleted TINYINT NOT NULL DEFAULT 0
+            )
+            """);
+        jdbc.execute("""
+            CREATE TABLE data_asset_project_path_mappings (
+                id BIGINT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                provider_code VARCHAR(32) NOT NULL,
+                nas_path VARCHAR(1024) NOT NULL,
+                match_strategy VARCHAR(32) NOT NULL,
+                enabled TINYINT NOT NULL DEFAULT 1,
+                sort_order INT NOT NULL DEFAULT 0,
+                remark VARCHAR(255),
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted TINYINT NOT NULL DEFAULT 0
+            )
+            """);
+        jdbc.execute("""
+            CREATE TABLE data_file_source_bindings (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                mapping_id BIGINT,
+                project_id BIGINT NOT NULL,
+                source_state VARCHAR(32) NOT NULL,
+                content_state VARCHAR(32) NOT NULL,
+                stable_observation_count INT NOT NULL DEFAULT 0,
+                last_seen_at TIMESTAMP NOT NULL,
+                deleted TINYINT NOT NULL DEFAULT 0
+            )
+            """);
+        jdbc.execute("""
+            CREATE TABLE data_asset_scan_tasks (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                root_path VARCHAR(1024) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                started_at TIMESTAMP,
+                completed_at TIMESTAMP,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted TINYINT NOT NULL DEFAULT 0
+            )
+            """);
+        return new NamedParameterJdbcTemplate(dataSource);
+    }
+
+    private static void insertProject(JdbcTemplate jdbc, Long id, String code, String name, String assetSource) {
+        jdbc.update("""
+            INSERT INTO core_projects (id, code, name, status, asset_status, asset_source, deleted)
+            VALUES (?, ?, ?, 'ACTIVE', 'ACTIVE', ?, 0)
+            """, id, code, name, assetSource);
+    }
+
+    private static void insertMapping(JdbcTemplate jdbc, Long id, Long projectId, String path) {
+        jdbc.update("""
+            INSERT INTO data_asset_project_path_mappings (
+                id, project_id, provider_code, nas_path, match_strategy, enabled, sort_order, deleted
+            ) VALUES (?, ?, 'NAS', ?, 'PREFIX', 1, 0, 0)
+            """, id, projectId, path);
+    }
+
+    private static void insertPendingBinding(JdbcTemplate jdbc, Long mappingId, Long projectId, Instant lastSeenAt) {
+        jdbc.update("""
+            INSERT INTO data_file_source_bindings (
+                mapping_id, project_id, source_state, content_state,
+                stable_observation_count, last_seen_at, deleted
+            ) VALUES (?, ?, 'SOURCE_ACTIVE', 'AWAITING_STABILITY', 1, ?, 0)
+            """, mappingId, projectId, Timestamp.from(lastSeenAt));
+    }
+}

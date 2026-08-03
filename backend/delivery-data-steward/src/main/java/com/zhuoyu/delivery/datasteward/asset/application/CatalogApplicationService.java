@@ -140,10 +140,16 @@ public class CatalogApplicationService {
             SELECT p.id, p.code, p.name, p.project_stage, p.asset_source,
                    COUNT(f.id) AS file_count,
                    COALESCE(SUM(f.size_bytes), 0) AS total_size_bytes
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             LEFT JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
             """);
         if (assetSource != null && !assetSource.isBlank()) {
             if (assetSource.endsWith("*")) {
@@ -187,10 +193,16 @@ public class CatalogApplicationService {
                    p.name AS project_name,
                    COUNT(f.id) AS file_count,
                    COALESCE(SUM(f.size_bytes), 0) AS total_size_bytes
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
               AND f.project_id = :projectId
               AND f.logical_path IS NOT NULL
               AND f.logical_path != ''
@@ -324,12 +336,18 @@ public class CatalogApplicationService {
                    own.status AS ownership_status, own.ownership_type, own.node_key AS ownership_node_key,
                    own.node_label AS ownership_node_label, own.node_path AS ownership_node_path,
                    own.confidence AS ownership_confidence, own.source AS ownership_source
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             LEFT JOIN data_file_ownership_assignments own ON own.file_id = f.id AND own.deleted = 0
         """ + CATALOG_STORAGE_STATE_JOINS + """
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
 
@@ -406,11 +424,16 @@ public class CatalogApplicationService {
                    f.logical_path,
                    LOWER(SUBSTRING_INDEX(f.original_name, '.', -1)) AS file_ext,
                    %s AS lifecycle_status
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
               AND f.project_id IN (:projectIds)
             """.formatted(lifecycleExpression));
         MapSqlParameterSource params = new MapSqlParameterSource()
@@ -638,12 +661,18 @@ public class CatalogApplicationService {
                    own.status AS ownership_status, own.ownership_type, own.node_key AS ownership_node_key,
                    own.node_label AS ownership_node_label, own.node_path AS ownership_node_path,
                    own.confidence AS ownership_confidence, own.source AS ownership_source
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.id = :fileId
             LEFT JOIN data_file_ownership_assignments own ON own.file_id = f.id AND own.deleted = 0
         """ + CATALOG_STORAGE_STATE_JOINS + """
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("fileId", fileId),
@@ -717,9 +746,16 @@ public class CatalogApplicationService {
         // Query as list to avoid EmptyResultDataAccessException when user has no access or file doesn't exist
         List<Long> projectIds = jdbcTemplate.query("""
             SELECT f.project_id
-            FROM core_user_project_roles upr
-            JOIN data_file_resources f ON f.project_id = upr.project_id AND f.deleted = 0 AND f.id = :fileId
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            FROM data_file_resources f
+            WHERE f.deleted = 0
+              AND f.id = :fileId
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = f.project_id
+                    AND upr.deleted = 0
+              )
             """, params, (rs, rowNum) -> rs.getLong("project_id"));
 
         if (projectIds.isEmpty()) {
@@ -844,11 +880,16 @@ public class CatalogApplicationService {
         }
         List<ProjectInfo> rows = jdbcTemplate.query("""
             SELECT p.id, p.code, p.name
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            WHERE upr.user_id = :userId
-              AND upr.project_id = :projectId
-              AND upr.deleted = 0
+            FROM core_projects p
+            WHERE p.id = :projectId
+              AND p.deleted = 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
             LIMIT 1
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
@@ -964,13 +1005,19 @@ public class CatalogApplicationService {
                    own.status AS ownership_status, own.ownership_type, own.node_key AS ownership_node_key,
                    own.node_label AS ownership_node_label, own.node_path AS ownership_node_path,
                    own.confidence AS ownership_confidence, own.source AS ownership_source
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             LEFT JOIN data_file_ownership_assignments own ON own.file_id = f.id AND own.deleted = 0
         """ + CATALOG_STORAGE_STATE_JOINS + """
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0
               AND f.project_id = :projectId
+              AND EXISTS (
+                  SELECT 1
+                  FROM core_user_project_roles upr
+                  WHERE upr.user_id = :userId
+                    AND upr.project_id = p.id
+                    AND upr.deleted = 0
+              )
             """);
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("userId", userId)

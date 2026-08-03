@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.mockito.InOrder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.RowMapper;
@@ -123,6 +125,44 @@ class AssetNasScanPatrolWorkerTest {
         verify(scanTaskRepository, times(2)).recoverStaleActiveScans(any(Instant.class));
         verify(scanTaskRepository, times(2)).hasActiveOrRecentMappingScan(
             anyLong(), any(String.class), any(Instant.class), any(Instant.class));
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void prioritizesSecondStableObservationWithoutBlockingRegularDiscovery() {
+        AssetPathMappingRepository mappingRepository = mock(AssetPathMappingRepository.class);
+        AssetScanTaskRepository scanTaskRepository = mock(AssetScanTaskRepository.class);
+        AssetApplicationService assetApplicationService = mock(AssetApplicationService.class);
+        NotificationApplicationService notificationService = mock(NotificationApplicationService.class);
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        doReturn(List.of(99L)).when(jdbcTemplate).query(
+            any(String.class), any(MapSqlParameterSource.class), any(RowMapper.class));
+
+        PathMappingResponse regular = mapping(31L, 105L, tempDir.resolve("regular"));
+        PathMappingResponse stabilityFollowUp = mapping(32L, 503L, tempDir.resolve("stability"));
+        mappingPath(regular).toFile().mkdirs();
+        mappingPath(stabilityFollowUp).toFile().mkdirs();
+        when(mappingRepository.listStabilityFollowUpMappings(anyInt(), any(Instant.class), any(Instant.class)))
+            .thenReturn(List.of(stabilityFollowUp));
+        when(mappingRepository.listEnabledPatrolMappings(anyInt(), any(Instant.class)))
+            .thenReturn(List.of(regular));
+        when(scanTaskRepository.hasActiveOrRecentMappingScan(
+            anyLong(), any(String.class), any(Instant.class), any(Instant.class)))
+            .thenReturn(false);
+
+        AssetNasScanPatrolWorker worker = new AssetNasScanPatrolWorker(
+            mappingRepository, scanTaskRepository, assetApplicationService, notificationService, jdbcTemplate);
+        ReflectionTestUtils.setField(worker, "enabled", true);
+        ReflectionTestUtils.setField(worker, "intervalMs", 3_600_000L);
+        ReflectionTestUtils.setField(worker, "stabilityFollowUpDelayMs", 300_000L);
+        ReflectionTestUtils.setField(worker, "staleTaskTimeoutMs", 1_800_000L);
+        ReflectionTestUtils.setField(worker, "maxMappingsPerRun", 1);
+
+        worker.patrol();
+
+        InOrder order = inOrder(assetApplicationService);
+        order.verify(assetApplicationService).createAndRunPatrolScan(99L, stabilityFollowUp);
+        order.verify(assetApplicationService).createAndRunPatrolScan(99L, regular);
     }
 
     private PathMappingResponse mapping(Long id, Long projectId, Path path) {

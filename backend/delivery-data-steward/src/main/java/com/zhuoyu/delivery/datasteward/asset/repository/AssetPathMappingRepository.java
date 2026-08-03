@@ -188,6 +188,65 @@ public class AssetPathMappingRepository {
             .addValue("limit", Math.max(1, Math.min(limit, 200))), ROW_MAPPER);
     }
 
+    public List<PathMappingResponse> listStabilityFollowUpMappings(
+        int limit,
+        Instant observedBefore,
+        Instant recentCutoff
+    ) {
+        return jdbcTemplate.query("""
+            SELECT m.id, m.project_id, p.code AS project_code, p.name AS project_name,
+                   m.provider_code, m.nas_path, m.match_strategy, m.enabled,
+                   m.sort_order, m.remark, m.created_at
+            FROM data_asset_project_path_mappings m
+            JOIN core_projects p ON p.id = m.project_id AND p.deleted = 0
+            WHERE m.deleted = 0
+              AND m.enabled = 1
+              AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST')
+              AND UPPER(p.name) NOT LIKE '%样例%'
+              AND UPPER(p.name) NOT LIKE '%模板%'
+              AND UPPER(p.name) NOT LIKE '%测试%'
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_file_source_bindings binding
+                  WHERE binding.mapping_id = m.id
+                    AND binding.project_id = m.project_id
+                    AND binding.deleted = 0
+                    AND binding.source_state = 'SOURCE_ACTIVE'
+                    AND binding.content_state IN ('AWAITING_STABILITY', 'CONTENT_CHANGE_PENDING')
+                    AND binding.stable_observation_count < 2
+                    AND binding.last_seen_at <= :observedBefore
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM data_asset_scan_tasks recent_scan
+                  WHERE recent_scan.deleted = 0
+                    AND recent_scan.project_id = m.project_id
+                    AND recent_scan.root_path = m.nas_path
+                    AND (
+                        recent_scan.status IN ('PENDING', 'RUNNING')
+                        OR COALESCE(recent_scan.completed_at, recent_scan.started_at,
+                            recent_scan.created_at) >= :recentCutoff
+                    )
+              )
+            ORDER BY (
+                SELECT MIN(pending.last_seen_at)
+                FROM data_file_source_bindings pending
+                WHERE pending.mapping_id = m.id
+                  AND pending.project_id = m.project_id
+                  AND pending.deleted = 0
+                  AND pending.source_state = 'SOURCE_ACTIVE'
+                  AND pending.content_state IN ('AWAITING_STABILITY', 'CONTENT_CHANGE_PENDING')
+                  AND pending.stable_observation_count < 2
+            ), p.id, m.sort_order, m.id
+            LIMIT :limit
+            """, new MapSqlParameterSource()
+            .addValue("observedBefore", Timestamp.from(observedBefore))
+            .addValue("recentCutoff", Timestamp.from(recentCutoff))
+            .addValue("limit", Math.max(1, Math.min(limit, 50))), ROW_MAPPER);
+    }
+
     public int markPatrolAttempted(Long mappingId) {
         return jdbcTemplate.update("""
             UPDATE data_asset_project_path_mappings

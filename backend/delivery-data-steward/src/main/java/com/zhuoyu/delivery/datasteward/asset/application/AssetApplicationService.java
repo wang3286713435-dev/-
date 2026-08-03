@@ -1153,6 +1153,18 @@ public class AssetApplicationService {
     public List<PreviewArtifactResponse> listPreviewArtifacts(Long userId, Long fileId) {
         FileAssetResponse file = getFileById(userId, fileId);
         PreviewDecision decision = decidePreview(normalizePreviewExt(file.fileExt(), file.fileName()), file.fileKind());
+        ActiveObjectVersion activeObject = findActiveObjectVersion(file.fileId());
+        String currentSourceClause = "BROWSER_NATIVE_PREVIEW".equals(artifactType(decision))
+            ? " AND pa.source_object_version_id = ? AND pa.checksum = ?"
+            : "";
+        Object[] queryArgs = currentSourceClause.isEmpty()
+            ? new Object[]{file.fileId()}
+            : activeObject == null
+                ? new Object[0]
+                : new Object[]{file.fileId(), activeObject.objectVersionId(), activeObject.checksum()};
+        if (!currentSourceClause.isEmpty() && activeObject == null) {
+            return List.of(initialPreviewArtifact(file, decision, null));
+        }
         List<PreviewArtifactResponse> rows = jdbcTemplate.query("""
             SELECT pa.file_id,
                    pa.artifact_type,
@@ -1166,6 +1178,7 @@ public class AssetApplicationService {
             LEFT JOIN data_file_derivatives d ON d.id = pa.derivative_id AND d.deleted = 0
             WHERE pa.file_id = ?
               AND pa.deleted = 0
+            """ + currentSourceClause + """
             ORDER BY pa.updated_at DESC, pa.id DESC
             """, (rs, rowNum) -> new PreviewArtifactResponse(
             file.fileId(),
@@ -1181,11 +1194,10 @@ public class AssetApplicationService {
             instant(rs.getTimestamp("last_verified_at")),
             previewArtifactMessage(rs.getString("artifact_type"), rs.getString("preview_status"),
                 rs.getString("storage_state"), rs.getString("generation_status"), decision)
-        ), file.fileId());
+        ), queryArgs);
         if (!rows.isEmpty()) {
             return rows;
         }
-        ActiveObjectVersion activeObject = findActiveObjectVersion(file.fileId());
         return List.of(initialPreviewArtifact(file, decision, activeObject));
     }
 
@@ -1199,15 +1211,17 @@ public class AssetApplicationService {
             activeObject = ensureReadableNativePreviewObject(file, activeObject, userId);
         }
         PreparedPreviewArtifact prepared = preparePreviewArtifactRecord(file, decision, activeObject, userId);
-        auditLogApplicationService.record(file.projectId(), MODULE_CODE, "asset.file.preview_artifact.prepare",
-            "FILE_RESOURCE", String.valueOf(file.fileId()), userId,
-            Map.of(
-                "fileId", file.fileId(),
-                "artifactType", prepared.artifactType(),
-                "previewStatus", prepared.previewStatus(),
-                "storageState", prepared.storageState(),
-                "generationStatus", prepared.generationStatus()
-            ));
+        if (!prepared.reused()) {
+            auditLogApplicationService.record(file.projectId(), MODULE_CODE, "asset.file.preview_artifact.prepare",
+                "FILE_RESOURCE", String.valueOf(file.fileId()), userId,
+                Map.of(
+                    "fileId", file.fileId(),
+                    "artifactType", prepared.artifactType(),
+                    "previewStatus", prepared.previewStatus(),
+                    "storageState", prepared.storageState(),
+                    "generationStatus", prepared.generationStatus()
+                ));
+        }
         return new PreviewArtifactResponse(
             file.fileId(),
             file.assetUuid(),
@@ -1532,26 +1546,86 @@ public class AssetApplicationService {
     ) {
         String artifactType = artifactType(decision);
         if ("BROWSER_NATIVE_PREVIEW".equals(artifactType) && activeObject != null) {
-            Long derivativeId = upsertPreviewDerivative(file.fileId(), activeObject.storageObjectId(), artifactType,
+            PreparedPreviewArtifact reusable = findReusablePreviewArtifact(file.fileId(), artifactType, activeObject, decision);
+            if (reusable != null) {
+                return reusable;
+            }
+            Long derivativeId = upsertPreviewDerivative(file.fileId(), activeObject.objectVersionId(),
+                activeObject.storageObjectId(), artifactType,
                 activeObject.provider(), activeObject.contentType(), activeObject.checksum(), activeObject.sizeBytes(),
                 "OBJECT_STORED", "COMPLETED", activeObject.lastVerifiedAt(), userId);
-            upsertPreviewArtifact(file.fileId(), derivativeId, activeObject.storageObjectId(), artifactType,
+            upsertPreviewArtifact(file.fileId(), derivativeId, activeObject.objectVersionId(),
+                activeObject.storageObjectId(), artifactType,
                 activeObject.provider(), activeObject.contentType(), activeObject.checksum(), activeObject.sizeBytes(),
                 "AVAILABLE", "OBJECT_STORED", activeObject.lastVerifiedAt(), userId);
             return new PreparedPreviewArtifact(artifactType, "AVAILABLE", "COMPLETED", "OBJECT_STORED",
                 activeObject.contentType(), activeObject.sizeBytes(), activeObject.lastVerifiedAt(),
-                previewArtifactMessage(artifactType, "AVAILABLE", "OBJECT_STORED", "COMPLETED", decision));
+                previewArtifactMessage(artifactType, "AVAILABLE", "OBJECT_STORED", "COMPLETED", decision), false);
         }
 
         String previewStatus = initialPreviewStatus(decision);
         String storageState = initialStorageState(decision);
         String generationStatus = "UNSUPPORTED".equals(decision.previewStatus()) ? "SKIPPED" : "NOT_STARTED";
-        Long derivativeId = upsertPreviewDerivative(file.fileId(), null, artifactType, null, null, null, null,
+        Long derivativeId = upsertPreviewDerivative(file.fileId(), null, null, artifactType, null, null, null, null,
             storageState, generationStatus, null, userId);
-        upsertPreviewArtifact(file.fileId(), derivativeId, null, artifactType, null, null, null, null,
+        upsertPreviewArtifact(file.fileId(), derivativeId, null, null, artifactType, null, null, null, null,
             previewStatus, storageState, null, userId);
         return new PreparedPreviewArtifact(artifactType, previewStatus, generationStatus, storageState,
-            null, null, null, previewArtifactMessage(artifactType, previewStatus, storageState, generationStatus, decision));
+            null, null, null, previewArtifactMessage(artifactType, previewStatus, storageState, generationStatus, decision), false);
+    }
+
+    private PreparedPreviewArtifact findReusablePreviewArtifact(
+        Long fileId,
+        String artifactType,
+        ActiveObjectVersion activeObject,
+        PreviewDecision decision
+    ) {
+        List<ReusablePreviewArtifact> rows = jdbcTemplate.query("""
+            SELECT pa.source_object_version_id,
+                   pa.preview_status,
+                   pa.storage_state,
+                   COALESCE(d.generation_status, 'NOT_STARTED') AS generation_status,
+                   pa.checksum,
+                   COALESCE(pa.content_type, d.content_type) AS content_type,
+                   COALESCE(pa.size_bytes, d.size_bytes) AS size_bytes,
+                   COALESCE(pa.last_verified_at, d.last_verified_at) AS last_verified_at
+            FROM data_preview_artifacts pa
+            LEFT JOIN data_file_derivatives d ON d.id = pa.derivative_id AND d.deleted = 0
+            WHERE pa.file_id = ?
+              AND pa.artifact_type = ?
+              AND pa.deleted = 0
+            ORDER BY pa.updated_at DESC, pa.id DESC
+            LIMIT 1
+            """, (rs, rowNum) -> new ReusablePreviewArtifact(
+            nullableLong(rs.getObject("source_object_version_id")),
+            rs.getString("preview_status"),
+            rs.getString("storage_state"),
+            rs.getString("generation_status"),
+            rs.getString("checksum"),
+            rs.getString("content_type"),
+            nullableLong(rs.getObject("size_bytes")),
+            instant(rs.getTimestamp("last_verified_at"))
+        ), fileId, artifactType);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        ReusablePreviewArtifact row = rows.getFirst();
+        if (!PreviewArtifactReusePolicy.canReuse(
+            row.sourceObjectVersionId(), activeObject.objectVersionId(), row.previewStatus(), row.storageState(),
+            row.generationStatus(), row.checksum(), activeObject.checksum())) {
+            return null;
+        }
+        return new PreparedPreviewArtifact(
+            artifactType,
+            row.previewStatus(),
+            row.generationStatus(),
+            row.storageState(),
+            row.contentType(),
+            row.sizeBytes(),
+            row.lastVerifiedAt(),
+            previewArtifactMessage(artifactType, row.previewStatus(), row.storageState(), row.generationStatus(), decision),
+            true
+        );
     }
 
     private ActiveObjectVersion ensureReadableNativePreviewObject(
@@ -1667,6 +1741,7 @@ public class AssetApplicationService {
 
     private Long upsertPreviewDerivative(
         Long fileId,
+        Long sourceObjectVersionId,
         Long storageObjectId,
         String derivativeType,
         String provider,
@@ -1680,10 +1755,11 @@ public class AssetApplicationService {
     ) {
         jdbcTemplate.update("""
             INSERT INTO data_file_derivatives (
-                file_id, storage_object_id, derivative_type, provider, content_type, checksum, size_bytes,
+                file_id, source_object_version_id, storage_object_id, derivative_type, provider, content_type, checksum, size_bytes,
                 storage_state, generation_status, last_verified_at, created_by, updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
+                source_object_version_id = VALUES(source_object_version_id),
                 storage_object_id = VALUES(storage_object_id),
                 provider = VALUES(provider),
                 content_type = VALUES(content_type),
@@ -1695,7 +1771,7 @@ public class AssetApplicationService {
                 updated_by = VALUES(updated_by),
                 deleted = 0,
                 delete_token = 0
-            """, fileId, storageObjectId, derivativeType, provider, contentType, checksum, sizeBytes,
+            """, fileId, sourceObjectVersionId, storageObjectId, derivativeType, provider, contentType, checksum, sizeBytes,
             storageState, generationStatus, timestamp(lastVerifiedAt), userId, userId);
         List<Long> rows = jdbcTemplate.query("""
             SELECT id
@@ -1716,6 +1792,7 @@ public class AssetApplicationService {
     private void upsertPreviewArtifact(
         Long fileId,
         Long derivativeId,
+        Long sourceObjectVersionId,
         Long storageObjectId,
         String artifactType,
         String provider,
@@ -1739,16 +1816,17 @@ public class AssetApplicationService {
         if (existing.isEmpty()) {
             jdbcTemplate.update("""
                 INSERT INTO data_preview_artifacts (
-                    file_id, derivative_id, storage_object_id, artifact_type, provider, content_type,
+                    file_id, derivative_id, source_object_version_id, storage_object_id, artifact_type, provider, content_type,
                     checksum, size_bytes, preview_status, storage_state, last_verified_at, created_by, updated_by
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, fileId, derivativeId, storageObjectId, artifactType, provider, contentType,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, fileId, derivativeId, sourceObjectVersionId, storageObjectId, artifactType, provider, contentType,
                 checksum, sizeBytes, previewStatus, storageState, timestamp(lastVerifiedAt), userId, userId);
             return;
         }
         jdbcTemplate.update("""
             UPDATE data_preview_artifacts
             SET derivative_id = ?,
+                source_object_version_id = ?,
                 storage_object_id = ?,
                 provider = ?,
                 content_type = ?,
@@ -1759,13 +1837,14 @@ public class AssetApplicationService {
                 last_verified_at = ?,
                 updated_by = ?
             WHERE id = ?
-            """, derivativeId, storageObjectId, provider, contentType, checksum, sizeBytes,
+            """, derivativeId, sourceObjectVersionId, storageObjectId, provider, contentType, checksum, sizeBytes,
             previewStatus, storageState, timestamp(lastVerifiedAt), userId, existing.getFirst());
     }
 
     private ActiveObjectVersion findActiveObjectVersion(Long fileId) {
         List<ActiveObjectVersion> rows = jdbcTemplate.query("""
-            SELECT so.id AS storage_object_id,
+            SELECT fov.id AS object_version_id,
+                   so.id AS storage_object_id,
                    so.provider,
                    COALESCE(fov.content_type, so.content_type) AS content_type,
                    COALESCE(fov.checksum, so.checksum) AS checksum,
@@ -1780,6 +1859,7 @@ public class AssetApplicationService {
             ORDER BY fov.id DESC
             LIMIT 1
             """, (rs, rowNum) -> new ActiveObjectVersion(
+            rs.getLong("object_version_id"),
             rs.getLong("storage_object_id"),
             rs.getString("provider"),
             rs.getString("content_type"),
@@ -2789,6 +2869,7 @@ public class AssetApplicationService {
     }
 
     private record ActiveObjectVersion(
+        Long objectVersionId,
         Long storageObjectId,
         String provider,
         String contentType,
@@ -2806,7 +2887,20 @@ public class AssetApplicationService {
         String contentType,
         Long sizeBytes,
         Instant lastVerifiedAt,
-        String message
+        String message,
+        boolean reused
+    ) {
+    }
+
+    private record ReusablePreviewArtifact(
+        Long sourceObjectVersionId,
+        String previewStatus,
+        String storageState,
+        String generationStatus,
+        String checksum,
+        String contentType,
+        Long sizeBytes,
+        Instant lastVerifiedAt
     ) {
     }
 
