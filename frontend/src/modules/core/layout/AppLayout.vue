@@ -8,9 +8,13 @@
           <span>ZHUOYU · DATA HUB</span>
         </div>
       </div>
-      <SidebarMenu :menus="primaryMenus" />
+      <SidebarMenu :menus="primaryMenus" @select="handleSidebarMenuSelect" />
       <div class="app-layout__sidebar-foot">
-        <SidebarMenu :menus="supportMenus" class="app-layout__sidebar-support-menu" />
+        <SidebarMenu
+          :menus="supportMenus"
+          class="app-layout__sidebar-support-menu"
+          @select="handleSidebarMenuSelect"
+        />
         <div class="app-layout__build-info">
           <strong>BUILD · UX4-A</strong>
           <span>项目壳层 / SaaS shell</span>
@@ -137,22 +141,22 @@
             v-model:visible="notificationPopoverVisible"
             popper-class="app-notification-popover"
             trigger="click"
-            :width="360"
-            @show="loadNotifications"
+            :width="420"
+            @show="loadNotificationCenter"
           >
             <template #reference>
-              <el-badge :value="notificationUnreadCount" :hidden="notificationUnreadCount <= 0" :max="99">
-                <el-button circle text :icon="Bell" aria-label="通知中心" />
+              <el-badge :value="headerUnreadCount" :hidden="headerUnreadCount <= 0" :max="99">
+                <el-button circle text :icon="Bell" aria-label="通知与消息" />
               </el-badge>
             </template>
-            <section class="notification-panel">
+            <section class="notification-panel" aria-label="通知与消息中心">
               <header class="notification-panel__header">
                 <div>
-                  <strong>通知中心</strong>
-                  <span>{{ notificationUnreadCount }} 条未读</span>
+                  <strong>通知与消息</strong>
+                  <span>{{ headerUnreadCount }} 条待查看</span>
                 </div>
                 <el-button
-                  v-if="notificationUnreadCount > 0"
+                  v-if="notificationActiveTab === 'notifications' && notificationUnreadCount > 0"
                   text
                   type="primary"
                   size="small"
@@ -161,28 +165,113 @@
                   全部已读
                 </el-button>
               </header>
-              <div v-if="notificationLoading" class="notification-panel__empty">正在加载通知...</div>
-              <div v-else-if="!notifications.length" class="notification-panel__empty">暂无通知</div>
-              <div v-else class="notification-list">
-                <article
-                  v-for="item in notifications"
-                  :key="item.id"
-                  class="notification-item"
-                  :class="[`is-${item.severity.toLowerCase()}`, { 'is-read': item.read }]"
+              <div class="notification-panel__tabs" role="tablist" aria-label="通知中心分类">
+                <button
+                  id="notification-center-tab-notifications"
+                  type="button"
+                  role="tab"
+                  :aria-selected="notificationActiveTab === 'notifications'"
+                  aria-controls="notification-center-panel-notifications"
+                  :class="{ 'is-active': notificationActiveTab === 'notifications' }"
+                  @click="selectNotificationTab('notifications')"
                 >
-                  <button class="notification-item__body" type="button" @click="openNotification(item)">
-                    <span class="notification-item__dot" aria-hidden="true"></span>
-                    <span>
-                      <strong>{{ item.title }}</strong>
-                      <small>{{ item.message }}</small>
-                      <em>{{ formatNotificationTime(item.createdAt) }}</em>
-                    </span>
-                  </button>
-                  <button v-if="!item.read" class="notification-item__read" type="button" @click="handleMarkNotificationRead(item.id)">
-                    已读
-                  </button>
-                </article>
+                  通知
+                  <span v-if="notificationUnreadCount > 0">{{ notificationUnreadCount }}</span>
+                </button>
+                <button
+                  id="notification-center-tab-messages"
+                  type="button"
+                  role="tab"
+                  :aria-selected="notificationActiveTab === 'messages'"
+                  aria-controls="notification-center-panel-messages"
+                  :class="{ 'is-active': notificationActiveTab === 'messages' }"
+                  @click="selectNotificationTab('messages')"
+                >
+                  消息
+                  <span v-if="messageUnreadCount > 0">{{ messageUnreadCount }}</span>
+                </button>
               </div>
+
+              <div
+                v-if="notificationActiveTab === 'notifications'"
+                id="notification-center-panel-notifications"
+                role="tabpanel"
+                aria-labelledby="notification-center-tab-notifications"
+              >
+                <div v-if="notificationLoading" class="notification-panel__empty">正在加载通知...</div>
+                <div v-else-if="!notifications.length" class="notification-panel__empty">暂无通知</div>
+                <div v-else class="notification-list">
+                  <article
+                    v-for="item in notifications"
+                    :key="item.id"
+                    class="notification-item"
+                    :class="[`is-${item.severity.toLowerCase()}`, { 'is-read': item.read }]"
+                  >
+                    <button class="notification-item__body" type="button" @click="openNotification(item)">
+                      <span class="notification-item__dot" aria-hidden="true"></span>
+                      <span>
+                        <strong>{{ item.title }}</strong>
+                        <small>{{ item.message }}</small>
+                        <em>{{ formatNotificationTime(item.createdAt) }}</em>
+                      </span>
+                    </button>
+                    <button v-if="!item.read" class="notification-item__read" type="button" @click="handleMarkNotificationRead(item.id)">
+                      已读
+                    </button>
+                  </article>
+                </div>
+              </div>
+
+              <div
+                v-else
+                id="notification-center-panel-messages"
+                role="tabpanel"
+                aria-labelledby="notification-center-tab-messages"
+              >
+                <div class="message-panel__summary">
+                  <span>{{ messageUnreadCount }} 条未读</span>
+                  <span v-if="messageMentionCount > 0">@我的 {{ messageMentionCount }}</span>
+                </div>
+                <div v-if="messageLoading" class="notification-panel__empty">正在加载消息...</div>
+                <div v-else-if="messageError" class="notification-panel__empty is-error">
+                  <span>{{ messageError }}</span>
+                  <button type="button" @click="loadMessages()">重试</button>
+                </div>
+                <div v-else-if="!messages.length" class="notification-panel__empty">暂无项目消息</div>
+                <div v-else class="message-list">
+                  <button
+                    v-for="item in messages"
+                    :key="`${item.project.projectId}:${item.conversation.conversationId}`"
+                    class="message-item"
+                    type="button"
+                    :disabled="messageOpeningKey === `${item.project.projectId}:${item.conversation.conversationId}`"
+                    @click="openCollaborationMessage(item)"
+                  >
+                    <span class="message-item__project">{{ item.project.projectName }}</span>
+                    <span class="message-item__badges">
+                      <em v-if="item.conversation.mentionCount > 0">@{{ item.conversation.mentionCount }}</em>
+                      <em v-if="item.conversation.unreadCount > 0">{{ item.conversation.unreadCount }}</em>
+                    </span>
+                    <strong>{{ messageConversationTitle(item) }}</strong>
+                    <small>{{ messagePreview(item) }}</small>
+                    <time :datetime="item.conversation.lastMessage?.createdAt || ''">
+                      {{ formatNotificationTime(item.conversation.lastMessage?.createdAt || null) }}
+                    </time>
+                  </button>
+                  <button
+                    v-if="messageHasMore"
+                    class="message-list__more"
+                    type="button"
+                    :disabled="messageLoadingMore"
+                    @click="loadMoreMessages"
+                  >
+                    {{ messageLoadingMore ? '加载中...' : '加载更多' }}
+                  </button>
+                </div>
+              </div>
+              <footer class="notification-panel__footer">
+                <button type="button" @click="openCollaborationLobby">进入协同大厅</button>
+              </footer>
             </section>
           </el-popover>
           <el-tooltip content="帮助中心占位">
@@ -252,8 +341,8 @@
           <small>{{ shellProject ? shellCurrentLabel : '请选择项目或功能入口' }}</small>
         </div>
         <div class="app-layout__mobile-menu" @click="handleMobileDrawerClick">
-          <SidebarMenu :menus="primaryMenus" />
-          <SidebarMenu :menus="supportMenus" />
+          <SidebarMenu :menus="primaryMenus" @select="handleSidebarMenuSelect" />
+          <SidebarMenu :menus="supportMenus" @select="handleSidebarMenuSelect" />
         </div>
       </aside>
     </div>
@@ -325,6 +414,13 @@ import { fetchAssetProjects, type AssetProject } from '@/modules/data-steward/ap
 import { useProjectWorkspaceContext } from '@/modules/core/composables/useProjectWorkspaceContext';
 import type { MenuItem } from '@/modules/core/api/types';
 import { fetchGlobalSearch, type GlobalSearchGroup, type GlobalSearchItem } from '@/modules/core/api/search';
+import { validateCollaborationLobbyUrl } from '@/modules/core/utils/collaborationLaunch';
+import { issueCollaborationMessageLaunchTicket } from '@/modules/core/api/collaboration';
+import {
+  fetchCrossProjectMessages,
+  fetchCrossProjectMessageUnreadSummary,
+  type CrossProjectMessageItem
+} from '@/modules/core/api/messages';
 import {
   fetchNotifications,
   fetchNotificationUnreadCount,
@@ -352,10 +448,26 @@ const notifications = ref<NotificationItem[]>([]);
 const notificationUnreadCount = ref(0);
 const notificationLoading = ref(false);
 const notificationPopoverVisible = ref(false);
+const notificationActiveTab = ref<'notifications' | 'messages'>('notifications');
+const messages = ref<CrossProjectMessageItem[]>([]);
+const messageUnreadCount = ref(0);
+const messageMentionCount = ref(0);
+const messageLoading = ref(false);
+const messageLoadingMore = ref(false);
+const messageError = ref('');
+const messageNextCursor = ref<string | null>(null);
+const messageHasMore = ref(false);
+const messageOpeningKey = ref<string | null>(null);
+const headerUnreadCount = computed(() => (
+  Math.max(0, notificationUnreadCount.value) + Math.max(0, messageUnreadCount.value)
+));
 let globalSearchTimer: ReturnType<typeof window.setTimeout> | null = null;
 let globalSearchRequestSeq = 0;
+let messageRequestSeq = 0;
 let notificationTimer: ReturnType<typeof window.setInterval> | null = null;
 let routePrefetchTimer: ReturnType<typeof window.setTimeout> | null = null;
+const collaborationOrigin = import.meta.env.VITE_COLLABORATION_ORIGIN
+  || 'https://collab.zhuoyusmart.top';
 
 type BreadcrumbItem = {
   label: string;
@@ -464,6 +576,7 @@ watch(
   () => {
     void loadFavoriteProjects();
     void loadNotificationUnreadCount();
+    void loadMessageUnreadSummary();
   },
   { immediate: true }
 );
@@ -912,6 +1025,24 @@ function openMobileNavItem(item: { to: RouteLocationRaw }) {
   router.push(item.to);
 }
 
+function handleSidebarMenuSelect(item: MenuItem) {
+  mobileMenuVisible.value = false;
+  if (item.key === 'bim-collaboration') {
+    try {
+      const lobbyUrl = validateCollaborationLobbyUrl(
+        collaborationOrigin,
+        collaborationOrigin,
+        import.meta.env.DEV
+      );
+      window.location.assign(lobbyUrl.toString());
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '协同平台大厅地址无效');
+    }
+    return;
+  }
+  void router.push(item.path);
+}
+
 function handleMobileDrawerClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (target?.closest('.el-menu-item')) {
@@ -984,6 +1115,27 @@ async function loadNotificationUnreadCount() {
   }
 }
 
+async function loadMessageUnreadSummary() {
+  if (!authStore.currentUser) {
+    messageUnreadCount.value = 0;
+    messageMentionCount.value = 0;
+    return;
+  }
+  const requestGeneration = readSessionGeneration();
+  try {
+    const result = await fetchCrossProjectMessageUnreadSummary();
+    if (requestGeneration === readSessionGeneration()) {
+      messageUnreadCount.value = result.unreadCount;
+      messageMentionCount.value = result.mentionCount;
+    }
+  } catch {
+    if (requestGeneration === readSessionGeneration()) {
+      messageUnreadCount.value = 0;
+      messageMentionCount.value = 0;
+    }
+  }
+}
+
 async function loadNotifications() {
   if (!authStore.currentUser) {
     notifications.value = [];
@@ -1008,6 +1160,129 @@ async function loadNotifications() {
       notificationLoading.value = false;
     }
   }
+}
+
+async function loadNotificationCenter() {
+  const activeLoad = notificationActiveTab.value === 'messages'
+    ? loadMessages()
+    : loadNotifications();
+  await Promise.allSettled([
+    activeLoad,
+    loadNotificationUnreadCount(),
+    loadMessageUnreadSummary()
+  ]);
+}
+
+function selectNotificationTab(tab: 'notifications' | 'messages') {
+  notificationActiveTab.value = tab;
+  if (tab === 'messages') {
+    void loadMessages();
+  } else {
+    void loadNotifications();
+  }
+}
+
+async function loadMessages(append = false) {
+  if (!authStore.currentUser) {
+    messages.value = [];
+    messageNextCursor.value = null;
+    messageHasMore.value = false;
+    return;
+  }
+  if (append && (!messageHasMore.value || !messageNextCursor.value)) return;
+  const requestGeneration = readSessionGeneration();
+  const requestId = ++messageRequestSeq;
+  const cursor = append ? messageNextCursor.value : null;
+  if (append) messageLoadingMore.value = true;
+  else messageLoading.value = true;
+  messageError.value = '';
+  try {
+    const result = await fetchCrossProjectMessages({ cursor, limit: 20 });
+    if (
+      requestId !== messageRequestSeq
+      || requestGeneration !== readSessionGeneration()
+    ) return;
+    messages.value = append
+      ? mergeMessageItems([...messages.value, ...result.items])
+      : result.items;
+    messageNextCursor.value = result.nextCursor;
+    messageHasMore.value = result.hasMore;
+  } catch (error) {
+    if (
+      requestId === messageRequestSeq
+      && requestGeneration === readSessionGeneration()
+    ) {
+      if (!append) messages.value = [];
+      messageError.value = error instanceof Error ? error.message : '消息加载失败';
+    }
+  } finally {
+    if (
+      requestId === messageRequestSeq
+      && requestGeneration === readSessionGeneration()
+    ) {
+      messageLoading.value = false;
+      messageLoadingMore.value = false;
+    }
+  }
+}
+
+async function loadMoreMessages() {
+  await loadMessages(true);
+}
+
+async function openCollaborationMessage(item: CrossProjectMessageItem) {
+  const requestGeneration = readSessionGeneration();
+  const openingKey = `${item.project.projectId}:${item.conversation.conversationId}`;
+  if (messageOpeningKey.value) return;
+  messageOpeningKey.value = openingKey;
+  try {
+    const ticket = await issueCollaborationMessageLaunchTicket(
+      item.project.projectId,
+      item.conversation.conversationId
+    );
+    if (requestGeneration !== readSessionGeneration()) return;
+    notificationPopoverVisible.value = false;
+    window.location.assign(ticket.launchUrl);
+  } catch (error) {
+    if (requestGeneration === readSessionGeneration()) {
+      ElMessage.error(error instanceof Error ? error.message : '暂时无法打开项目消息');
+      await loadMessages();
+    }
+  } finally {
+    if (
+      requestGeneration === readSessionGeneration()
+      && messageOpeningKey.value === openingKey
+    ) messageOpeningKey.value = null;
+  }
+}
+
+function openCollaborationLobby() {
+  const lobbyUrl = validateCollaborationLobbyUrl(
+    collaborationOrigin,
+    collaborationOrigin,
+    import.meta.env.DEV
+  );
+  notificationPopoverVisible.value = false;
+  window.location.assign(lobbyUrl.toString());
+}
+
+function messageConversationTitle(item: CrossProjectMessageItem) {
+  return item.conversation.type === 'DIRECT'
+    ? item.conversation.counterpart?.displayName || item.conversation.title
+    : item.conversation.title;
+}
+
+function messagePreview(item: CrossProjectMessageItem) {
+  const lastMessage = item.conversation.lastMessage;
+  if (!lastMessage) return '暂无消息内容';
+  return `${lastMessage.sender.displayName}：${lastMessage.text}`;
+}
+
+function mergeMessageItems(items: CrossProjectMessageItem[]) {
+  return [...new Map(items.map((item) => [
+    `${item.project.projectId}:${item.conversation.conversationId}`,
+    item
+  ])).values()];
 }
 
 async function handleMarkNotificationRead(notificationId: number) {
@@ -1070,6 +1345,17 @@ function clearSessionBoundUiState() {
   notificationUnreadCount.value = 0;
   notificationLoading.value = false;
   notificationPopoverVisible.value = false;
+  notificationActiveTab.value = 'notifications';
+  messageRequestSeq += 1;
+  messages.value = [];
+  messageUnreadCount.value = 0;
+  messageMentionCount.value = 0;
+  messageLoading.value = false;
+  messageLoadingMore.value = false;
+  messageError.value = '';
+  messageNextCursor.value = null;
+  messageHasMore.value = false;
+  messageOpeningKey.value = null;
 }
 
 watch(globalSearchKeyword, scheduleGlobalSearch);
@@ -1080,6 +1366,7 @@ onMounted(() => {
   window.addEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
   notificationTimer = window.setInterval(() => {
     void loadNotificationUnreadCount();
+    void loadMessageUnreadSummary();
   }, 60_000);
   routePrefetchTimer = window.setTimeout(() => {
     void prefetchPrimaryRouteComponents();
@@ -1343,8 +1630,9 @@ function hasEmployeeManagementPermission() {
 
 :global(.app-notification-popover) {
   border: 1px solid rgba(148, 163, 184, 0.24) !important;
-  border-radius: 18px !important;
+  border-radius: 8px !important;
   box-shadow: 0 22px 60px rgba(15, 23, 42, 0.16) !important;
+  max-width: calc(100vw - 24px);
   padding: 0 !important;
 }
 
@@ -1378,6 +1666,56 @@ function hasEmployeeManagementPermission() {
   font-size: 12px;
 }
 
+:global(.notification-panel__tabs) {
+  background: #f1f5f9;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px;
+}
+
+:global(.notification-panel__tabs button) {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #64748b;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 7px;
+  justify-content: center;
+  min-height: 44px;
+}
+
+:global(.notification-panel__tabs button.is-active) {
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  color: #1d4ed8;
+}
+
+:global(.notification-panel__tabs button:focus-visible),
+:global(.message-item:focus-visible),
+:global(.notification-panel__footer button:focus-visible) {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+
+:global(.notification-panel__tabs button span) {
+  align-items: center;
+  background: #dbeafe;
+  border-radius: 999px;
+  color: #1d4ed8;
+  display: inline-flex;
+  font-size: 11px;
+  height: 20px;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 5px;
+}
+
 :global(.notification-panel__empty) {
   color: #64748b;
   font-size: 13px;
@@ -1393,7 +1731,7 @@ function hasEmployeeManagementPermission() {
 
 :global(.notification-item) {
   align-items: flex-start;
-  border-radius: 14px;
+  border-radius: 6px;
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1470,6 +1808,141 @@ function hasEmployeeManagementPermission() {
   font-size: 12px;
   line-height: 22px;
   padding: 0 9px;
+}
+
+:global(.message-panel__summary) {
+  align-items: center;
+  border-bottom: 1px solid #e2e8f0;
+  color: #64748b;
+  display: flex;
+  font-size: 12px;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+
+:global(.message-panel__summary span:last-child) {
+  color: #b45309;
+  font-weight: 600;
+}
+
+:global(.notification-panel__empty.is-error) {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+
+:global(.notification-panel__empty button),
+:global(.message-list__more),
+:global(.notification-panel__footer button) {
+  background: transparent;
+  border: 0;
+  color: #2563eb;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+:global(.message-list) {
+  max-height: 350px;
+  overflow: auto;
+  padding: 6px;
+}
+
+:global(.message-item) {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #eef2f7;
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 4px 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 11px 10px;
+  text-align: left;
+  width: 100%;
+}
+
+:global(.message-item:hover) {
+  background: #f8fafc;
+}
+
+:global(.message-item:disabled) {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+:global(.message-item__project) {
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(.message-item__badges) {
+  display: inline-flex;
+  gap: 4px;
+}
+
+:global(.message-item__badges em) {
+  background: #eff6ff;
+  border-radius: 999px;
+  color: #1d4ed8;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 18px;
+  min-width: 18px;
+  padding: 0 5px;
+  text-align: center;
+}
+
+:global(.message-item__badges em:first-child) {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+:global(.message-item strong),
+:global(.message-item small) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(.message-item strong) {
+  color: #0f172a;
+  font-size: 13px;
+}
+
+:global(.message-item small) {
+  color: #475569;
+  font-size: 12px;
+}
+
+:global(.message-item time) {
+  color: #94a3b8;
+  font-size: 11px;
+  grid-column: 2;
+  grid-row: 3;
+}
+
+:global(.message-list__more) {
+  min-height: 40px;
+  width: 100%;
+}
+
+:global(.notification-panel__footer) {
+  border-top: 1px solid #e2e8f0;
+  min-height: 42px;
+  padding: 4px 8px;
+}
+
+:global(.notification-panel__footer button) {
+  min-height: 34px;
+  width: 100%;
 }
 
 .app-layout__mobile-menu-button,
@@ -1604,6 +2077,20 @@ function hasEmployeeManagementPermission() {
 }
 
 @media (max-width: 720px) {
+  :global(.app-notification-popover) {
+    max-width: calc(100vw - 24px) !important;
+    width: calc(100vw - 24px) !important;
+  }
+
+  :global(.notification-panel) {
+    max-height: min(72dvh, 580px);
+  }
+
+  :global(.notification-list),
+  :global(.message-list) {
+    max-height: calc(min(72dvh, 580px) - 170px);
+  }
+
   .global-search-panel {
     border-radius: 20px 20px 0 0;
     bottom: 0;

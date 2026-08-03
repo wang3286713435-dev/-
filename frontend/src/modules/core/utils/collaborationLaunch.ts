@@ -6,6 +6,41 @@ function isExactLoopbackHost(hostname: string): boolean {
     || hostname === '[::1]';
 }
 
+export function validateCollaborationLobbyUrl(
+  value: string,
+  configuredOrigin: string,
+  allowLoopbackHttp = false
+): URL {
+  const expectedOrigin = new URL(configuredOrigin);
+  const candidate = new URL(value);
+  const usesSecureTransport = expectedOrigin.protocol === 'https:'
+    && candidate.protocol === 'https:';
+  const usesAllowedLoopbackTransport = allowLoopbackHttp
+    && expectedOrigin.protocol === 'http:'
+    && candidate.protocol === 'http:'
+    && isExactLoopbackHost(expectedOrigin.hostname)
+    && candidate.hostname === expectedOrigin.hostname;
+
+  if (
+    (!usesSecureTransport && !usesAllowedLoopbackTransport)
+    || expectedOrigin.username !== ''
+    || expectedOrigin.password !== ''
+    || expectedOrigin.pathname !== '/'
+    || expectedOrigin.search !== ''
+    || expectedOrigin.hash !== ''
+    || candidate.username !== ''
+    || candidate.password !== ''
+    || candidate.origin !== expectedOrigin.origin
+    || candidate.pathname !== '/'
+    || candidate.search !== ''
+    || candidate.hash !== ''
+  ) {
+    throw new Error('协同平台大厅地址未通过安全校验');
+  }
+
+  return candidate;
+}
+
 export function validateCollaborationLaunchUrl(
   value: string,
   configuredOrigin: string,

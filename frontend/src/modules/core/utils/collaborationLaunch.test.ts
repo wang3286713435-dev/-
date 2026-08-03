@@ -1,7 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { validateCollaborationLaunchUrl } from './collaborationLaunch.ts';
+import {
+  validateCollaborationLaunchUrl,
+  validateCollaborationLobbyUrl
+} from './collaborationLaunch.ts';
+
+test('accepts only the configured collaboration lobby root', () => {
+  const url = validateCollaborationLobbyUrl(
+    'https://collab.zhuoyusmart.top',
+    'https://collab.zhuoyusmart.top'
+  );
+
+  assert.equal(url.toString(), 'https://collab.zhuoyusmart.top/');
+  assert.throws(() => validateCollaborationLobbyUrl(
+    'https://attacker.example/',
+    'https://collab.zhuoyusmart.top'
+  ));
+  assert.throws(() => validateCollaborationLobbyUrl(
+    'https://collab.zhuoyusmart.top/launch',
+    'https://collab.zhuoyusmart.top'
+  ));
+});
 
 test('accepts only the configured collaboration HTTPS origin with a fragment launch id', () => {
   const launchId = 'a'.repeat(43);
