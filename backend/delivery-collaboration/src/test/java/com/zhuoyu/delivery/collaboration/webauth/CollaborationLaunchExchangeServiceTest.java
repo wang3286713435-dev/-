@@ -87,7 +87,9 @@ class CollaborationLaunchExchangeServiceTest {
             new TokenDigest(tokenCodec.sha256(RAW_LAUNCH)),
             NOW
         )).thenReturn(Optional.of(launch));
-        when(collaborationService.resolveLaunchTarget(503L, "BIM", 12L))
+        when(collaborationService.resolveStoredLaunchTarget(
+            503L, "BIM", 12L, "/p/503/bim?jobId=12"
+        ))
             .thenReturn(new CollaborationApplicationService.ResolvedLaunchTarget(
                 "BIM", 12L, "/p/503/bim?jobId=12"
             ));
@@ -151,7 +153,9 @@ class CollaborationLaunchExchangeServiceTest {
             new TokenDigest(tokenCodec.sha256(RAW_LAUNCH)),
             NOW
         );
-        order.verify(collaborationService).resolveLaunchTarget(503L, "BIM", 12L);
+        order.verify(collaborationService).resolveStoredLaunchTarget(
+            503L, "BIM", 12L, "/p/503/bim?jobId=12"
+        );
         order.verify(webSessions).claimIfActive(SID, 9L, 4L, NOW);
         order.verify(webSessions).findActive(SID);
         order.verify(launchTickets).consume(
@@ -169,7 +173,9 @@ class CollaborationLaunchExchangeServiceTest {
     void rejectsAConsumedTicketWhenItsRootSessionNoLongerMatches() {
         when(launchTickets.findExchangeCandidate(any(), org.mockito.ArgumentMatchers.eq(NOW)))
             .thenReturn(Optional.of(launchTicket("/p/503/overview")));
-        when(collaborationService.resolveLaunchTarget(503L, "HOME", null))
+        when(collaborationService.resolveStoredLaunchTarget(
+            503L, "HOME", null, "/p/503/overview"
+        ))
             .thenReturn(new CollaborationApplicationService.ResolvedLaunchTarget(
                 "HOME", null, "/p/503/overview"
             ));
@@ -192,7 +198,9 @@ class CollaborationLaunchExchangeServiceTest {
     void rejectsAStoredTargetPathThatNoLongerMatchesTheServerResolvedTarget() {
         when(launchTickets.findExchangeCandidate(any(), org.mockito.ArgumentMatchers.eq(NOW)))
             .thenReturn(Optional.of(launchTicket("/p/503/overview")));
-        when(collaborationService.resolveLaunchTarget(503L, "HOME", null))
+        when(collaborationService.resolveStoredLaunchTarget(
+            503L, "HOME", null, "/p/503/overview"
+        ))
             .thenReturn(new CollaborationApplicationService.ResolvedLaunchTarget(
                 "HOME", null, "/p/503/bim?jobId=99"
             ));

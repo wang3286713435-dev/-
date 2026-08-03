@@ -171,7 +171,9 @@ class CollaborationLaunchExchangeTransactionTest {
             null,
             NOW.plusSeconds(60)
         ));
-        when(collaborationTarget.resolveLaunchTarget(503L, "HOME", null))
+        when(collaborationTarget.resolveStoredLaunchTarget(
+            503L, "HOME", null, "/p/503/overview"
+        ))
             .thenReturn(new CollaborationApplicationService.ResolvedLaunchTarget(
                 "HOME", null, "/p/503/overview"
             ));

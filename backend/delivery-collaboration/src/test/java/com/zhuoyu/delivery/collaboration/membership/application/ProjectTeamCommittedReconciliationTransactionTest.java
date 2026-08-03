@@ -18,6 +18,7 @@ import com.zhuoyu.delivery.collaboration.membership.repository.JdbcProjectMember
 import com.zhuoyu.delivery.collaboration.membership.repository.JdbcProjectRoleRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.messaging.CollaborationMessagingService;
 import com.zhuoyu.delivery.collaboration.project.application.CoreProjectRoleMapper;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
 import com.zhuoyu.delivery.collaboration.project.gateway.CoreProjectMembershipSource;
@@ -531,9 +532,10 @@ class ProjectTeamCommittedReconciliationTransactionTest {
             ProjectRoleRepository roles,
             BoundWorkspaceIdentityProvider boundIdentityProvider,
             ArchivedProjectReadRepository archivedProjectReads,
-        CollaborationMessagingFeatureGate messagingFeatureGate,
-        CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions,
-        CollaborationTokenCodec tokenCodec,
+            CollaborationMessagingFeatureGate messagingFeatureGate,
+            CollaborationMessagingService messagingService,
+            CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions,
+            CollaborationTokenCodec tokenCodec,
             Clock clock,
             ProjectAuditService audit
         ) {
@@ -557,12 +559,18 @@ class ProjectTeamCommittedReconciliationTransactionTest {
                 boundIdentityProvider,
                 archivedProjectReads,
                 messagingFeatureGate,
+                messagingService,
                 boundWorkspaceTransactions,
                 tokenCodec,
                 new CollaborationProperties(),
                 clock,
                 audit
             );
+        }
+
+        @Bean
+        CollaborationMessagingService messagingService() {
+            return mock(CollaborationMessagingService.class);
         }
 
         @Bean

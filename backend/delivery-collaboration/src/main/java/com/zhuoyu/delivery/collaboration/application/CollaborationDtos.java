@@ -12,8 +12,12 @@ public final class CollaborationDtos {
 
     public record LaunchRequest(
         @NotBlank(message = "target 不能为空") String target,
-        Long jobId
+        Long jobId,
+        String conversationId
     ) {
+        public LaunchRequest(String target, Long jobId) {
+            this(target, jobId, null);
+        }
     }
 
     public record LaunchResponse(

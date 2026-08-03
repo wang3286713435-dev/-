@@ -18,6 +18,7 @@ import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectRole;
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.messaging.CollaborationMessagingService;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcLaunchTicketRepository;
@@ -29,6 +30,7 @@ import com.zhuoyu.delivery.collaboration.session.domain.TokenDigest;
 import com.zhuoyu.delivery.collaboration.session.domain.ViewerSession;
 import com.zhuoyu.delivery.collaboration.session.domain.WorkspaceSession;
 import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdentityProvider;
+import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.webauth.CollaborationWebAuthDtos;
 import com.zhuoyu.delivery.collaboration.security.CollaborationMessagingFeatureGate;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
@@ -50,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -61,6 +64,7 @@ public class CollaborationApplicationService {
     private static final Duration LAUNCH_TTL = Duration.ofSeconds(60);
     private static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
     private static final Duration VIEWER_TTL = Duration.ofMinutes(10);
+    private static final Pattern CONVERSATION_PUBLIC_ID = Pattern.compile("cnv_[0-9a-f]{32}");
     private static final Set<String> PROJECT_CONTEXT_CENTRAL_PERMISSIONS = Set.of(
         "TEAM:VIEW:PROJECT",
         "CHAT:VIEW:PROJECT",
@@ -87,6 +91,7 @@ public class CollaborationApplicationService {
     private final BoundWorkspaceIdentityProvider boundIdentityProvider;
     private final ArchivedProjectReadRepository archivedProjectReads;
     private final CollaborationMessagingFeatureGate messagingFeatureGate;
+    private final CollaborationMessagingService messagingService;
     private final CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions;
     private final CollaborationTokenCodec tokenCodec;
     private final CollaborationProperties properties;
@@ -113,6 +118,7 @@ public class CollaborationApplicationService {
         BoundWorkspaceIdentityProvider boundIdentityProvider,
         ArchivedProjectReadRepository archivedProjectReads,
         CollaborationMessagingFeatureGate messagingFeatureGate,
+        CollaborationMessagingService messagingService,
         CollaborationBoundWorkspaceTransactionService boundWorkspaceTransactions,
         CollaborationTokenCodec tokenCodec,
         CollaborationProperties properties,
@@ -138,6 +144,7 @@ public class CollaborationApplicationService {
         this.boundIdentityProvider = boundIdentityProvider;
         this.archivedProjectReads = archivedProjectReads;
         this.messagingFeatureGate = messagingFeatureGate;
+        this.messagingService = messagingService;
         this.boundWorkspaceTransactions = boundWorkspaceTransactions;
         this.tokenCodec = tokenCodec;
         this.properties = properties;
@@ -195,6 +202,35 @@ public class CollaborationApplicationService {
             return new ResolvedLaunchTarget("HOME", null, "/p/" + projectId + "/overview");
         }
         throw new BusinessException("COLLABORATION_TARGET_INVALID", "不支持的协同跳转目标", HttpStatus.BAD_REQUEST);
+    }
+
+    public ResolvedLaunchTarget resolveStoredLaunchTarget(
+        Long projectId,
+        String target,
+        Long jobId,
+        String targetPath
+    ) {
+        String normalized = target == null ? "" : target.trim().toUpperCase(Locale.ROOT);
+        if (!"MESSAGES".equals(normalized)) {
+            return resolveLaunchTarget(projectId, target, jobId);
+        }
+        String prefix = "/p/" + projectId + "/messages?conversationId=";
+        if (jobId != null || targetPath == null || !targetPath.startsWith(prefix)) {
+            throw new BusinessException(
+                "COLLABORATION_TARGET_INVALID",
+                "不支持的协同跳转目标",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        String conversationId = targetPath.substring(prefix.length());
+        if (!CONVERSATION_PUBLIC_ID.matcher(conversationId).matches()) {
+            throw new BusinessException(
+                "COLLABORATION_TARGET_INVALID",
+                "不支持的协同跳转目标",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        return new ResolvedLaunchTarget("MESSAGES", null, prefix + conversationId);
     }
 
     public WorkspaceAuthorization requireProjectAdminWorkspace(Long projectId, String sessionToken) {
@@ -883,7 +919,7 @@ public class CollaborationApplicationService {
         if (request == null) {
             throw new BusinessException("COLLABORATION_TARGET_INVALID", "不支持的协同跳转目标", HttpStatus.BAD_REQUEST);
         }
-        ResolvedLaunchTarget target = resolveLaunchTarget(projectId, request.target(), request.jobId());
+        ResolvedLaunchTarget target = resolveLaunchRequest(userId, projectId, request);
         Instant expiresAt = clock.instant().plus(LAUNCH_TTL);
         String launchId = tokenCodec.randomToken();
         launchTickets.insert(new LaunchTicket.New(
@@ -899,6 +935,46 @@ public class CollaborationApplicationService {
             expiresAt
         ));
         return new IssuedLaunch(launchId, expiresAt, target.targetPath());
+    }
+
+    private ResolvedLaunchTarget resolveLaunchRequest(Long userId, Long projectId, LaunchRequest request) {
+        String normalized = request.target() == null
+            ? ""
+            : request.target().trim().toUpperCase(Locale.ROOT);
+        if (!"MESSAGES".equals(normalized)) {
+            return resolveLaunchTarget(projectId, request.target(), request.jobId());
+        }
+        String conversationId = request.conversationId() == null
+            ? ""
+            : request.conversationId().trim();
+        if (request.jobId() != null || !CONVERSATION_PUBLIC_ID.matcher(conversationId).matches()) {
+            throw new BusinessException(
+                "COLLABORATION_TARGET_INVALID",
+                "不支持的协同跳转目标",
+                HttpStatus.BAD_REQUEST
+            );
+        }
+        requireActiveProjectSpace(projectId);
+        teamReconciliation.reconcileMemberCommitted(projectId, userId);
+        ProjectMembership member = membershipGuard.requireActive(projectId, userId);
+        messagingService.requireVisibleConversationWithContext(
+            projectId,
+            conversationId,
+            new WorkspaceAccessContext(
+                null,
+                userId,
+                projectId,
+                member.id(),
+                member.memberType(),
+                member.authVersion(),
+                null
+            )
+        );
+        return new ResolvedLaunchTarget(
+            "MESSAGES",
+            null,
+            "/p/" + projectId + "/messages?conversationId=" + conversationId
+        );
     }
 
     private void requireSessionBoundLaunch(String webSessionId, Long accountAuthVersion) {

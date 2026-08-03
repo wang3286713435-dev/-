@@ -66,10 +66,11 @@ public class CollaborationLaunchExchangeService {
             LaunchTicket candidate = launchTickets
                 .findExchangeCandidate(launchDigest, now)
                 .orElseThrow(CollaborationLaunchExchangeService::invalidLaunch);
-            var resolvedTarget = collaborationService.resolveLaunchTarget(
+            var resolvedTarget = collaborationService.resolveStoredLaunchTarget(
                 candidate.projectId(),
                 candidate.target(),
-                candidate.jobId()
+                candidate.jobId(),
+                candidate.targetPath()
             );
             if (resolvedTarget == null
                 || !Objects.equals(resolvedTarget.targetPath(), candidate.targetPath())) {

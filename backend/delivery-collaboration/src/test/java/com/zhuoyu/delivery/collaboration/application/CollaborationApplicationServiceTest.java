@@ -9,6 +9,9 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 import com.zhuoyu.delivery.collaboration.audit.ProjectAuditService;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
@@ -19,6 +22,7 @@ import com.zhuoyu.delivery.collaboration.membership.application.ProjectTeamWrite
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectMembershipRepository;
 import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleRepository;
+import com.zhuoyu.delivery.collaboration.messaging.CollaborationMessagingService;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcLaunchTicketRepository;
@@ -46,6 +50,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,6 +87,7 @@ class CollaborationApplicationServiceTest {
     private BoundWorkspaceIdentityProvider boundIdentityProvider;
     private ArchivedProjectReadRepository archivedProjectReads;
     private CollaborationMessagingProperties messagingProperties;
+    private CollaborationMessagingService messagingService;
     private ProjectAuditService audit;
     private NamedParameterJdbcTemplate jdbcTemplate;
     private CollaborationTokenCodec codec;
@@ -117,6 +123,7 @@ class CollaborationApplicationServiceTest {
         archivedProjectReads = mock(ArchivedProjectReadRepository.class);
         messagingProperties = new CollaborationMessagingProperties();
         messagingProperties.setEnabled(true);
+        messagingService = mock(CollaborationMessagingService.class);
         audit = mock(ProjectAuditService.class);
         when(projectSpaces.findByProjectId(503L)).thenReturn(Optional.of(activeProjectSpace()));
         when(membershipGuard.requireActive(503L, 7L)).thenReturn(activeMember());
@@ -145,6 +152,7 @@ class CollaborationApplicationServiceTest {
             boundIdentityProvider,
             archivedProjectReads,
             new CollaborationMessagingFeatureGate(messagingProperties),
+            messagingService,
             boundWorkspaceTransactions(),
             codec, properties,
             Clock.fixed(NOW, ZoneOffset.UTC),
@@ -269,6 +277,75 @@ class CollaborationApplicationServiceTest {
     }
 
     @Test
+    void createsProjectAndConversationBoundMessageLaunchTicket() {
+        String conversationId = "cnv_0123456789abcdef0123456789abcdef";
+        when(principalAccessor.requireCurrentPrincipal()).thenReturn(boundPrincipal());
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+
+        var response = service.createLaunchTicket(
+            503L,
+            new CollaborationDtos.LaunchRequest("MESSAGES", null, conversationId)
+        );
+
+        String launchId = response.launchUrl().substring(response.launchUrl().indexOf('=') + 1);
+        assertThat(launchTickets.consume(
+            new com.zhuoyu.delivery.collaboration.session.domain.TokenDigest(codec.sha256(launchId)),
+            NOW
+        )).hasValueSatisfying(ticket -> {
+            assertThat(ticket.target()).isEqualTo("MESSAGES");
+            assertThat(ticket.jobId()).isNull();
+            assertThat(ticket.targetPath())
+                .isEqualTo("/p/503/messages?conversationId=" + conversationId);
+        });
+        verify(messagingService).requireVisibleConversationWithContext(
+            eq(503L),
+            eq(conversationId),
+            argThat(context -> Objects.equals(context.userId(), 7L)
+                && Objects.equals(context.projectId(), 503L)
+                && Objects.equals(context.memberId(), 81L)
+                && context.memberAuthVersion() == 4L)
+        );
+    }
+
+    @Test
+    void rejectsMessageLaunchWithoutAnOpaqueConversationBinding() {
+        when(principalAccessor.requireCurrentPrincipal()).thenReturn(boundPrincipal());
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+
+        assertThatThrownBy(() -> service.createLaunchTicket(
+            503L,
+            new CollaborationDtos.LaunchRequest("MESSAGES", null, "../other-project")
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLABORATION_TARGET_INVALID");
+
+        verify(messagingService, never()).requireVisibleConversationWithContext(any(), any(), any());
+        assertThat(launchTicketCount()).isZero();
+    }
+
+    @Test
+    void validatesPersistedMessageTargetWithoutReconstructingItFromClientInput() {
+        String path = "/p/503/messages?conversationId=cnv_0123456789abcdef0123456789abcdef";
+
+        assertThat(service.resolveStoredLaunchTarget(503L, "MESSAGES", null, path))
+            .isEqualTo(new CollaborationApplicationService.ResolvedLaunchTarget(
+                "MESSAGES",
+                null,
+                path
+            ));
+        assertThatThrownBy(() -> service.resolveStoredLaunchTarget(
+            503L,
+            "MESSAGES",
+            null,
+            path + "&projectId=504"
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLABORATION_TARGET_INVALID");
+    }
+
+    @Test
     void sidLessAuthenticatedPrincipalFailsClosedBeforeProjectAccess() {
         when(principalAccessor.requireCurrentPrincipal())
             .thenReturn(new AuthenticatedPrincipal(7L, "manager", 503L, ACCOUNT_AUTH_VERSION, null));
@@ -328,6 +405,7 @@ class CollaborationApplicationServiceTest {
             boundIdentityProvider,
             archivedProjectReads,
             new CollaborationMessagingFeatureGate(messagingProperties),
+            messagingService,
             boundWorkspaceTransactions(),
             codec,
             new CollaborationProperties(),
@@ -434,6 +512,7 @@ class CollaborationApplicationServiceTest {
             boundIdentityProvider,
             archivedProjectReads,
             new CollaborationMessagingFeatureGate(messagingProperties),
+            messagingService,
             boundWorkspaceTransactions(),
             codec,
             new CollaborationProperties(),
@@ -1704,6 +1783,7 @@ class CollaborationApplicationServiceTest {
             boundIdentityProvider,
             archivedProjectReads,
             new CollaborationMessagingFeatureGate(messagingProperties),
+            messagingService,
             boundWorkspaceTransactions(),
             codec,
             new CollaborationProperties(),

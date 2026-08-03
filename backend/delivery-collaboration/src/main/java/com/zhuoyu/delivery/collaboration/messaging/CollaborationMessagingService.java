@@ -120,6 +120,14 @@ public class CollaborationMessagingService {
         );
     }
 
+    public void requireVisibleConversationWithContext(
+        Long projectId,
+        String conversationId,
+        WorkspaceAccessContext context
+    ) {
+        requireConversation(projectId, conversationId, requireReadActor(projectId, context));
+    }
+
     private ConversationListResponse listConversations(
         Long projectId,
         Actor actor,
