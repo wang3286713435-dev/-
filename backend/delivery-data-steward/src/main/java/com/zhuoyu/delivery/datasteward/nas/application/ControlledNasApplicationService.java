@@ -68,8 +68,13 @@ import org.springframework.web.multipart.MultipartFile;
 public class ControlledNasApplicationService {
 
     private static final String MODULE_CODE = "data-steward";
-    private static final Set<String> WRITE_ROLES = Set.of("DELIVERY_ENGINEER", "PROJECT_ADMIN");
-    private static final Set<String> ADMIN_ROLES = Set.of("PROJECT_ADMIN");
+    private static final Set<String> LEGACY_NAS_WRITE_ROLES = Set.of(
+        "DELIVERY_ENGINEER", "PROJECT_ADMIN"
+    );
+    private static final Set<String> LOGICAL_WRITE_ROLES = Set.of(
+        "DELIVERY_ENGINEER", "PROJECT_ADMIN", "SUPER_ADMIN"
+    );
+    private static final Set<String> LOGICAL_ADMIN_ROLES = Set.of("PROJECT_ADMIN", "SUPER_ADMIN");
     private static final List<String> DEFAULT_TRIAL_ROLES = List.of("DELIVERY_ENGINEER", "PROJECT_ADMIN");
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {
     };
@@ -249,7 +254,7 @@ public class ControlledNasApplicationService {
                 directoryId, null, null, null, name, targetRelativePath,
                 "逻辑文件夹已创建，未在 NAS 或 MinIO 生成空目录对象");
         }
-        requireTrialWriteAllowed(userId, projectId, WRITE_ROLES, List.of(targetRelativePath));
+        requireTrialWriteAllowed(userId, projectId, LEGACY_NAS_WRITE_ROLES, List.of(targetRelativePath));
         ProjectRoot root = resolveProjectRoot(projectId);
         Path parent = resolveExistingDirectory(root, parentPath);
         Path target = resolveNewChild(root, parent, name);
@@ -280,7 +285,7 @@ public class ControlledNasApplicationService {
         String normalizedParentPath = normalizeRelativePath(parentPath, true);
         String fileName = normalizeUploadName(file.getOriginalFilename());
         String targetRelativePath = joinRelative(normalizedParentPath, fileName);
-        requireFileAction(userId, projectId, FileAction.UPLOAD, WRITE_ROLES);
+        requireFileAction(userId, projectId, FileAction.UPLOAD, LEGACY_NAS_WRITE_ROLES);
         LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, normalizedParentPath, userId);
         logicalDirectoryRepository.lockDirectory(projectId, directory.id());
         String checksum = checksum(file);
@@ -357,7 +362,7 @@ public class ControlledNasApplicationService {
     @Transactional
     public NasOperationResponse renameFile(Long userId, Long projectId, Long fileId, FileRenameRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_RENAME_CONFIRM_REQUIRED");
-        requireFileAction(userId, projectId, FileAction.RENAME, WRITE_ROLES);
+        requireFileAction(userId, projectId, FileAction.RENAME, LEGACY_NAS_WRITE_ROLES);
         FileRecord file = requireActiveObjectFile(projectId, fileId, "重命名");
         String newName = normalizeName(request == null ? null : request.newName(), "NAS_FILE_NAME_REQUIRED", "文件名称不能为空");
         LogicalDirectoryRecord directory = resolveObjectFileDirectory(projectId, file, userId);
@@ -376,7 +381,7 @@ public class ControlledNasApplicationService {
     @Transactional
     public NasOperationResponse moveFile(Long userId, Long projectId, Long fileId, FileMoveRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_MOVE_CONFIRM_REQUIRED");
-        requireFileAction(userId, projectId, FileAction.MOVE, WRITE_ROLES);
+        requireFileAction(userId, projectId, FileAction.MOVE, LEGACY_NAS_WRITE_ROLES);
         FileRecord file = requireActiveObjectFile(projectId, fileId, "移动");
         String targetDirectory = normalizeRelativePath(request == null ? null : request.targetDirectory(), true);
         LogicalDirectoryRecord directory = ensureUploadDirectory(projectId, targetDirectory, userId);
@@ -396,7 +401,7 @@ public class ControlledNasApplicationService {
     @Transactional
     public NasOperationResponse copyFile(Long userId, Long projectId, Long fileId, FileCopyRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_COPY_CONFIRM_REQUIRED");
-        requireFileAction(userId, projectId, FileAction.COPY, WRITE_ROLES);
+        requireFileAction(userId, projectId, FileAction.COPY, LEGACY_NAS_WRITE_ROLES);
         FileRecord source = requireActiveObjectFile(projectId, fileId, "复制");
         String checksum = firstText(source.activeObjectChecksum(), source.checksum());
         if (checksum == null) {
@@ -535,7 +540,7 @@ public class ControlledNasApplicationService {
     @Transactional
     public NasOperationResponse quarantineFile(Long userId, Long projectId, Long fileId, FileQuarantineRequest request) {
         requireConfirmed(request == null ? null : request.confirmed(), "FILE_QUARANTINE_CONFIRM_REQUIRED");
-        requireFileAction(userId, projectId, FileAction.TRASH, ADMIN_ROLES);
+        requireFileAction(userId, projectId, FileAction.TRASH, Set.of("PROJECT_ADMIN"));
         FileRecord file = requireActiveObjectFile(projectId, fileId, "移入回收站");
         String originalRelativePath = file.logicalPath();
         String quarantineReference = "logical-trash/" + UUID.randomUUID().toString().replace("-", "");
@@ -789,7 +794,9 @@ public class ControlledNasApplicationService {
             .map(value -> "OBJECT_PRIMARY".equalsIgnoreCase(value.storageMode())
                 && "READY".equalsIgnoreCase(value.workspaceStatus()))
             .orElse(false);
-        boolean baseRoleAllowed = WRITE_ROLES.contains(project.roleCode());
+        boolean baseRoleAllowed = logicalObjectMode
+            ? LOGICAL_WRITE_ROLES.contains(project.roleCode())
+            : LEGACY_NAS_WRITE_ROLES.contains(project.roleCode());
         boolean roleAllowed = config.allowedRoleCodes().contains(project.roleCode());
         boolean accountAllowed = config.allowedUserIds().isEmpty() || config.allowedUserIds().contains(userId);
         boolean directoryAllowed = isAllowedByTrialRoots(checkedDirectory, config.allowedRelativeRoots());
@@ -856,7 +863,7 @@ public class ControlledNasApplicationService {
         LinkedHashSet<String> normalized = new LinkedHashSet<>();
         for (String roleCode : roleCodes) {
             String next = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
-            if (!WRITE_ROLES.contains(next)) {
+            if (!LEGACY_NAS_WRITE_ROLES.contains(next)) {
                 throw new BusinessException("NAS_WRITE_TRIAL_ROLE_INVALID", "灰度角色只能是 DELIVERY_ENGINEER 或 PROJECT_ADMIN", HttpStatus.BAD_REQUEST);
             }
             normalized.add(next);
@@ -1100,11 +1107,11 @@ public class ControlledNasApplicationService {
     }
 
     private AccessibleProject requireWriteRoleWithoutTrial(Long userId, Long projectId) {
-        return requireBaseRole(userId, projectId, WRITE_ROLES);
+        return requireBaseRole(userId, projectId, LOGICAL_WRITE_ROLES);
     }
 
     private AccessibleProject requireAdminRoleWithoutTrial(Long userId, Long projectId) {
-        return requireBaseRole(userId, projectId, ADMIN_ROLES);
+        return requireBaseRole(userId, projectId, LOGICAL_ADMIN_ROLES);
     }
 
     private AccessibleProject requireFileAction(
@@ -1117,7 +1124,8 @@ public class ControlledNasApplicationService {
         boolean explicitlyAllowed = projectAuthorizationApplicationService
             .listEffectivePermissions(userId, projectId).stream()
             .anyMatch(permission -> action.permissionCode().equalsIgnoreCase(permission.code()));
-        if (!explicitlyAllowed && !legacyRoles.contains(project.roleCode())) {
+        boolean superAdmin = "SUPER_ADMIN".equalsIgnoreCase(project.roleCode());
+        if (!explicitlyAllowed && !superAdmin && !legacyRoles.contains(project.roleCode())) {
             throw new BusinessException(
                 "FILE_ACTION_FORBIDDEN",
                 "当前项目角色没有执行该文件操作的权限",
@@ -1129,10 +1137,10 @@ public class ControlledNasApplicationService {
 
     private AccessibleProject requireBaseRole(Long userId, Long projectId, Set<String> allowedRoles) {
         AccessibleProject project = projectAccessApplicationService.requireAccessibleProject(userId, projectId);
-        if (allowedRoles.equals(ADMIN_ROLES) && !ADMIN_ROLES.contains(project.roleCode())) {
+        if (allowedRoles.equals(LOGICAL_ADMIN_ROLES) && !LOGICAL_ADMIN_ROLES.contains(project.roleCode())) {
             throw new BusinessException("NAS_ADMIN_WRITE_FORBIDDEN", "删除到回收站和恢复仅限项目管理员", HttpStatus.FORBIDDEN);
         }
-        if (!allowedRoles.equals(ADMIN_ROLES) && !allowedRoles.contains(project.roleCode())) {
+        if (!allowedRoles.equals(LOGICAL_ADMIN_ROLES) && !allowedRoles.contains(project.roleCode())) {
             throw new BusinessException("NAS_WRITE_FORBIDDEN", "当前项目角色只能查看，不能操作公司 NAS 文件", HttpStatus.FORBIDDEN);
         }
         return project;

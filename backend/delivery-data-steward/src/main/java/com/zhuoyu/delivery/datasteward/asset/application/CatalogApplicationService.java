@@ -1156,6 +1156,10 @@ public class CatalogApplicationService {
                 actions.add(action);
             }
         }
+        if ("SUPER_ADMIN".equalsIgnoreCase(project.roleCode())) {
+            actions.addAll(EnumSet.allOf(FileAction.class));
+            return Set.copyOf(actions);
+        }
         if (Set.of("PROJECT_ADMIN", "DELIVERY_ENGINEER").contains(project.roleCode())) {
             actions.addAll(Set.of(
                 FileAction.UPLOAD_VERSION,
