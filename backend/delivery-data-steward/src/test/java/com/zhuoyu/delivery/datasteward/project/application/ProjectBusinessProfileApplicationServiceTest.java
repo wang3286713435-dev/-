@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.project.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -312,6 +313,59 @@ class ProjectBusinessProfileApplicationServiceTest {
         verify(auditLogApplicationService, times(1)).record(
             eq(503L), any(), any(), any(), any(), eq(7L), any()
         );
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void legacyUpdateCannotOverwriteDerivedSummaryAfterStageLedgerExists() throws Exception {
+        when(systemRoles.isSuperAdmin(7L)).thenReturn(true);
+        doAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            RowMapper mapper = invocation.getArgument(2);
+            if (sql.contains("FROM core_projects")) {
+                return List.of(mapper.mapRow(projectResult(), 0));
+            }
+            if (sql.contains("FROM core_project_business_profiles")) {
+                return List.of(mapper.mapRow(profileResult(), 0));
+            }
+            if (sql.contains("AS member_count")) {
+                return List.of(mapper.mapRow(membersResult(), 0));
+            }
+            throw new AssertionError("Unexpected query: " + sql);
+        }).when(jdbcTemplate).query(
+            anyString(),
+            any(MapSqlParameterSource.class),
+            any(RowMapper.class)
+        );
+        when(jdbcTemplate.queryForObject(
+            anyString(),
+            any(MapSqlParameterSource.class),
+            eq(Integer.class)
+        )).thenReturn(6);
+
+        ProjectBusinessProfileUpdateRequest request = new ProjectBusinessProfileUpdateRequest(
+            0L,
+            new BigDecimal("1200000.00"),
+            new BigDecimal("1000000.00"),
+            new BigDecimal("500000.00"),
+            "建设单位",
+            new BigDecimal("65.00"),
+            new BigDecimal("50.00"),
+            "PARTIAL",
+            null,
+            null,
+            null,
+            null,
+            "CNY",
+            "兼容字段备注",
+            "{\"tampered\":true}",
+            null
+        );
+
+        assertThatThrownBy(() -> service.updateBusinessProfile(7L, 503L, request))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("PROJECT_CONTRACT_DERIVED_FIELD_READ_ONLY");
     }
 
     private UpdateAttempt updateAttempt(ProjectBusinessProfileUpdateRequest request) {

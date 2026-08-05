@@ -34,7 +34,7 @@ test('requires the backend collaboration-entry capability on every asset project
 test('renders the Gate A entry only when the backend capability allows it', () => {
   assert.match(
     catalogSource,
-    /<el-button\s+v-if="activeProject\.canEnterCollaboration"[\s\S]*?@click="openCollaboration\(activeProject\)"[\s\S]*?>\s*项目协同\s*<\/el-button>/
+    /<div\s+v-if="project\.canEnterCollaboration"[\s\S]*?<el-button[\s\S]*?@click\.stop="openCollaboration\(project\)"[\s\S]*?>\s*项目协同\s*<\/el-button>/
   );
 });
 

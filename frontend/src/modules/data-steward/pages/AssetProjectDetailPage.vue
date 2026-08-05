@@ -118,19 +118,9 @@
                   <span>PROJECT PROFILE</span>
                   <strong>项目属性 / 经营信息</strong>
                 </div>
-                <el-button
-                  v-if="canEditBusinessProfile"
-                  type="primary"
-                  text
-                  @click="openBusinessProfileDialog"
-                >
-                  编辑项目属性
+                <el-button type="primary" text @click="openAssetTab('contract')">
+                  {{ canEditBusinessProfile ? '维护合同额' : '查看合同额' }}
                 </el-button>
-                <el-tooltip v-else content="只有项目管理员可以维护项目经营信息" placement="top">
-                  <span>
-                    <el-button text disabled>只读</el-button>
-                  </span>
-                </el-tooltip>
               </div>
               <div v-if="canViewBusinessFinancials" class="project-business-grid">
                 <article>
@@ -269,6 +259,10 @@
             </section>
           </aside>
         </section>
+      </section>
+
+      <section v-else-if="workspaceViewKey === 'contract'" class="workspace-view">
+        <ProjectContractPanel :project-id="projectId" @saved="handleContractSaved" />
       </section>
 
       <section v-else-if="workspaceViewKey === 'files'" class="workspace-view workspace-files">
@@ -1304,10 +1298,12 @@ import {
   type FileAsset,
   type FileAccessTicket,
   type FilePreview,
+  type ProjectContractProfile,
   type ProjectBusinessProfile,
   type ProjectBusinessProfilePayload
 } from '@/modules/data-steward/api/dataSteward';
 import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProjectFileBrowser.vue';
+import ProjectContractPanel from '@/modules/data-steward/components/ProjectContractPanel.vue';
 import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
@@ -1451,7 +1447,7 @@ const metadataFileKindOptions = [
   { label: '归档包', value: 'ARCHIVE' },
   { label: '其他', value: 'OTHER' }
 ];
-const assetTabs = new Set(['dashboard', 'overview', 'ownership', 'master-data', 'files', 'delivery', 'bim', 'archive', 'scans', 'mappings']);
+const assetTabs = new Set(['dashboard', 'overview', 'contract', 'ownership', 'master-data', 'files', 'delivery', 'bim', 'archive', 'scans', 'mappings']);
 type ProjectWorkspaceTab = {
   key: string;
   label: string;
@@ -1480,6 +1476,7 @@ type BimModelRow = {
 };
 const projectWorkspaceTabs: ProjectWorkspaceTab[] = [
   { key: 'dashboard', label: '项目启动台', tab: 'dashboard' },
+  { key: 'contract', label: '合同额', tab: 'contract' },
   { key: 'files', label: '文件管理', tab: 'files' },
   { key: 'master-data', label: '工程主数据', tab: 'master-data' },
   { key: 'delivery', label: '交付闭环', tab: 'delivery' },
@@ -1583,7 +1580,7 @@ const masterDataStatusLabel = computed(() => {
 });
 const visibleProjectWorkspaceTabs = computed(() => {
   if (!legacyProjectMode.value) return projectWorkspaceTabs;
-  return projectWorkspaceTabs.filter((item) => ['dashboard', 'files', 'bim'].includes(item.key));
+  return projectWorkspaceTabs.filter((item) => ['dashboard', 'contract', 'files', 'bim'].includes(item.key));
 });
 const projectRootLabel = computed(() => project.value?.name ?? `项目 ${projectId.value}`);
 const detailTitle = computed(() => selectedFile.value ? `${selectedFile.value.fileName} - 文件详情` : '文件详情');
@@ -3253,7 +3250,7 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
   if (value === 'ownership' || value === 'master') return 'master-data';
   if (value === 'overview') return 'dashboard';
   if (value === 'scans' || value === 'mappings') return 'files';
-  if (value === 'delivery' || value === 'bim' || value === 'archive' || value === 'files' || value === 'master-data') {
+  if (value === 'contract' || value === 'delivery' || value === 'bim' || value === 'archive' || value === 'files' || value === 'master-data') {
     return value;
   }
   return 'dashboard';
@@ -3262,7 +3259,7 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
 function isWorkspaceTabAllowed(value: string | null | undefined) {
   const nextTab = normalizeWorkspaceTab(value);
   if (!legacyProjectMode.value) return true;
-  return ['dashboard', 'files', 'bim'].includes(nextTab);
+  return ['dashboard', 'contract', 'files', 'bim'].includes(nextTab);
 }
 
 function ensureAllowedWorkspaceTab(value: string | null | undefined) {
@@ -3291,6 +3288,39 @@ function onboardingStatusLabel(value: string | null | undefined) {
 
 function refreshFileBrowser() {
   fileBrowserRefreshKey.value += 1;
+}
+
+async function handleContractSaved(result: ProjectContractProfile) {
+  if (project.value) {
+    project.value = {
+      ...project.value,
+      name: result.projectName,
+      businessProfile: {
+        ...(project.value.businessProfile ?? {
+          budgetAmount: null,
+          contractClientName: null,
+          projectProgressPercent: null,
+          sourcePaymentProgressPercent: null,
+          plannedDeliveryDate: null,
+          currencyCode: 'CNY',
+          profileSource: null,
+          lastSyncedAt: null,
+          financialVisible: true
+        }),
+        contractAmount: result.contractAmount,
+        receivedAmount: result.receivedAmount,
+        paymentProgressPercent: result.paymentProgressPercent,
+        paymentStatus: result.paymentStatus,
+        contractClientName: result.contractClientName,
+        financialVisible: true
+      }
+    };
+  }
+  try {
+    businessProfile.value = await fetchProjectBusinessProfile(projectId.value);
+  } catch {
+    // The contract view remains authoritative even if the legacy summary refresh is unavailable.
+  }
 }
 
 function openBusinessProfileDialog() {

@@ -248,6 +248,64 @@ export interface ProjectBusinessProfilePayload {
   feishuRecordId?: string | null;
 }
 
+export interface ProjectContractStage {
+  stageNo: number;
+  stageName: string;
+  plannedPercent: number;
+  receivedPercent: number;
+  plannedAmount: number;
+  receivedAmount: number;
+  outstandingAmount: number;
+  rowVersion: number;
+}
+
+export interface ProjectContractLegacySummary {
+  contractAmount: number | null;
+  receivedAmount: number | null;
+  paymentProgressPercent: number | null;
+  requiresAllocation: boolean;
+}
+
+export interface ProjectContractProfile {
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  contractClientName: string | null;
+  contractAmount: number | null;
+  receivedAmount: number;
+  outstandingAmount: number;
+  paymentProgressPercent: number;
+  paymentStatus: PaymentStatus | string;
+  expectedPaymentDate: string | null;
+  paymentReminderLeadDays: 0 | 3 | 7;
+  businessRemark: string | null;
+  stages: ProjectContractStage[];
+  nextIncompleteStageNo: number | null;
+  nextIncompleteStageName: string | null;
+  legacySummary: ProjectContractLegacySummary | null;
+  editable: boolean;
+  availableActions: string[];
+  rowVersion: number;
+}
+
+export interface ProjectContractStagePayload {
+  stageNo: number;
+  stageName: string;
+  plannedPercent: number;
+  receivedPercent: number;
+}
+
+export interface ProjectContractPayload {
+  expectedVersion: number;
+  projectName: string;
+  contractClientName: string | null;
+  contractAmount: number;
+  expectedPaymentDate: string | null;
+  paymentReminderLeadDays: 0 | 3 | 7;
+  businessRemark: string | null;
+  stages: ProjectContractStagePayload[];
+}
+
 export interface ProjectBusinessProfileImportRowPreview {
   rowNo: number;
   projectCode: string | null;
@@ -2162,6 +2220,22 @@ export async function fetchProjectBusinessProfile(projectId: number) {
 export async function updateProjectBusinessProfile(projectId: number, payload: ProjectBusinessProfilePayload) {
   const { data } = await http.put<ApiResponse<ProjectBusinessProfile>>(
     `/api/data-steward/projects/${projectId}/business-profile`,
+    payload
+  );
+  invalidateAssetProjectsCache();
+  return data.data;
+}
+
+export async function fetchProjectContractProfile(projectId: number) {
+  const { data } = await http.get<ApiResponse<ProjectContractProfile>>(
+    `/api/data-steward/projects/${projectId}/contract-profile`
+  );
+  return data.data;
+}
+
+export async function updateProjectContractProfile(projectId: number, payload: ProjectContractPayload) {
+  const { data } = await http.put<ApiResponse<ProjectContractProfile>>(
+    `/api/data-steward/projects/${projectId}/contract-profile`,
     payload
   );
   invalidateAssetProjectsCache();

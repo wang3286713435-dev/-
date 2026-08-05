@@ -3,7 +3,7 @@
     <header class="project-management-topbar">
       <div>
         <h1>项目管理</h1>
-        <p>查看真实项目、经营属性和收藏状态；项目工作进入工作台继续处理。</p>
+        <p>统一查看项目、经营摘要和收藏状态。</p>
       </div>
       <div class="project-management-search">
         <el-input
@@ -49,7 +49,7 @@
         <div class="project-management-board__toolbar">
           <div>
             <strong>项目清单</strong>
-            <span>选择项目后，右侧维护项目属性；双击卡片可进入项目工作台。</span>
+            <span>共 {{ formatCount(filteredProjects.length) }} 个可访问项目</span>
           </div>
         </div>
 
@@ -58,11 +58,12 @@
             v-for="project in pagedProjects"
             :key="project.projectId"
             class="project-card"
-            :class="{ 'is-active': activeProject?.projectId === project.projectId }"
+            role="link"
             tabindex="0"
-            @click="handleProjectCardClick(project)"
-            @dblclick="openProject(project)"
-            @keyup.enter="openProject(project)"
+            @click="openProjectFiles(project)"
+            @contextmenu.prevent="openProject(project)"
+            @keyup.enter="openProjectFiles(project)"
+            @keydown.shift.f10.prevent="openProject(project)"
           >
             <div
               class="project-card__cover"
@@ -75,6 +76,15 @@
                 @click.stop="toggleFavorite(project)"
               >
                 <el-icon><StarFilled v-if="project.favorite" /><Star v-else /></el-icon>
+              </button>
+              <button
+                class="project-card__detail"
+                type="button"
+                aria-label="查看项目详情"
+                title="查看项目详情"
+                @click.stop="openProject(project)"
+              >
+                <el-icon><MoreFilled /></el-icon>
               </button>
               <strong>{{ project.name }}</strong>
               <span>{{ project.code }}</span>
@@ -117,6 +127,16 @@
                 <strong>{{ paymentProgressText(project) }}</strong>
                 <div><i :style="{ width: `${paymentProgressValue(project)}%` }"></i></div>
               </div>
+              <div v-if="project.canEnterCollaboration" class="project-card__actions">
+                <el-button
+                  type="primary"
+                  text
+                  :loading="collaborationLaunchingProjectId === project.projectId"
+                  @click.stop="openCollaboration(project)"
+                >
+                  项目协同
+                </el-button>
+              </div>
             </div>
           </article>
 
@@ -139,183 +159,7 @@
         </div>
       </main>
 
-      <aside class="project-management-rail" aria-label="项目属性">
-        <section v-if="activeProject" class="project-detail-card">
-          <div
-            class="project-detail-card__cover"
-            :style="{ backgroundImage: `url(${projectCoverImage})` }"
-          >
-            <button
-              class="project-card__favorite"
-              type="button"
-              :aria-label="activeProject.favorite ? '取消收藏项目' : '收藏项目'"
-              @click.stop="toggleFavorite(activeProject)"
-            >
-              <el-icon><StarFilled v-if="activeProject.favorite" /><Star v-else /></el-icon>
-            </button>
-            <strong>{{ activeProject.name }}</strong>
-            <span>{{ activeProject.code }} · {{ projectSourceText(activeProject) }}</span>
-          </div>
-          <div class="project-detail-card__body">
-            <div class="project-detail-card__actions">
-              <el-button type="primary" @click="openProject(activeProject)">进入项目</el-button>
-              <el-button
-                v-if="activeProject.canEnterCollaboration"
-                type="success"
-                :loading="collaborationLaunchingProjectId === activeProject.projectId"
-                @click="openCollaboration(activeProject)"
-              >
-                项目协同
-              </el-button>
-              <el-button @click="openProjectFiles(activeProject)">文件管理</el-button>
-              <el-button @click="openBusinessDialog(activeProject)">维护属性</el-button>
-            </div>
-            <dl class="project-detail-list">
-              <div>
-                <dt>{{ canViewFinancialProfile(activeProject) ? '合同甲方' : '计划交付' }}</dt>
-                <dd>{{ clientNameText(activeProject) }}</dd>
-              </div>
-              <div>
-                <dt>{{ canViewFinancialProfile(activeProject) ? '合同金额' : '项目进度' }}</dt>
-                <dd>{{ primaryAmountText(activeProject) }}</dd>
-              </div>
-              <div>
-                <dt>{{ canViewFinancialProfile(activeProject) ? '已回款' : '成员' }}</dt>
-                <dd>{{ receivedOrMemberText(activeProject) }}</dd>
-              </div>
-              <div>
-                <dt>{{ canViewFinancialProfile(activeProject) ? '回款进度' : '数据权限' }}</dt>
-                <dd>{{ paymentOrPermissionText(activeProject) }}</dd>
-              </div>
-              <div>
-                <dt>计划交付</dt>
-                <dd>{{ formatDateOnly(activeProject.businessProfile?.plannedDeliveryDate) }}</dd>
-              </div>
-              <div>
-                <dt>项目文件</dt>
-                <dd>{{ formatCount(activeProject.fileCount) }} 份</dd>
-              </div>
-            </dl>
-            <div class="project-detail-progress">
-              <span>{{ canViewFinancialProfile(activeProject) ? '回款进度' : '项目进度' }}</span>
-              <strong>{{ paymentProgressText(activeProject) }}</strong>
-              <div><i :style="{ width: `${paymentProgressValue(activeProject)}%` }"></i></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="project-rail-panel">
-          <div class="project-rail-panel__header">
-            <strong>我的项目</strong>
-            <span>收藏后会出现在左侧列表</span>
-          </div>
-          <button
-            v-for="project in favoriteProjects"
-            :key="`favorite-${project.projectId}`"
-            type="button"
-            class="project-rail-item"
-            @click="selectProject(project)"
-          >
-            <span>{{ project.name }}</span>
-            <em>{{ project.code }}</em>
-          </button>
-          <p v-if="!favoriteProjects.length" class="project-rail-empty">还没有收藏项目。</p>
-        </section>
-      </aside>
     </section>
-
-    <el-dialog
-      v-model="businessDialogVisible"
-      :title="businessDialogTitle"
-      width="720px"
-      destroy-on-close
-    >
-      <el-alert
-        v-if="businessProfile && !businessProfile.editable"
-        type="warning"
-        show-icon
-        :closable="false"
-        title="当前账号只有查看权限。项目属性需要项目管理员或超级管理员维护。"
-      />
-      <el-form v-loading="businessProfileLoading" class="business-form" label-position="top">
-        <div class="business-form__grid">
-          <el-form-item label="预算">
-            <el-input-number v-model="businessForm.budgetAmount" :min="0" :precision="2" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="合同金额">
-            <el-input-number v-model="businessForm.contractAmount" :min="0" :precision="2" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="已回款">
-            <el-input-number v-model="businessForm.receivedAmount" :min="0" :precision="2" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="合同甲方">
-            <el-input v-model="businessForm.contractClientName" maxlength="255" clearable :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="项目进度">
-            <el-input-number v-model="businessForm.projectProgressPercent" :min="0" :max="100" :precision="2" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="飞书回款进度">
-            <el-input-number v-model="businessForm.sourcePaymentProgressPercent" :min="0" :max="100" :precision="2" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="回款状态">
-            <el-select v-model="businessForm.paymentStatus" :disabled="!businessProfile?.editable">
-              <el-option label="未设置" value="UNSET" />
-              <el-option label="未开始" value="NOT_STARTED" />
-              <el-option label="部分回款" value="PARTIAL" />
-              <el-option label="已完成" value="COMPLETED" />
-              <el-option label="逾期" value="OVERDUE" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="预计回款日期">
-            <el-date-picker v-model="businessForm.expectedPaymentDate" type="date" value-format="YYYY-MM-DD" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="计划交付日期">
-            <el-date-picker v-model="businessForm.plannedDeliveryDate" type="date" value-format="YYYY-MM-DD" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="计划开始日期">
-            <el-date-picker v-model="businessForm.plannedStartDate" type="date" value-format="YYYY-MM-DD" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="实际交付日期">
-            <el-date-picker v-model="businessForm.actualDeliveryDate" type="date" value-format="YYYY-MM-DD" :disabled="!businessProfile?.editable" />
-          </el-form-item>
-          <el-form-item label="飞书记录 ID">
-            <el-input v-model="businessForm.feishuRecordId" maxlength="128" clearable :disabled="!businessProfile?.editable" />
-          </el-form-item>
-        </div>
-        <el-form-item label="阶段回款明细">
-          <el-input
-            v-model="businessForm.stagePaymentSummaryJson"
-            type="textarea"
-            :rows="2"
-            maxlength="4000"
-            show-word-limit
-            placeholder="可保存飞书中的第一阶段、第二阶段等阶段回款明细，后续会用于自动任务和回款跟踪。"
-            :disabled="!businessProfile?.editable"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input
-            v-model="businessForm.businessRemark"
-            type="textarea"
-            :rows="3"
-            maxlength="1000"
-            show-word-limit
-            :disabled="!businessProfile?.editable"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="businessDialogVisible = false">关闭</el-button>
-        <el-button
-          type="primary"
-          :disabled="!businessProfile?.editable"
-          :loading="businessSaving"
-          @click="saveBusinessProfile"
-        >
-          保存项目属性
-        </el-button>
-      </template>
-    </el-dialog>
 
     <el-dialog
       v-model="feishuImportVisible"
@@ -632,10 +476,11 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue';
+import { MoreFilled, Refresh, Search, Star, StarFilled } from '@element-plus/icons-vue';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
+import { projectCardNavigationTarget } from '@/modules/data-steward/utils/projectCardNavigation';
 import {
   applyBoundProjectBusinessProfileFeishuSync,
   applyBoundProjectBusinessProfileFeishuWriteback,
@@ -646,22 +491,18 @@ import {
   fetchProjectBusinessProfileFeishuBindings,
   fetchProjectBusinessProfileFeishuPaymentRisks,
   fetchProjectBusinessProfileFeishuSyncHealth,
-  fetchProjectBusinessProfile,
   previewBoundProjectBusinessProfileFeishuWriteback,
   previewBoundProjectBusinessProfileFeishuSync,
   previewProjectBusinessProfileFeishuSync,
   previewProjectBusinessProfileImport,
   setAssetProjectFavorite,
   unbindProjectBusinessProfileFeishuRecord,
-  updateProjectBusinessProfile,
   type AssetProject,
   type ProjectBusinessProfileFeishuBindingRow,
   type ProjectBusinessProfileFeishuWritebackResponse,
   type ProjectBusinessProfilePaymentRiskReminder,
-  type ProjectBusinessProfile,
   type ProjectBusinessProfileFeishuSyncHealth,
-  type ProjectBusinessProfileImportResponse,
-  type ProjectBusinessProfilePayload
+  type ProjectBusinessProfileImportResponse
 } from '@/modules/data-steward/api/dataSteward';
 
 const router = useRouter();
@@ -670,14 +511,7 @@ const projects = ref<AssetProject[]>([]);
 const keyword = ref('');
 const pageNo = ref(1);
 const pageSize = ref(12);
-const activeProjectId = ref<number | null>(null);
 const collaborationLaunchingProjectId = ref<number | null>(null);
-const businessDialogVisible = ref(false);
-const businessProfileLoading = ref(false);
-const businessSaving = ref(false);
-const businessProfile = ref<ProjectBusinessProfile | null>(null);
-const activeBusinessProject = ref<AssetProject | null>(null);
-const businessForm = ref<ProjectBusinessProfilePayload>(defaultBusinessForm());
 const feishuImportVisible = ref(false);
 const feishuImportText = ref('');
 const feishuImportFile = ref<File | null>(null);
@@ -706,13 +540,6 @@ const pagedProjects = computed(() => {
 });
 
 const favoriteCount = computed(() => projects.value.filter((item) => item.favorite).length);
-const favoriteProjects = computed(() => projects.value.filter((item) => item.favorite).slice(0, 6));
-const activeProject = computed(() => (
-  filteredProjects.value.find((item) => item.projectId === activeProjectId.value)
-  ?? pagedProjects.value[0]
-  ?? filteredProjects.value[0]
-  ?? null
-));
 const totalContractAmount = computed(() => projects.value.reduce((sum, item) => {
   if (!canViewFinancialProfile(item)) return sum;
   const profile = item.businessProfile;
@@ -724,16 +551,10 @@ const averageProgress = computed(() => {
   return Math.round(total / filteredProjects.value.length);
 });
 
-const businessDialogTitle = computed(() => {
-  const name = activeBusinessProject.value?.name ?? businessProfile.value?.projectName ?? '项目';
-  return `${name} · 项目属性`;
-});
-
 loadProjects();
 
 watch(pageSize, () => {
   pageNo.value = 1;
-  syncActiveProject();
 });
 
 async function loadProjects() {
@@ -741,35 +562,12 @@ async function loadProjects() {
   try {
     projects.value = await fetchAssetProjects(keyword.value || undefined);
     pageNo.value = 1;
-    syncActiveProject();
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '项目管理加载失败');
     projects.value = [];
   } finally {
     loading.value = false;
   }
-}
-
-function syncActiveProject() {
-  if (!filteredProjects.value.length) {
-    activeProjectId.value = null;
-    return;
-  }
-  if (!filteredProjects.value.some((item) => item.projectId === activeProjectId.value)) {
-    activeProjectId.value = filteredProjects.value[0].projectId;
-  }
-}
-
-function selectProject(project: AssetProject) {
-  activeProjectId.value = project.projectId;
-}
-
-function handleProjectCardClick(project: AssetProject) {
-  if (window.matchMedia('(max-width: 767px)').matches) {
-    openProject(project);
-    return;
-  }
-  selectProject(project);
 }
 
 async function toggleFavorite(project: AssetProject) {
@@ -788,11 +586,11 @@ async function toggleFavorite(project: AssetProject) {
 }
 
 function openProject(project: AssetProject) {
-  router.push({ name: 'data-steward-asset-detail', params: { projectId: project.projectId }, query: { tab: 'dashboard' } });
+  router.push(projectCardNavigationTarget(project.projectId, 'DETAIL'));
 }
 
 function openProjectFiles(project: AssetProject) {
-  router.push({ name: 'data-steward-asset-detail', params: { projectId: project.projectId }, query: { tab: 'files' } });
+  router.push(projectCardNavigationTarget(project.projectId, 'FILES'));
 }
 
 async function openCollaboration(project: AssetProject) {
@@ -807,80 +605,6 @@ async function openCollaboration(project: AssetProject) {
   } finally {
     collaborationLaunchingProjectId.value = null;
   }
-}
-
-async function openBusinessDialog(project: AssetProject) {
-  activeBusinessProject.value = project;
-  businessDialogVisible.value = true;
-  businessProfileLoading.value = true;
-  businessProfile.value = null;
-  businessForm.value = defaultBusinessForm();
-  try {
-    const profile = await fetchProjectBusinessProfile(project.projectId);
-      businessProfile.value = profile;
-    businessForm.value = {
-      budgetAmount: profile.budgetAmount,
-      contractAmount: profile.contractAmount,
-      receivedAmount: profile.receivedAmount,
-      contractClientName: profile.contractClientName,
-      projectProgressPercent: profile.projectProgressPercent,
-      sourcePaymentProgressPercent: profile.sourcePaymentProgressPercent,
-      paymentStatus: profile.paymentStatus || 'UNSET',
-      expectedPaymentDate: profile.expectedPaymentDate,
-      plannedStartDate: profile.plannedStartDate,
-      plannedDeliveryDate: profile.plannedDeliveryDate,
-      actualDeliveryDate: profile.actualDeliveryDate,
-      currencyCode: profile.currencyCode || 'CNY',
-      businessRemark: profile.businessRemark,
-      stagePaymentSummaryJson: profile.stagePaymentSummaryJson,
-      feishuRecordId: profile.feishuRecordId
-    };
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '项目属性加载失败');
-    businessDialogVisible.value = false;
-  } finally {
-    businessProfileLoading.value = false;
-  }
-}
-
-async function saveBusinessProfile() {
-  const project = activeBusinessProject.value;
-  if (!project || !businessProfile.value?.editable) return;
-  businessSaving.value = true;
-  try {
-    const profile = await updateProjectBusinessProfile(project.projectId, {
-      ...businessForm.value,
-      currencyCode: businessForm.value.currencyCode || 'CNY'
-    });
-    businessProfile.value = profile;
-    await loadProjects();
-    businessDialogVisible.value = false;
-    ElMessage.success('项目属性已保存');
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存项目属性失败');
-  } finally {
-    businessSaving.value = false;
-  }
-}
-
-function defaultBusinessForm(): ProjectBusinessProfilePayload {
-  return {
-    budgetAmount: null,
-    contractAmount: null,
-    receivedAmount: null,
-    contractClientName: null,
-    projectProgressPercent: null,
-    sourcePaymentProgressPercent: null,
-    paymentStatus: 'UNSET',
-    expectedPaymentDate: null,
-    plannedStartDate: null,
-    plannedDeliveryDate: null,
-    actualDeliveryDate: null,
-    currencyCode: 'CNY',
-    businessRemark: '',
-    stagePaymentSummaryJson: null,
-    feishuRecordId: null
-  };
 }
 
 function openFeishuImportDialog() {
@@ -1382,7 +1106,7 @@ function formatDateOnly(value: string | null | undefined) {
 
 .project-management-workbench {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 360px);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: start;
   min-width: 0;
@@ -1726,8 +1450,7 @@ function formatDateOnly(value: string | null | undefined) {
 }
 
 .project-card:hover,
-.project-card:focus-visible,
-.project-card.is-active {
+.project-card:focus-visible {
   border-color: var(--ux4-blue-border);
   box-shadow: var(--ux4-shadow-raised);
 }
@@ -1789,6 +1512,30 @@ function formatDateOnly(value: string | null | undefined) {
   background: rgba(255, 255, 255, 0.18);
   color: oklch(0.99 0.006 255);
   cursor: pointer;
+}
+
+.project-card__detail {
+  position: absolute;
+  top: 12px;
+  right: 54px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  color: oklch(0.99 0.006 255);
+  cursor: pointer;
+}
+
+.project-card__favorite:hover,
+.project-card__favorite:focus-visible,
+.project-card__detail:hover,
+.project-card__detail:focus-visible {
+  background: rgba(255, 255, 255, 0.3);
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  outline-offset: 1px;
 }
 
 .project-card__body {

@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -129,6 +130,9 @@ public class ProjectBusinessProfileApplicationService {
         NormalizedProfile normalized = normalize(request);
         long expectedVersion = requireExpectedVersion(request);
         ProfileRow before = findProfile(projectId);
+        if (hasPaymentStageLedger(projectId)) {
+            normalized = preserveAndValidateStageDerivedFields(request, normalized, before);
+        }
         MapSqlParameterSource params = writeParams(projectId, userId, expectedVersion, normalized);
         int affected = expectedVersion == 0L && before == null
             ? createProfile(params)
@@ -942,6 +946,67 @@ public class ProjectBusinessProfileApplicationService {
         ).stream().findFirst().orElse(null);
     }
 
+    private boolean hasPaymentStageLedger(Long projectId) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(*)
+            FROM core_project_payment_stages
+            WHERE project_id = :projectId
+              AND deleted = 0
+            """, new MapSqlParameterSource("projectId", projectId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    private NormalizedProfile preserveAndValidateStageDerivedFields(
+        ProjectBusinessProfileUpdateRequest request,
+        NormalizedProfile normalized,
+        ProfileRow current
+    ) {
+        if (current == null) {
+            throw derivedFieldReadOnly();
+        }
+        boolean receivedChanged = request.receivedAmount() != null
+            && !sameDecimal(normalized.receivedAmount(), current.receivedAmount());
+        boolean progressChanged = request.sourcePaymentProgressPercent() != null
+            && !sameDecimal(normalized.sourcePaymentProgressPercent(), current.sourcePaymentProgressPercent());
+        boolean statusChanged = request.paymentStatus() != null
+            && !request.paymentStatus().isBlank()
+            && !Objects.equals(normalized.paymentStatus(), current.paymentStatus());
+        boolean stageProjectionChanged = request.stagePaymentSummaryJson() != null
+            && !Objects.equals(normalized.stagePaymentSummaryJson(), current.stagePaymentSummaryJson());
+        if (receivedChanged || progressChanged || statusChanged || stageProjectionChanged) {
+            throw derivedFieldReadOnly();
+        }
+        return new NormalizedProfile(
+            normalized.contractClientName(),
+            normalized.budgetAmount(),
+            normalized.contractAmount(),
+            current.receivedAmount(),
+            normalized.projectProgressPercent(),
+            current.sourcePaymentProgressPercent(),
+            current.paymentStatus(),
+            normalized.expectedPaymentDate(),
+            normalized.plannedStartDate(),
+            normalized.plannedDeliveryDate(),
+            normalized.actualDeliveryDate(),
+            normalized.currencyCode(),
+            normalized.businessRemark(),
+            current.stagePaymentSummaryJson(),
+            normalized.feishuRecordId()
+        );
+    }
+
+    private static boolean sameDecimal(BigDecimal left, BigDecimal right) {
+        return left == null ? right == null : right != null && left.compareTo(right) == 0;
+    }
+
+    private static BusinessException derivedFieldReadOnly() {
+        return new BusinessException(
+            "PROJECT_CONTRACT_DERIVED_FIELD_READ_ONLY",
+            "该项目已启用六阶段回款台账，已回款和总体进度只能在合同额菜单中维护",
+            HttpStatus.CONFLICT
+        );
+    }
+
     private void requireProjectReadable(Long userId, Long projectId) {
         if (isSuperAdmin(userId) || hasProjectRole(userId, projectId, null)) {
             return;
@@ -1129,6 +1194,12 @@ public class ProjectBusinessProfileApplicationService {
         Map<String, Object> details = new LinkedHashMap<>(auditSnapshot(after));
         details.put("before", auditSnapshot(before));
         details.put("after", auditSnapshot(after));
+        details.put("businessRemarkChanged", !Objects.equals(
+            before == null ? null : before.businessRemark(),
+            after == null ? null : after.businessRemark()
+        ));
+        details.put("businessRemarkLength", after == null || after.businessRemark() == null
+            ? 0 : after.businessRemark().length());
         details.put("previousRowVersion", before == null ? null : before.rowVersion());
         details.put("rowVersion", after == null ? null : after.rowVersion());
         return details;
@@ -1151,7 +1222,6 @@ public class ProjectBusinessProfileApplicationService {
         snapshot.put("plannedDeliveryDate", profile.plannedDeliveryDate());
         snapshot.put("actualDeliveryDate", profile.actualDeliveryDate());
         snapshot.put("currencyCode", profile.currencyCode());
-        snapshot.put("businessRemark", profile.businessRemark());
         snapshot.put("profileSource", profile.profileSource());
         snapshot.put("rowVersion", profile.rowVersion());
         return snapshot;

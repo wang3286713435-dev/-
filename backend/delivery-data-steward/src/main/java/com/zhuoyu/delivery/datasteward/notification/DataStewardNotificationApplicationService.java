@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageRelocationA
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -31,7 +33,9 @@ public class DataStewardNotificationApplicationService {
     private static final String PAYMENT_RISK_ROOT = "PAYMENT_RISK";
     private static final String OBJECTIFICATION_FAILURE_ROOT = "OBJECTIFICATION_FAILURE";
     private static final int FILE_SOURCE_GOVERNANCE_NOTIFICATION_BATCH_SIZE = 25;
-    private static final Set<String> PROJECT_ADMIN_ROLE = Set.of("PROJECT_ADMIN");
+    private static final Set<String> PROJECT_MANAGEMENT_ROLES = Set.of(
+        "PROJECT_OWNER", "PROJECT_ADMIN"
+    );
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final NotificationApplicationService notificationApplicationService;
@@ -39,7 +43,9 @@ public class DataStewardNotificationApplicationService {
     private final StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService;
     private final SystemRoleApplicationService systemRoles;
     private final boolean enabled;
+    private final Clock clock;
 
+    @Autowired
     public DataStewardNotificationApplicationService(
         NamedParameterJdbcTemplate jdbcTemplate,
         NotificationApplicationService notificationApplicationService,
@@ -48,12 +54,33 @@ public class DataStewardNotificationApplicationService {
         SystemRoleApplicationService systemRoles,
         @Value("${delivery.notification.data-steward.enabled:true}") boolean enabled
     ) {
+        this(
+            jdbcTemplate,
+            notificationApplicationService,
+            relocationAmbiguityApplicationService,
+            fileSourceGovernanceApplicationService,
+            systemRoles,
+            enabled,
+            Clock.systemDefaultZone()
+        );
+    }
+
+    DataStewardNotificationApplicationService(
+        NamedParameterJdbcTemplate jdbcTemplate,
+        NotificationApplicationService notificationApplicationService,
+        StorageRelocationAmbiguityApplicationService relocationAmbiguityApplicationService,
+        StorageFileSourceGovernanceApplicationService fileSourceGovernanceApplicationService,
+        SystemRoleApplicationService systemRoles,
+        boolean enabled,
+        Clock clock
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.notificationApplicationService = notificationApplicationService;
         this.relocationAmbiguityApplicationService = relocationAmbiguityApplicationService;
         this.fileSourceGovernanceApplicationService = fileSourceGovernanceApplicationService;
         this.systemRoles = systemRoles;
         this.enabled = enabled;
+        this.clock = clock;
     }
 
     public DataStewardNotificationRefreshResponse refreshManually(Long userId) {
@@ -101,21 +128,21 @@ public class DataStewardNotificationApplicationService {
                 notificationApplicationService.resolveNotificationsByCodePrefix(paymentRiskPrefix(row.projectId()));
                 continue;
             }
-            String prefix = paymentRiskPrefix(row.projectId());
+            String prefix = paymentRiskPrefix(row.projectId(), row.expectedPaymentDate());
             activePrefixes.add(prefix);
             notificationCount += notificationApplicationService.notifyProjectRoleUsers(
                 row.projectId(),
-                PROJECT_ADMIN_ROLE,
+                PROJECT_MANAGEMENT_ROLES,
                 prefix,
                 risk.type(),
                 risk.severity(),
                 risk.title(),
                 risk.message(),
-                "project-business-profile",
+                "project-contract",
                 "PROJECT",
                 String.valueOf(row.projectId()),
-                "查看项目属性",
-                "/data-steward/catalog"
+                "查看合同额",
+                "/data-steward/assets/" + row.projectId() + "?tab=contract"
             );
         }
         notificationApplicationService.resolveNotificationsExceptPrefixes(PAYMENT_RISK_ROOT, activePrefixes);
@@ -154,7 +181,17 @@ public class DataStewardNotificationApplicationService {
         return jdbcTemplate.query("""
             SELECT p.id AS project_id, p.code AS project_code, p.name AS project_name,
                    bp.contract_amount, bp.received_amount, bp.source_payment_progress_percent,
-                   bp.payment_status, bp.expected_payment_date
+                   bp.payment_status, bp.expected_payment_date,
+                   bp.payment_reminder_lead_days,
+                   (
+                       SELECT stage.stage_name
+                       FROM core_project_payment_stages stage
+                       WHERE stage.project_id = bp.project_id
+                         AND stage.deleted = 0
+                         AND stage.received_percent < stage.planned_percent
+                       ORDER BY stage.stage_no
+                       LIMIT 1
+                   ) AS next_incomplete_stage_name
             FROM core_project_business_profiles bp
             JOIN core_projects p ON p.id = bp.project_id
                 AND p.deleted = 0
@@ -170,7 +207,9 @@ public class DataStewardNotificationApplicationService {
             rs.getBigDecimal("received_amount"),
             rs.getBigDecimal("source_payment_progress_percent"),
             rs.getString("payment_status"),
-            localDate(rs.getDate("expected_payment_date"))
+            localDate(rs.getDate("expected_payment_date")),
+            rs.getInt("payment_reminder_lead_days"),
+            rs.getString("next_incomplete_stage_name")
         ));
     }
 
@@ -198,13 +237,17 @@ public class DataStewardNotificationApplicationService {
         if (row.expectedPaymentDate() == null || paymentCompleted(row)) {
             return null;
         }
-        long days = ChronoUnit.DAYS.between(LocalDate.now(), row.expectedPaymentDate());
-        if (days > 3) {
+        long days = ChronoUnit.DAYS.between(LocalDate.now(clock), row.expectedPaymentDate());
+        if (days > row.reminderLeadDays()) {
             return null;
         }
         String projectName = blankToDefault(row.projectName(), "项目");
         String dateText = row.expectedPaymentDate().toString();
         String statusLabel = paymentStatusLabel(row.paymentStatus());
+        String stageText = row.nextIncompleteStageName() == null
+            || row.nextIncompleteStageName().isBlank()
+            ? ""
+            : "，下一待收阶段为“" + row.nextIncompleteStageName().trim() + "”";
         if (days < 0) {
             long overdueDays = Math.abs(days);
             return new PaymentRisk(
@@ -212,7 +255,7 @@ public class DataStewardNotificationApplicationService {
                 "CRITICAL",
                 "项目回款已逾期",
                 projectName + " 预计回款日为 " + dateText + "，已逾期 " + overdueDays
-                    + " 天，当前状态为" + statusLabel + "。请项目管理员尽快跟进催款。"
+                    + " 天，当前状态为" + statusLabel + stageText + "。请尽快跟进催款。"
             );
         }
         return new PaymentRisk(
@@ -220,7 +263,7 @@ public class DataStewardNotificationApplicationService {
             "WARNING",
             "项目回款即将到期",
             projectName + " 预计回款日为 " + dateText + "，距离到期还有 " + days
-                + " 天，当前状态为" + statusLabel + "。请项目管理员提前跟进催款。"
+                + " 天，当前状态为" + statusLabel + stageText + "。请提前跟进催款。"
         );
     }
 
@@ -268,6 +311,10 @@ public class DataStewardNotificationApplicationService {
         return PAYMENT_RISK_ROOT + ":PROJECT:" + projectId;
     }
 
+    private static String paymentRiskPrefix(Long projectId, LocalDate expectedPaymentDate) {
+        return paymentRiskPrefix(projectId) + ":DATE:" + expectedPaymentDate;
+    }
+
     private static LocalDate localDate(Date date) {
         return date == null ? null : date.toLocalDate();
     }
@@ -297,7 +344,9 @@ public class DataStewardNotificationApplicationService {
         BigDecimal receivedAmount,
         BigDecimal paymentProgressPercent,
         String paymentStatus,
-        LocalDate expectedPaymentDate
+        LocalDate expectedPaymentDate,
+        int reminderLeadDays,
+        String nextIncompleteStageName
     ) {
     }
 
