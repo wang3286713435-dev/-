@@ -29,8 +29,26 @@ export const MOBILE_MESSAGING_OPERATIONS = {
   mentionCandidates: 'listMobileMentionCandidates'
 } as const;
 
+export const PROJECT_CONTRACT_QUERY_OPERATIONS = {
+  dataHub: 'getDataHubProjectContractProfile',
+  collaboration: 'getCollaborationProjectContractProfile',
+  mobile: 'getMobileProjectContractProfile'
+} as const;
+
 function segment(value: string): string {
   return encodeURIComponent(value);
+}
+
+export function dataHubProjectContractProfilePath(projectId: string): string {
+  return `/api/data-steward/projects/${segment(projectId)}/contract-profile`;
+}
+
+export function collaborationProjectContractProfilePath(projectId: string): string {
+  return `/api/collaboration/projects/${segment(projectId)}/contract-profile`;
+}
+
+export function mobileProjectContractProfilePath(projectId: string): string {
+  return `/api/mobile/v1/projects/${segment(projectId)}/contract-profile`;
 }
 
 function mobileFilePath(projectId: string, fileId: string): string {

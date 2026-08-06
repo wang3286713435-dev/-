@@ -224,6 +224,24 @@ const MOBILE_MESSAGING_OPERATION_GATES = [
   ]
 ] as const;
 
+const PROJECT_CONTRACT_QUERY_OPERATION_GATES = [
+  [
+    '/api/data-steward/projects/{projectId}/contract-profile',
+    'get',
+    'getDataHubProjectContractProfile'
+  ],
+  [
+    '/api/collaboration/projects/{projectId}/contract-profile',
+    'get',
+    'getCollaborationProjectContractProfile'
+  ],
+  [
+    '/api/mobile/v1/projects/{projectId}/contract-profile',
+    'get',
+    'getMobileProjectContractProfile'
+  ]
+] as const;
+
 const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
   'UnifiedFileErrorCode',
@@ -273,6 +291,14 @@ const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
   'AuditEventPage'
 ] as const;
 
+const PROJECT_CONTRACT_SCHEMA_NAMES = [
+  'ProjectContractPaymentStatus',
+  'ProjectContractAction',
+  'ProjectContractStage',
+  'ProjectContractLegacySummary',
+  'ProjectContractProfile'
+] as const;
+
 const PROJECT_MEMBER_DIRECTORY_FIELDS = [
   'memberId',
   'userId',
@@ -320,7 +346,9 @@ const ENUM_CONSTANT_NAMES: Record<string, string> = {
   FileAction: 'FILE_ACTIONS',
   UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES',
   FileSearchScope: 'FILE_SEARCH_SCOPES',
-  FileDirectoryIdentityMode: 'FILE_DIRECTORY_IDENTITY_MODES'
+  FileDirectoryIdentityMode: 'FILE_DIRECTORY_IDENTITY_MODES',
+  ProjectContractPaymentStatus: 'PROJECT_CONTRACT_PAYMENT_STATUSES',
+  ProjectContractAction: 'PROJECT_CONTRACT_ACTIONS'
 };
 
 const FORBIDDEN_COLLABORATION_PUBLIC_FIELDS = new Set([
@@ -391,6 +419,28 @@ export function renderCollaborationContracts(document: OpenApiDocument): string 
   ].join('\n').trimEnd() + '\n';
 }
 
+export function renderProjectContractContracts(document: OpenApiDocument): string {
+  const schemas = document.components?.schemas;
+  if (!schemas) {
+    throw new Error('OpenAPI document has no components.schemas');
+  }
+  const missing = PROJECT_CONTRACT_SCHEMA_NAMES.filter(name => !schemas[name]);
+  if (missing.length > 0) {
+    throw new Error(
+      `OpenAPI is missing project contract schemas: ${missing.join(', ')}`
+    );
+  }
+
+  const sections = PROJECT_CONTRACT_SCHEMA_NAMES.map(
+    name => renderNamedSchema(name, schemas[name]!)
+  );
+  return [
+    '// Generated from the backend OpenAPI document. Do not edit by hand.',
+    '',
+    ...sections
+  ].join('\n').trimEnd() + '\n';
+}
+
 export function assertProviderNeutralCollaborationSchemas(
   document: OpenApiDocument
 ): void {
@@ -410,6 +460,18 @@ export function assertMobileUnifiedFileAccessOperations(document: OpenApiDocumen
     if (operationId !== expectedOperationId) {
       throw new Error(
         `mobile unified file operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
+      );
+    }
+  }
+}
+
+export function assertProjectContractQueryOperations(document: OpenApiDocument): void {
+  for (const [path, method, expectedOperationId] of PROJECT_CONTRACT_QUERY_OPERATION_GATES) {
+    const operationId = document.paths?.[path]?.[method]?.operationId;
+    if (operationId !== expectedOperationId) {
+      throw new Error(
+        `project contract query operation drift: ${method.toUpperCase()} ${path}`
         + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
       );
     }

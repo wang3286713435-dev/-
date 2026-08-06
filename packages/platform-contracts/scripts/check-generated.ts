@@ -5,7 +5,9 @@ import {
   assertCollaborationMessagingOperations,
   assertMobileMessagingOperations,
   assertMobileUnifiedFileAccessOperations,
+  assertProjectContractQueryOperations,
   renderCollaborationContracts,
+  renderProjectContractContracts,
   renderUnifiedFileContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
@@ -19,13 +21,22 @@ const document = await response.json() as OpenApiDocument;
 assertMobileUnifiedFileAccessOperations(document);
 assertCollaborationMessagingOperations(document);
 assertMobileMessagingOperations(document);
-const [currentFileContracts, currentCollaborationContracts] = await Promise.all([
+assertProjectContractQueryOperations(document);
+const [
+  currentFileContracts,
+  currentCollaborationContracts,
+  currentProjectContractContracts
+] = await Promise.all([
   readFile(resolve('src/generated/unified-file-contracts.ts'), 'utf8'),
-  readFile(resolve('src/generated/collaboration-contracts.ts'), 'utf8')
+  readFile(resolve('src/generated/collaboration-contracts.ts'), 'utf8'),
+  readFile(resolve('src/generated/project-contracts.ts'), 'utf8')
 ]);
 if (currentFileContracts !== renderUnifiedFileContracts(document)) {
   throw new Error('Generated unified file contract is stale');
 }
 if (currentCollaborationContracts !== renderCollaborationContracts(document)) {
   throw new Error('Generated collaboration contract is stale');
+}
+if (currentProjectContractContracts !== renderProjectContractContracts(document)) {
+  throw new Error('Generated project contract is stale');
 }
