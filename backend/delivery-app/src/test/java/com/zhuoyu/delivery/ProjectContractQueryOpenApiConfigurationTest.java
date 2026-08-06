@@ -46,6 +46,10 @@ class ProjectContractQueryOpenApiConfigurationTest {
         assertThat(fields.get("contractAmount").getNullable()).isTrue();
         assertThat(fields.get("outstandingAmount").getNullable()).isTrue();
         assertThat(fields.get("businessRemark").getNullable()).isTrue();
+        assertThat(fields.get("legacySummary").getNullable()).isTrue();
+        assertThat(fields.get("legacySummary").getAllOf()).hasSize(1);
+        assertThat(((Schema<?>) fields.get("legacySummary").getAllOf().getFirst()).get$ref())
+            .isEqualTo("#/components/schemas/ProjectContractLegacySummary");
 
         Schema<?> stage = openApi.getComponents().getSchemas().get("ProjectContractStage");
         assertThat(stage).isNotNull();

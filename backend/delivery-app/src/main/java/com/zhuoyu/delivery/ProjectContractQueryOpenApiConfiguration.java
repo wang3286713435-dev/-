@@ -9,6 +9,7 @@ import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.Paths;
 import io.swagger.v3.oas.models.media.ArraySchema;
 import io.swagger.v3.oas.models.media.BooleanSchema;
+import io.swagger.v3.oas.models.media.ComposedSchema;
 import io.swagger.v3.oas.models.media.DateSchema;
 import io.swagger.v3.oas.models.media.DateTimeSchema;
 import io.swagger.v3.oas.models.media.IntegerSchema;
@@ -131,7 +132,9 @@ public class ProjectContractQueryOpenApiConfiguration {
         schema.addProperty("nextIncompleteStageName", new StringSchema().nullable(true));
         schema.addProperty(
             "legacySummary",
-            new Schema<>().$ref("#/components/schemas/ProjectContractLegacySummary").nullable(true)
+            new ComposedSchema()
+                .addAllOfItem(new Schema<>().$ref("#/components/schemas/ProjectContractLegacySummary"))
+                .nullable(true)
         );
         schema.addProperty("editable", new BooleanSchema());
         schema.addProperty(
