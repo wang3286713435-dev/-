@@ -6,6 +6,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -14,13 +15,16 @@ import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.core.auth.domain.AuthenticatedPrincipal;
 import com.zhuoyu.delivery.datasteward.project.contract.application.ProjectContractApplicationService;
 import com.zhuoyu.delivery.datasteward.project.contract.application.ProjectContractVersionConflictException;
-import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractProfileResponse;
-import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractStageResponse;
 import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractUpdateRequest;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryDtos;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryDtos.ProjectContractAction;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryDtos.ProjectContractProfile;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryDtos.ProjectContractStage;
 import com.zhuoyu.delivery.shared.exception.GlobalExceptionHandler;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -59,6 +63,8 @@ class ProjectContractControllerTest {
 
         mockMvc.perform(get("/api/data-steward/projects/503/contract-profile"))
             .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", Matchers.containsString("private")))
+            .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
             .andExpect(jsonPath("$.data.projectName").value("启航华居项目"))
             .andExpect(jsonPath("$.data.receivedAmount").value(400000.00))
             .andExpect(jsonPath("$.data.outstandingAmount").value(600000.00))
@@ -85,14 +91,17 @@ class ProjectContractControllerTest {
                     }
                     """))
             .andExpect(status().isConflict())
+            .andExpect(header().string("Cache-Control", Matchers.containsString("private")))
+            .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
             .andExpect(jsonPath("$.code").value("PROJECT_CONTRACT_VERSION_CONFLICT"))
             .andExpect(jsonPath("$.data.rowVersion").value(9));
 
         verify(service).updateContract(any(), any(), any(ProjectContractUpdateRequest.class));
     }
 
-    private static ProjectContractProfileResponse profile(long rowVersion) {
-        return new ProjectContractProfileResponse(
+    private static ProjectContractProfile profile(long rowVersion) {
+        return new ProjectContractProfile(
+            ProjectContractQueryDtos.CONTRACT_VERSION,
             503L,
             "P-503",
             "启航华居项目",
@@ -117,12 +126,12 @@ class ProjectContractControllerTest {
             "方案成果款",
             null,
             true,
-            List.of("VIEW", "MANAGE"),
+            List.of(ProjectContractAction.VIEW, ProjectContractAction.MANAGE),
             rowVersion
         );
     }
 
-    private static ProjectContractStageResponse stage(
+    private static ProjectContractStage stage(
         int number,
         String name,
         String planned,
@@ -132,7 +141,7 @@ class ProjectContractControllerTest {
         BigDecimal receivedPercent = new BigDecimal(received);
         BigDecimal plannedAmount = plannedPercent.movePointRight(4);
         BigDecimal receivedAmount = receivedPercent.movePointRight(4);
-        return new ProjectContractStageResponse(
+        return new ProjectContractStage(
             number,
             name,
             plannedPercent,

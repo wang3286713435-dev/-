@@ -6,11 +6,11 @@ import static org.mockito.Mockito.mock;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.auth.infrastructure.JwtAuthenticationFilter;
 import com.zhuoyu.delivery.core.config.SecurityConfig;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
-import java.nio.file.Files;
-import java.nio.file.Path;
 
 class CollaborationCorsContractTest {
 
@@ -87,6 +87,7 @@ class CollaborationCorsContractTest {
             .contains("\"/api/collaboration/projects/*/files-v2/directories/*/entries\"")
             .contains("\"/api/collaboration/projects/*/files-v2/files/*\"")
             .contains("\"/api/collaboration/projects/*/business-profile\"")
+            .contains("\"/api/collaboration/projects/*/contract-profile\"")
             .contains("\"/api/collaboration/asset-content/*\"")
             .contains("HttpMethod.POST")
             .contains("\"/api/collaboration/projects/*/files/*/preview-tickets\"")
@@ -98,6 +99,7 @@ class CollaborationCorsContractTest {
             .doesNotContain("/api/collaboration/**")
             .doesNotContain("/api/collaboration/projects/*/files-v2/**")
             .doesNotContain("/api/collaboration/projects/*/files/**")
-            .doesNotContain("/api/collaboration/projects/*/business-profile/**");
+            .doesNotContain("/api/collaboration/projects/*/business-profile/**")
+            .doesNotContain("/api/collaboration/projects/*/contract-profile/**");
     }
 }

@@ -6,11 +6,9 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.datasteward.project.contract.application.ProjectContractCalculator.Calculation;
 import com.zhuoyu.delivery.datasteward.project.contract.application.ProjectContractCalculator.StageAllocation;
-import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractLegacySummary;
-import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractProfileResponse;
 import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractStageRequest;
-import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractStageResponse;
 import com.zhuoyu.delivery.datasteward.project.contract.dto.ProjectContractDtos.ProjectContractUpdateRequest;
+import com.zhuoyu.delivery.datasteward.project.contract.query.DataStewardProjectContractQueryGateway;
 import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContractRepository;
 import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContractRepository.ProfileRow;
 import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContractRepository.ProfileWrite;
@@ -18,13 +16,13 @@ import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContra
 import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContractRepository.StageRow;
 import com.zhuoyu.delivery.datasteward.project.contract.repository.ProjectContractRepository.StageWrite;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryDtos.ProjectContractProfile;
+import com.zhuoyu.delivery.shared.contract.project.ProjectContractQueryGateway;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,9 +40,6 @@ public class ProjectContractApplicationService {
 
     private static final String VIEW = "PROJECT_CONTRACT:VIEW";
     private static final String MANAGE = "PROJECT_CONTRACT:MANAGE";
-    private static final List<String> DEFAULT_STAGE_NAMES = List.of(
-        "合同签订款", "项目启动款", "方案成果款", "阶段成果款", "交付验收款", "尾款"
-    );
     private static final Set<Integer> REMINDER_LEAD_DAYS = Set.of(0, 3, 7);
 
     private final ProjectContractRepository repository;
@@ -52,6 +47,7 @@ public class ProjectContractApplicationService {
     private final AuditLogApplicationService auditLogs;
     private final ProjectContractCalculator calculator;
     private final ObjectMapper objectMapper;
+    private final ProjectContractQueryGateway contractQueries;
     private final Clock clock;
 
     @Autowired
@@ -60,9 +56,18 @@ public class ProjectContractApplicationService {
         AuthorizationGateway authorization,
         AuditLogApplicationService auditLogs,
         ProjectContractCalculator calculator,
-        ObjectMapper objectMapper
+        ObjectMapper objectMapper,
+        ProjectContractQueryGateway contractQueries
     ) {
-        this(repository, authorization, auditLogs, calculator, objectMapper, Clock.systemDefaultZone());
+        this(
+            repository,
+            authorization,
+            auditLogs,
+            calculator,
+            objectMapper,
+            contractQueries,
+            Clock.systemDefaultZone()
+        );
     }
 
     ProjectContractApplicationService(
@@ -73,25 +78,44 @@ public class ProjectContractApplicationService {
         ObjectMapper objectMapper,
         Clock clock
     ) {
+        this(
+            repository,
+            authorization,
+            auditLogs,
+            calculator,
+            objectMapper,
+            new DataStewardProjectContractQueryGateway(repository, calculator, clock),
+            clock
+        );
+    }
+
+    private ProjectContractApplicationService(
+        ProjectContractRepository repository,
+        AuthorizationGateway authorization,
+        AuditLogApplicationService auditLogs,
+        ProjectContractCalculator calculator,
+        ObjectMapper objectMapper,
+        ProjectContractQueryGateway contractQueries,
+        Clock clock
+    ) {
         this.repository = repository;
         this.authorization = authorization;
         this.auditLogs = auditLogs;
         this.calculator = calculator;
         this.objectMapper = objectMapper;
+        this.contractQueries = contractQueries;
         this.clock = clock;
     }
 
-    public ProjectContractProfileResponse getContract(Long userId, Long projectId) {
-        ProjectRow project = requireActiveProject(projectId, false);
+    public ProjectContractProfile getContract(Long userId, Long projectId) {
+        requireActiveProject(projectId, false);
         requirePermission(userId, projectId, VIEW);
-        Optional<ProfileRow> profile = repository.findProfile(projectId, false);
-        List<StageRow> stages = repository.findStages(projectId, false);
         boolean editable = authorization.isAllowed(userId, projectId, MANAGE, "PROJECT");
-        return response(project, profile.orElse(null), stages, editable);
+        return contractQueries.findByProjectId(projectId, editable);
     }
 
     @Transactional
-    public ProjectContractProfileResponse updateContract(
+    public ProjectContractProfile updateContract(
         Long userId,
         Long projectId,
         ProjectContractUpdateRequest request
@@ -105,7 +129,9 @@ public class ProjectContractApplicationService {
         List<StageRow> beforeStages = repository.findStages(projectId, true);
         long actualVersion = before == null ? 0L : before.rowVersion();
         if (request.expectedVersion() != actualVersion) {
-            throw new ProjectContractVersionConflictException(response(project, before, beforeStages, true));
+            throw new ProjectContractVersionConflictException(
+                contractQueries.findByProjectId(projectId, true)
+            );
         }
 
         String projectName = normalizeText(request.projectName(), 255, "项目名称不能为空且不能超过 255 个字符", false);
@@ -156,18 +182,14 @@ public class ProjectContractApplicationService {
             auditDetails(project, before, beforeStages, request, calculation, remark)
         );
 
-        ProjectRow updatedProject = requireActiveProject(projectId, false);
-        ProfileRow updatedProfile = repository.findProfile(projectId, false).orElseThrow();
-        return response(updatedProject, updatedProfile, repository.findStages(projectId, false), true);
+        requireActiveProject(projectId, false);
+        return contractQueries.findByProjectId(projectId, true);
     }
 
-    private ProjectContractProfileResponse latest(Long userId, Long projectId) {
-        ProjectRow project = requireActiveProject(projectId, false);
-        ProfileRow profile = repository.findProfile(projectId, false).orElse(null);
-        return response(
-            project,
-            profile,
-            repository.findStages(projectId, false),
+    private ProjectContractProfile latest(Long userId, Long projectId) {
+        requireActiveProject(projectId, false);
+        return contractQueries.findByProjectId(
+            projectId,
             authorization.isAllowed(userId, projectId, MANAGE, "PROJECT")
         );
     }
@@ -197,137 +219,6 @@ public class ProjectContractApplicationService {
                 throw new ProjectContractVersionConflictException(latest(userId, projectId));
             }
         }
-    }
-
-    private ProjectContractProfileResponse response(
-        ProjectRow project,
-        ProfileRow profile,
-        List<StageRow> stageRows,
-        boolean editable
-    ) {
-        List<StageRow> orderedRows = stageRows == null ? List.of() : stageRows.stream()
-            .sorted(Comparator.comparingInt(StageRow::stageNo))
-            .toList();
-        BigDecimal contractAmount = profile == null ? null : profile.contractAmount();
-        BigDecimal receivedAmount = profile == null || profile.receivedAmount() == null
-            ? BigDecimal.ZERO.setScale(2)
-            : profile.receivedAmount().setScale(2, RoundingMode.HALF_UP);
-        BigDecimal outstandingAmount = contractAmount == null
-            ? null
-            : contractAmount.subtract(receivedAmount).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal progress = profile == null || profile.paymentProgressPercent() == null
-            ? BigDecimal.ZERO.setScale(2)
-            : profile.paymentProgressPercent().setScale(2, RoundingMode.HALF_UP);
-        String paymentStatus = profile == null ? "UNSET" : profile.paymentStatus();
-        Integer nextStageNo = null;
-        String nextStageName = null;
-        List<ProjectContractStageResponse> stages;
-        if (orderedRows.isEmpty()) {
-            stages = defaultStages();
-        } else {
-            List<StageAllocation> allocations = orderedRows.stream()
-                .map(row -> new StageAllocation(
-                    row.stageNo(), row.stageName(), row.plannedPercent(), row.receivedPercent()))
-                .toList();
-            Calculation calculation = calculator.calculate(
-                contractAmount,
-                profile.expectedPaymentDate(),
-                LocalDate.now(clock),
-                allocations
-            );
-            receivedAmount = calculation.receivedAmount();
-            outstandingAmount = calculation.outstandingAmount();
-            progress = calculation.paymentProgressPercent();
-            paymentStatus = calculation.paymentStatus();
-            nextStageNo = calculation.nextIncompleteStageNo();
-            Map<Integer, StageRow> rowsByNo = orderedRows.stream()
-                .collect(Collectors.toMap(StageRow::stageNo, Function.identity()));
-            stages = allocations.stream()
-                .map(stage -> stageResponse(stage, contractAmount, rowsByNo.get(stage.stageNo()).rowVersion()))
-                .toList();
-            nextStageName = nextStageNo == null ? null : rowsByNo.get(nextStageNo).stageName();
-        }
-        List<String> actions = editable ? List.of("VIEW", "MANAGE") : List.of("VIEW");
-        return new ProjectContractProfileResponse(
-            project.projectId(),
-            project.projectCode(),
-            project.projectName(),
-            profile == null ? null : profile.contractClientName(),
-            contractAmount,
-            receivedAmount,
-            outstandingAmount,
-            progress,
-            paymentStatus,
-            profile == null ? null : profile.expectedPaymentDate(),
-            profile == null || profile.paymentReminderLeadDays() == null
-                ? 3 : profile.paymentReminderLeadDays(),
-            profile == null ? null : profile.businessRemark(),
-            stages,
-            nextStageNo,
-            nextStageName,
-            legacySummary(profile, orderedRows),
-            editable,
-            actions,
-            profile == null ? 0L : profile.rowVersion()
-        );
-    }
-
-    private static ProjectContractLegacySummary legacySummary(ProfileRow profile, List<StageRow> stages) {
-        if (profile == null || !stages.isEmpty()) {
-            return null;
-        }
-        boolean hasLegacy = positive(profile.receivedAmount())
-            || (profile.stagePaymentSummaryJson() != null && !profile.stagePaymentSummaryJson().isBlank());
-        if (!hasLegacy) {
-            return null;
-        }
-        return new ProjectContractLegacySummary(
-            profile.contractAmount(),
-            profile.receivedAmount(),
-            profile.paymentProgressPercent(),
-            true
-        );
-    }
-
-    private static List<ProjectContractStageResponse> defaultStages() {
-        List<ProjectContractStageResponse> stages = new ArrayList<>(6);
-        for (int index = 0; index < DEFAULT_STAGE_NAMES.size(); index++) {
-            stages.add(new ProjectContractStageResponse(
-                index + 1,
-                DEFAULT_STAGE_NAMES.get(index),
-                null,
-                null,
-                null,
-                null,
-                null,
-                0L
-            ));
-        }
-        return List.copyOf(stages);
-    }
-
-    private static ProjectContractStageResponse stageResponse(
-        StageAllocation stage,
-        BigDecimal contractAmount,
-        Long rowVersion
-    ) {
-        BigDecimal plannedAmount = amount(contractAmount, stage.plannedPercent());
-        BigDecimal receivedAmount = amount(contractAmount, stage.receivedPercent());
-        return new ProjectContractStageResponse(
-            stage.stageNo(),
-            stage.stageName(),
-            stage.plannedPercent(),
-            stage.receivedPercent(),
-            plannedAmount,
-            receivedAmount,
-            plannedAmount.subtract(receivedAmount).setScale(2, RoundingMode.HALF_UP),
-            rowVersion
-        );
-    }
-
-    private static BigDecimal amount(BigDecimal contractAmount, BigDecimal percent) {
-        return contractAmount.multiply(percent)
-            .divide(new BigDecimal("100.00"), 2, RoundingMode.HALF_UP);
     }
 
     private static List<StageAllocation> allocations(List<ProjectContractStageRequest> stages) {

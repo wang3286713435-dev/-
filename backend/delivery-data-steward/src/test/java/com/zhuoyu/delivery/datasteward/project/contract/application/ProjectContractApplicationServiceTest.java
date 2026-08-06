@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
@@ -66,12 +67,13 @@ class ProjectContractApplicationServiceTest {
         var response = service.getContract(7L, 503L);
 
         assertThat(response.projectName()).isEqualTo("启航华居项目");
+        assertThat(response.contractVersion()).isEqualTo("PROJECT_CONTRACT_QUERY_V1");
         assertThat(response.stages()).extracting("stageName").containsExactly(
             "合同签订款", "项目启动款", "方案成果款", "阶段成果款", "交付验收款", "尾款"
         );
         assertThat(response.stages()).extracting("plannedPercent").containsOnlyNulls();
         assertThat(response.editable()).isTrue();
-        verify(repository).findProject(503L, false);
+        verify(repository, times(2)).findProject(503L, false);
         verify(repository).findProfile(503L, false);
         verify(repository).findStages(503L, false);
         verifyNoMoreInteractions(repository);
@@ -129,6 +131,9 @@ class ProjectContractApplicationServiceTest {
         when(repository.findProject(503L, true)).thenReturn(Optional.of(project));
         when(repository.findProfile(503L, true)).thenReturn(Optional.of(current));
         when(repository.findStages(503L, true)).thenReturn(savedStages());
+        when(repository.findProject(503L, false)).thenReturn(Optional.of(project));
+        when(repository.findProfile(503L, false)).thenReturn(Optional.of(current));
+        when(repository.findStages(503L, false)).thenReturn(savedStages());
 
         assertThatThrownBy(() -> service.updateContract(7L, 503L, updateRequest("400000.00", 8L)))
             .isInstanceOf(ProjectContractVersionConflictException.class)

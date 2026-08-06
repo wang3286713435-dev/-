@@ -251,11 +251,11 @@ export interface ProjectBusinessProfilePayload {
 export interface ProjectContractStage {
   stageNo: number;
   stageName: string;
-  plannedPercent: number;
-  receivedPercent: number;
-  plannedAmount: number;
-  receivedAmount: number;
-  outstandingAmount: number;
+  plannedPercent: number | null;
+  receivedPercent: number | null;
+  plannedAmount: number | null;
+  receivedAmount: number | null;
+  outstandingAmount: number | null;
   rowVersion: number;
 }
 
@@ -267,13 +267,14 @@ export interface ProjectContractLegacySummary {
 }
 
 export interface ProjectContractProfile {
+  contractVersion: 'PROJECT_CONTRACT_QUERY_V1';
   projectId: number;
   projectCode: string;
   projectName: string;
   contractClientName: string | null;
   contractAmount: number | null;
   receivedAmount: number;
-  outstandingAmount: number;
+  outstandingAmount: number | null;
   paymentProgressPercent: number;
   paymentStatus: PaymentStatus | string;
   expectedPaymentDate: string | null;
@@ -284,7 +285,7 @@ export interface ProjectContractProfile {
   nextIncompleteStageName: string | null;
   legacySummary: ProjectContractLegacySummary | null;
   editable: boolean;
-  availableActions: string[];
+  availableActions: Array<'VIEW' | 'MANAGE'>;
   rowVersion: number;
 }
 

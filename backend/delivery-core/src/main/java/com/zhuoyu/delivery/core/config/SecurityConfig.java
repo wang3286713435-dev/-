@@ -62,6 +62,7 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/directories/*/entries",
                     "/api/collaboration/projects/*/files-v2/files/*",
                     "/api/collaboration/projects/*/business-profile",
+                    "/api/collaboration/projects/*/contract-profile",
                     "/api/collaboration/projects/*/models",
                     "/api/collaboration/projects/*/models/*",
                     "/api/collaboration/projects/*/models/*/versions",
