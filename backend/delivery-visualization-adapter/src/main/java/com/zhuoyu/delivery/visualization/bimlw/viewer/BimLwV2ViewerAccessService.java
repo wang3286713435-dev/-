@@ -16,7 +16,10 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ReadyModelPage;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ReadyModelSummary;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerLaunch;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerSession;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ReadinessLevel;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareStore;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareStore.FixedReadyTarget;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -38,6 +41,9 @@ public class BimLwV2ViewerAccessService {
         ViewerAction.VIEW_COMPONENT_LIST,
         ViewerAction.VIEW_COMPONENT_PROPERTIES
     );
+    private static final Set<ViewerAction> GEOMETRY_ACTIONS = Set.of(
+        ViewerAction.VIEW_MODEL
+    );
     private static final Duration LAUNCH_TTL = Duration.ofSeconds(60);
     private static final Duration SESSION_TTL = Duration.ofMinutes(15);
 
@@ -45,6 +51,7 @@ public class BimLwV2ViewerAccessService {
     private final ProjectAccessApplicationService projects;
     private final AuthorizationGateway authorization;
     private final BimLwV2ViewerStore store;
+    private final BimLwPreviewShareStore previewStore;
     private final StorageService storage;
     private final BimLwV2ViewerTokens tokens;
     private final Clock clock;
@@ -55,10 +62,14 @@ public class BimLwV2ViewerAccessService {
         ProjectAccessApplicationService projects,
         AuthorizationGateway authorization,
         BimLwV2ViewerStore store,
+        BimLwPreviewShareStore previewStore,
         StorageService storage,
         BimLwV2ViewerTokens tokens
     ) {
-        this(accounts, projects, authorization, store, storage, tokens, Clock.systemUTC());
+        this(
+            accounts, projects, authorization, store, previewStore, storage,
+            tokens, Clock.systemUTC()
+        );
     }
 
     BimLwV2ViewerAccessService(
@@ -66,6 +77,7 @@ public class BimLwV2ViewerAccessService {
         ProjectAccessApplicationService projects,
         AuthorizationGateway authorization,
         BimLwV2ViewerStore store,
+        BimLwPreviewShareStore previewStore,
         StorageService storage,
         BimLwV2ViewerTokens tokens,
         Clock clock
@@ -74,6 +86,7 @@ public class BimLwV2ViewerAccessService {
         this.projects = projects;
         this.authorization = authorization;
         this.store = store;
+        this.previewStore = previewStore;
         this.storage = storage;
         this.tokens = tokens;
         this.clock = clock;
@@ -91,7 +104,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.ReadyTarget target = requireCompleteTarget(
             projectId, modelId, revisionId
         );
-        return createLaunch(userId, account, target, surface);
+        return createLaunch(userId, account, target, surface, VIEW_ACTIONS);
     }
 
     @Transactional
@@ -108,14 +121,37 @@ public class BimLwV2ViewerAccessService {
             projectId, modelId, revisionId
         );
         requireSourceObjectVersion(target, sourceObjectVersionId);
-        return createLaunch(userId, account, target, surface);
+        return createLaunch(userId, account, target, surface, VIEW_ACTIONS);
+    }
+
+    @Transactional
+    public ViewerLaunch issueGeometryLaunch(
+        long userId,
+        long projectId,
+        String modelReference,
+        String revisionReference,
+        BimLwV2ViewerSurface surface
+    ) {
+        UserAccount account = requireViewer(userId, projectId);
+        long modelId = previewStore.resolveModelId(projectId, modelReference);
+        long revisionId = previewStore.resolveRevisionId(
+            projectId, modelId, revisionReference
+        );
+        FixedReadyTarget fixed = previewStore.requireFixedReady(
+            projectId, modelId, revisionId, ReadinessLevel.GEOMETRY_READY, true
+        );
+        return createLaunch(
+            userId, account, readyTarget(fixed), surface,
+            interactiveTarget(fixed) ? VIEW_ACTIONS : GEOMETRY_ACTIONS
+        );
     }
 
     private ViewerLaunch createLaunch(
         long userId,
         UserAccount account,
         BimLwV2ViewerStore.ReadyTarget target,
-        BimLwV2ViewerSurface surface
+        BimLwV2ViewerSurface surface,
+        Set<ViewerAction> actions
     ) {
         String launchCode = tokens.newLaunchCode();
         Instant expiresAt = clock.instant().plus(LAUNCH_TTL);
@@ -141,7 +177,7 @@ public class BimLwV2ViewerAccessService {
             Long.toString(target.revisionId()),
             target.artifactSetDigest(),
             expiresAt,
-            VIEW_ACTIONS
+            actions
         );
     }
 
@@ -253,6 +289,8 @@ public class BimLwV2ViewerAccessService {
             now.plus(SESSION_TTL)
         );
         requireCurrent(session, account);
+        Set<ViewerAction> actions = interactive(session)
+            ? VIEW_ACTIONS : GEOMETRY_ACTIONS;
         return new ViewerSession(
             sessionHandle,
             Long.toString(session.projectId()),
@@ -260,7 +298,7 @@ public class BimLwV2ViewerAccessService {
             Long.toString(session.revisionId()),
             session.artifactSetDigest(),
             session.expiresAt(),
-            VIEW_ACTIONS
+            actions
         );
     }
 
@@ -396,6 +434,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.SessionRecord session = requireViewerSession(
             userId, projectId, sessionHandle, surface
         );
+        requireInteractive(session);
         return componentPage(session, sessionHandle, normalizedSearch, pageSize, cursor);
     }
 
@@ -414,6 +453,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.SessionRecord session = requireViewerSession(
             projectId, sessionHandle, surface
         );
+        requireInteractive(session);
         return componentPage(
             session, sessionHandle, normalizeSearch(search), pageSize, cursor
         );
@@ -683,9 +723,11 @@ public class BimLwV2ViewerAccessService {
                 HttpStatus.UNAUTHORIZED
             );
         }
-        BimLwV2ViewerStore.ReadyTarget current = requireCompleteTarget(
-            session.projectId(), session.modelId(), session.revisionId()
+        FixedReadyTarget fixed = previewStore.requireFixedReady(
+            session.projectId(), session.modelId(), session.revisionId(),
+            ReadinessLevel.GEOMETRY_READY, false
         );
+        BimLwV2ViewerStore.ReadyTarget current = readyTarget(fixed);
         if (current.fileId() != session.fileId()
             || current.sourceObjectVersionId() != session.sourceObjectVersionId()
             || current.artifactSetId() != session.artifactSetId()
@@ -693,6 +735,73 @@ public class BimLwV2ViewerAccessService {
             || !current.artifactSetDigest().equals(session.artifactSetDigest())) {
             throw sourceChanged();
         }
+    }
+
+    private boolean interactive(BimLwV2ViewerStore.SessionRecord session) {
+        try {
+            FixedReadyTarget target = previewStore.requireFixedReady(
+                session.projectId(), session.modelId(), session.revisionId(),
+                ReadinessLevel.INTERACTIVE_READY, false
+            );
+            return exact(session, readyTarget(target));
+        } catch (BusinessException unavailable) {
+            if ("BIM_LW_INTERACTIVE_NOT_READY".equals(unavailable.getCode())) {
+                return false;
+            }
+            throw unavailable;
+        }
+    }
+
+    private boolean interactiveTarget(FixedReadyTarget geometry) {
+        try {
+            FixedReadyTarget interactive = previewStore.requireFixedReady(
+                geometry.projectId(), geometry.modelId(), geometry.revisionId(),
+                ReadinessLevel.INTERACTIVE_READY, false
+            );
+            return sameTarget(geometry, interactive);
+        } catch (BusinessException unavailable) {
+            if ("BIM_LW_INTERACTIVE_NOT_READY".equals(unavailable.getCode())) {
+                return false;
+            }
+            throw unavailable;
+        }
+    }
+
+    private void requireInteractive(BimLwV2ViewerStore.SessionRecord session) {
+        if (!interactive(session)) {
+            throw new BusinessException(
+                "BIM_LW_VIEWER_COMPONENTS_NOT_READY",
+                "当前模型仅支持几何预览，构件树和属性仍在准备中。",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
+    }
+
+    private static boolean exact(
+        BimLwV2ViewerStore.SessionRecord session,
+        BimLwV2ViewerStore.ReadyTarget target
+    ) {
+        return target.fileId() == session.fileId()
+            && target.sourceObjectVersionId() == session.sourceObjectVersionId()
+            && target.artifactSetId() == session.artifactSetId()
+            && target.pointerEpoch() == session.pointerEpoch()
+            && target.artifactSetDigest().equals(session.artifactSetDigest());
+    }
+
+    private static boolean sameTarget(FixedReadyTarget left, FixedReadyTarget right) {
+        return left.fileId() == right.fileId()
+            && left.sourceObjectVersionId() == right.sourceObjectVersionId()
+            && left.artifactSetId() == right.artifactSetId()
+            && left.pointerEpoch() == right.pointerEpoch()
+            && left.artifactSetDigest().equals(right.artifactSetDigest());
+    }
+
+    private static BimLwV2ViewerStore.ReadyTarget readyTarget(FixedReadyTarget target) {
+        return new BimLwV2ViewerStore.ReadyTarget(
+            target.projectId(), target.modelId(), target.fileId(), target.revisionId(),
+            target.sourceObjectVersionId(), target.artifactSetId(),
+            target.artifactSetDigest(), target.pointerEpoch()
+        );
     }
 
     private String artifactHandle(

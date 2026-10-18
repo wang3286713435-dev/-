@@ -1,0 +1,142 @@
+package com.zhuoyu.delivery.integration.bimlw;
+
+import com.zhuoyu.delivery.shared.api.ApiResponse;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewComponentPage;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewComponentProperties;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicExchangeRequest;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerContext;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerResourceCatalog;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
+import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHttpResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
+import java.time.Duration;
+import java.time.Instant;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@ConditionalOnProperty(name = "delivery.bim-lw.public-viewer.enabled", havingValue = "true")
+public class PublicBimLwPreviewController {
+
+    private static final String ROOT = "/api/public/bim-lw/model-preview";
+
+    private final BimLwPreviewShareService service;
+
+    public PublicBimLwPreviewController(BimLwPreviewShareService service) {
+        this.service = service;
+    }
+
+    @PostMapping(ROOT + "/shares:exchange")
+    @Operation(operationId = "exchangePublicBimLwPreviewShare")
+    public ResponseEntity<ApiResponse<PublicViewerContext>> exchange(
+        @Valid @RequestBody PublicExchangeRequest request
+    ) {
+        var exchange = service.exchange(request.shareToken());
+        long maxAge = Math.max(0L, Duration.between(
+            Instant.now(), exchange.sessionExpiresAt()
+        ).toSeconds());
+        ResponseCookie cookie = ResponseCookie
+            .from(BimLwPreviewShareService.COOKIE_NAME, exchange.sessionToken())
+            .httpOnly(true)
+            .secure(true)
+            .sameSite("Lax")
+            .path("/")
+            .maxAge(Duration.ofSeconds(maxAge))
+            .build();
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.SET_COOKIE, cookie.toString())
+            .body(ApiResponse.success(exchange.context()));
+    }
+
+    @GetMapping(ROOT + "/session")
+    @Operation(operationId = "readPublicBimLwPreviewContext")
+    public ResponseEntity<ApiResponse<PublicViewerContext>> context(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session
+    ) {
+        return noStore(service.context(session));
+    }
+
+    @GetMapping(ROOT + "/session/resources")
+    @Operation(operationId = "listPublicBimLwPreviewResources")
+    public ResponseEntity<ApiResponse<PublicViewerResourceCatalog>> resources(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session
+    ) {
+        return noStore(service.resources(session));
+    }
+
+    @GetMapping(ROOT + "/session/components")
+    @Operation(operationId = "listPublicBimLwPreviewComponents")
+    public ResponseEntity<ApiResponse<PreviewComponentPage>> components(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session,
+        @RequestParam(required = false) String parentComponentRef,
+        @RequestParam(required = false) String search,
+        @RequestParam(defaultValue = "100") int pageSize,
+        @RequestParam(required = false) String cursor
+    ) {
+        return noStore(service.components(
+            session, parentComponentRef, search, pageSize, cursor
+        ));
+    }
+
+    @GetMapping(ROOT + "/session/components/{componentRef}/properties")
+    @Operation(operationId = "readPublicBimLwPreviewComponentProperties")
+    public ResponseEntity<ApiResponse<PreviewComponentProperties>> properties(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session,
+        @PathVariable String componentRef
+    ) {
+        return noStore(service.properties(session, componentRef));
+    }
+
+    @GetMapping(ROOT + "/session/resources/{resourceHandle}/content")
+    @Operation(operationId = "readPublicBimLwPreviewResource")
+    public ResponseEntity<Resource> content(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session,
+        @PathVariable String resourceHandle,
+        @RequestHeader(name = HttpHeaders.RANGE, required = false) String range
+    ) {
+        return BimLwV2ViewerHttpResponse.content(
+            service.openResource(session, resourceHandle, range)
+        );
+    }
+
+    @RequestMapping(
+        path = ROOT + "/session/resources/{resourceHandle}/content",
+        method = RequestMethod.HEAD
+    )
+    @Operation(operationId = "headPublicBimLwPreviewResource")
+    public ResponseEntity<Void> head(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String session,
+        @PathVariable String resourceHandle
+    ) {
+        return BimLwV2ViewerHttpResponse.head(
+            service.probeResource(session, resourceHandle)
+        );
+    }
+
+    private static <T> ResponseEntity<ApiResponse<T>> noStore(T value) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ApiResponse.success(value));
+    }
+}

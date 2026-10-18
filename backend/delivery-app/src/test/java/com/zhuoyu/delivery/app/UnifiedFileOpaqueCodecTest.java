@@ -80,6 +80,23 @@ class UnifiedFileOpaqueCodecTest {
     }
 
     @Test
+    void bimModelHandlesMatchTheSharedViewerCanonicalReferences() {
+        String model = codec.modelHandle(505L, 74L, 18497L, 73341L);
+        String revision = codec.modelRevisionHandle(505L, 74L, 73341L);
+
+        assertThat(model).isEqualTo(
+            "bmm_740cc6f4760b44d1eca1ae9044c284ce40f81ddb775a249638dce78fc6f31313"
+        );
+        assertThat(revision).isEqualTo(
+            "bmr_15cc16519355d6a8db1fdd8937b114a64e7a1063ab4424cd130355a374ca0213"
+        );
+        assertThatThrownBy(() -> codec.modelHandle(505L, 0L, 18497L, 73341L))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> codec.modelRevisionHandle(506L, 74L, null))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void cursorIsBoundToNamespaceAndQueryContextAndRejectsTampering() {
         String cursor = codec.cursor(
             "0123456789abcdef0123456789abcdef",

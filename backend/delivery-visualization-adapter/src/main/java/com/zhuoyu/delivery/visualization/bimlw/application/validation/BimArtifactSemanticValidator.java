@@ -1225,11 +1225,15 @@ public final class BimArtifactSemanticValidator {
         }
         Map<Long, SpatialProjection> metadata = new HashMap<>();
         String[] nearestStorey = new String[spatial.nodes.size()];
+        Long[] nearestIndexedComponent = new Long[spatial.nodes.size()];
         for (int index = 0; index < spatial.nodes.size(); index++) {
             SpatialNodeRecord node = spatial.nodes.get(index);
             String parentStorey = node.parentIndex() < 0
                 ? null
                 : nearestStorey[node.parentIndex()];
+            Long parentComponentLocalId = node.parentIndex() < 0
+                ? null
+                : nearestIndexedComponent[node.parentIndex()];
             ComponentIdentity byLocalId = components.byLocalId().get(
                 node.localId()
             );
@@ -1250,12 +1254,17 @@ public final class BimArtifactSemanticValidator {
             if (byLocalId != null) {
                 metadata.put(
                     node.localId(),
-                    new SpatialProjection(node.name(), parentStorey)
+                    new SpatialProjection(
+                        node.name(), parentStorey, parentComponentLocalId
+                    )
                 );
             }
             nearestStorey[index] = "IfcBuildingStorey".equals(node.ifcClass())
                 ? node.name()
                 : parentStorey;
+            nearestIndexedComponent[index] = byLocalId == null
+                ? parentComponentLocalId
+                : Long.valueOf(node.localId());
         }
         return new RelationValidation(
             new RelationSummary(
@@ -2343,7 +2352,8 @@ public final class BimArtifactSemanticValidator {
                     name,
                     component.ifcClass(),
                     property == null ? null : property.type(),
-                    spatial == null ? null : spatial.floor()
+                    spatial == null ? null : spatial.floor(),
+                    spatial == null ? null : spatial.parentComponentLocalId()
                 );
             })
             .toList();
@@ -3200,7 +3210,11 @@ public final class BimArtifactSemanticValidator {
     private record PropertyProjection(String name, String type) {
     }
 
-    private record SpatialProjection(String name, String floor) {
+    private record SpatialProjection(
+        String name,
+        String floor,
+        Long parentComponentLocalId
+    ) {
     }
 
     private record RelationValidation(

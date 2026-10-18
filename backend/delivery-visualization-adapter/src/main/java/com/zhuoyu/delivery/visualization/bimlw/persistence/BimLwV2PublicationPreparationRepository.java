@@ -1268,19 +1268,28 @@ public class BimLwV2PublicationPreparationRepository {
                     .addValue("componentName", component.name())
                     .addValue("componentCategory", component.category())
                     .addValue("componentType", component.type())
-                    .addValue("floorName", component.floor()))
+                    .addValue("floorName", component.floor())
+                    .addValue(
+                        "parentComponentLocalId",
+                        component.parentLocalId() == null
+                            ? null
+                            : Long.toString(component.parentLocalId())
+                    )
+                    .addValue("componentExternalId", component.sourceStableId()))
                 .toList();
             int[] inserted = jdbc.batchUpdate("""
                 INSERT INTO visualization_bim_lw_component_projection_rows (
                     artifact_set_id, project_id, model_id, file_id,
                     component_local_id, source_system, source_stable_id,
                     component_identity_id, mapping_status,
-                    component_name, component_category, component_type, floor_name
+                    component_name, component_category, component_type, floor_name,
+                    parent_component_local_id, component_external_id
                 ) VALUES (
                     :artifactSetId, :projectId, :modelId, :fileId,
                     :componentLocalId, :sourceSystem, :sourceStableId,
                     NULL, 'UNMAPPED',
-                    :componentName, :componentCategory, :componentType, :floorName
+                    :componentName, :componentCategory, :componentType, :floorName,
+                    :parentComponentLocalId, :componentExternalId
                 )
                 """, parameters.toArray(MapSqlParameterSource[]::new));
             if (inserted.length != parameters.size()) {

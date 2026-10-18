@@ -15,7 +15,11 @@ import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCode;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.StandardMappingStatus;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerAction;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ReadinessLevel;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareStore;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareStore.FixedReadyTarget;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -43,6 +47,7 @@ class BimLwV2ViewerAccessServiceTest {
     private final ProjectAccessApplicationService projects = mock(ProjectAccessApplicationService.class);
     private final AuthorizationGateway authorization = mock(AuthorizationGateway.class);
     private final BimLwV2ViewerStore store = mock(BimLwV2ViewerStore.class);
+    private final BimLwPreviewShareStore previewStore = mock(BimLwPreviewShareStore.class);
     private final StorageService storage = mock(StorageService.class);
     private final BimLwV2ViewerTokens tokens = mock(BimLwV2ViewerTokens.class);
     private BimLwV2ViewerAccessService service;
@@ -54,6 +59,7 @@ class BimLwV2ViewerAccessServiceTest {
             ProjectAccessApplicationService.class,
             AuthorizationGateway.class,
             BimLwV2ViewerStore.class,
+            BimLwPreviewShareStore.class,
             StorageService.class,
             BimLwV2ViewerTokens.class
         ).isAnnotationPresent(Autowired.class)).isTrue();
@@ -66,6 +72,7 @@ class BimLwV2ViewerAccessServiceTest {
             projects,
             authorization,
             store,
+            previewStore,
             storage,
             tokens,
             Clock.fixed(NOW, ZoneOffset.UTC)
@@ -84,6 +91,12 @@ class BimLwV2ViewerAccessServiceTest {
         )));
         when(store.requireReady(PROJECT, MODEL, REVISION)).thenReturn(target(3L));
         when(store.peekReady(PROJECT, MODEL, REVISION)).thenReturn(target(3L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.GEOMETRY_READY, false
+        )).thenReturn(fixedTarget(ReadinessLevel.GEOMETRY_READY, 3L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.INTERACTIVE_READY, false
+        )).thenReturn(fixedTarget(ReadinessLevel.INTERACTIVE_READY, 3L));
         when(store.listArtifacts(ARTIFACT_SET)).thenReturn(artifacts());
         when(tokens.newLaunchCode()).thenReturn("bimlaunch_launch");
         when(tokens.newSessionHandle()).thenReturn("bimsession_session");
@@ -112,6 +125,80 @@ class BimLwV2ViewerAccessServiceTest {
                 && row.pointerEpoch() == 3L
                 && row.accountAuthVersion() == 9L
         ));
+    }
+
+    @Test
+    void mobileGeometryLaunchAcceptsOpaqueVersionAndExposesOnlyModelAction() {
+        String modelHandle = "bmm_" + "1".repeat(64);
+        String revisionHandle = "bmr_" + "2".repeat(64);
+        when(previewStore.resolveModelId(PROJECT, modelHandle)).thenReturn(MODEL);
+        when(previewStore.resolveRevisionId(PROJECT, MODEL, revisionHandle))
+            .thenReturn(REVISION);
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.GEOMETRY_READY, true
+        )).thenReturn(fixedTarget(ReadinessLevel.GEOMETRY_READY, 3L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.INTERACTIVE_READY, false
+        )).thenThrow(new BusinessException(
+            "BIM_LW_INTERACTIVE_NOT_READY", "not ready",
+            org.springframework.http.HttpStatus.PRECONDITION_FAILED
+        ));
+
+        var launch = service.issueGeometryLaunch(
+            USER, PROJECT, modelHandle, revisionHandle, BimLwV2ViewerSurface.MOBILE
+        );
+
+        assertThat(launch.allowedActions()).containsExactly(ViewerAction.VIEW_MODEL);
+        verify(store).createLaunch(org.mockito.ArgumentMatchers.argThat(row ->
+            row.surface() == BimLwV2ViewerSurface.MOBILE
+                && row.artifactSetId() == ARTIFACT_SET
+        ));
+    }
+
+    @Test
+    void geometryOnlySessionRejectsComponentsUntilInteractiveArtifactsExist() {
+        when(store.requireSession(
+            "d".repeat(64), USER, PROJECT, BimLwV2ViewerSurface.MOBILE, NOW
+        )).thenReturn(session(BimLwV2ViewerSurface.MOBILE, 3L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.INTERACTIVE_READY, false
+        )).thenThrow(new BusinessException(
+            "BIM_LW_INTERACTIVE_NOT_READY", "not ready",
+            org.springframework.http.HttpStatus.PRECONDITION_FAILED
+        ));
+
+        assertThatThrownBy(() -> service.components(
+            USER, PROJECT, "bimsession_session", BimLwV2ViewerSurface.MOBILE,
+            null, 50, null
+        )).isInstanceOf(BusinessException.class)
+            .extracting("code").isEqualTo("BIM_LW_VIEWER_COMPONENTS_NOT_READY");
+
+        verify(store, never()).listComponents(
+            org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyInt(),
+            org.mockito.ArgumentMatchers.anyString()
+        );
+    }
+
+    @Test
+    void geometryOnlyLaunchExchangeKeepsTheSessionButWithholdsComponentActions() {
+        when(store.consumeLaunch(
+            "d".repeat(64), USER, PROJECT, BimLwV2ViewerSurface.MOBILE, NOW,
+            "d".repeat(64), NOW.plusSeconds(900)
+        )).thenReturn(session(BimLwV2ViewerSurface.MOBILE, 3L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.INTERACTIVE_READY, false
+        )).thenThrow(new BusinessException(
+            "BIM_LW_INTERACTIVE_NOT_READY", "not ready",
+            org.springframework.http.HttpStatus.PRECONDITION_FAILED
+        ));
+
+        var session = service.exchangeLaunch(
+            USER, PROJECT, "bimlaunch_launch", BimLwV2ViewerSurface.MOBILE
+        );
+
+        assertThat(session.allowedActions()).containsExactly(ViewerAction.VIEW_MODEL);
     }
 
     @Test
@@ -200,7 +287,9 @@ class BimLwV2ViewerAccessServiceTest {
         when(store.requireSession(
             "d".repeat(64), USER, PROJECT, BimLwV2ViewerSurface.DATAHUB, NOW
         )).thenReturn(session(3L));
-        when(store.requireReady(PROJECT, MODEL, REVISION)).thenReturn(target(4L));
+        when(previewStore.requireFixedReady(
+            PROJECT, MODEL, REVISION, ReadinessLevel.GEOMETRY_READY, false
+        )).thenReturn(fixedTarget(ReadinessLevel.GEOMETRY_READY, 4L));
 
         assertThatThrownBy(() -> service.catalog(
             USER,
@@ -419,6 +508,13 @@ class BimLwV2ViewerAccessServiceTest {
             ARTIFACT_SET,
             DIGEST,
             epoch
+        );
+    }
+
+    private static FixedReadyTarget fixedTarget(ReadinessLevel readiness, long epoch) {
+        return new FixedReadyTarget(
+            PROJECT, MODEL, FILE, REVISION, OBJECT_VERSION, ARTIFACT_SET, DIGEST,
+            "C塔 IFC 模型", "V1", "IFC", readiness, NOW, epoch
         );
     }
 

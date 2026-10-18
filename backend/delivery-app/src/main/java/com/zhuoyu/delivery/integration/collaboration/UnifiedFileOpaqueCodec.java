@@ -92,9 +92,8 @@ public class UnifiedFileOpaqueCodec {
         Long fileId,
         Long revisionId
     ) {
-        return scopedHandle(
-            "bmm_", "M", projectId, modelId, fileId, revisionId
-        );
+        requirePositive(projectId, modelId, fileId, revisionId);
+        return scopedHandle("bmm_", "model", modelId);
     }
 
     public String modelRevisionHandle(
@@ -102,9 +101,8 @@ public class UnifiedFileOpaqueCodec {
         Long modelId,
         Long revisionId
     ) {
-        return scopedHandle(
-            "bmr_", "MR", projectId, modelId, revisionId
-        );
+        requirePositive(projectId, modelId, revisionId);
+        return scopedHandle("bmr_", "revision", revisionId);
     }
 
     public String modelJobHandle(
@@ -296,6 +294,14 @@ public class UnifiedFileOpaqueCodec {
             canonical.append(':').append(value);
         }
         return prefix + sha256(canonical.toString());
+    }
+
+    private static void requirePositive(Long... values) {
+        for (Long value : values) {
+            if (value == null || value <= 0L) {
+                throw invalid();
+            }
+        }
     }
 
     private static String requireText(String value) {

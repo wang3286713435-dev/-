@@ -71,13 +71,13 @@ public class CollaborationBimLwV2ViewerController {
     @Operation(operationId = "createCollaborationBimLwViewerLaunch")
     public ResponseEntity<ApiResponse<ViewerLaunch>> launch(
         @PathVariable long projectId,
-        @PathVariable long modelId,
-        @PathVariable long revisionId,
+        @PathVariable String modelId,
+        @PathVariable String revisionId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
         String workspaceToken
     ) {
         long userId = userId(projectId, workspaceToken);
-        return noStore(viewer.issueLaunch(
+        return noStore(viewer.issueGeometryLaunch(
             userId, projectId, modelId, revisionId, BimLwV2ViewerSurface.COLLAB
         ));
     }

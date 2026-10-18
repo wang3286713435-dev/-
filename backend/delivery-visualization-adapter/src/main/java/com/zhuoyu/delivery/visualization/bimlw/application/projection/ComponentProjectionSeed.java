@@ -70,8 +70,20 @@ public record ComponentProjectionSeed(
         String name,
         String category,
         String type,
-        String floor
+        String floor,
+        Long parentLocalId
     ) {
+        public Component(
+            long localId,
+            String sourceStableId,
+            String name,
+            String category,
+            String type,
+            String floor
+        ) {
+            this(localId, sourceStableId, name, category, type, floor, null);
+        }
+
         public Component {
             if (localId <= 0L) {
                 throw new IllegalArgumentException("localId must be positive");
@@ -81,6 +93,12 @@ public record ComponentProjectionSeed(
             category = requireText(category, "category");
             type = optionalText(type);
             floor = optionalText(floor);
+            if (parentLocalId != null
+                && (parentLocalId <= 0L || parentLocalId == localId)) {
+                throw new IllegalArgumentException(
+                    "parentLocalId must reference a different positive component"
+                );
+            }
         }
     }
 

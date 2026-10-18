@@ -100,7 +100,23 @@ public class PlatformContractOpenApiConfiguration {
         "WorkerNodeView",
         "ProjectBimLwQueueSummary",
         "AutomationPolicyUpdateRequest",
-        "PriorityUpdateResult"
+        "PriorityUpdateResult",
+        "ModelTimeline",
+        "ModelVersion",
+        "CreatePreviewShareRequest",
+        "ExtendPreviewShareRequest",
+        "PreviewShare",
+        "PublicExchangeRequest",
+        "PublicViewerContext",
+        "Vector3",
+        "ComponentBounds",
+        "PreviewComponentSummary",
+        "PreviewComponentPage",
+        "PropertyItem",
+        "PropertyGroup",
+        "PreviewComponentProperties",
+        "PublicViewerResource",
+        "PublicViewerResourceCatalog"
     );
 
     private static final Map<String, List<String>> NULLABLE_FIELDS = nullableFields();
@@ -187,6 +203,13 @@ public class PlatformContractOpenApiConfiguration {
         addEnum(contractComponents, "StandardMappingStatus", List.of(
             "UNMAPPED", "MAPPED", "AMBIGUOUS"
         ));
+        addEnum(contractComponents, "ReadinessLevel", List.of(
+            "NOT_READY", "GEOMETRY_READY", "INTERACTIVE_READY"
+        ));
+        addEnum(contractComponents, "ViewerCapability", List.of(
+            "ROTATE", "PAN", "ZOOM", "PICK", "COMPONENT_TREE",
+            "COMPONENT_SEARCH", "COMPONENT_PROPERTIES"
+        ));
         addGenericEnvelopes(contractComponents);
         addRecursiveMenuChildren(contractComponents);
 
@@ -235,6 +258,12 @@ public class PlatformContractOpenApiConfiguration {
             "standardMappingStatus",
             "StandardMappingStatus"
         );
+        useEnum(components, "ModelVersion", "readiness", "ReadinessLevel");
+        useEnum(components, "PublicViewerContext", "readiness", "ReadinessLevel");
+        useEnumArray(
+            components, "PublicViewerContext", "capabilities", "ViewerCapability"
+        );
+        useEnum(components, "PublicViewerResource", "artifactCode", "ViewerArtifactCode");
 
         restrictString(components, "MobileSessionDto", "tokenType", "Bearer");
         restrictString(components, "MobileViewerLaunchDto", "entryPath", "/mobile-viewer");
@@ -437,6 +466,12 @@ public class PlatformContractOpenApiConfiguration {
             "queuePosition", "priorityClass", "requestOrigin",
             "firstQueuedAt", "queuedForSeconds"
         ));
+        fields.put("ModelVersion", List.of("readyAt", "share"));
+        fields.put("PreviewComponentSummary", List.of(
+            "parentComponentRef", "category", "discipline", "floor",
+            "externalId", "bounds"
+        ));
+        fields.put("PreviewComponentPage", List.of("nextCursor"));
         return Map.copyOf(fields);
     }
 

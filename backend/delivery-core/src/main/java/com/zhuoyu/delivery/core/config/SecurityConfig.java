@@ -83,6 +83,7 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/unread-summary",
                     "/api/collaboration/projects/*/mention-candidates",
                     "/api/collaboration/projects/*/bim-lw/ready-models",
+                    "/api/collaboration/projects/*/bim-lw/models/*/versions",
                     "/api/collaboration/projects/*/bim-lw/viewer-session/artifacts",
                     "/api/collaboration/projects/*/bim-lw/viewer-session/components",
                     "/api/collaboration/projects/*/bim-lw/viewer-session/artifacts/*/content",
@@ -95,6 +96,7 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/audit-events",
                     "/api/collaboration/asset-content/*",
                     "/api/public/model-share-assets/**",
+                    "/api/public/bim-lw/model-preview/**",
                     "/api/public/file-shares/*"
                 ).permitAll()
                 .requestMatchers(HttpMethod.POST,
@@ -129,7 +131,9 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/tasks/*:cancel",
                     "/api/collaboration/projects/*/files-v2/zip-tasks/*/download-tickets",
                     "/api/collaboration/projects/*/bim-lw/models/*/revisions/*/viewer-launches",
+                    "/api/collaboration/projects/*/bim-lw/models/*/revisions/*/preview-shares",
                     "/api/collaboration/projects/*/bim-lw/viewer-launches:exchange",
+                    "/api/public/bim-lw/model-preview/shares:exchange",
                     "/api/collaboration/projects/*/models:prepare-upload",
                     "/api/collaboration/projects/*/models/*/versions:prepare-upload",
                     "/api/collaboration/projects/*/models/*/versions/*/notes",
@@ -148,6 +152,7 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/conversations/*/messages"
                 ).permitAll()
                 .requestMatchers(HttpMethod.HEAD,
+                    "/api/public/bim-lw/model-preview/session/resources/*/content",
                     "/api/collaboration/projects/*/files-v2/zip-content/*",
                     "/api/collaboration/projects/*/bim-lw/viewer-session/artifacts/*/content",
                     "/api/data-steward/projects/*/bim-lw/viewer-session/artifacts/*/content",
@@ -160,11 +165,13 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/uploads/*/entries/*/parts/*"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PATCH,
+                    "/api/collaboration/projects/*/bim-lw/preview-shares/*/expiry",
                     "/api/collaboration/projects/*/models/*/engineering-node",
                     "/api/collaboration/projects/*/files-v2/directories/*/name",
                     "/api/collaboration/projects/*/files-v2/files/*/name"
                 ).permitAll()
                 .requestMatchers(HttpMethod.DELETE,
+                    "/api/collaboration/projects/*/bim-lw/preview-shares/*",
                     "/api/collaboration/projects/*/model-uploads/*"
                 ).permitAll()
                 .requestMatchers(
@@ -245,6 +252,15 @@ public class SecurityConfig {
             "X-Trace-Id", "Accept-Ranges", "Content-Length", "Content-Range"
         ));
         viewer.setMaxAge(300L);
+        CorsConfiguration publicViewer = new CorsConfiguration();
+        publicViewer.setAllowedOrigins(List.of(configuredBimLwViewerOrigin));
+        publicViewer.setAllowedMethods(List.of("GET", "HEAD", "POST", "OPTIONS"));
+        publicViewer.setAllowedHeaders(List.of("Accept", "Content-Type", "Range"));
+        publicViewer.setExposedHeaders(List.of(
+            "X-Trace-Id", "Accept-Ranges", "Content-Length", "Content-Range"
+        ));
+        publicViewer.setAllowCredentials(true);
+        publicViewer.setMaxAge(300L);
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOriginPatterns(corsAllowedOriginPatterns());
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
@@ -254,6 +270,7 @@ public class SecurityConfig {
         ));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/public/file-shares/**", publicFileShare);
+        source.registerCorsConfiguration("/api/public/bim-lw/**", publicViewer);
         source.registerCorsConfiguration(
             "/api/data-steward/projects/*/bim-lw/viewer-session/**", viewer);
         source.registerCorsConfiguration(

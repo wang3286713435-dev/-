@@ -62,10 +62,10 @@ public class MobileBimLwV2ViewerController {
     @Operation(operationId = "createMobileBimLwViewerLaunch")
     public ResponseEntity<ApiResponse<ViewerLaunch>> launch(
         @PathVariable long projectId,
-        @PathVariable long modelId,
-        @PathVariable long revisionId
+        @PathVariable String modelId,
+        @PathVariable String revisionId
     ) {
-        return noStore(viewer.issueLaunch(
+        return noStore(viewer.issueGeometryLaunch(
             userId(), projectId, modelId, revisionId, BimLwV2ViewerSurface.MOBILE
         ));
     }
