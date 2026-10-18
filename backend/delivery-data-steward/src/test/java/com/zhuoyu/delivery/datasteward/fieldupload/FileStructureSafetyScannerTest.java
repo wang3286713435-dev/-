@@ -8,6 +8,8 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 
@@ -152,6 +154,45 @@ class FileStructureSafetyScannerTest {
         assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.REJECTED);
     }
 
+    @Test
+    void acceptsARealMinimalDocxContainer() throws Exception {
+        byte[] docx = zipFixture(
+            "[Content_Types].xml",
+            "<Types><Override PartName=\"/word/document.xml\"/></Types>",
+            "word/document.xml",
+            "<w:document/>"
+        );
+
+        FieldContentSafetyScanner.ScanResult result = new FileStructureSafetyScanner().scan(
+            new ByteArrayInputStream(docx),
+            "项目周报.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            (long) docx.length
+        );
+
+        assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.SAFE);
+    }
+
+    @Test
+    void rejectsAnOfficeExtensionWhoseContainerBelongsToAnotherOfficeFamily() throws Exception {
+        byte[] xlsx = zipFixture(
+            "[Content_Types].xml",
+            "<Types><Override PartName=\"/xl/workbook.xml\"/></Types>",
+            "xl/workbook.xml",
+            "<workbook/>"
+        );
+
+        FieldContentSafetyScanner.ScanResult result = new FileStructureSafetyScanner().scan(
+            new ByteArrayInputStream(xlsx),
+            "伪装周报.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            (long) xlsx.length
+        );
+
+        assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.REJECTED);
+        assertThat(result.code()).isEqualTo("FIELD_UPLOAD_FILE_STRUCTURE_INVALID");
+    }
+
     private byte[] encodedImage(String format) throws Exception {
         BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -171,5 +212,17 @@ class FileStructureSafetyScannerTest {
         bytes.put("meta".getBytes(StandardCharsets.US_ASCII));
         bytes.putInt(0);
         return bytes.array();
+    }
+
+    private byte[] zipFixture(String... nameAndContent) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(output)) {
+            for (int index = 0; index < nameAndContent.length; index += 2) {
+                zip.putNextEntry(new ZipEntry(nameAndContent[index]));
+                zip.write(nameAndContent[index + 1].getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return output.toByteArray();
     }
 }

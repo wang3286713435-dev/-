@@ -324,6 +324,73 @@ public class ControlledNasRepository {
         String versionNo,
         Long operatorId
     ) {
+        return insertObjectUploadedFile(
+            assetUuid,
+            projectId,
+            logicalDirectoryId,
+            originalName,
+            fileKind,
+            mimeType,
+            sizeBytes,
+            storageUri,
+            logicalPath,
+            checksum,
+            discipline,
+            versionNo,
+            "USER_UPLOAD",
+            operatorId
+        );
+    }
+
+    public Long insertMobileUploadedFile(
+        String assetUuid,
+        Long projectId,
+        Long logicalDirectoryId,
+        String originalName,
+        String fileKind,
+        String mimeType,
+        Long sizeBytes,
+        String storageUri,
+        String logicalPath,
+        String checksum,
+        String discipline,
+        String versionNo,
+        Long operatorId
+    ) {
+        return insertObjectUploadedFile(
+            assetUuid,
+            projectId,
+            logicalDirectoryId,
+            originalName,
+            fileKind,
+            mimeType,
+            sizeBytes,
+            storageUri,
+            logicalPath,
+            checksum,
+            discipline,
+            versionNo,
+            "MOBILE",
+            operatorId
+        );
+    }
+
+    private Long insertObjectUploadedFile(
+        String assetUuid,
+        Long projectId,
+        Long logicalDirectoryId,
+        String originalName,
+        String fileKind,
+        String mimeType,
+        Long sizeBytes,
+        String storageUri,
+        String logicalPath,
+        String checksum,
+        String discipline,
+        String versionNo,
+        String sourceType,
+        Long operatorId
+    ) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
             INSERT INTO data_file_resources (
@@ -335,7 +402,7 @@ public class ControlledNasRepository {
             ) VALUES (
                 :assetUuid, :projectId, :originalName, :fileKind, :mimeType, :sizeBytes,
                 :storageUri, 'OBJECT_STORAGE', NULL, :logicalPath, :logicalDirectoryId, SHA2(:storageUri, 256),
-                :checksum, :discipline, :discipline, 'USER_UPLOAD', :versionNo,
+                :checksum, :discipline, :discipline, :sourceType, :versionNo,
                 'PROCESSED', CURRENT_TIMESTAMP, 'APPROVED', 'HIGH',
                 CURRENT_TIMESTAMP, :operatorId, :operatorId
             )
@@ -351,6 +418,7 @@ public class ControlledNasRepository {
             .addValue("logicalPath", logicalPath)
             .addValue("checksum", blankToNull(checksum))
             .addValue("discipline", blankToNull(discipline))
+            .addValue("sourceType", sourceType)
             .addValue("versionNo", versionNo)
             .addValue("operatorId", operatorId), keyHolder);
         return keyHolder.getKey().longValue();

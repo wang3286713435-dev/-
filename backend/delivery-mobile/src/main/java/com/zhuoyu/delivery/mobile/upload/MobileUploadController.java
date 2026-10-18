@@ -45,6 +45,7 @@ public class MobileUploadController {
         @RequestParam String batchId,
         @RequestParam int batchSize,
         @RequestParam int batchIndex,
+        @RequestParam(name = "originalFileName", required = false) String originalFileName,
         @RequestParam(name = "description", required = false) String description
     ) {
         features.requireUpload();
@@ -57,6 +58,7 @@ public class MobileUploadController {
             batchSize,
             batchIndex,
             file,
+            originalFileName,
             description
         )));
     }

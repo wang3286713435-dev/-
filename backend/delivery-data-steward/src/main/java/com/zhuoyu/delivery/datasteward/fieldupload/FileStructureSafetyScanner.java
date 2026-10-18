@@ -36,7 +36,35 @@ public final class FileStructureSafetyScanner implements FieldContentSafetyScann
         if ("application/pdf".equals(normalizedType) && hasExtension(fileName, ".pdf")) {
             return validatePdf(input, sizeBytes);
         }
+        if (isDocumentType(normalizedType)) {
+            return validateDocument(input, fileName, normalizedType, sizeBytes);
+        }
         return invalidStructure();
+    }
+
+    private boolean isDocumentType(String contentType) {
+        return contentType.startsWith("application/") || "text/plain".equals(contentType)
+            || "image/vnd.dwg".equals(contentType);
+    }
+
+    private ScanResult validateDocument(
+        InputStream input,
+        String fileName,
+        String expectedContentType,
+        Long sizeBytes
+    ) {
+        if (sizeBytes == null || sizeBytes <= 0) {
+            return invalidStructure();
+        }
+        try {
+            FieldUploadDocumentTypeDetector.DetectedDocument detected =
+                new FieldUploadDocumentTypeDetector().detect(input, fileName, sizeBytes);
+            return expectedContentType.equals(detected.contentType())
+                ? ScanResult.safe()
+                : invalidStructure();
+        } catch (IOException | RuntimeException exception) {
+            return invalidStructure();
+        }
     }
 
     private ScanResult validateImage(InputStream input, String expectedFormat, Long sizeBytes) {

@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,6 +70,7 @@ class FieldUploadApplicationServiceTest {
             repository,
             new FieldUploadPolicy(),
             new FieldUploadBatchPolicy(),
+            new FieldUploadDocumentTypeDetector(),
             scanner,
             storage,
             commit,
@@ -212,6 +214,120 @@ class FieldUploadApplicationServiceTest {
         );
         verify(storage).tryRemoveMobileUploadArtifact(plan.quarantine());
         verify(storage, never()).tryRemoveMobileUploadArtifact(plan.promoted());
+        verify(permissions, times(2)).findByUserAndProject(USER_ID, PROJECT_ID);
+    }
+
+    @Test
+    void uploadsGeneralDocumentWithServerDetectedTypeAndUnifiedCommit() throws Exception {
+        byte[] text = "weekly coordination note\n".getBytes();
+        MockMultipartFile file = new MockMultipartFile(
+            "file", "wx-temp.bin", "application/octet-stream", text
+        );
+        Upload reserved = new Upload(
+            UPLOAD_ID, PROJECT_ID, USER_ID, IDEMPOTENCY_KEY, 51L, 2, BATCH_ID,
+            BatchKind.DOCUMENT, 3, UploadState.UPLOADING, null,
+            "周报.txt", "周报_uploaded.txt", "application/octet-stream", text.length,
+            null, 1, "协调记录", null, null, NOW.minusSeconds(10), NOW
+        );
+        MobileUploadObjectPlan plan = plan();
+        when(repository.reserve(
+            eq(PROJECT_ID), eq(USER_ID), eq(BATCH_ID), eq(BatchKind.DOCUMENT),
+            eq(3), eq(2), eq(IDEMPOTENCY_KEY), eq("周报.txt"), anyString(),
+            eq("application/octet-stream"), eq((long) text.length), eq("协调记录")
+        )).thenReturn(reserved);
+        when(repository.markScanning(PROJECT_ID, USER_ID, UPLOAD_ID)).thenReturn(1);
+        when(storage.planMobileUploadObjects()).thenReturn(plan);
+        when(repository.planArtifact(
+            eq(PROJECT_ID), eq(USER_ID), eq(UPLOAD_ID), any(),
+            anyString(), anyString(), anyString()
+        )).thenAnswer(invocation -> artifact(
+            invocation.getArgument(3), ArtifactState.PLANNED
+        ));
+        StorageService.ObjectWriteResult quarantine = writeResult(
+            plan.quarantine(), "application/octet-stream", text.length
+        );
+        StorageService.ObjectWriteResult promoted = writeResult(
+            plan.promoted(), "text/plain", text.length
+        );
+        when(storage.writeMobileUploadQuarantine(
+            any(), eq("application/octet-stream"), eq((long) text.length), any()
+        )).thenReturn(quarantine);
+        when(storage.openMobileUploadQuarantine(any()))
+            .thenAnswer(invocation -> new ByteArrayInputStream(text));
+        when(repository.recordDetectedContentType(
+            PROJECT_ID, USER_ID, UPLOAD_ID, "text/plain"
+        )).thenReturn(1);
+        when(scanner.scan(any(), anyString(), eq("text/plain"), eq((long) text.length)))
+            .thenReturn(ScanResult.safe());
+        when(storage.promoteMobileUploadQuarantine(
+            any(), eq(CHECKSUM), eq("text/plain"), eq((long) text.length)
+        )).thenReturn(promoted);
+        when(commit.commit(
+            eq(UPLOAD_ID), eq(USER_ID), eq(PROJECT_ID), anyString(),
+            eq("text/plain"), eq(FieldUploadPolicy.UploadKind.DOCUMENT),
+            eq("协调记录"), eq(promoted)
+        )).thenReturn(new FieldUploadCommitService.CommitResult(92L, 19L, 302L));
+        when(repository.findArtifact(
+            PROJECT_ID, USER_ID, UPLOAD_ID, ArtifactRole.QUARANTINE
+        )).thenReturn(java.util.Optional.of(
+            artifact(ArtifactRole.QUARANTINE, ArtifactState.CLEANUP_PENDING)
+        ));
+        when(storage.tryRemoveMobileUploadArtifact(any())).thenReturn(true);
+
+        FieldUploadDtos.FieldUploadResponse response = service.upload(
+            USER_ID, PROJECT_ID, IDEMPOTENCY_KEY, BATCH_ID, 3, 2,
+            file, "../../周报.txt", "协调记录"
+        );
+
+        assertThat(response.state()).isEqualTo(FieldUploadDtos.UploadState.AVAILABLE);
+        assertThat(response.fileId()).isEqualTo(92L);
+        assertThat(response.contentType()).isEqualTo("text/plain");
+        InOrder order = inOrder(storage, scanner, commit);
+        order.verify(storage).writeMobileUploadQuarantine(
+            any(), eq("application/octet-stream"), eq((long) text.length), any()
+        );
+        order.verify(storage, times(2)).openMobileUploadQuarantine(any());
+        order.verify(scanner).scan(
+            any(), eq("周报_uploaded.txt"), eq("text/plain"), eq((long) text.length)
+        );
+        order.verify(storage).promoteMobileUploadQuarantine(
+            any(), eq(CHECKSUM), eq("text/plain"), eq((long) text.length)
+        );
+        order.verify(commit).commit(
+            eq(UPLOAD_ID), eq(USER_ID), eq(PROJECT_ID), eq("周报_uploaded.txt"),
+            eq("text/plain"), eq(FieldUploadPolicy.UploadKind.DOCUMENT),
+            eq("协调记录"), eq(promoted)
+        );
+        verify(repository).recordDetectedContentType(
+            PROJECT_ID, USER_ID, UPLOAD_ID, "text/plain"
+        );
+        verify(permissions, times(2)).findByUserAndProject(USER_ID, PROJECT_ID);
+    }
+
+    @Test
+    void permissionRevokedDuringScanPreventsPromotionAndCommit() throws Exception {
+        Upload reserved = upload(UploadState.UPLOADING, null, null, null);
+        MobileUploadObjectPlan plan = plan();
+        stubUntilScan(reserved, plan);
+        when(scanner.scan(any(), anyString(), anyString(), anyLong()))
+            .thenReturn(ScanResult.safe());
+        when(permissions.findByUserAndProject(USER_ID, PROJECT_ID))
+            .thenReturn(
+                List.of(new PermissionGrant("DATA_STEWARD_FIELD_UPLOAD", "现场资料上传")),
+                List.of()
+            );
+
+        assertThatThrownBy(() -> service.upload(
+            USER_ID, PROJECT_ID, IDEMPOTENCY_KEY, BATCH_ID, 1, 0, pdf(), null
+        )).isInstanceOfSatisfying(BusinessException.class, error ->
+            assertThat(error.getCode()).isEqualTo("FIELD_UPLOAD_FORBIDDEN"));
+
+        verify(storage, never()).promoteMobileUploadQuarantine(
+            any(), anyString(), anyString(), anyLong()
+        );
+        verify(commit, never()).commit(
+            anyLong(), anyLong(), anyLong(), anyString(), anyString(), any(), any(), any()
+        );
     }
 
     @Test
@@ -555,14 +671,22 @@ class FieldUploadApplicationServiceTest {
     private StorageService.ObjectWriteResult writeResult(
         MobileUploadArtifactReference ref
     ) {
+        return writeResult(ref, "application/pdf", PDF.length);
+    }
+
+    private StorageService.ObjectWriteResult writeResult(
+        MobileUploadArtifactReference ref,
+        String contentType,
+        long sizeBytes
+    ) {
         return new StorageService.ObjectWriteResult(
             "MINIO",
             ref.bucket(),
             ref.objectKey(),
             "etag",
             CHECKSUM,
-            "application/pdf",
-            (long) PDF.length,
+            contentType,
+            sizeBytes,
             ref.objectKeyDigest(),
             NOW
         );

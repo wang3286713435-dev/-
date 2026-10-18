@@ -54,6 +54,7 @@ class MobileUploadControllerTest {
             1,
             0,
             file,
+            "项目周报.docx",
             "现场记录"
         )).thenReturn(available);
 
@@ -64,6 +65,7 @@ class MobileUploadControllerTest {
             "batch-20260723-0001",
             1,
             0,
+            "项目周报.docx",
             "现场记录"
         );
 

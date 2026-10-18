@@ -214,6 +214,60 @@ class FieldUploadRepositoryTest {
     }
 
     @Test
+    void recordsServerDetectedDocumentTypeOnlyWhileTheDocumentIsScanning() {
+        FieldUploadRepository.Upload upload = repository.reserve(
+            7L,
+            11L,
+            "batch-document-0001",
+            FieldUploadRepository.BatchKind.DOCUMENT,
+            3,
+            0,
+            "upload-document-0001",
+            "项目周报.docx",
+            "项目周报.docx",
+            "application/octet-stream",
+            512L,
+            null
+        );
+        repository.markScanning(7L, 11L, upload.id());
+
+        assertThat(repository.recordDetectedContentType(
+            7L,
+            11L,
+            upload.id(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )).isEqualTo(1);
+        assertThat(repository.find(7L, 11L, upload.id()).orElseThrow().detectedContentType())
+            .isEqualTo(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            );
+        FieldUploadRepository.Upload replay = repository.reserve(
+            7L,
+            11L,
+            "batch-document-0001",
+            FieldUploadRepository.BatchKind.DOCUMENT,
+            3,
+            0,
+            "upload-document-0001",
+            "项目周报.docx",
+            "项目周报.docx",
+            "application/octet-stream",
+            512L,
+            null
+        );
+        assertThat(replay.id()).isEqualTo(upload.id());
+        assertThatThrownBy(() -> repository.recordDetectedContentType(
+            8L,
+            11L,
+            upload.id(),
+            "application/zip"
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting(error -> ((BusinessException) error).getCode())
+            .isEqualTo("FIELD_UPLOAD_NOT_FOUND");
+    }
+
+    @Test
     void rejectsEitherUnfinishedStateOnlyWhenTheExpectedStateMatches() {
         FieldUploadRepository.Upload uploading = reservePhoto(
             "batch-photo-00000006",

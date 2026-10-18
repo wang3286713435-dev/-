@@ -39,6 +39,7 @@ public class FieldUploadApplicationService {
     private final FieldUploadRepository repository;
     private final FieldUploadPolicy policy;
     private final FieldUploadBatchPolicy batchPolicy;
+    private final FieldUploadDocumentTypeDetector documentTypeDetector;
     private final FieldContentSafetyScanner safetyScanner;
     private final StorageService storage;
     private final FieldUploadCommitService commitService;
@@ -50,6 +51,7 @@ public class FieldUploadApplicationService {
         FieldUploadRepository repository,
         FieldUploadPolicy policy,
         FieldUploadBatchPolicy batchPolicy,
+        FieldUploadDocumentTypeDetector documentTypeDetector,
         FieldContentSafetyScanner safetyScanner,
         StorageService storage,
         FieldUploadCommitService commitService,
@@ -60,6 +62,7 @@ public class FieldUploadApplicationService {
         this.repository = repository;
         this.policy = policy;
         this.batchPolicy = batchPolicy;
+        this.documentTypeDetector = documentTypeDetector;
         this.safetyScanner = safetyScanner;
         this.storage = storage;
         this.commitService = commitService;
@@ -76,17 +79,45 @@ public class FieldUploadApplicationService {
         MultipartFile file,
         String note
     ) {
+        return upload(
+            userId,
+            projectId,
+            idempotencyKey,
+            batchId,
+            batchSize,
+            batchIndex,
+            file,
+            null,
+            note
+        );
+    }
+
+    public FieldUploadResponse upload(
+        Long userId,
+        Long projectId,
+        String idempotencyKey,
+        String batchId,
+        int batchSize,
+        int batchIndex,
+        MultipartFile file,
+        String originalFileName,
+        String note
+    ) {
         requireUploadAccess(userId, projectId);
         if (file == null || file.isEmpty()) {
             throw new BusinessException(
                 "FIELD_UPLOAD_FILE_REQUIRED",
-                "请选择要上传的照片或 PDF",
+                "请选择要上传的照片或微信文件",
                 HttpStatus.BAD_REQUEST
             );
         }
 
         String checkedKey = policy.validateIdempotencyKey(idempotencyKey);
-        FieldUploadPolicy.ValidatedUpload validated = validateFile(file, note);
+        FieldUploadPolicy.ValidatedUpload validated = validateFile(
+            file,
+            originalFileName,
+            note
+        );
         FieldUploadBatchPolicy.ValidatedBatch batch = batchPolicy.validate(
             batchId,
             batchSize,
@@ -191,14 +222,20 @@ public class FieldUploadApplicationService {
                 ArtifactState.PLANNED,
                 ArtifactState.HELD
             );
-            ScanResult scan = scan(plan, reserved.safeName(), validated);
+            FieldUploadPolicy.ValidatedUpload detected = detectDocumentType(
+                plan,
+                reserved,
+                validated
+            );
+            ScanResult scan = scan(plan, reserved.safeName(), detected);
             requireSafeScan(scan);
+            requireUploadAccess(userId, projectId);
             StorageService.ObjectWriteResult promoted =
                 storage.promoteMobileUploadQuarantine(
                     plan,
                     quarantine.checksum(),
-                    validated.contentType(),
-                    validated.sizeBytes()
+                    detected.contentType(),
+                    detected.sizeBytes()
                 );
             repository.transitionArtifact(
                 projectId,
@@ -214,9 +251,9 @@ public class FieldUploadApplicationService {
                     userId,
                     projectId,
                     reserved.safeName(),
-                    validated.contentType(),
-                    validated.kind(),
-                    validated.note(),
+                    detected.contentType(),
+                    detected.kind(),
+                    detected.note(),
                     promoted
                 );
             cleanupArtifact(
@@ -239,11 +276,11 @@ public class FieldUploadApplicationService {
                 committed.fileId(),
                 reserved.originalName(),
                 reserved.safeName(),
-                validated.contentType(),
-                validated.sizeBytes(),
+                detected.contentType(),
+                detected.sizeBytes(),
                 promoted.checksum(),
                 reserved.attemptCount(),
-                validated.note(),
+                detected.note(),
                 null,
                 null,
                 reserved.createdAt(),
@@ -338,6 +375,34 @@ public class FieldUploadApplicationService {
         }
     }
 
+    private FieldUploadPolicy.ValidatedUpload detectDocumentType(
+        MobileUploadObjectPlan plan,
+        Upload reserved,
+        FieldUploadPolicy.ValidatedUpload validated
+    ) throws IOException {
+        if (validated.kind() != FieldUploadPolicy.UploadKind.DOCUMENT) {
+            return validated;
+        }
+        FieldUploadPolicy.ValidatedUpload detected;
+        try (InputStream input = storage.openMobileUploadQuarantine(plan.quarantine())) {
+            detected = policy.withDetectedDocumentType(
+                validated,
+                documentTypeDetector.detect(
+                    input,
+                    reserved.originalName(),
+                    validated.sizeBytes()
+                ).contentType()
+            );
+        }
+        repository.recordDetectedContentType(
+            reserved.projectId(),
+            reserved.userId(),
+            reserved.id(),
+            detected.contentType()
+        );
+        return detected;
+    }
+
     private void requireSafeScan(ScanResult scan) {
         if (scan != null && scan.decision() == Decision.SAFE) {
             return;
@@ -360,20 +425,28 @@ public class FieldUploadApplicationService {
 
     private FieldUploadPolicy.ValidatedUpload validateFile(
         MultipartFile file,
+        String requestedOriginalFileName,
         String note
     ) {
+        String originalFileName = requestedOriginalFileName == null
+            || requestedOriginalFileName.isBlank()
+            ? file.getOriginalFilename()
+            : requestedOriginalFileName;
+        boolean generalDocumentRequest = requestedOriginalFileName != null
+            && !requestedOriginalFileName.isBlank();
         try (InputStream input = file.getInputStream()) {
             return policy.validate(
-                file.getOriginalFilename(),
+                originalFileName,
                 file.getContentType(),
                 file.getSize(),
                 input.readNBytes(32),
-                note
+                note,
+                generalDocumentRequest
             );
         } catch (IOException exception) {
             throw new BusinessException(
-                "FIELD_UPLOAD_READ_FAILED",
-                "上传文件读取失败",
+                "FIELD_UPLOAD_NETWORK_INTERRUPTED",
+                "上传传输中断，请重试当前文件",
                 HttpStatus.BAD_REQUEST
             );
         }

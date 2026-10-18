@@ -53,6 +53,26 @@ class FieldUploadCommitServiceTest {
     );
 
     @Test
+    void classifiesFilesOnlyFromServerDetectedContentInsteadOfTheirExtension() {
+        assertThat(FieldUploadCommitService.fileKind(
+            FieldUploadPolicy.UploadKind.DOCUMENT,
+            "application/octet-stream"
+        )).isEqualTo("DOCUMENT");
+        assertThat(FieldUploadCommitService.fileKind(
+            FieldUploadPolicy.UploadKind.DOCUMENT,
+            "application/ifc"
+        )).isEqualTo("MODEL");
+        assertThat(FieldUploadCommitService.fileKind(
+            FieldUploadPolicy.UploadKind.DOCUMENT,
+            "application/vnd.autodesk.revit"
+        )).isEqualTo("MODEL");
+        assertThat(FieldUploadCommitService.fileKind(
+            FieldUploadPolicy.UploadKind.DOCUMENT,
+            "image/vnd.dwg"
+        )).isEqualTo("DRAWING");
+    }
+
+    @Test
     void commitsFileVersionEventLedgerAndArtifactStatesAsOneUnit() {
         StorageService.ObjectWriteResult object = object();
         when(directories.requireOrCreateFieldUploadInbox(PROJECT_ID, USER_ID))
@@ -65,7 +85,7 @@ class FieldUploadCommitServiceTest {
             PROJECT_ID,
             "移动端上传/" + SAFE_NAME
         )).thenReturn(false);
-        when(files.insertObjectUploadedFile(
+        when(files.insertMobileUploadedFile(
             anyString(),
             eq(PROJECT_ID),
             eq(DIRECTORY_ID),
@@ -143,7 +163,7 @@ class FieldUploadCommitServiceTest {
             PROJECT_ID,
             "移动端上传/" + SAFE_NAME
         );
-        order.verify(files).insertObjectUploadedFile(
+        order.verify(files).insertMobileUploadedFile(
             anyString(),
             eq(PROJECT_ID),
             eq(DIRECTORY_ID),
@@ -257,7 +277,7 @@ class FieldUploadCommitServiceTest {
             PROJECT_ID,
             "移动端上传/" + SAFE_NAME
         )).thenReturn(false);
-        when(files.insertObjectUploadedFile(
+        when(files.insertMobileUploadedFile(
             anyString(),
             eq(PROJECT_ID),
             eq(DIRECTORY_ID),
@@ -381,7 +401,7 @@ class FieldUploadCommitServiceTest {
                 assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
             }
         );
-        verify(files, never()).insertObjectUploadedFile(
+        verify(files, never()).insertMobileUploadedFile(
             anyString(),
             eq(PROJECT_ID),
             eq(DIRECTORY_ID),

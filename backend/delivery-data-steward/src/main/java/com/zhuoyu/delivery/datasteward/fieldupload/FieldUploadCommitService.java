@@ -92,12 +92,12 @@ public class FieldUploadCommitService {
             }
 
             String assetUuid = UUID.randomUUID().toString();
-            Long fileId = controlledNasRepository.insertObjectUploadedFile(
+            Long fileId = controlledNasRepository.insertMobileUploadedFile(
                 assetUuid,
                 projectId,
                 directory.id(),
                 safeName,
-                fileKind(kind),
+                fileKind(kind, contentType),
                 contentType,
                 object.sizeBytes(),
                 "object://asset/" + assetUuid,
@@ -243,8 +243,22 @@ public class FieldUploadCommitService {
         );
     }
 
-    private static String fileKind(UploadKind kind) {
-        return kind == UploadKind.PDF ? "DOCUMENT" : "OTHER";
+    static String fileKind(UploadKind kind, String contentType) {
+        if (kind == UploadKind.PHOTO) {
+            return "OTHER";
+        }
+        String normalized = contentType.toLowerCase(Locale.ROOT);
+        if (Set.of(
+            "application/ifc",
+            "application/vnd.autodesk.revit",
+            "application/vnd.autodesk.navisworks"
+        ).contains(normalized)) {
+            return "MODEL";
+        }
+        if (Set.of("image/vnd.dwg", "image/vnd.dxf").contains(normalized)) {
+            return "DRAWING";
+        }
+        return "DOCUMENT";
     }
 
     private static void requireId(Long value, String code, String message) {
@@ -299,9 +313,12 @@ public class FieldUploadCommitService {
                 HttpStatus.PRECONDITION_FAILED
             );
         }
-        boolean contentTypeMatchesKind = kind == UploadKind.PDF
-            ? "application/pdf".equals(contentType)
-            : PHOTO_CONTENT_TYPES.contains(contentType);
+        boolean contentTypeMatchesKind = switch (kind) {
+            case PDF -> "application/pdf".equals(contentType);
+            case PHOTO -> PHOTO_CONTENT_TYPES.contains(contentType);
+            case DOCUMENT -> !PHOTO_CONTENT_TYPES.contains(contentType)
+                && !contentType.isBlank();
+        };
         if (!contentTypeMatchesKind) {
             throw new BusinessException(
                 "FIELD_UPLOAD_KIND_MISMATCH",

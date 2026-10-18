@@ -16,6 +16,7 @@ public final class FieldUploadPolicy {
 
     private static final long PHOTO_MAX_BYTES = 30L * 1024 * 1024;
     private static final long PDF_MAX_BYTES = 100L * 1024 * 1024;
+    private static final long DOCUMENT_MAX_BYTES = 100L * 1024 * 1024;
     private static final Set<String> HEIC_BRANDS = Set.of("heic", "heix", "hevc", "hevx");
     private static final Set<String> HEIF_BRANDS = Set.of("mif1", "msf1");
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{16,128}");
@@ -26,6 +27,17 @@ public final class FieldUploadPolicy {
         long sizeBytes,
         byte[] header,
         String note
+    ) {
+        return validate(originalName, claimedContentType, sizeBytes, header, note, false);
+    }
+
+    public ValidatedUpload validate(
+        String originalName,
+        String claimedContentType,
+        long sizeBytes,
+        byte[] header,
+        String note,
+        boolean generalDocumentRequest
     ) {
         String contentType;
         UploadKind kind;
@@ -41,9 +53,12 @@ public final class FieldUploadPolicy {
         } else if (isIsoBaseMediaBrand(header, HEIF_BRANDS)) {
             contentType = "image/heif";
             kind = UploadKind.PHOTO;
-        } else if (isPdf(header)) {
+        } else if (isPdf(header) && !generalDocumentRequest) {
             contentType = "application/pdf";
             kind = UploadKind.PDF;
+        } else if (generalDocumentRequest) {
+            contentType = "application/octet-stream";
+            kind = UploadKind.DOCUMENT;
         } else {
             throw new BusinessException(
                 "FIELD_UPLOAD_TYPE_NOT_ALLOWED",
@@ -52,12 +67,21 @@ public final class FieldUploadPolicy {
             );
         }
         String safeName = safeFileName(originalName);
-        requireMatchingExtension(safeName, contentType);
+        if (kind != UploadKind.DOCUMENT) {
+            requireMatchingExtension(safeName, contentType);
+        }
         if (kind == UploadKind.PHOTO) {
             requireWithinLimit(
                 sizeBytes, PHOTO_MAX_BYTES, "FIELD_UPLOAD_PHOTO_TOO_LARGE", "单张照片不能超过 30MB");
-        } else {
+        } else if (kind == UploadKind.PDF) {
             requireWithinLimit(sizeBytes, PDF_MAX_BYTES, "FIELD_UPLOAD_PDF_TOO_LARGE", "PDF 不能超过 100MB");
+        } else {
+            requireWithinLimit(
+                sizeBytes,
+                DOCUMENT_MAX_BYTES,
+                "FIELD_UPLOAD_DOCUMENT_TOO_LARGE",
+                "单个微信文件不能超过 100MB"
+            );
         }
         return new ValidatedUpload(
             safeName,
@@ -65,6 +89,27 @@ public final class FieldUploadPolicy {
             kind,
             sizeBytes,
             normalizedNote(note)
+        );
+    }
+
+    public ValidatedUpload withDetectedDocumentType(
+        ValidatedUpload upload,
+        String detectedContentType
+    ) {
+        if (upload == null || upload.kind() != UploadKind.DOCUMENT
+            || detectedContentType == null || detectedContentType.isBlank()) {
+            throw new BusinessException(
+                "FIELD_UPLOAD_DOCUMENT_TYPE_INVALID",
+                "微信文件内容类型识别失败",
+                HttpStatus.UNPROCESSABLE_ENTITY
+            );
+        }
+        return new ValidatedUpload(
+            upload.safeFileName(),
+            detectedContentType,
+            upload.kind(),
+            upload.sizeBytes(),
+            upload.note()
         );
     }
 
@@ -222,7 +267,8 @@ public final class FieldUploadPolicy {
 
     public enum UploadKind {
         PHOTO,
-        PDF
+        PDF,
+        DOCUMENT
     }
 
     public record ValidatedUpload(

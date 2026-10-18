@@ -9,6 +9,49 @@ import org.junit.jupiter.api.Test;
 class FieldUploadPolicyTest {
 
     @Test
+    void treatsGeneralFileRequestAsDocumentEvenWhenTheContentIsPdf() {
+        byte[] pdf = "%PDF-1.7\n%%EOF".getBytes();
+
+        FieldUploadPolicy.ValidatedUpload upload = new FieldUploadPolicy().validate(
+            "report.pdf",
+            "application/octet-stream",
+            pdf.length,
+            pdf,
+            null,
+            true
+        );
+
+        assertThat(upload.kind()).isEqualTo(FieldUploadPolicy.UploadKind.DOCUMENT);
+    }
+
+    @Test
+    void enforcesDocumentSizeAndSafeBasename() {
+        FieldUploadPolicy policy = new FieldUploadPolicy();
+        byte[] unknown = new byte[]{1, 2, 3, 4};
+
+        FieldUploadPolicy.ValidatedUpload upload = policy.validate(
+            "../../folder/\u0000project-note.bin",
+            "text/plain",
+            unknown.length,
+            unknown,
+            null,
+            true
+        );
+
+        assertThat(upload.safeFileName()).isEqualTo("project-note.bin");
+        assertThatThrownBy(() -> policy.validate(
+            "large.rvt",
+            "application/octet-stream",
+            100L * 1024 * 1024 + 1,
+            unknown,
+            null,
+            true
+        )).isInstanceOf(BusinessException.class)
+            .extracting(error -> ((BusinessException) error).getCode())
+            .isEqualTo("FIELD_UPLOAD_DOCUMENT_TOO_LARGE");
+    }
+
+    @Test
     void acceptsJpegFromItsActualSignatureInsteadOfTheClaimedMimeType() {
         FieldUploadPolicy policy = new FieldUploadPolicy();
 

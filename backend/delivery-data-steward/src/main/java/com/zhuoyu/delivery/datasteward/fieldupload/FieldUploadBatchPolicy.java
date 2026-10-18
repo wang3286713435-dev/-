@@ -27,6 +27,13 @@ public final class FieldUploadBatchPolicy {
         if (kind == FieldUploadPolicy.UploadKind.PDF && batchSize != 1) {
             throw badRequest("FIELD_UPLOAD_PDF_BATCH_INVALID", "PDF 批次只能包含 1 个文件");
         }
+        if (kind == FieldUploadPolicy.UploadKind.DOCUMENT
+            && (batchSize < 1 || batchSize > 9)) {
+            throw badRequest(
+                "FIELD_UPLOAD_DOCUMENT_BATCH_INVALID",
+                "微信文件批次必须包含 1 至 9 个文件"
+            );
+        }
         if (kind == null) {
             throw badRequest("FIELD_UPLOAD_BATCH_KIND_NOT_ALLOWED", "上传批次文件类型不受支持");
         }
@@ -43,7 +50,7 @@ public final class FieldUploadBatchPolicy {
                 kind == null ? "" : kind.trim().toUpperCase(Locale.ROOT)
             );
         } catch (IllegalArgumentException exception) {
-            throw badRequest("FIELD_UPLOAD_BATCH_KIND_NOT_ALLOWED", "仅支持照片和 PDF 批次");
+            throw badRequest("FIELD_UPLOAD_BATCH_KIND_NOT_ALLOWED", "仅支持照片、PDF 和微信文件批次");
         }
         return validate(batchId, batchSize, batchIndex, parsed);
     }

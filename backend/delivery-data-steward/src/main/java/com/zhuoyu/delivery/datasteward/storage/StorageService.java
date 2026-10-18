@@ -13,6 +13,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
 import io.minio.CopySource;
+import io.minio.Directive;
 import io.minio.ComposeObjectArgs;
 import io.minio.ComposeSource;
 import io.minio.GetBucketVersioningArgs;
@@ -88,7 +89,24 @@ public class StorageService implements ObjectificationReadPort {
         "image/png",
         "image/heic",
         "image/heif",
-        "application/pdf"
+        "application/pdf",
+        "application/octet-stream",
+        "text/plain",
+        "application/zip",
+        "application/ifc",
+        "application/msword",
+        "application/vnd.ms-excel",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.autodesk.revit",
+        "application/vnd.microsoft.portable-executable",
+        "application/vnd.android.package-archive",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/x-ole-storage",
+        "image/vnd.dwg"
     );
     private static final Logger LOGGER =
         LoggerFactory.getLogger(StorageService.class);
@@ -1334,6 +1352,8 @@ public class StorageService implements ObjectificationReadPort {
             provider.client().copyObject(CopyObjectArgs.builder()
                 .bucket(promoted.bucket())
                 .object(promoted.objectKey())
+                .metadataDirective(Directive.REPLACE)
+                .headers(Map.of("Content-Type", canonicalContentType))
                 .source(CopySource.builder()
                     .bucket(quarantine.bucket())
                     .object(quarantine.objectKey())
@@ -1508,7 +1528,7 @@ public class StorageService implements ObjectificationReadPort {
         if (normalized == null || !MOBILE_UPLOAD_CONTENT_TYPES.contains(normalized)) {
             throw new BusinessException(
                 "FIELD_UPLOAD_TYPE_NOT_ALLOWED",
-                "仅支持现场照片和 PDF",
+                "移动上传文件类型不受支持",
                 HttpStatus.BAD_REQUEST
             );
         }

@@ -17,7 +17,7 @@ class MobileUploadV53MysqlIntegrationTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "MINIAPP_DB0_FRESH_URL", matches = ".+")
-    void existingPhotoAndPdfBatchRulesRemainCompatibleAfterV59() throws Exception {
+    void photoPdfAndDocumentBatchRulesRemainCompatibleAfterV103() throws Exception {
         String url = requiredEnvironment("MINIAPP_DB0_FRESH_URL");
         Flyway.configure()
             .dataSource(
@@ -38,10 +38,14 @@ class MobileUploadV53MysqlIntegrationTest {
             insertBatch(connection, "PHOTO", 1);
             insertBatch(connection, "PHOTO", 9);
             insertBatch(connection, "PDF", 1);
+            insertBatch(connection, "DOCUMENT", 1);
+            insertBatch(connection, "DOCUMENT", 9);
 
             assertThatThrownBy(() -> insertBatch(connection, "PHOTO", 10))
                 .isInstanceOf(SQLException.class);
             assertThatThrownBy(() -> insertBatch(connection, "PDF", 2))
+                .isInstanceOf(SQLException.class);
+            assertThatThrownBy(() -> insertBatch(connection, "DOCUMENT", 10))
                 .isInstanceOf(SQLException.class);
 
             try (Statement statement = connection.createStatement();
@@ -51,7 +55,7 @@ class MobileUploadV53MysqlIntegrationTest {
                      WHERE client_batch_id LIKE 'db0-v53-%'
                      """)) {
                 assertThat(result.next()).isTrue();
-                assertThat(result.getInt(1)).isEqualTo(3);
+                assertThat(result.getInt(1)).isEqualTo(5);
             }
         }
     }

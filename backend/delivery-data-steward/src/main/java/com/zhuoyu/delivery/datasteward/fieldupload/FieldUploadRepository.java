@@ -43,6 +43,45 @@ public class FieldUploadRepository {
         return requireStateUpdate(updated, projectId, userId, uploadId);
     }
 
+    public int recordDetectedContentType(
+        Long projectId,
+        Long userId,
+        Long uploadId,
+        String contentType
+    ) {
+        requireText(
+            contentType,
+            "FIELD_UPLOAD_DOCUMENT_TYPE_INVALID",
+            "微信文件内容类型识别失败"
+        );
+        if (contentType.length() > 128) {
+            throw invalid(
+                "FIELD_UPLOAD_DOCUMENT_TYPE_INVALID",
+                "微信文件内容类型识别失败"
+            );
+        }
+        int updated = jdbcTemplate.update("""
+            UPDATE mobile_file_upload_requests
+            SET detected_content_type = :contentType,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :uploadId
+              AND project_id = :projectId
+              AND user_id = :userId
+              AND state = 'SCANNING'
+              AND file_id IS NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM mobile_file_upload_batches batch
+                  WHERE batch.id = mobile_file_upload_requests.batch_id
+                    AND batch.project_id = mobile_file_upload_requests.project_id
+                    AND batch.user_id = mobile_file_upload_requests.user_id
+                    AND batch.kind = 'DOCUMENT'
+              )
+            """, scope(projectId, userId, uploadId)
+            .addValue("contentType", contentType));
+        return requireStateUpdate(updated, projectId, userId, uploadId);
+    }
+
     public int markAvailable(
         Long projectId,
         Long userId,
@@ -436,9 +475,23 @@ public class FieldUploadRepository {
             && upload.expectedSize() == expectedSize
             && Objects.equals(upload.originalName(), originalName)
             && Objects.equals(upload.safeName(), safeName)
-            && Objects.equals(upload.detectedContentType(), detectedContentType)
+            && contentTypeMatches(upload, kind, detectedContentType)
             && upload.sizeBytes() == sizeBytes
             && Objects.equals(upload.note(), normalizeNullable(note));
+    }
+
+    private static boolean contentTypeMatches(
+        Upload upload,
+        BatchKind kind,
+        String requestedContentType
+    ) {
+        if (Objects.equals(upload.detectedContentType(), requestedContentType)) {
+            return true;
+        }
+        return kind == BatchKind.DOCUMENT
+            && "application/octet-stream".equals(requestedContentType)
+            && upload.detectedContentType() != null
+            && !upload.detectedContentType().isBlank();
     }
 
     private List<Batch> lockBatch(Long projectId, Long userId, String clientBatchId) {
@@ -626,7 +679,8 @@ public class FieldUploadRepository {
     private static void validateBatch(BatchKind kind, int expectedSize, int batchIndex) {
         if (kind == null
             || (kind == BatchKind.PHOTO && (expectedSize < 1 || expectedSize > 9))
-            || (kind != BatchKind.PHOTO && expectedSize != 1)
+            || (kind == BatchKind.PDF && expectedSize != 1)
+            || (kind == BatchKind.DOCUMENT && (expectedSize < 1 || expectedSize > 9))
             || batchIndex < 0
             || batchIndex >= expectedSize) {
             throw invalid("FIELD_UPLOAD_BATCH_INVALID", "上传批次规则无效");

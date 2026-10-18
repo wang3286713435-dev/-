@@ -43,16 +43,30 @@ class FieldUploadBatchPolicyTest {
     }
 
     @Test
-    void rejectsDocumentBatchesBecauseV1OnlyAcceptsPhotosAndPdf() {
-        assertThatThrownBy(() -> new FieldUploadBatchPolicy().validate(
+    void acceptsOneToNineDocumentsAndRejectsOutsideTheBoundary() {
+        FieldUploadBatchPolicy policy = new FieldUploadBatchPolicy();
+
+        assertThat(policy.validate(
             "batch-550e8400-e29b-41d4-a716-446655440000",
             1,
             0,
+            FieldUploadPolicy.UploadKind.DOCUMENT
+        ).kind()).isEqualTo(FieldUploadPolicy.UploadKind.DOCUMENT);
+        assertThat(policy.validate(
+            "batch-550e8400-e29b-41d4-a716-446655440000",
+            9,
+            8,
             "DOCUMENT"
+        ).batchSize()).isEqualTo(9);
+        assertThatThrownBy(() -> policy.validate(
+            "batch-550e8400-e29b-41d4-a716-446655440000",
+            10,
+            0,
+            FieldUploadPolicy.UploadKind.DOCUMENT
         ))
             .isInstanceOf(BusinessException.class)
             .extracting(error -> ((BusinessException) error).getCode())
-            .isEqualTo("FIELD_UPLOAD_BATCH_KIND_NOT_ALLOWED");
+            .isEqualTo("FIELD_UPLOAD_DOCUMENT_BATCH_INVALID");
     }
 
     @Test

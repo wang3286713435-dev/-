@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.datasteward.storage.StorageService.MobileUploadObject
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import io.minio.BucketExistsArgs;
 import io.minio.CopyObjectArgs;
+import io.minio.Directive;
 import io.minio.GetObjectArgs;
 import io.minio.GetObjectResponse;
 import io.minio.MinioClient;
@@ -149,6 +150,40 @@ class StorageServiceMobileUploadLifecycleTest {
         assertThat(copy.getValue().source().object())
             .isEqualTo(plan.quarantine().objectKey());
         verify(minio, never()).removeObject(any(RemoveObjectArgs.class));
+    }
+
+    @Test
+    void quarantinesUnknownDocumentsThenReplacesMetadataWithTheServerDetectedType()
+        throws Exception {
+        MobileUploadObjectPlan plan = storage.planMobileUploadObjects();
+
+        storage.writeMobileUploadQuarantine(
+            plan,
+            "application/octet-stream",
+            (long) CONTENT.length,
+            new ByteArrayInputStream(CONTENT)
+        );
+        var promoted = storage.promoteMobileUploadQuarantine(
+            plan,
+            CHECKSUM,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            (long) CONTENT.length
+        );
+
+        ArgumentCaptor<PutObjectArgs> put = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(minio).putObject(put.capture());
+        assertThat(put.getValue().contentType()).isEqualTo("application/octet-stream");
+        ArgumentCaptor<CopyObjectArgs> copy = ArgumentCaptor.forClass(CopyObjectArgs.class);
+        verify(minio).copyObject(copy.capture());
+        assertThat(copy.getValue().metadataDirective()).isEqualTo(Directive.REPLACE);
+        assertThat(copy.getValue().headers().get("Content-Type"))
+            .containsExactly(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            );
+        assertThat(promoted.contentType())
+            .isEqualTo(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            );
     }
 
     @Test
