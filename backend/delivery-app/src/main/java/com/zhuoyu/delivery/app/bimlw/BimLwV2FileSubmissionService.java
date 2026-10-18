@@ -105,6 +105,29 @@ public class BimLwV2FileSubmissionService {
         );
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SubmissionResult submitAutomaticExact(
+        Long serviceUserId,
+        ExpectedSubmissionSource expected
+    ) {
+        BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
+        BimLwV2ExistingModelAdoptionService.AdoptedModel source =
+            adoption.adoptForAutomation(
+                serviceUserId, expected.projectId(), expected.fileId()
+            );
+        if (!expected.matches(source)) {
+            throw new com.zhuoyu.delivery.shared.exception.BusinessException(
+                "BIM_LW_SOURCE_CHANGED",
+                "当前模型版本已变化，请刷新后重试",
+                org.springframework.http.HttpStatus.CONFLICT
+            );
+        }
+        return submitAdopted(
+            serviceUserId, source, target, true,
+            "AUTO_NORMAL", "AUTO", "SYSTEM"
+        );
+    }
+
     private SubmissionResult submitAdopted(
         Long userId,
         BimLwV2ExistingModelAdoptionService.AdoptedModel source,

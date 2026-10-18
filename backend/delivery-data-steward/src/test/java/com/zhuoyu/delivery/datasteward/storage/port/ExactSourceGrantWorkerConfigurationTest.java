@@ -47,6 +47,19 @@ class ExactSourceGrantWorkerConfigurationTest {
     }
 
     @Test
+    void autoDiscoveryCreatesCanonicalAuthorityWithoutStartingAnyWorker() {
+        runner.withPropertyValues(
+            "delivery.bim-lw.activation.worker=false",
+            "delivery.bim-lw.remote-gateway.enabled=false",
+            "delivery.file-delivery.worker-enabled=false",
+            "delivery.bim-lw.automation.discovery-enabled=true"
+        ).run(context -> {
+            assertThat(context).hasSingleBean(ExactSourceGrantIssuer.class);
+            assertThat(context).hasSingleBean(ExactSourceGrantValidator.class);
+        });
+    }
+
+    @Test
     void bothExecutionModesDisabledCreateNoGrantAuthority() {
         runner.withPropertyValues(
             "delivery.bim-lw.activation.worker=false",

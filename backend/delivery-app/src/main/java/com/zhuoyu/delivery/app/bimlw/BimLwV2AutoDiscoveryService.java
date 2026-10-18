@@ -6,6 +6,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Objects;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -21,17 +25,44 @@ public class BimLwV2AutoDiscoveryService {
     private final BimLwV2AutomationPolicyService policies;
     private final BimLwV2AutoDiscoveryRepository discovery;
     private final BimLwV2FileSubmissionService submissions;
+    private final Supplier<BimLwV2LegacyIfcContentProbe> contentProbe;
 
+    @Autowired
     public BimLwV2AutoDiscoveryService(
         BimLwV2AutoDiscoveryProperties properties,
         BimLwV2AutomationPolicyService policies,
         BimLwV2AutoDiscoveryRepository discovery,
-        BimLwV2FileSubmissionService submissions
+        BimLwV2FileSubmissionService submissions,
+        ObjectProvider<BimLwV2LegacyIfcContentProbe> contentProbe
+    ) {
+        this(
+            properties, policies, discovery, submissions,
+            Objects.requireNonNull(contentProbe, "contentProbe")::getIfAvailable
+        );
+    }
+
+    BimLwV2AutoDiscoveryService(
+        BimLwV2AutoDiscoveryProperties properties,
+        BimLwV2AutomationPolicyService policies,
+        BimLwV2AutoDiscoveryRepository discovery,
+        BimLwV2FileSubmissionService submissions,
+        BimLwV2LegacyIfcContentProbe contentProbe
+    ) {
+        this(properties, policies, discovery, submissions, () -> contentProbe);
+    }
+
+    private BimLwV2AutoDiscoveryService(
+        BimLwV2AutoDiscoveryProperties properties,
+        BimLwV2AutomationPolicyService policies,
+        BimLwV2AutoDiscoveryRepository discovery,
+        BimLwV2FileSubmissionService submissions,
+        Supplier<BimLwV2LegacyIfcContentProbe> contentProbe
     ) {
         this.properties = properties;
         this.policies = policies;
         this.discovery = discovery;
         this.submissions = submissions;
+        this.contentProbe = contentProbe;
     }
 
     public boolean discover(long projectId, long fileId) {
@@ -75,6 +106,9 @@ public class BimLwV2AutoDiscoveryService {
     }
 
     public int reconcileAll() {
+        if (!properties.isDiscoveryEnabled()) {
+            return 0;
+        }
         int total = 0;
         for (Long projectId : discovery.enabledProjects()) {
             total += reconcileProject(projectId);
@@ -88,8 +122,26 @@ public class BimLwV2AutoDiscoveryService {
             return false;
         }
         try {
-            var result = submissions.submitAutomatic(
-                actor, candidate.projectId(), candidate.fileId()
+            if (candidate.legacyMime()) {
+                requireContentProbe().requireIfc(
+                    eventKey,
+                    new BimLwV2LegacyIfcContentProbe.ProbeSource(
+                        discovery.eventId(eventKey),
+                        candidate.projectId(), candidate.fileId(),
+                        candidate.revisionId(), candidate.revisionObjectId(),
+                        candidate.objectVersionId(), candidate.checksum(),
+                        candidate.sizeBytes()
+                    )
+                );
+            }
+            var result = submissions.submitAutomaticExact(
+                actor,
+                new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+                    candidate.projectId(), candidate.fileId(),
+                    candidate.revisionId(), candidate.revisionObjectId(),
+                    candidate.objectVersionId(), candidate.checksum(),
+                    candidate.sizeBytes()
+                )
             );
             discovery.complete(eventKey, result.jobId());
             return true;
@@ -103,10 +155,23 @@ public class BimLwV2AutoDiscoveryService {
         }
     }
 
+    private BimLwV2LegacyIfcContentProbe requireContentProbe() {
+        BimLwV2LegacyIfcContentProbe probe = contentProbe.get();
+        if (probe == null) {
+            throw new com.zhuoyu.delivery.shared.exception.BusinessException(
+                "BIM_LW_SOURCE_PROBE_UNAVAILABLE",
+                "IFC 文件内容校验能力未就绪",
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+        return probe;
+    }
+
     private static String eventKey(DiscoveryCandidate candidate) {
-        String canonical = "bim-lw-auto-v1|%d|%d|%d|%d|%d".formatted(
+        String canonical = "bim-lw-auto-v2|%d|%d|%d|%d|%d|%s|%d".formatted(
             candidate.projectId(), candidate.fileId(), candidate.revisionId(),
-            candidate.revisionObjectId(), candidate.objectVersionId()
+            candidate.revisionObjectId(), candidate.objectVersionId(),
+            candidate.checksum(), candidate.sizeBytes()
         );
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

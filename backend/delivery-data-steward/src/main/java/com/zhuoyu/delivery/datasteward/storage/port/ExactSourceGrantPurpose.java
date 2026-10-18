@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage.port;
 
 public enum ExactSourceGrantPurpose {
     BIM_LW("bim-lw-v2-source-materialization"),
+    BIM_LW_DISCOVERY("bim-lw-v2-auto-discovery"),
     FILE_DELIVERY("file-delivery-cache-upload");
 
     private final String audience;

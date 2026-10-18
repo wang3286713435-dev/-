@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
@@ -142,6 +143,59 @@ class BimLwV2FileSubmissionServiceTest {
     }
 
     @Test
+    void automaticSubmissionKeepsTheDiscoveredExactSourceFence() {
+        var adopted = new BimLwV2ExistingModelAdoptionService.AdoptedModel(
+            505L, 903L, 18497L, 901L, 902L, 11458L,
+            "c".repeat(64), 34_639_036L,
+            "application/ifc", "IFC", "V1"
+        );
+        var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            505L, 18497L, 901L, 902L, 11458L,
+            "c".repeat(64), 34_639_036L
+        );
+        when(adoption.adoptForAutomation(7L, 505L, 18497L)).thenReturn(adopted);
+        when(jobs.createOrFindAdmittedJob(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq("user:7"),
+            org.mockito.ArgumentMatchers.anyString()
+        )).thenReturn(OptionalLong.of(904L));
+
+        var result = service.submitAutomaticExact(7L, expected);
+
+        assertThat(result.jobId()).isEqualTo(904L);
+        ArgumentCaptor<BimLwV2PublicationRepository.CreateJobCommand> command =
+            ArgumentCaptor.forClass(BimLwV2PublicationRepository.CreateJobCommand.class);
+        verify(jobs).createOrFindAdmittedJob(
+            command.capture(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq("user:7"),
+            org.mockito.ArgumentMatchers.anyString()
+        );
+        assertThat(command.getValue().priorityClass()).isEqualTo("AUTO_NORMAL");
+        assertThat(command.getValue().requestOrigin()).isEqualTo("AUTO");
+    }
+
+    @Test
+    void automaticSubmissionRejectsRevisionDriftBeforeAnyJobWrite() {
+        var drifted = new BimLwV2ExistingModelAdoptionService.AdoptedModel(
+            505L, 903L, 18497L, 999L, 998L, 997L,
+            "d".repeat(64), 99L,
+            "application/ifc", "IFC", "V2"
+        );
+        var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            505L, 18497L, 901L, 902L, 11458L,
+            "c".repeat(64), 34_639_036L
+        );
+        when(adoption.adoptForAutomation(7L, 505L, 18497L)).thenReturn(drifted);
+
+        assertThatThrownBy(() -> service.submitAutomaticExact(7L, expected))
+            .extracting("code")
+            .isEqualTo("BIM_LW_SOURCE_CHANGED");
+
+        verifyNoInteractions(jobs, normalizer, events, audit);
+    }
+
+    @Test
     void suspendsCallerTransactionsBeforeAdoptionAndJobCreation() throws Exception {
         for (Method method : new Method[] {
             BimLwV2FileSubmissionService.class.getMethod(
@@ -149,6 +203,10 @@ class BimLwV2FileSubmissionServiceTest {
             ),
             BimLwV2FileSubmissionService.class.getMethod(
                 "submitExact", Long.class,
+                BimLwV2FileSubmissionService.ExpectedSubmissionSource.class
+            ),
+            BimLwV2FileSubmissionService.class.getMethod(
+                "submitAutomaticExact", Long.class,
                 BimLwV2FileSubmissionService.ExpectedSubmissionSource.class
             )
         }) {

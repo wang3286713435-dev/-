@@ -15,6 +15,7 @@ public class BimLwV2AutoDiscoveryRepository {
           ON project.id = file.project_id
          AND project.deleted = 0
          AND UPPER(COALESCE(project.status, 'ACTIVE')) = 'ACTIVE'
+         AND UPPER(COALESCE(project.asset_status, 'ACTIVE')) = 'ACTIVE'
         JOIN visualization_bim_lw_global_automation_policy global_policy
           ON global_policy.singleton_id = 1 AND global_policy.enabled = 1
         JOIN visualization_bim_lw_project_automation_policies project_policy
@@ -53,18 +54,40 @@ public class BimLwV2AutoDiscoveryRepository {
           AND UPPER(COALESCE(file.process_status, '')) = 'PROCESSED'
           AND UPPER(COALESCE(file.file_kind, '')) = 'MODEL'
           AND LOWER(file.original_name) LIKE '%.ifc'
-          AND LOWER(COALESCE(
-              revision.mime_type, object_version.content_type,
-              storage_object.content_type, file.mime_type
-          )) IN ('application/ifc', 'application/x-step', 'model/ifc')
-          AND LOWER(COALESCE(revision.checksum, '')) =
-              LOWER(COALESCE(object_version.checksum, ''))
-          AND LOWER(COALESCE(revision.checksum, '')) =
-              LOWER(COALESCE(storage_object.checksum, ''))
+          AND (
+              (
+                  LOWER(file.mime_type) IN (
+                      'application/ifc', 'application/x-step', 'model/ifc'
+                  )
+                  AND LOWER(revision.mime_type) IN (
+                      'application/ifc', 'application/x-step', 'model/ifc'
+                  )
+                  AND LOWER(object_version.content_type) IN (
+                      'application/ifc', 'application/x-step', 'model/ifc'
+                  )
+                  AND LOWER(storage_object.content_type) IN (
+                      'application/ifc', 'application/x-step', 'model/ifc'
+                  )
+              ) OR (
+                  file.mime_type = 'application/octet-stream'
+                  AND revision.mime_type = 'application/octet-stream'
+                  AND object_version.content_type = 'application/octet-stream'
+                  AND storage_object.content_type = 'application/octet-stream'
+              )
+          )
+          AND LOWER(REPLACE(file.checksum, 'sha256:', '')) =
+              LOWER(REPLACE(revision.checksum, 'sha256:', ''))
+          AND LOWER(REPLACE(revision.checksum, 'sha256:', '')) =
+              LOWER(REPLACE(object_version.checksum, 'sha256:', ''))
+          AND LOWER(REPLACE(revision.checksum, 'sha256:', '')) =
+              LOWER(REPLACE(storage_object.checksum, 'sha256:', ''))
+          AND file.size_bytes = revision.size_bytes
           AND revision.size_bytes = object_version.size_bytes
           AND revision.size_bytes = storage_object.size_bytes
           AND revision.size_bytes > 0
           AND revision.checksum REGEXP '^(sha256:)?[0-9a-fA-F]{64}$'
+          AND storage_object.exact_source_pin IS NOT NULL
+          AND storage_object.exact_source_pin <> ''
           AND (
               UPPER(COALESCE(file.source_type, '')) NOT IN (
                   'MOBILE', 'MOBILE_UPLOAD', 'COLLAB_UPLOAD', 'WEB_UPLOAD'
@@ -135,7 +158,14 @@ public class BimLwV2AutoDiscoveryRepository {
             SELECT file.project_id, file.id AS file_id,
                    revision.id AS revision_id,
                    binding.id AS revision_object_id,
-                   object_version.id AS object_version_id
+                   object_version.id AS object_version_id,
+                   LOWER(REPLACE(revision.checksum, 'sha256:', '')) AS checksum,
+                   revision.size_bytes,
+                   CASE WHEN file.mime_type = 'application/octet-stream'
+                          AND revision.mime_type = 'application/octet-stream'
+                          AND object_version.content_type = 'application/octet-stream'
+                          AND storage_object.content_type = 'application/octet-stream'
+                        THEN 1 ELSE 0 END AS legacy_mime
             FROM data_file_resources file
             """ + ELIGIBLE + """
               AND file.project_id = :projectId
@@ -149,7 +179,9 @@ public class BimLwV2AutoDiscoveryRepository {
             (row, ignored) -> new DiscoveryCandidate(
                 row.getLong("project_id"), row.getLong("file_id"),
                 row.getLong("revision_id"), row.getLong("revision_object_id"),
-                row.getLong("object_version_id")
+                row.getLong("object_version_id"),
+                row.getString("checksum"), row.getLong("size_bytes"),
+                row.getBoolean("legacy_mime")
             ));
     }
 
@@ -158,7 +190,14 @@ public class BimLwV2AutoDiscoveryRepository {
             SELECT file.project_id, file.id AS file_id,
                    revision.id AS revision_id,
                    binding.id AS revision_object_id,
-                   object_version.id AS object_version_id
+                   object_version.id AS object_version_id,
+                   LOWER(REPLACE(revision.checksum, 'sha256:', '')) AS checksum,
+                   revision.size_bytes,
+                   CASE WHEN file.mime_type = 'application/octet-stream'
+                          AND revision.mime_type = 'application/octet-stream'
+                          AND object_version.content_type = 'application/octet-stream'
+                          AND storage_object.content_type = 'application/octet-stream'
+                        THEN 1 ELSE 0 END AS legacy_mime
             FROM data_file_resources file
             """ + ELIGIBLE + """
               AND file.project_id = :projectId
@@ -168,7 +207,9 @@ public class BimLwV2AutoDiscoveryRepository {
             (row, ignored) -> new DiscoveryCandidate(
                 row.getLong("project_id"), row.getLong("file_id"),
                 row.getLong("revision_id"), row.getLong("revision_object_id"),
-                row.getLong("object_version_id")
+                row.getLong("object_version_id"),
+                row.getString("checksum"), row.getLong("size_bytes"),
+                row.getBoolean("legacy_mime")
             ));
         return rows.size() == 1 ? rows.getFirst() : null;
     }
@@ -191,6 +232,21 @@ public class BimLwV2AutoDiscoveryRepository {
             return true;
         }
         return event(eventKey).state().equals("RECEIVED");
+    }
+
+    public long eventId(String eventKey) {
+        List<Long> ids = jdbc.query("""
+            SELECT id
+            FROM visualization_bim_lw_auto_discovery_events
+            WHERE event_key = :eventKey AND state = 'RECEIVED'
+            """, Map.of("eventKey", eventKey),
+            (row, ignored) -> row.getLong("id"));
+        if (ids.size() != 1) {
+            throw new IllegalStateException(
+                "BIM-LW discovery event is not available for source probing"
+            );
+        }
+        return ids.getFirst();
     }
 
     public void complete(String eventKey, long jobId) {
@@ -295,8 +351,23 @@ public class BimLwV2AutoDiscoveryRepository {
         long fileId,
         long revisionId,
         long revisionObjectId,
-        long objectVersionId
-    ) { }
+        long objectVersionId,
+        String checksum,
+        long sizeBytes,
+        boolean legacyMime
+    ) {
+        public DiscoveryCandidate {
+            checksum = java.util.Objects.requireNonNull(checksum, "checksum")
+                .trim().toLowerCase(java.util.Locale.ROOT);
+            if (projectId <= 0L || fileId <= 0L || revisionId <= 0L
+                || revisionObjectId <= 0L || objectVersionId <= 0L
+                || sizeBytes <= 0L || !checksum.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException(
+                    "BIM-LW discovery candidate identity is invalid"
+                );
+            }
+        }
+    }
 
     private record DiscoveryEvent(String state, Long jobId) { }
 }

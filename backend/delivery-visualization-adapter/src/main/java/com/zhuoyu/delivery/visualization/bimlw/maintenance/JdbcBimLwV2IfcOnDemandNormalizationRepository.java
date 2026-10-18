@@ -98,7 +98,7 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
             throw rejected("exact IFC source does not exist");
         }
         validate(row, command);
-        if (allMime(row, "application/ifc")) {
+        if (allIfcMime(row)) {
             return;
         }
         if (!allMime(row, "application/octet-stream")) {
@@ -159,6 +159,19 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
             && normalized.equals(normalizeMime(text(row, "revision_mime")))
             && normalized.equals(normalizeMime(text(row, "object_version_mime")))
             && normalized.equals(normalizeMime(text(row, "storage_object_mime")));
+    }
+
+    private static boolean allIfcMime(Map<String, Object> row) {
+        return isIfcMime(text(row, "file_mime"))
+            && isIfcMime(text(row, "revision_mime"))
+            && isIfcMime(text(row, "object_version_mime"))
+            && isIfcMime(text(row, "storage_object_mime"));
+    }
+
+    private static boolean isIfcMime(String value) {
+        return java.util.Set.of(
+            "application/ifc", "application/x-step", "model/ifc"
+        ).contains(normalizeMime(value));
     }
 
     private static MapSqlParameterSource parameters(Command command) {

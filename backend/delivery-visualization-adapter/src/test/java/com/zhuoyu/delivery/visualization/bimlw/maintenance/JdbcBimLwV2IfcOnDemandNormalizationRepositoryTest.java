@@ -76,6 +76,24 @@ class JdbcBimLwV2IfcOnDemandNormalizationRepositoryTest {
         verify(jdbc, never()).update(anyString(), any(MapSqlParameterSource.class));
     }
 
+    @Test
+    void preservesAlreadyClaimableIfcMimeVariantsWithoutRewritingThem() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        Map<String, Object> canonical = legacySnapshot(1);
+        canonical.put("file_mime", "application/x-step");
+        canonical.put("revision_mime", "application/ifc");
+        canonical.put("object_version_mime", "model/ifc");
+        canonical.put("storage_object_mime", "application/ifc");
+        when(jdbc.queryForMap(anyString(), any(MapSqlParameterSource.class)))
+            .thenReturn(canonical);
+        JdbcBimLwV2IfcOnDemandNormalizationRepository repository =
+            new JdbcBimLwV2IfcOnDemandNormalizationRepository(jdbc);
+
+        assertThatCode(() -> repository.normalize(command())).doesNotThrowAnyException();
+
+        verify(jdbc, never()).update(anyString(), any(MapSqlParameterSource.class));
+    }
+
     private static BimLwV2IfcOnDemandNormalizationRepository.Command command() {
         return new BimLwV2IfcOnDemandNormalizationRepository.Command(
             505L, 74L, 18497L, 73341L, 61964L, 11458L,

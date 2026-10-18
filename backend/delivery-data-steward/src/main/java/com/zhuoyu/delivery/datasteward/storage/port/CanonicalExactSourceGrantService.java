@@ -204,6 +204,9 @@ final class CanonicalExactSourceGrantService
         if (purpose == ExactSourceGrantPurpose.FILE_DELIVERY) {
             return fileDeliveryCanonicalSql(requireExactFence);
         }
+        if (purpose == ExactSourceGrantPurpose.BIM_LW_DISCOVERY) {
+            return bimLwDiscoveryCanonicalSql(requireExactFence);
+        }
         String exactFence = requireExactFence
             ? "AND attempt.fencing_token = :fencingToken"
             : "";
@@ -290,6 +293,101 @@ final class CanonicalExactSourceGrantService
                AND storage_object.migration_status IN ('COMPLETED', 'NOT_REQUIRED')
                AND storage_object.checksum = job.source_checksum
                AND storage_object.size_bytes = job.source_size_bytes
+               AND storage_object.exact_source_pin IS NOT NULL
+               AND storage_object.exact_source_pin <> ''
+             FOR UPDATE
+            """.formatted(exactFence);
+    }
+
+    private static String bimLwDiscoveryCanonicalSql(
+        boolean requireExactFence
+    ) {
+        String exactFence = requireExactFence
+            ? "AND event.event_key = :fencingToken"
+            : "";
+        return """
+            SELECT event.project_id,
+                   event.file_id,
+                   event.revision_id,
+                   event.source_revision_object_id,
+                   event.source_object_version_id,
+                   object_version.storage_object_id AS source_storage_object_id,
+                   storage_object.exact_source_pin AS source_physical_object_version_id,
+                   LOWER(REPLACE(revision.checksum, 'sha256:', '')) AS source_checksum,
+                   revision.size_bytes AS source_size_bytes,
+                   event.event_key AS canonical_fencing_token,
+                   revision.mime_type AS source_mime_type,
+                   file.original_name
+              FROM visualization_bim_lw_auto_discovery_events event
+              JOIN visualization_bim_lw_global_automation_policy global_policy
+                ON global_policy.singleton_id = 1
+               AND global_policy.enabled = 1
+              JOIN visualization_bim_lw_project_automation_policies project_policy
+                ON project_policy.project_id = event.project_id
+               AND project_policy.enabled = 1
+              JOIN core_projects project
+                ON project.id = event.project_id
+              JOIN data_file_resources file
+                ON file.project_id = event.project_id
+               AND file.id = event.file_id
+              JOIN data_file_revisions revision
+                ON revision.project_id = event.project_id
+               AND revision.file_id = event.file_id
+               AND revision.id = event.revision_id
+              JOIN data_file_revision_objects source_binding
+                ON source_binding.project_id = event.project_id
+               AND source_binding.file_id = event.file_id
+               AND source_binding.revision_id = event.revision_id
+               AND source_binding.id = event.source_revision_object_id
+               AND source_binding.object_version_id = event.source_object_version_id
+              JOIN data_file_object_versions object_version
+                ON object_version.file_id = event.file_id
+               AND object_version.id = event.source_object_version_id
+              JOIN data_storage_objects storage_object
+                ON storage_object.id = object_version.storage_object_id
+             WHERE event.id = :attemptId
+               AND event.file_id = :jobId
+               AND :leaseEpoch = 1
+               %s
+               AND event.state = 'RECEIVED'
+               AND project.deleted = 0
+               AND project.status = 'ACTIVE'
+               AND project.asset_status = 'ACTIVE'
+               AND file.deleted = 0
+               AND file.delete_token = 0
+               AND file.logical_quarantine_record_id IS NULL
+               AND file.source_state = 'SOURCE_ACTIVE'
+               AND file.process_status = 'PROCESSED'
+               AND file.file_kind = 'MODEL'
+               AND LOWER(file.original_name) LIKE '%%.ifc'
+               AND file.current_revision_id = event.revision_id
+               AND revision.status = 'READY'
+               AND source_binding.current_read = 1
+               AND source_binding.retired_at IS NULL
+               AND object_version.active = 1
+               AND object_version.deleted = 0
+               AND object_version.delete_token = 0
+               AND object_version.storage_state = 'OBJECT_STORED'
+               AND object_version.migration_status IN ('COMPLETED', 'NOT_REQUIRED')
+               AND storage_object.deleted = 0
+               AND storage_object.delete_token = 0
+               AND storage_object.provider = 'MINIO'
+               AND storage_object.storage_state = 'OBJECT_STORED'
+               AND storage_object.migration_status IN ('COMPLETED', 'NOT_REQUIRED')
+               AND file.mime_type = 'application/octet-stream'
+               AND revision.mime_type = 'application/octet-stream'
+               AND object_version.content_type = 'application/octet-stream'
+               AND storage_object.content_type = 'application/octet-stream'
+               AND LOWER(REPLACE(file.checksum, 'sha256:', '')) =
+                   LOWER(REPLACE(revision.checksum, 'sha256:', ''))
+               AND LOWER(REPLACE(revision.checksum, 'sha256:', '')) =
+                   LOWER(REPLACE(object_version.checksum, 'sha256:', ''))
+               AND LOWER(REPLACE(revision.checksum, 'sha256:', '')) =
+                   LOWER(REPLACE(storage_object.checksum, 'sha256:', ''))
+               AND file.size_bytes = revision.size_bytes
+               AND revision.size_bytes = object_version.size_bytes
+               AND revision.size_bytes = storage_object.size_bytes
+               AND revision.size_bytes > 0
                AND storage_object.exact_source_pin IS NOT NULL
                AND storage_object.exact_source_pin <> ''
              FOR UPDATE
@@ -392,7 +490,8 @@ final class CanonicalExactSourceGrantService
         ).trim().toLowerCase(Locale.ROOT);
         if (safe.endsWith(".ifc")) return "IFC";
         if (safe.endsWith(".rvt")) return "RVT";
-        if (purpose == ExactSourceGrantPurpose.BIM_LW) {
+        if (purpose == ExactSourceGrantPurpose.BIM_LW
+            || purpose == ExactSourceGrantPurpose.BIM_LW_DISCOVERY) {
             throw unavailable();
         }
         int separator = safe.lastIndexOf('.');

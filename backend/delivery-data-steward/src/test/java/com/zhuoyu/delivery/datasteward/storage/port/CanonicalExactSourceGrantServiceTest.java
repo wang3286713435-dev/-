@@ -130,6 +130,45 @@ class CanonicalExactSourceGrantServiceTest {
     }
 
     @Test
+    void resolvesLegacyIfcDiscoveryOnlyFromReceivedPolicyScopedEvent()
+        throws Exception {
+        ResultSet row = canonicalRow();
+        when(row.getString("source_mime_type"))
+            .thenReturn("application/octet-stream");
+        when(jdbc.query(
+            any(String.class),
+            any(SqlParameterSource.class),
+            any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            assertThat(invocation.getArgument(0, String.class))
+                .contains("visualization_bim_lw_auto_discovery_events")
+                .contains("event.state = 'RECEIVED'")
+                .contains("global_policy.enabled = 1")
+                .contains("project_policy.enabled = 1")
+                .contains("file.current_revision_id = event.revision_id")
+                .contains("storage_object.provider = 'MINIO'")
+                .contains("LOWER(REPLACE(file.checksum, 'sha256:', '')) =")
+                .contains("file.size_bytes = revision.size_bytes")
+                .contains("file.mime_type = 'application/octet-stream'")
+                .contains("storage_object.content_type = 'application/octet-stream'");
+            @SuppressWarnings("unchecked")
+            RowMapper<ExactSourceGrantRequest> mapper = invocation.getArgument(2);
+            return List.of(mapper.mapRow(row, 0));
+        });
+
+        ExactSourceGrant grant = service.issue(new ExactSourceGrantClaim(
+            81L,
+            3813L,
+            1L,
+            FENCE,
+            ExactSourceGrantPurpose.BIM_LW_DISCOVERY
+        ));
+
+        assertThat(grant.audience()).isEqualTo("bim-lw-v2-auto-discovery");
+        assertThat(grant.sourceFormat()).isEqualTo("IFC");
+    }
+
+    @Test
     void invalidatesAnIssuedGrantWhenCanonicalAccessIsRevokedBeforeDescribe()
         throws Exception {
         AtomicInteger queries = new AtomicInteger();

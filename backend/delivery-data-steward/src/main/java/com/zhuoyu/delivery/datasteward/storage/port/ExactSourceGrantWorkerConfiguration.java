@@ -49,6 +49,15 @@ public class ExactSourceGrantWorkerConfiguration {
         )
         static final class FileDeliveryWorkerEnabled {
         }
+
+        @ConditionalOnProperty(
+            prefix = "delivery.bim-lw.automation",
+            name = "discovery-enabled",
+            havingValue = "true",
+            matchIfMissing = false
+        )
+        static final class AutoDiscoveryEnabled {
+        }
     }
 
     @Bean
