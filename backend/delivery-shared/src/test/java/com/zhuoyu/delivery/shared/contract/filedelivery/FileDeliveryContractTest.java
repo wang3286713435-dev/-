@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.shared.contract.filedelivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
@@ -206,6 +207,67 @@ class FileDeliveryContractTest {
             "extractCodeNonce",
             "extractCodeKeyVersion"
         );
+    }
+
+    @Test
+    void freezesTheUnifiedDownloadDecisionWithoutStorageLocations() {
+        assertThat(FileDeliveryDownloadMode.values()).containsExactly(
+            FileDeliveryDownloadMode.DIRECT,
+            FileDeliveryDownloadMode.DIRECT_AND_WARMING,
+            FileDeliveryDownloadMode.CACHE_READY
+        );
+        assertThat(fields(FileDeliveryDtos.UnifiedDownloadDecision.class))
+            .containsExactlyInAnyOrder(
+                "projectId",
+                "fileId",
+                "revisionId",
+                "checksum",
+                "mode",
+                "downloadUrl",
+                "expiresAt",
+                "rangeSupported",
+                "cachePreparationId",
+                "cacheState",
+                "message"
+            )
+            .doesNotContain("bucket", "objectKey", "storageUri", "nasPath");
+    }
+
+    @Test
+    void rejectsAUnifiedDownloadDecisionWithoutAControlledUrl() {
+        assertThatThrownBy(() -> new FileDeliveryDtos.UnifiedDownloadDecision(
+            "503",
+            "lfh_file",
+            "lrh_revision",
+            "a".repeat(64),
+            FileDeliveryDownloadMode.DIRECT,
+            "",
+            "2026-08-22T01:00:00Z",
+            true,
+            null,
+            null,
+            "直接下载"
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("downloadUrl");
+    }
+
+    @Test
+    void rejectsAUnifiedDownloadDecisionWithoutAnExactRevisionChecksumOrRange() {
+        assertThatThrownBy(() -> new FileDeliveryDtos.UnifiedDownloadDecision(
+            "503", "lfh_file", "", "not-a-checksum",
+            FileDeliveryDownloadMode.DIRECT, "/api/files/download",
+            "not-an-instant", false, null, null, "直接下载"
+        )).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsInconsistentCacheReadyMetadata() {
+        assertThatThrownBy(() -> new FileDeliveryDtos.UnifiedDownloadDecision(
+            "503", "lfh_file", "lrh_revision", "a".repeat(64),
+            FileDeliveryDownloadMode.CACHE_READY, "/api/files/download",
+            "2026-08-22T01:00:00Z", true, null, null, "高速缓存下载"
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("cache");
     }
 
     private static Set<String> fields(Class<?> type) {

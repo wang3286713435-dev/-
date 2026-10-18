@@ -15,6 +15,8 @@ import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRep
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository.StartAttemptCommand;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2RetryRepository;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2RolloutAdmissionRepository;
+import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.maintenance.JdbcBimLwV2IfcOnDemandNormalizationRepository;
 import com.zhuoyu.delivery.app.bimlw.BimLwV2SubmissionProperties;
 import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2ProjectDashboardReader;
 import com.zhuoyu.delivery.integration.collaboration.UnifiedFileOpaqueCodec;
@@ -1522,17 +1524,67 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                 """.formatted(fixture.fileId(), fixture.projectId()));
             publishModelRevision(connection, fixture);
         }
-        BimLwV2PublicationRepository publication = repository(url);
-        CreateJobCommand command = jobCommand(fixture, "dashboard-admission-job");
+        DriverManagerDataSource source = dataSource(url);
+        var jdbc = new NamedParameterJdbcTemplate(source);
+        BimLwV2PublicationRepository publication = new BimLwV2PublicationRepository(
+            jdbc,
+            new DataSourceTransactionManager(source)
+        );
+        var normalizer = new JdbcBimLwV2IfcOnDemandNormalizationRepository(jdbc);
+        var normalizationCommand = new BimLwV2IfcOnDemandNormalizationRepository.Command(
+            fixture.projectId(), fixture.modelId(), fixture.fileId(),
+            fixture.revisionId(), fixture.revisionObjectId(),
+            fixture.sourceObjectVersionId(), fixture.sourceChecksum(),
+            fixture.sourceSize()
+        );
+        Runnable sourcePreparation = () -> normalizer.normalize(normalizationCommand);
+        try (Connection connection = connection(url)) {
+            execute(connection, """
+                UPDATE data_file_resources SET mime_type='application/octet-stream'
+                WHERE id=%d
+                """.formatted(fixture.fileId()));
+            execute(connection, """
+                UPDATE data_file_revisions SET mime_type='application/octet-stream'
+                WHERE id=%d
+                """.formatted(fixture.revisionId()));
+            execute(connection, """
+                UPDATE data_file_object_versions SET content_type='application/octet-stream'
+                WHERE id=%d
+                """.formatted(fixture.sourceObjectVersionId()));
+            execute(connection, """
+                UPDATE data_storage_objects SET content_type='application/octet-stream'
+                WHERE id=%d
+                """.formatted(fixture.sourceStorageObjectId()));
+        }
+        CreateJobCommand command = jobCommand(
+            fixture,
+            "dashboard-admission-job",
+            PACKAGE_SCHEMA_VERSION,
+            DESIRED_WORKER_BUILD_ID,
+            DESIRED_CONVERTER_VERSION,
+            DESIRED_CONFIG_HASH,
+            "application/ifc"
+        );
 
         assertThat(publication.createOrFindAdmittedJob(
-            command, "isolated-main-agent", "dashboard admission gate"
+            command, sourcePreparation, "isolated-main-agent", "dashboard admission gate"
         )).isEmpty();
         try (Connection connection = connection(url)) {
             assertThat(queryInt(connection, """
                 SELECT COUNT(*) FROM visualization_bim_lw_jobs
                 WHERE file_id = %d AND revision_id = %d
                 """.formatted(fixture.fileId(), fixture.revisionId()))).isZero();
+            assertThat(queryString(connection, """
+                SELECT CONCAT_WS('|', file.mime_type, revision.mime_type,
+                    version.content_type, object.content_type)
+                FROM data_file_resources file
+                JOIN data_file_revisions revision ON revision.id=file.current_revision_id
+                JOIN data_file_object_versions version ON version.id=%d
+                JOIN data_storage_objects object ON object.id=version.storage_object_id
+                WHERE file.id=%d
+                """.formatted(fixture.sourceObjectVersionId(), fixture.fileId())))
+                .isEqualTo("application/octet-stream|application/octet-stream|"
+                    + "application/octet-stream|application/octet-stream");
             approveProjectRollout(
                 connection, fixture.projectId(), "dashboard-admission-rollout"
             );
@@ -1548,6 +1600,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                     assertThat(go.await(10, TimeUnit.SECONDS)).isTrue();
                     return publication.createOrFindAdmittedJob(
                         command,
+                        sourcePreparation,
                         "isolated-main-agent",
                         "dashboard admission gate"
                     );
@@ -1583,6 +1636,19 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                 WHERE job.file_id = %d AND job.revision_id = %d
                   AND decision.decision_type = 'ADMISSION_APPROVED'
                 """.formatted(fixture.fileId(), fixture.revisionId()))).isEqualTo(1);
+            assertThat(queryString(connection, """
+                SELECT CONCAT_WS('|', job.source_mime_type, file.mime_type,
+                    revision.mime_type, version.content_type, object.content_type)
+                FROM visualization_bim_lw_jobs job
+                JOIN data_file_resources file ON file.id=job.file_id
+                JOIN data_file_revisions revision ON revision.id=job.revision_id
+                JOIN data_file_object_versions version
+                  ON version.id=job.source_object_version_id
+                JOIN data_storage_objects object ON object.id=version.storage_object_id
+                WHERE job.file_id=%d AND job.revision_id=%d
+                """.formatted(fixture.fileId(), fixture.revisionId())))
+                .isEqualTo("application/ifc|application/ifc|application/ifc|"
+                    + "application/ifc|application/ifc");
             assertThat(queryInt(connection, """
                 SELECT COUNT(*) FROM visualization_bim_lw_attempts attempt
                 JOIN visualization_bim_lw_jobs job ON job.id = attempt.job_id
@@ -2350,6 +2416,26 @@ class BimLwV2PersistenceMysqlIntegrationTest {
         String desiredConverterVersion,
         String desiredConfigHash
     ) {
+        return jobCommand(
+            fixture,
+            seed,
+            packageSchemaVersion,
+            desiredWorkerBuildId,
+            desiredConverterVersion,
+            desiredConfigHash,
+            "application/x-step"
+        );
+    }
+
+    private static CreateJobCommand jobCommand(
+        CanonicalFixture fixture,
+        String seed,
+        String packageSchemaVersion,
+        String desiredWorkerBuildId,
+        String desiredConverterVersion,
+        String desiredConfigHash,
+        String sourceMimeType
+    ) {
         return new CreateJobCommand(
             digest(seed),
             fixture.projectId(),
@@ -2365,7 +2451,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
             desiredConfigHash,
             fixture.sourceChecksum(),
             fixture.sourceSize(),
-            "application/x-step"
+            sourceMimeType
         );
     }
 

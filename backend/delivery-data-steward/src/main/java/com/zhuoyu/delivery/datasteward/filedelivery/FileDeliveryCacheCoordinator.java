@@ -48,6 +48,20 @@ public class FileDeliveryCacheCoordinator {
         return prepare(source, requestedBy);
     }
 
+    public Preparation prepareRevision(
+        long projectId,
+        long fileId,
+        long revisionId,
+        long requestedBy
+    ) {
+        requireEnabled();
+        cloud.validateConnection();
+        SourceIdentity source = store.resolveRevisionSource(
+            projectId, fileId, revisionId
+        );
+        return prepare(source, requestedBy);
+    }
+
     private Preparation prepare(SourceIdentity source, long requestedBy) {
         if (requestedBy <= 0L) {
             throw new IllegalArgumentException("requestedBy must be positive");

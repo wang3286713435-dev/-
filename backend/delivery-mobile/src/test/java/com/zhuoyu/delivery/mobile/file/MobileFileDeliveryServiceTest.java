@@ -13,6 +13,7 @@ import com.zhuoyu.delivery.core.auth.domain.AuthenticatedPrincipal;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryCacheCoordinator;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileShareApplicationService;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryInternalDownloadService;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDownloadDecisionService;
 import com.zhuoyu.delivery.mobile.security.MobilePrincipalAccessor.CurrentMobileSession;
 import com.zhuoyu.delivery.mobile.security.MobileSessionIdentity;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
@@ -191,6 +192,64 @@ class MobileFileDeliveryServiceTest {
         ));
     }
 
+    @Test
+    void mobileDelegatesCurrentDownloadToTheSharedDecisionService() {
+        Fixture fixture = new Fixture();
+        when(fixture.guard.require(fixture.current, 503L, FileAction.DOWNLOAD))
+            .thenReturn(new MobileUnifiedFileAccessGuard.AccessContext(42L, 503L, 8L, 2L));
+        when(fixture.query.detail(503L, "lfh_file_opaque"))
+            .thenReturn(detail(Set.of(FileAction.VIEW, FileAction.DOWNLOAD)));
+        when(fixture.targets.resolveCurrent(503L, "lfh_file_opaque"))
+            .thenReturn(target("lrh_revision_opaque", 7001L));
+        FileDeliveryDtos.UnifiedDownloadDecision expected =
+            new FileDeliveryDtos.UnifiedDownloadDecision(
+                "503", "lfh_file_opaque", "lrh_revision_opaque", "a".repeat(64),
+                com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDownloadMode.DIRECT,
+                "/api/mobile/v1/file-content/ticket", "2026-08-22T05:00:00Z",
+                true, null, null, "直接下载"
+            );
+        when(fixture.decisions.decide(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any())).thenReturn(expected);
+
+        assertThat(fixture.service.decideDownload(
+            fixture.current, 503L, "lfh_file_opaque", "request-key-001"
+        )).isSameAs(expected);
+        verify(fixture.decisions).decide(
+            org.mockito.ArgumentMatchers.argThat(command ->
+                command.projectId() == 503L && command.fileId() == 6001L
+                    && command.revisionId() == 7001L && command.userId() == 42L
+                    && "MOBILE".equals(command.sourceClient())
+            ),
+            org.mockito.ArgumentMatchers.any()
+        );
+    }
+
+    @Test
+    void mobileHistoricalDownloadPinsTheRequestedOpaqueRevision() {
+        Fixture fixture = new Fixture();
+        when(fixture.guard.require(fixture.current, 503L, FileAction.DOWNLOAD))
+            .thenReturn(new MobileUnifiedFileAccessGuard.AccessContext(42L, 503L, 8L, 2L));
+        when(fixture.query.detail(503L, "lfh_file_opaque"))
+            .thenReturn(detail(Set.of(FileAction.VIEW, FileAction.DOWNLOAD)));
+        when(fixture.targets.resolveRevision(
+            503L, "lfh_file_opaque", "lrh_history"
+        )).thenReturn(target("lrh_history", 7000L));
+
+        fixture.service.decideRevisionDownload(
+            fixture.current, 503L, "lfh_file_opaque", "lrh_history", "history-key-001"
+        );
+
+        verify(fixture.decisions).decideRevision(
+            org.mockito.ArgumentMatchers.argThat(command ->
+                command.projectId() == 503L && command.fileId() == 6001L
+                    && command.revisionId() == 7000L
+                    && "lrh_history".equals(command.opaqueRevisionId())
+                    && command.userId() == 42L
+            ),
+            org.mockito.ArgumentMatchers.any()
+        );
+    }
+
     private static UnifiedFileAccessTargetGateway.ResolvedTarget target(
         String revisionId,
         long internalRevisionId
@@ -253,6 +312,10 @@ class MobileFileDeliveryServiceTest {
             mock(FileShareApplicationService.class);
         private final FileDeliveryInternalDownloadService downloads =
             mock(FileDeliveryInternalDownloadService.class);
+        private final FileDeliveryDownloadDecisionService decisions =
+            mock(FileDeliveryDownloadDecisionService.class);
+        private final MobileUnifiedFileAccessService directAccess =
+            mock(MobileUnifiedFileAccessService.class);
         private final CurrentMobileSession current = new CurrentMobileSession(
             new AuthenticatedPrincipal(42L, "employee", 503L),
             new MobileSessionIdentity(9L, "wx-device-1")
@@ -263,7 +326,9 @@ class MobileFileDeliveryServiceTest {
             targets,
             coordinator,
             shares,
-            downloads
+            downloads,
+            decisions,
+            directAccess
         );
     }
 }

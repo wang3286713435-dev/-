@@ -71,6 +71,32 @@ public class DataHubFileDeliveryController {
         ));
     }
 
+    @PostMapping(PROJECT + "/files/{fileId}/download-decisions")
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>> decideDownload(
+        @PathVariable long projectId,
+        @PathVariable String fileId,
+        @RequestHeader("Idempotency-Key") String idempotencyKey
+    ) {
+        return noStore(facade.decideDownload(
+            userId(), projectId, fileId, idempotencyKey
+        ));
+    }
+
+    @PostMapping(
+        PROJECT + "/files/{fileId}/revisions/{revisionId}/download-decisions"
+    )
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>>
+        decideRevisionDownload(
+            @PathVariable long projectId,
+            @PathVariable String fileId,
+            @PathVariable String revisionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey
+        ) {
+        return noStore(facade.decideRevisionDownload(
+            userId(), projectId, fileId, revisionId, idempotencyKey
+        ));
+    }
+
     @GetMapping(PROJECT + "/files/{fileId}/shares")
     public ResponseEntity<ApiResponse<List<FileDeliveryDtos.ShareGrant>>> listShares(
         @PathVariable long projectId,

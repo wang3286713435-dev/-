@@ -19,6 +19,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExplicitRetryPort;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
 import java.time.Instant;
@@ -36,6 +37,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
     private BimLwV2SubmissionProperties submissionProperties;
     private BimLwV2ViewerAccessService viewer;
     private BimLwV2ExplicitRetryPort retries;
+    private BimLwV2WorkerAvailabilityReader workerAvailability;
     private AuditLogApplicationService audit;
     private BimLwV2FilePreviewApplicationService service;
 
@@ -48,6 +50,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
         submissionProperties = new BimLwV2SubmissionProperties();
         viewer = mock(BimLwV2ViewerAccessService.class);
         retries = mock(BimLwV2ExplicitRetryPort.class);
+        workerAvailability = mock(BimLwV2WorkerAvailabilityReader.class);
         audit = mock(AuditLogApplicationService.class);
         ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider = mock(ObjectProvider.class);
         when(retryProvider.getIfAvailable()).thenReturn(retries);
@@ -58,6 +61,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
             submissionProperties,
             viewer,
             retryProvider,
+            workerAvailability,
             new UnifiedFileOpaqueCodec(),
             audit
         );
@@ -127,6 +131,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
                 1L, 505L, 74L, 18_497L, 73_341L, 11_458L,
                 "IFC", "V1", "PENDING"
             ));
+        when(workerAvailability.hasHealthyIfcWorker()).thenReturn(true);
 
         BimLwDtos.FileModelPreviewResult result = service.open(
             7L, 505L, fileHandle(), allActions()
@@ -141,6 +146,23 @@ class BimLwV2FilePreviewApplicationServiceTest {
         assertThat(result.totalUnits()).isNull();
         assertThat(result.progressStaleAfterMs()).isEqualTo(120_000);
         verify(submissions).submitExact(7L, source().expectedSubmissionSource());
+    }
+
+    @Test
+    void pendingJobWithoutARecentWorkerHeartbeatReturnsWorkerUnavailable() {
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(pendingJob()));
+        when(workerAvailability.hasHealthyIfcWorker()).thenReturn(false);
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state())
+            .isEqualTo(BimLwDtos.ModelPreviewState.WORKER_UNAVAILABLE);
+        assertThat(result.phase()).isEqualTo("QUEUED");
+        assertThat(result.pollAfterMs()).isEqualTo(2_000);
+        assertThat(result.jobId()).isNotNull();
     }
 
     @Test
@@ -186,6 +208,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
         when(retries.requeue(any())).thenReturn(
             BimLwV2ExplicitRetryPort.ExplicitRetryResult.REQUEUED
         );
+        when(workerAvailability.hasHealthyIfcWorker()).thenReturn(true);
 
         BimLwDtos.FileModelPreviewResult result = service.retry(
             7L, 505L, fileHandle(), allActions()

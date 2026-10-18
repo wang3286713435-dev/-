@@ -5,6 +5,8 @@ import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryInternalDownloadService;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDirectDownloadIssuer;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDownloadDecisionService;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDtos;
@@ -23,17 +25,85 @@ public class CollaborationFileDeliveryService {
     private final UnifiedFileQueryGateway queryGateway;
     private final UnifiedFileAccessTargetGateway targetGateway;
     private final FileDeliveryInternalDownloadService downloads;
+    private final FileDeliveryDownloadDecisionService decisions;
+    private final UnifiedFileAccessService directAccess;
 
     public CollaborationFileDeliveryService(
         WorkspaceAccessService workspaceAccess,
         UnifiedFileQueryGateway queryGateway,
         UnifiedFileAccessTargetGateway targetGateway,
-        FileDeliveryInternalDownloadService downloads
+        FileDeliveryInternalDownloadService downloads,
+        FileDeliveryDownloadDecisionService decisions,
+        UnifiedFileAccessService directAccess
     ) {
         this.workspaceAccess = workspaceAccess;
         this.queryGateway = queryGateway;
         this.targetGateway = targetGateway;
         this.downloads = downloads;
+        this.decisions = decisions;
+        this.directAccess = directAccess;
+    }
+
+    public FileDeliveryDtos.UnifiedDownloadDecision decideDownload(
+        Long projectId,
+        String fileId,
+        String workspaceToken,
+        String idempotencyKey
+    ) {
+        WorkspaceAccessContext context = workspaceAccess.requireAccess(
+            projectId, workspaceToken, FILE_DOWNLOAD
+        );
+        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, fileId);
+        requireDownloadable(projectId, fileId, detail);
+        UnifiedFileAccessTargetGateway.ResolvedTarget target =
+            targetGateway.resolveCurrent(projectId, fileId);
+        requireTarget(projectId, fileId, target);
+        workspaceAccess.requireResourceProject(context, target.projectId());
+        return decisions.decide(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), context.userId(),
+            "COLLAB", idempotencyKey
+        ), command -> directGrant(directAccess.issueCurrent(
+            projectId, command.opaqueFileId(), FileAction.DOWNLOAD, workspaceToken
+        )));
+    }
+
+    public FileDeliveryDtos.UnifiedDownloadDecision decideRevisionDownload(
+        Long projectId,
+        String fileId,
+        String revisionId,
+        String workspaceToken,
+        String idempotencyKey
+    ) {
+        WorkspaceAccessContext context = workspaceAccess.requireAccess(
+            projectId, workspaceToken, FILE_DOWNLOAD
+        );
+        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, fileId);
+        requireDownloadable(projectId, fileId, detail);
+        UnifiedFileAccessTargetGateway.ResolvedTarget target =
+            targetGateway.resolveRevision(projectId, fileId, revisionId);
+        requireTarget(projectId, fileId, target);
+        if (!Objects.equals(revisionId, target.revisionId())) {
+            throw resourceNotFound();
+        }
+        workspaceAccess.requireResourceProject(context, target.projectId());
+        return decisions.decideRevision(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), context.userId(),
+            "COLLAB", idempotencyKey
+        ), command -> directGrant(directAccess.issueRevision(
+            projectId, command.opaqueFileId(), command.opaqueRevisionId(),
+            FileAction.DOWNLOAD, workspaceToken
+        )));
+    }
+
+    private static FileDeliveryDirectDownloadIssuer.Grant directGrant(
+        UnifiedFileDtos.FileAccessTicket ticket
+    ) {
+        return new FileDeliveryDirectDownloadIssuer.Grant(
+            ticket.contentPath(), java.time.Instant.parse(ticket.expiresAt()),
+            ticket.rangeSupported()
+        );
     }
 
     public FileDeliveryDtos.AuthenticatedDownloadSession createDownloadSession(

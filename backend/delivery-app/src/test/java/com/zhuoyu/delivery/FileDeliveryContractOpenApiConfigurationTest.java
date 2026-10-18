@@ -21,6 +21,7 @@ class FileDeliveryContractOpenApiConfigurationTest {
         assertThat(openApi.getComponents().getSchemas()).containsKeys(
             "FileDeliveryPreparationState",
             "FileDeliveryCacheState",
+            "FileDeliveryDownloadMode",
             "FileDeliveryShareState",
             "FileDeliveryErrorCode",
             "FileDeliveryPreparation",
@@ -36,6 +37,7 @@ class FileDeliveryContractOpenApiConfigurationTest {
             "FileDeliveryShareDownloadReceiptRequest",
             "FileDeliveryShareDownloadReceipt",
             "FileDeliveryAuthenticatedDownloadSession",
+            "FileDeliveryUnifiedDownloadDecision",
             "FileDeliveryCacheUsageSummary",
             "FileDeliveryNotification"
         );
@@ -105,6 +107,30 @@ class FileDeliveryContractOpenApiConfigurationTest {
                 new PathItem().post(new Operation())
             )
             .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.DATAHUB_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.MOBILE_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.COLLAB_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.DATAHUB_REVISION_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.MOBILE_REVISION_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
+                FileDeliveryContractOpenApiConfiguration.COLLAB_REVISION_DOWNLOAD_DECISION_PATH,
+                new PathItem().post(new Operation())
+            )
+            .addPathItem(
                 FileDeliveryContractOpenApiConfiguration.PUBLIC_ACCESS_PATH,
                 new PathItem().post(new Operation())
             )
@@ -138,6 +164,24 @@ class FileDeliveryContractOpenApiConfigurationTest {
             .getPost().getOperationId()).isEqualTo(
                 "createCollaborationFileDeliveryDownloadSession"
             );
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.DATAHUB_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideDataHubFileDownload");
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.MOBILE_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideMobileFileDownload");
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.COLLAB_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideCollaborationFileDownload");
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.DATAHUB_REVISION_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideDataHubFileRevisionDownload");
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.MOBILE_REVISION_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideMobileFileRevisionDownload");
+        assertThat(openApi.getPaths()
+            .get(FileDeliveryContractOpenApiConfiguration.COLLAB_REVISION_DOWNLOAD_DECISION_PATH)
+            .getPost().getOperationId()).isEqualTo("decideCollaborationFileRevisionDownload");
         assertThat(openApi.getPaths()
             .get(FileDeliveryContractOpenApiConfiguration.PUBLIC_ACCESS_PATH)
             .getPost().getOperationId()).isEqualTo("createPublicFileShareAccessSession");

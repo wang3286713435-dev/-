@@ -9,6 +9,10 @@ import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryCacheCoordinator
 import com.zhuoyu.delivery.datasteward.filedelivery.FileShareApplicationService;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryQuotaService;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryInternalDownloadService;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDirectDownloadIssuer;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDownloadDecisionService;
+import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDtos;
@@ -31,6 +35,8 @@ public class DataHubFileDeliveryFacade {
     private final FileShareApplicationService shares;
     private final FileDeliveryQuotaService quota;
     private final FileDeliveryInternalDownloadService downloads;
+    private final FileDeliveryDownloadDecisionService decisions;
+    private final AssetApplicationService assets;
 
     public DataHubFileDeliveryFacade(
         AuthorizationGateway authorization,
@@ -39,7 +45,9 @@ public class DataHubFileDeliveryFacade {
         FileDeliveryCacheCoordinator coordinator,
         FileShareApplicationService shares,
         FileDeliveryQuotaService quota,
-        FileDeliveryInternalDownloadService downloads
+        FileDeliveryInternalDownloadService downloads,
+        FileDeliveryDownloadDecisionService decisions,
+        AssetApplicationService assets
     ) {
         this.authorization = authorization;
         this.queryGateway = queryGateway;
@@ -48,6 +56,8 @@ public class DataHubFileDeliveryFacade {
         this.shares = shares;
         this.quota = quota;
         this.downloads = downloads;
+        this.decisions = decisions;
+        this.assets = assets;
     }
 
     public FileDeliveryDtos.DeliveryPreparation prepare(
@@ -60,7 +70,9 @@ public class DataHubFileDeliveryFacade {
         Preparation preparation = coordinator.prepareCurrent(
             projectId, before.internalFileId(), before.internalRevisionId(), userId
         );
-        ResolvedTarget after = targetGateway.resolveCurrent(projectId, fileId);
+        ResolvedTarget after = targetGateway.resolveCurrentInternal(
+            projectId, before.internalFileId()
+        );
         if (!before.equals(after)) {
             throw sourceVersionChanged();
         }
@@ -106,8 +118,8 @@ public class DataHubFileDeliveryFacade {
         long projectId,
         String fileId
     ) {
-        requireDownloadableTarget(projectId, fileId);
-        return shares.list(userId, projectId, fileId);
+        ResolvedTarget target = requireDownloadableTarget(projectId, fileId);
+        return shares.list(userId, projectId, target.fileId());
     }
 
     public FileDeliveryDtos.ShareGrant readShare(long userId, long projectId, String shareId) {
@@ -152,21 +164,92 @@ public class DataHubFileDeliveryFacade {
         ));
     }
 
+    public FileDeliveryDtos.UnifiedDownloadDecision decideDownload(
+        long userId,
+        long projectId,
+        String fileId,
+        String idempotencyKey
+    ) {
+        requireDownload(userId, projectId);
+        ResolvedTarget target = requireDownloadableTarget(projectId, fileId);
+        return decisions.decide(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), userId, "DATAHUB", idempotencyKey
+        ), command -> directGrant(assets.createFileAccessTicket(
+            userId, command.fileId(), new AssetDtos.AccessTicketCreateRequest("DOWNLOAD")
+        )));
+    }
+
+    public FileDeliveryDtos.UnifiedDownloadDecision decideRevisionDownload(
+        long userId,
+        long projectId,
+        String fileId,
+        String revisionId,
+        String idempotencyKey
+    ) {
+        requireDownload(userId, projectId);
+        ResolvedTarget current = requireDownloadableTarget(projectId, fileId);
+        ResolvedTarget target = targetGateway.resolveRevision(
+            projectId, current.fileId(), revisionId
+        );
+        requireTarget(projectId, current.fileId(), target);
+        if (!Objects.equals(revisionId, target.revisionId())) {
+            throw resourceNotFound();
+        }
+        return decisions.decideRevision(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), userId, "DATAHUB", idempotencyKey
+        ), command -> directGrant(assets.createFileRevisionDownloadTicket(
+            userId, projectId, command.fileId(), command.revisionId(),
+            command.objectVersionId()
+        )));
+    }
+
+    private static FileDeliveryDirectDownloadIssuer.Grant directGrant(
+        AssetDtos.AccessTicketResponse ticket
+    ) {
+        return new FileDeliveryDirectDownloadIssuer.Grant(
+            ticket.accessUrl(), ticket.expiresAt(), true
+        );
+    }
+
+    private static FileDeliveryDirectDownloadIssuer.Grant directGrant(
+        AssetApplicationService.FixedRevisionDownloadTicket ticket
+    ) {
+        return new FileDeliveryDirectDownloadIssuer.Grant(
+            ticket.accessUrl(), ticket.expiresAt(), true
+        );
+    }
+
     private ResolvedTarget requireDownloadableTarget(long projectId, String fileId) {
-        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, fileId);
+        ResolvedTarget target = targetGateway.resolveCurrentInternal(
+            projectId, parseInternalFileId(fileId)
+        );
+        requireTarget(projectId, target.fileId(), target);
+        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, target.fileId());
         UnifiedFileDtos.ResourceAccess access = detail == null ? null : detail.access();
         if (access == null || access.identity() == null
             || !Objects.equals(Long.toString(projectId), access.projectId())
-            || !Objects.equals(fileId, access.identity().fileId())
+            || !Objects.equals(target.fileId(), access.identity().fileId())
             || !"ACTIVE".equals(access.lifecycleState())
             || !"OBJECT_STORED".equals(access.storageState())
             || access.allowedActions() == null
             || !access.allowedActions().contains(FileAction.DOWNLOAD)) {
             throw resourceNotFound();
         }
-        ResolvedTarget target = targetGateway.resolveCurrent(projectId, fileId);
-        requireTarget(projectId, fileId, target);
         return target;
+    }
+
+    private static long parseInternalFileId(String value) {
+        try {
+            long fileId = Long.parseLong(value);
+            if (fileId > 0L) {
+                return fileId;
+            }
+        } catch (RuntimeException ignored) {
+            // DataHub routes use the platform's positive numeric file identifier.
+        }
+        throw resourceNotFound();
     }
 
     private void requireDownload(long userId, long projectId) {

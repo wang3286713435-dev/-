@@ -135,7 +135,8 @@ class BimLwDtoContractTest {
             BimLwDtos.ModelPreviewState.FAILED,
             BimLwDtos.ModelPreviewState.SOURCE_NOT_READY,
             BimLwDtos.ModelPreviewState.UNSUPPORTED,
-            BimLwDtos.ModelPreviewState.QUEUE_PAUSED
+            BimLwDtos.ModelPreviewState.QUEUE_PAUSED,
+            BimLwDtos.ModelPreviewState.WORKER_UNAVAILABLE
         );
         assertThat(BimLwDtos.ModelPreviewAction.values()).containsExactly(
             BimLwDtos.ModelPreviewAction.VIEW_MODEL,

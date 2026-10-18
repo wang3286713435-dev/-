@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -13,6 +14,8 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class BimLwV2FileSubmissionService {
@@ -22,21 +25,25 @@ public class BimLwV2FileSubmissionService {
     private final EventApplicationService events;
     private final AuditLogApplicationService audit;
     private final BimLwV2SubmissionProperties properties;
+    private final BimLwV2IfcOnDemandNormalizationRepository normalizer;
 
     public BimLwV2FileSubmissionService(
         BimLwV2ExistingModelAdoptionService adoption,
         BimLwV2PublicationRepository jobs,
         EventApplicationService events,
         AuditLogApplicationService audit,
-        BimLwV2SubmissionProperties properties
+        BimLwV2SubmissionProperties properties,
+        BimLwV2IfcOnDemandNormalizationRepository normalizer
     ) {
         this.adoption = adoption;
         this.jobs = jobs;
         this.events = events;
         this.audit = audit;
         this.properties = properties;
+        this.normalizer = normalizer;
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SubmissionResult submit(Long userId, Long projectId, Long fileId) {
         BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
         BimLwV2ExistingModelAdoptionService.AdoptedModel source =
@@ -44,6 +51,7 @@ public class BimLwV2FileSubmissionService {
         return submitAdopted(userId, source, target, false);
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SubmissionResult submitExact(
         Long userId,
         ExpectedSubmissionSource expected
@@ -67,6 +75,7 @@ public class BimLwV2FileSubmissionService {
         BimLwV2SubmissionProperties.SubmissionTarget target,
         boolean requireApprovedRollout
     ) {
+        Runnable sourcePreparation = sourcePreparation(source);
         String schema = BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION;
         var command = new BimLwV2PublicationRepository.CreateJobCommand(
             jobKey(source, target, schema),
@@ -89,6 +98,7 @@ public class BimLwV2FileSubmissionService {
         if (requireApprovedRollout) {
             OptionalLong admitted = jobs.createOrFindAdmittedJob(
                 command,
+                sourcePreparation,
                 "user:" + userId,
                 "Collaboration IFC preview requested under approved rollout"
             );
@@ -101,7 +111,7 @@ public class BimLwV2FileSubmissionService {
             }
             jobId = admitted.getAsLong();
         } else {
-            jobId = jobs.createOrFindJob(command);
+            jobId = jobs.createOrFindJob(command, sourcePreparation);
         }
         events.record(
             "MODEL",
@@ -140,6 +150,21 @@ public class BimLwV2FileSubmissionService {
             source.versionLabel(),
             "PENDING"
         );
+    }
+
+    private Runnable sourcePreparation(
+        BimLwV2ExistingModelAdoptionService.AdoptedModel source
+    ) {
+        if (!"IFC".equals(source.format())) {
+            return () -> { };
+        }
+        var command = new BimLwV2IfcOnDemandNormalizationRepository.Command(
+            source.projectId(), source.modelId(), source.fileId(),
+            source.revisionId(), source.sourceRevisionObjectId(),
+            source.sourceObjectVersionId(), source.sourceChecksum(),
+            source.sourceSizeBytes()
+        );
+        return () -> normalizer.normalize(command);
     }
 
     private static String jobKey(

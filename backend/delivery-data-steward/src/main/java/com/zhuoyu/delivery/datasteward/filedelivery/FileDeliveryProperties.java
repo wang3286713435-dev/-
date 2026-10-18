@@ -18,6 +18,7 @@ public class FileDeliveryProperties {
     private int maxConcurrentParts = 2;
     private long maxInFlightBytes = 64L * 1024 * 1024;
     private long maxBytesPerSecond;
+    private long cacheThresholdBytes = 10L * 1024 * 1024;
     private Duration leaseDuration = Duration.ofMinutes(2);
     private String publicBaseUrl = "https://download.zhuoyusmart.top";
     private String shareSecret;
@@ -103,6 +104,17 @@ public class FileDeliveryProperties {
 
     public long getMaxBytesPerSecond() {
         return maxBytesPerSecond;
+    }
+
+    public long getCacheThresholdBytes() {
+        return cacheThresholdBytes;
+    }
+
+    public void setCacheThresholdBytes(long cacheThresholdBytes) {
+        if (cacheThresholdBytes <= 0L) {
+            throw new IllegalArgumentException("cache threshold must be positive");
+        }
+        this.cacheThresholdBytes = cacheThresholdBytes;
     }
 
     public void setMaxBytesPerSecond(long maxBytesPerSecond) {

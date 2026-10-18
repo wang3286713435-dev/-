@@ -3,10 +3,13 @@ package com.zhuoyu.delivery.app.bimlw;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
+import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +18,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @ExtendWith(MockitoExtension.class)
 class BimLwV2FileSubmissionServiceTest {
@@ -23,6 +28,7 @@ class BimLwV2FileSubmissionServiceTest {
     @Mock private BimLwV2PublicationRepository jobs;
     @Mock private EventApplicationService events;
     @Mock private AuditLogApplicationService audit;
+    @Mock private BimLwV2IfcOnDemandNormalizationRepository normalizer;
 
     private BimLwV2FileSubmissionService service;
 
@@ -33,7 +39,9 @@ class BimLwV2FileSubmissionServiceTest {
         properties.setWorkerBuildId("sha256:" + "a".repeat(64));
         properties.setConverterVersion("ifcopenshell-0.8.3");
         properties.setConfigDigest("b".repeat(64));
-        service = new BimLwV2FileSubmissionService(adoption, jobs, events, audit, properties);
+        service = new BimLwV2FileSubmissionService(
+            adoption, jobs, events, audit, properties, normalizer
+        );
     }
 
     @Test
@@ -43,7 +51,10 @@ class BimLwV2FileSubmissionServiceTest {
             "c".repeat(64), 34_639_036L, "application/ifc", "IFC", "V1"
         );
         when(adoption.adopt(1L, 505L, 18497L)).thenReturn(adopted);
-        when(jobs.createOrFindJob(org.mockito.ArgumentMatchers.any())).thenReturn(904L);
+        when(jobs.createOrFindJob(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any()
+        )).thenReturn(904L);
         when(events.record(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong(),
             org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong(),
@@ -57,7 +68,10 @@ class BimLwV2FileSubmissionServiceTest {
         assertThat(result.format()).isEqualTo("IFC");
         ArgumentCaptor<BimLwV2PublicationRepository.CreateJobCommand> command =
             ArgumentCaptor.forClass(BimLwV2PublicationRepository.CreateJobCommand.class);
-        verify(jobs).createOrFindJob(command.capture());
+        verify(jobs).createOrFindJob(
+            command.capture(),
+            org.mockito.ArgumentMatchers.any()
+        );
         assertThat(command.getValue().projectId()).isEqualTo(505L);
         assertThat(command.getValue().sourceRevisionObjectId()).isEqualTo(902L);
         assertThat(command.getValue().sourceObjectVersionId()).isEqualTo(11458L);
@@ -83,6 +97,7 @@ class BimLwV2FileSubmissionServiceTest {
         when(adoption.adoptForPreview(1L, 505L, 18497L)).thenReturn(adopted);
         when(jobs.createOrFindAdmittedJob(
             org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.eq("user:1"),
             org.mockito.ArgumentMatchers.anyString()
         )).thenReturn(OptionalLong.of(904L));
@@ -101,10 +116,37 @@ class BimLwV2FileSubmissionServiceTest {
         var result = service.submitExact(1L, expected);
 
         assertThat(result.jobId()).isEqualTo(904L);
+        verifyNoInteractions(normalizer);
+        ArgumentCaptor<Runnable> preparation = ArgumentCaptor.forClass(Runnable.class);
         verify(jobs).createOrFindAdmittedJob(
             org.mockito.ArgumentMatchers.any(),
+            preparation.capture(),
             org.mockito.ArgumentMatchers.eq("user:1"),
             org.mockito.ArgumentMatchers.anyString()
         );
+        preparation.getValue().run();
+        verify(normalizer).normalize(
+            new BimLwV2IfcOnDemandNormalizationRepository.Command(
+                505L, 903L, 18497L, 901L, 902L, 11458L,
+                "c".repeat(64), 34_639_036L
+            )
+        );
+    }
+
+    @Test
+    void suspendsCallerTransactionsBeforeAdoptionAndJobCreation() throws Exception {
+        for (Method method : new Method[] {
+            BimLwV2FileSubmissionService.class.getMethod(
+                "submit", Long.class, Long.class, Long.class
+            ),
+            BimLwV2FileSubmissionService.class.getMethod(
+                "submitExact", Long.class,
+                BimLwV2FileSubmissionService.ExpectedSubmissionSource.class
+            )
+        }) {
+            Transactional transactional = method.getAnnotation(Transactional.class);
+            assertThat(transactional).isNotNull();
+            assertThat(transactional.propagation()).isEqualTo(Propagation.NOT_SUPPORTED);
+        }
     }
 }

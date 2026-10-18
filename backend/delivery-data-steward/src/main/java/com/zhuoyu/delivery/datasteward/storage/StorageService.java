@@ -5429,7 +5429,9 @@ public class StorageService implements ObjectificationReadPort {
                     HttpStatus.CONFLICT);
             }
             String contentType = normalizeSourceMimeType(stat.contentType());
-            if (!matchesMimeType(grant.mimeType(), contentType)) {
+            if (legacyIfcPhysicalMime(grant, pinned, contentType)) {
+                contentType = normalizeSourceMimeType(grant.mimeType());
+            } else if (!matchesMimeType(grant.mimeType(), contentType)) {
                 throw new BusinessException(
                     "OBJECTIFIED_SOURCE_MIME_MISMATCH",
                     "对象化源文件 MIME 校验失败。",
@@ -5671,6 +5673,31 @@ public class StorageService implements ObjectificationReadPort {
         String normalizedActual = normalizeSourceMimeType(actual);
         return Objects.equals(normalizedExpected, normalizedActual)
             || isGenericSourceMimeType(normalizedExpected);
+    }
+
+    private boolean legacyIfcPhysicalMime(
+        ExactSourceGrant grant,
+        PinnedObjectVersion pinned,
+        String physicalContentType
+    ) {
+        return "IFC".equals(grant.sourceFormat())
+            && "IFC".equals(sourceFormat(pinned.originalName()))
+            && "application/ifc".equals(
+                normalizeSourceMimeType(grant.mimeType())
+            )
+            && "application/ifc".equals(
+                normalizeSourceMimeType(pinned.revisionMimeType())
+            )
+            && "application/ifc".equals(
+                normalizeSourceMimeType(pinned.versionContentType())
+            )
+            && "application/ifc".equals(
+                normalizeSourceMimeType(pinned.objectContentType())
+            )
+            && "application/ifc".equals(
+                normalizeSourceMimeType(pinned.contentType())
+            )
+            && isGenericSourceMimeType(physicalContentType);
     }
 
     private boolean isGenericSourceMimeType(String value) {

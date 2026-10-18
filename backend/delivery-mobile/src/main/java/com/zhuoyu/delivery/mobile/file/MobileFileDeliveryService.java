@@ -7,6 +7,8 @@ import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryCacheCoordinator
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryCacheCoordinator.Preparation;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileShareApplicationService;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryInternalDownloadService;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDirectDownloadIssuer;
+import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryDownloadDecisionService;
 import com.zhuoyu.delivery.mobile.security.MobilePrincipalAccessor.CurrentMobileSession;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
@@ -27,6 +29,8 @@ public class MobileFileDeliveryService {
     private final FileDeliveryCacheCoordinator coordinator;
     private final FileShareApplicationService shares;
     private final FileDeliveryInternalDownloadService downloads;
+    private final FileDeliveryDownloadDecisionService decisions;
+    private final MobileUnifiedFileAccessService directAccess;
 
     public MobileFileDeliveryService(
         MobileUnifiedFileAccessGuard accessGuard,
@@ -34,7 +38,9 @@ public class MobileFileDeliveryService {
         UnifiedFileAccessTargetGateway targetGateway,
         FileDeliveryCacheCoordinator coordinator,
         FileShareApplicationService shares,
-        FileDeliveryInternalDownloadService downloads
+        FileDeliveryInternalDownloadService downloads,
+        FileDeliveryDownloadDecisionService decisions,
+        MobileUnifiedFileAccessService directAccess
     ) {
         this.accessGuard = Objects.requireNonNull(accessGuard, "accessGuard");
         this.queryGateway = Objects.requireNonNull(queryGateway, "queryGateway");
@@ -42,6 +48,8 @@ public class MobileFileDeliveryService {
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
         this.shares = Objects.requireNonNull(shares, "shares");
         this.downloads = Objects.requireNonNull(downloads, "downloads");
+        this.decisions = Objects.requireNonNull(decisions, "decisions");
+        this.directAccess = Objects.requireNonNull(directAccess, "directAccess");
     }
 
     public FileDeliveryDtos.DeliveryPreparation prepare(
@@ -156,6 +164,62 @@ public class MobileFileDeliveryService {
             target.fileId(), target.revisionId(), current.principal().userId(),
             "MOBILE", idempotencyKey
         ));
+    }
+
+    public FileDeliveryDtos.UnifiedDownloadDecision decideDownload(
+        CurrentMobileSession current,
+        Long projectId,
+        String fileId,
+        String idempotencyKey
+    ) {
+        accessGuard.require(current, projectId, FileAction.DOWNLOAD);
+        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, fileId);
+        requireDownloadableDetail(projectId, fileId, detail);
+        ResolvedTarget target = targetGateway.resolveCurrent(projectId, fileId);
+        requireTarget(projectId, fileId, target);
+        return decisions.decide(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), current.principal().userId(),
+            "MOBILE", idempotencyKey
+        ), command -> directGrant(directAccess.issueCurrent(
+            current, projectId, command.opaqueFileId(), FileAction.DOWNLOAD
+        )));
+    }
+
+    public FileDeliveryDtos.UnifiedDownloadDecision decideRevisionDownload(
+        CurrentMobileSession current,
+        Long projectId,
+        String fileId,
+        String revisionId,
+        String idempotencyKey
+    ) {
+        accessGuard.require(current, projectId, FileAction.DOWNLOAD);
+        UnifiedFileDtos.FileDetail detail = queryGateway.detail(projectId, fileId);
+        requireDownloadableDetail(projectId, fileId, detail);
+        ResolvedTarget target = targetGateway.resolveRevision(
+            projectId, fileId, revisionId
+        );
+        requireTarget(projectId, fileId, target);
+        if (!Objects.equals(revisionId, target.revisionId())) {
+            throw resourceNotFound();
+        }
+        return decisions.decideRevision(new FileDeliveryDownloadDecisionService.Command(
+            projectId, target.internalFileId(), target.internalRevisionId(),
+            target.fileId(), target.revisionId(), current.principal().userId(),
+            "MOBILE", idempotencyKey
+        ), command -> directGrant(directAccess.issueRevision(
+            current, projectId, command.opaqueFileId(), command.opaqueRevisionId(),
+            FileAction.DOWNLOAD
+        )));
+    }
+
+    private static FileDeliveryDirectDownloadIssuer.Grant directGrant(
+        UnifiedFileDtos.FileAccessTicket ticket
+    ) {
+        return new FileDeliveryDirectDownloadIssuer.Grant(
+            ticket.contentPath(), java.time.Instant.parse(ticket.expiresAt()),
+            ticket.rangeSupported()
+        );
     }
 
     public List<FileDeliveryDtos.ShareGrant> listShares(

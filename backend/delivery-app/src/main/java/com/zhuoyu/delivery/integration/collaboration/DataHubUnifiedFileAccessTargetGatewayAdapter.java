@@ -40,6 +40,47 @@ public class DataHubUnifiedFileAccessTargetGatewayAdapter
     public ResolvedTarget resolveCurrent(Long projectId, String fileId) {
         Workspace workspace = requireWorkspace(projectId);
         String assetUuid = requireAssetUuid(fileId, workspace);
+        return resolveCurrent(projectId, fileId, assetUuid, workspace);
+    }
+
+    @Override
+    public ResolvedTarget resolveCurrentInternal(Long projectId, Long internalFileId) {
+        if (!positive(internalFileId)) {
+            throw resourceNotFound();
+        }
+        Workspace workspace = requireWorkspace(projectId);
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+            SELECT f.asset_uuid
+            FROM data_file_resources f
+            WHERE f.project_id = :projectId
+              AND f.id = :fileId
+              AND f.deleted = 0
+              AND f.delete_token = 0
+              AND UPPER(COALESCE(f.process_status, 'ACTIVE')) NOT IN (
+                  'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE'
+              )
+              AND f.logical_quarantine_record_id IS NULL
+            LIMIT 2
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileId", internalFileId));
+        if (rows.size() != 1) {
+            throw resourceNotFound();
+        }
+        String assetUuid = textValue(rows.getFirst().get("asset_uuid"));
+        if (assetUuid == null) {
+            throw resourceNotFound();
+        }
+        String fileId = codec.fileHandle(assetUuid, workspace.identityMode());
+        return resolveCurrent(projectId, fileId, assetUuid, workspace);
+    }
+
+    private ResolvedTarget resolveCurrent(
+        Long projectId,
+        String fileId,
+        String assetUuid,
+        Workspace workspace
+    ) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
             SELECT f.id AS file_id, revision.id AS current_revision_id
             FROM data_file_resources f

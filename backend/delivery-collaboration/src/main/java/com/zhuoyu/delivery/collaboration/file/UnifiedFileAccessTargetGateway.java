@@ -4,6 +4,8 @@ public interface UnifiedFileAccessTargetGateway {
 
     ResolvedTarget resolveCurrent(Long projectId, String fileId);
 
+    ResolvedTarget resolveCurrentInternal(Long projectId, Long internalFileId);
+
     ResolvedTarget resolveRevision(Long projectId, String fileId, String revisionId);
 
     ResolvedTarget resolveInternal(Long projectId, Long internalFileId, Long internalRevisionId);

@@ -86,6 +86,32 @@ public class MobileFileDeliveryController {
         ));
     }
 
+    @PostMapping(MobileUnifiedFileRoutes.FILE_DOWNLOAD_DECISION)
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>> decideDownload(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @RequestHeader("Idempotency-Key") String idempotencyKey
+    ) {
+        features.requireMobile();
+        return noStore(service.decideDownload(
+            principals.requireCurrent(), projectId, fileId, idempotencyKey
+        ));
+    }
+
+    @PostMapping(MobileUnifiedFileRoutes.FILE_REVISION_DOWNLOAD_DECISION)
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>>
+        decideRevisionDownload(
+            @PathVariable Long projectId,
+            @PathVariable String fileId,
+            @PathVariable String revisionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey
+        ) {
+        features.requireMobile();
+        return noStore(service.decideRevisionDownload(
+            principals.requireCurrent(), projectId, fileId, revisionId, idempotencyKey
+        ));
+    }
+
     @GetMapping(MobileUnifiedFileRoutes.FILE_SHARES)
     public ResponseEntity<ApiResponse<List<FileDeliveryDtos.ShareGrant>>> listShares(
         @PathVariable Long projectId,

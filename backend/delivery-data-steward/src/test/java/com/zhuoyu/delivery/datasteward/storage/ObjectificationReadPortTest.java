@@ -261,6 +261,119 @@ class ObjectificationReadPortTest {
     }
 
     @Test
+    void canonicalIfcMayReadLegacyGenericPhysicalObjectMetadata()
+        throws Exception {
+        ResultSet row = pinnedObject(false, CHECKSUM);
+        when(row.getString("original_name")).thenReturn("sample-model.ifc");
+        when(row.getString("revision_mime_type"))
+            .thenReturn("application/ifc");
+        when(row.getString("version_content_type"))
+            .thenReturn("application/ifc");
+        when(row.getString("object_content_type"))
+            .thenReturn("application/ifc");
+        when(row.getString("content_type")).thenReturn("application/ifc");
+        usePinnedObject(row);
+        Headers statHeaders = new Headers.Builder()
+            .add("Content-Length", String.valueOf(SIZE_BYTES))
+            .add("ETag", "isolated-etag")
+            .add("Last-Modified", "Sat, 25 Jul 2026 03:00:00 GMT")
+            .add("Content-Type", "application/octet-stream")
+            .add("x-amz-version-id", PHYSICAL_VERSION_ID)
+            .build();
+        when(client.statObject(any())).thenReturn(
+            new StatObjectResponse(
+                statHeaders,
+                "isolated",
+                null,
+                "opaque-object"
+            )
+        );
+        ExactSourceGrant grant = capabilities.issuer().issue(
+            request(new ExactSourceBinding(
+                PROJECT_ID,
+                FILE_ID,
+                9001L,
+                9101L,
+                OBJECT_VERSION_ID,
+                STORAGE_OBJECT_ID,
+                PHYSICAL_VERSION_ID,
+                CHECKSUM,
+                SIZE_BYTES,
+                "application/ifc",
+                "IFC"
+            ))
+        );
+
+        ObjectificationReadPort.ObjectifiedSource source = service.describe(
+            grant
+        );
+
+        assertThat(source.contentType()).isEqualTo("application/ifc");
+        assertThat(source.sourceFormat()).isEqualTo("IFC");
+    }
+
+    @Test
+    void canonicalRvtStillRejectsGenericPhysicalObjectMetadata()
+        throws Exception {
+        Headers statHeaders = new Headers.Builder()
+            .add("Content-Length", String.valueOf(SIZE_BYTES))
+            .add("ETag", "isolated-etag")
+            .add("Last-Modified", "Sat, 25 Jul 2026 03:00:00 GMT")
+            .add("Content-Type", "application/octet-stream")
+            .add("x-amz-version-id", PHYSICAL_VERSION_ID)
+            .build();
+        when(client.statObject(any())).thenReturn(
+            new StatObjectResponse(
+                statHeaders,
+                "isolated",
+                null,
+                "opaque-object"
+            )
+        );
+
+        assertThatThrownBy(() -> service.describe(grant(CHECKSUM)))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode())
+                    .isEqualTo("OBJECTIFIED_SOURCE_MIME_MISMATCH"));
+    }
+
+    @Test
+    void mixedIfcLedgerStillFailsClosedBeforePhysicalRead() throws Exception {
+        ResultSet row = pinnedObject(false, CHECKSUM);
+        when(row.getString("original_name")).thenReturn("sample-model.ifc");
+        when(row.getString("revision_mime_type"))
+            .thenReturn("application/ifc");
+        when(row.getString("version_content_type"))
+            .thenReturn("application/octet-stream");
+        when(row.getString("object_content_type"))
+            .thenReturn("application/ifc");
+        when(row.getString("content_type")).thenReturn("application/ifc");
+        usePinnedObject(row);
+        ExactSourceGrant grant = capabilities.issuer().issue(
+            request(new ExactSourceBinding(
+                PROJECT_ID,
+                FILE_ID,
+                9001L,
+                9101L,
+                OBJECT_VERSION_ID,
+                STORAGE_OBJECT_ID,
+                PHYSICAL_VERSION_ID,
+                CHECKSUM,
+                SIZE_BYTES,
+                "application/ifc",
+                "IFC"
+            ))
+        );
+
+        assertThatThrownBy(() -> service.describe(grant))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode())
+                    .isEqualTo("OBJECTIFIED_SOURCE_MIME_MISMATCH"));
+
+        verify(client, never()).statObject(any());
+    }
+
+    @Test
     void exactTupleUsesMinioOffsetAndLengthWithoutExposingLocation() throws Exception {
         byte[] expected = new byte[] {1, 2, 3, 4};
         Headers rangeHeaders = new Headers.Builder()

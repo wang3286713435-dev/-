@@ -1435,6 +1435,80 @@ public class AssetApplicationService {
         return createFileAccessTicket(userId, fileId, "DOWNLOAD", "ACCELERATED", true);
     }
 
+    @Transactional
+    public FixedRevisionDownloadTicket createFileRevisionDownloadTicket(
+        Long userId,
+        Long projectId,
+        Long fileId,
+        Long revisionId,
+        Long objectVersionId
+    ) {
+        FileAssetResponse file = getFileById(userId, fileId);
+        validateFileLifecycle(file);
+        if (!Objects.equals(projectId, file.projectId())
+            || !hasFilePermission(userId, projectId, PERMISSION_FILE_DOWNLOAD)) {
+            throw new BusinessException(
+                "ASSET_FILE_DOWNLOAD_FORBIDDEN",
+                "当前账号没有下载该文件的权限",
+                HttpStatus.FORBIDDEN
+            );
+        }
+        Integer exactSourceCount = jdbcTemplate.queryForObject("""
+            SELECT COUNT(1)
+              FROM data_file_revisions revision
+              JOIN data_file_revision_objects binding
+                ON binding.project_id = revision.project_id
+               AND binding.file_id = revision.file_id
+               AND binding.revision_id = revision.id
+               AND binding.object_version_id = ?
+               AND binding.current_read = 1
+               AND binding.retired_at IS NULL
+              JOIN data_file_object_versions object_version
+                ON object_version.id = binding.object_version_id
+               AND object_version.file_id = revision.file_id
+              JOIN data_storage_objects storage_object
+                ON storage_object.id = object_version.storage_object_id
+             WHERE revision.project_id = ?
+               AND revision.file_id = ?
+               AND revision.id = ?
+               AND revision.status = 'READY'
+               AND object_version.deleted = 0
+               AND object_version.delete_token = 0
+               AND object_version.storage_state = 'OBJECT_STORED'
+               AND object_version.checksum REGEXP '^[0-9a-f]{64}$'
+               AND object_version.size_bytes > 0
+               AND storage_object.deleted = 0
+               AND storage_object.delete_token = 0
+               AND storage_object.provider = 'MINIO'
+               AND storage_object.storage_state = 'OBJECT_STORED'
+               AND storage_object.checksum = object_version.checksum
+               AND storage_object.size_bytes = object_version.size_bytes
+            """, Integer.class, objectVersionId, projectId, fileId, revisionId);
+        if (!Objects.equals(exactSourceCount, 1)) {
+            throw new BusinessException(
+                "FILE_ACCESS_TARGET_CHANGED",
+                "文件或版本状态已变化，请刷新后重试",
+                HttpStatus.CONFLICT
+            );
+        }
+        Instant expiresAt = Instant.now().plus(5, ChronoUnit.MINUTES);
+        String ticket = UUID.randomUUID().toString().replace("-", "");
+        Long ticketId = fileAccessTicketRepository.insert(
+            ticket, fileId, projectId, userId, "DOWNLOAD", currentTraceId(),
+            "STANDARD", objectVersionId, expiresAt
+        );
+        recordFileAccessAudit(
+            file, "asset.file.fixed_revision_download.ticket.create", userId,
+            "ticket=" + ticketId + ",revision=" + revisionId
+        );
+        return new FixedRevisionDownloadTicket(
+            ticketAccessUrl(ticket, "STANDARD"), expiresAt
+        );
+    }
+
+    public record FixedRevisionDownloadTicket(String accessUrl, Instant expiresAt) {
+    }
+
     private AccessTicketResponse createFileAccessTicket(
         Long userId,
         Long fileId,

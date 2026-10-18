@@ -45,7 +45,8 @@ public final class BimLwDtos {
         FAILED,
         SOURCE_NOT_READY,
         UNSUPPORTED,
-        QUEUE_PAUSED
+        QUEUE_PAUSED,
+        WORKER_UNAVAILABLE
     }
 
     public enum ModelPreviewAction {
@@ -342,6 +343,7 @@ public final class BimLwDtos {
                 );
             }
             if (state == ModelPreviewState.QUEUED
+                || state == ModelPreviewState.WORKER_UNAVAILABLE
                 || state == ModelPreviewState.RUNNING) {
                 if (pollAfterMs == null || pollAfterMs < 2_000) {
                     throw new IllegalArgumentException(
@@ -351,7 +353,7 @@ public final class BimLwDtos {
                 requireActiveTaskIdentity(modelId, revisionId, jobId);
             } else if (pollAfterMs != null) {
                 throw new IllegalArgumentException(
-                    "pollAfterMs is only valid for QUEUED or RUNNING"
+                    "pollAfterMs is only valid while work is active"
                 );
             }
             if (state == ModelPreviewState.FAILED) {
@@ -389,6 +391,7 @@ public final class BimLwDtos {
             Integer progressStaleAfterMs
         ) {
             boolean active = state == ModelPreviewState.QUEUED
+                || state == ModelPreviewState.WORKER_UNAVAILABLE
                 || state == ModelPreviewState.RUNNING;
             if (!active) {
                 if (phase != null || progressBasisPoints != null

@@ -30,6 +30,10 @@ public final class MobileUnifiedFileRoutes {
         PROJECT_FILES + "/delivery-preparations/{preparationId}";
     public static final String FILE_DELIVERY_DOWNLOAD_SESSION =
         FILE_DETAIL + "/delivery-download-sessions";
+    public static final String FILE_DOWNLOAD_DECISION =
+        FILE_DETAIL + "/download-decisions";
+    public static final String FILE_REVISION_DOWNLOAD_DECISION =
+        FILE_DETAIL + "/revisions/{revisionId}/download-decisions";
     public static final String FILE_SHARES = FILE_DETAIL + "/shares";
     public static final String FILE_SHARE_RESOLVE = FILE_DETAIL + "/shares:resolve";
     public static final String FILE_SHARE = PROJECT_FILES + "/shares/{shareId}";

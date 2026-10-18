@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery;
 
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryCacheState;
+import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDownloadMode;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryErrorCode;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryPreparationState;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryShareState;
@@ -31,6 +32,11 @@ public class FileDeliveryContractOpenApiConfiguration {
         "/api/data-steward/file-delivery/projects/{projectId}/preparations/{preparationId}";
     static final String DATAHUB_DOWNLOAD_SESSION_PATH =
         "/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/download-sessions";
+    static final String DATAHUB_DOWNLOAD_DECISION_PATH =
+        "/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/download-decisions";
+    static final String DATAHUB_REVISION_DOWNLOAD_DECISION_PATH =
+        "/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}"
+            + "/revisions/{revisionId}/download-decisions";
     static final String DATAHUB_SHARES_PATH =
         "/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/shares";
     static final String DATAHUB_SHARE_PATH =
@@ -44,8 +50,18 @@ public class FileDeliveryContractOpenApiConfiguration {
         "/api/mobile/v1/projects/{projectId}/files-v2/delivery-preparations/{preparationId}";
     static final String MOBILE_DOWNLOAD_SESSION_PATH =
         "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions";
+    static final String MOBILE_DOWNLOAD_DECISION_PATH =
+        "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-decisions";
+    static final String MOBILE_REVISION_DOWNLOAD_DECISION_PATH =
+        "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}"
+            + "/revisions/{revisionId}/download-decisions";
     static final String COLLAB_DOWNLOAD_SESSION_PATH =
         "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions";
+    static final String COLLAB_DOWNLOAD_DECISION_PATH =
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-decisions";
+    static final String COLLAB_REVISION_DOWNLOAD_DECISION_PATH =
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}"
+            + "/revisions/{revisionId}/download-decisions";
     static final String MOBILE_SHARES_PATH =
         "/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/shares";
     static final String MOBILE_SHARE_RESOLVE_PATH = MOBILE_SHARES_PATH + ":resolve";
@@ -79,6 +95,7 @@ public class FileDeliveryContractOpenApiConfiguration {
 
         addEnum(components, "FileDeliveryPreparationState", FileDeliveryPreparationState.values());
         addEnum(components, "FileDeliveryCacheState", FileDeliveryCacheState.values());
+        addEnum(components, "FileDeliveryDownloadMode", FileDeliveryDownloadMode.values());
         addEnum(components, "FileDeliveryShareState", FileDeliveryShareState.values());
         addEnum(components, "FileDeliveryErrorCode", FileDeliveryErrorCode.values());
         components.addSchemas("FileDeliveryPreparation", preparationSchema());
@@ -98,12 +115,17 @@ public class FileDeliveryContractOpenApiConfiguration {
         components.addSchemas(
             "FileDeliveryAuthenticatedDownloadSession", authenticatedDownloadSessionSchema()
         );
+        components.addSchemas(
+            "FileDeliveryUnifiedDownloadDecision", unifiedDownloadDecisionSchema()
+        );
         components.addSchemas("FileDeliveryCacheUsageSummary", cacheUsageSchema());
         components.addSchemas("FileDeliveryNotification", notificationSchema());
 
         setOperationId(openApi, DATAHUB_PREPARATIONS_PATH, "post", "createDataHubFileDeliveryPreparation");
         setOperationId(openApi, DATAHUB_PREPARATION_PATH, "get", "readDataHubFileDeliveryPreparation");
         setOperationId(openApi, DATAHUB_DOWNLOAD_SESSION_PATH, "post", "createDataHubFileDeliveryDownloadSession");
+        setOperationId(openApi, DATAHUB_DOWNLOAD_DECISION_PATH, "post", "decideDataHubFileDownload");
+        setOperationId(openApi, DATAHUB_REVISION_DOWNLOAD_DECISION_PATH, "post", "decideDataHubFileRevisionDownload");
         setOperationId(openApi, DATAHUB_SHARES_PATH, "post", "createDataHubFileShare");
         setOperationId(openApi, DATAHUB_SHARES_PATH, "get", "listDataHubFileShares");
         setOperationId(openApi, DATAHUB_SHARE_PATH, "get", "readDataHubFileShare");
@@ -113,7 +135,11 @@ public class FileDeliveryContractOpenApiConfiguration {
         setOperationId(openApi, MOBILE_PREPARATIONS_PATH, "post", "createMobileFileDeliveryPreparation");
         setOperationId(openApi, MOBILE_PREPARATION_PATH, "get", "readMobileFileDeliveryPreparation");
         setOperationId(openApi, MOBILE_DOWNLOAD_SESSION_PATH, "post", "createMobileFileDeliveryDownloadSession");
+        setOperationId(openApi, MOBILE_DOWNLOAD_DECISION_PATH, "post", "decideMobileFileDownload");
+        setOperationId(openApi, MOBILE_REVISION_DOWNLOAD_DECISION_PATH, "post", "decideMobileFileRevisionDownload");
         setOperationId(openApi, COLLAB_DOWNLOAD_SESSION_PATH, "post", "createCollaborationFileDeliveryDownloadSession");
+        setOperationId(openApi, COLLAB_DOWNLOAD_DECISION_PATH, "post", "decideCollaborationFileDownload");
+        setOperationId(openApi, COLLAB_REVISION_DOWNLOAD_DECISION_PATH, "post", "decideCollaborationFileRevisionDownload");
         setOperationId(openApi, MOBILE_SHARES_PATH, "post", "createMobileFileShare");
         setOperationId(openApi, MOBILE_SHARE_RESOLVE_PATH, "post", "resolveMobileFileShare");
         setOperationId(openApi, MOBILE_SHARES_PATH, "get", "listMobileFileShares");
@@ -296,6 +322,25 @@ public class FileDeliveryContractOpenApiConfiguration {
         required(schema, "downloadSessionId", "projectId", "fileId", "revisionId",
             "checksum", "downloadUrl", "expiresAt", "rangeSupported", "cacheHit",
             "sourceClient", "newlyIssued");
+        return schema;
+    }
+
+    private static ObjectSchema unifiedDownloadDecisionSchema() {
+        ObjectSchema schema = new ObjectSchema();
+        schema.addProperty("projectId", string());
+        schema.addProperty("fileId", string());
+        schema.addProperty("revisionId", string());
+        schema.addProperty("checksum", string());
+        schema.addProperty("mode", ref("FileDeliveryDownloadMode"));
+        schema.addProperty("downloadUrl", string());
+        schema.addProperty("expiresAt", string());
+        schema.addProperty("rangeSupported", new BooleanSchema());
+        schema.addProperty("cachePreparationId", string().nullable(true));
+        schema.addProperty("cacheState", nullableRef("FileDeliveryCacheState"));
+        schema.addProperty("message", string());
+        required(schema, "projectId", "fileId", "revisionId", "checksum", "mode",
+            "downloadUrl", "expiresAt", "rangeSupported", "cachePreparationId",
+            "cacheState", "message");
         return schema;
     }
 

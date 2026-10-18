@@ -40,11 +40,28 @@ public class FileDeliveryInternalDownloadService {
     }
 
     public FileDeliveryDtos.AuthenticatedDownloadSession issue(IssueCommand command) {
+        return issue(command, true);
+    }
+
+    public FileDeliveryDtos.AuthenticatedDownloadSession issueRevision(
+        IssueCommand command
+    ) {
+        return issue(command, false);
+    }
+
+    private FileDeliveryDtos.AuthenticatedDownloadSession issue(
+        IssueCommand command,
+        boolean currentRevision
+    ) {
         requireEnabled();
         IssueCommand request = requireCommand(command);
-        SourceIdentity source = caches.resolveCurrentSource(
-            request.projectId(), request.fileId(), request.revisionId()
-        );
+        SourceIdentity source = currentRevision
+            ? caches.resolveCurrentSource(
+                request.projectId(), request.fileId(), request.revisionId()
+            )
+            : caches.resolveRevisionSource(
+                request.projectId(), request.fileId(), request.revisionId()
+            );
         CacheSnapshot cache = caches.findReady(source).orElseThrow(
             FileDeliveryInternalDownloadService::cacheNotReady
         );

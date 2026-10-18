@@ -11,6 +11,8 @@ interface FileDeliveryCacheStore {
 
     SourceIdentity resolveCurrentSource(long projectId, long fileId, long revisionId);
 
+    SourceIdentity resolveRevisionSource(long projectId, long fileId, long revisionId);
+
     CacheSnapshot reserve(
         SourceIdentity source,
         long requestedBy,

@@ -50,6 +50,31 @@ class FileDeliveryCacheRepositorySqlTest {
     }
 
     @Test
+    void resolvesAnExactHistoricalRevisionWithoutFollowingTheCurrentPointer() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        List<String> sqlSeen = new ArrayList<>();
+        when(jdbc.query(
+            anyString(), any(MapSqlParameterSource.class), any(RowMapper.class)
+        )).thenAnswer(invocation -> {
+            sqlSeen.add(invocation.getArgument(0));
+            return List.of();
+        });
+        FileDeliveryCacheRepository repository = new FileDeliveryCacheRepository(jdbc);
+
+        assertThatThrownBy(() -> repository.resolveRevisionSource(503L, 6001L, 6999L))
+            .isInstanceOfSatisfying(BusinessException.class, exception ->
+                assertThat(exception.getCode()).isEqualTo("SOURCE_NOT_OBJECTIFIED"));
+
+        assertThat(sqlSeen.getFirst())
+            .contains("file.id = :fileId")
+            .contains("revision.id = :revisionId")
+            .doesNotContain("revision.id = file.current_revision_id")
+            .doesNotContain("object_version.active = 1")
+            .contains("binding.current_read = 1")
+            .contains("storage_object.checksum = object_version.checksum");
+    }
+
+    @Test
     void expiredUploadingOrVerifyingAttemptsRemainClaimableUnderANewFence() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         List<String> sqlSeen = new ArrayList<>();

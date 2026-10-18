@@ -101,7 +101,16 @@ public class BimLwV2PublicationRepository {
     }
 
     public long createOrFindJob(CreateJobCommand command) {
+        return createOrFindJob(command, () -> { });
+    }
+
+    /** Runs exact-source preparation inside the same retryable job transaction. */
+    public long createOrFindJob(
+        CreateJobCommand command,
+        Runnable sourcePreparation
+    ) {
         Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(sourcePreparation, "sourcePreparation");
         if (!BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION.equals(
             command.packageSchemaVersion()
         )) {
@@ -114,7 +123,10 @@ public class BimLwV2PublicationRepository {
             command.desiredConverterVersion(),
             command.desiredConfigHash()
         );
-        Long result = transactionTemplate.execute(status -> createOrFindJobInTransaction(command));
+        Long result = transactionTemplate.execute(status -> {
+            sourcePreparation.run();
+            return createOrFindJobInTransaction(command);
+        });
         if (result == null) {
             throw new IllegalStateException("BIM-LW job transaction did not return an ID");
         }
@@ -131,7 +143,23 @@ public class BimLwV2PublicationRepository {
         String actorPrincipal,
         String reason
     ) {
+        return createOrFindAdmittedJob(
+            command,
+            () -> { },
+            actorPrincipal,
+            reason
+        );
+    }
+
+    /** Runs exact-source preparation atomically with job and admission creation. */
+    public OptionalLong createOrFindAdmittedJob(
+        CreateJobCommand command,
+        Runnable sourcePreparation,
+        String actorPrincipal,
+        String reason
+    ) {
         Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(sourcePreparation, "sourcePreparation");
         String actor = requireAuditText("actorPrincipal", actorPrincipal, 128);
         String safeReason = requireAuditText("reason", reason, 512);
         if (!BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION.equals(
@@ -148,6 +176,7 @@ public class BimLwV2PublicationRepository {
         );
         OptionalLong result = executeWithLockRetry(
             () -> transactionTemplate.execute(status -> {
+                sourcePreparation.run();
                 long jobId = createOrFindJobInTransaction(command);
                 AdmittedJobTarget target = lockAdmittedJobTarget(jobId);
                 List<ApprovedRollout> rollouts = lockApprovedRollouts(

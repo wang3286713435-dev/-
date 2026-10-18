@@ -157,6 +157,65 @@ public final class FileDeliveryDtos {
     ) {
     }
 
+    public record UnifiedDownloadDecision(
+        String projectId,
+        String fileId,
+        String revisionId,
+        String checksum,
+        FileDeliveryDownloadMode mode,
+        String downloadUrl,
+        String expiresAt,
+        boolean rangeSupported,
+        String cachePreparationId,
+        FileDeliveryCacheState cacheState,
+        String message
+    ) {
+        public UnifiedDownloadDecision {
+            if (projectId == null || projectId.isBlank()
+                || fileId == null || fileId.isBlank()
+                || revisionId == null || revisionId.isBlank()) {
+                throw new IllegalArgumentException("exact project, file and revision are required");
+            }
+            if (checksum == null || !checksum.matches("^[0-9a-f]{64}$")) {
+                throw new IllegalArgumentException("checksum must be lowercase sha256");
+            }
+            if (mode == null) {
+                throw new IllegalArgumentException("download mode is required");
+            }
+            if (downloadUrl == null || downloadUrl.isBlank()) {
+                throw new IllegalArgumentException("downloadUrl is required");
+            }
+            if (!downloadUrl.startsWith("/api/")
+                && !downloadUrl.startsWith("https://")) {
+                throw new IllegalArgumentException("downloadUrl must be platform controlled");
+            }
+            try {
+                java.time.Instant.parse(expiresAt);
+            } catch (RuntimeException invalidExpiry) {
+                throw new IllegalArgumentException("expiresAt must be an ISO instant");
+            }
+            if (!rangeSupported) {
+                throw new IllegalArgumentException("range support is required");
+            }
+            if (mode == FileDeliveryDownloadMode.DIRECT
+                && (cachePreparationId != null || cacheState != null)) {
+                throw new IllegalArgumentException("direct mode cannot include cache metadata");
+            }
+            if (mode == FileDeliveryDownloadMode.CACHE_READY
+                && (cachePreparationId == null || cachePreparationId.isBlank()
+                    || cacheState != FileDeliveryCacheState.READY)) {
+                throw new IllegalArgumentException("cache ready metadata is required");
+            }
+            if (mode == FileDeliveryDownloadMode.DIRECT_AND_WARMING
+                && ((cachePreparationId == null) != (cacheState == null))) {
+                throw new IllegalArgumentException("cache preparation metadata is incomplete");
+            }
+            if (message == null || message.isBlank()) {
+                throw new IllegalArgumentException("download decision message is required");
+            }
+        }
+    }
+
     public record CacheUsageSummary(
         long hardLimitBytes,
         long cleanupTriggerBytes,

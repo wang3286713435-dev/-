@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2Expl
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExplicitRetryPort.ExplicitRetryResult;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
 import java.util.Map;
@@ -36,6 +37,7 @@ public class BimLwV2FilePreviewApplicationService {
     private final BimLwV2SubmissionProperties submissionProperties;
     private final BimLwV2ViewerAccessService viewer;
     private final ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider;
+    private final BimLwV2WorkerAvailabilityReader workerAvailability;
     private final UnifiedFileOpaqueCodec codec;
     private final AuditLogApplicationService audit;
 
@@ -46,6 +48,7 @@ public class BimLwV2FilePreviewApplicationService {
         BimLwV2SubmissionProperties submissionProperties,
         BimLwV2ViewerAccessService viewer,
         ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider,
+        BimLwV2WorkerAvailabilityReader workerAvailability,
         UnifiedFileOpaqueCodec codec,
         AuditLogApplicationService audit
     ) {
@@ -55,6 +58,7 @@ public class BimLwV2FilePreviewApplicationService {
         this.submissionProperties = submissionProperties;
         this.viewer = viewer;
         this.retryProvider = retryProvider;
+        this.workerAvailability = workerAvailability;
         this.codec = codec;
         this.audit = audit;
     }
@@ -225,7 +229,9 @@ public class BimLwV2FilePreviewApplicationService {
         Set<ModelPreviewAction> actions
     ) {
         ModelPreviewState state = switch (job.status()) {
-            case "PENDING", "QUEUED" -> ModelPreviewState.QUEUED;
+            case "PENDING", "QUEUED" -> workerAvailability.hasHealthyIfcWorker()
+                ? ModelPreviewState.QUEUED
+                : ModelPreviewState.WORKER_UNAVAILABLE;
             case "RUNNING", "VALIDATING", "PUBLISHING", "OUTCOME_UNKNOWN" ->
                 ModelPreviewState.RUNNING;
             case "RETRYABLE_FAILED", "FINAL_FAILED", "FAILED", "CANCELED" ->
@@ -258,7 +264,9 @@ public class BimLwV2FilePreviewApplicationService {
         JobSnapshot job,
         BimLwDtos.ViewerLaunch launch
     ) {
-        boolean active = state == ModelPreviewState.QUEUED || state == ModelPreviewState.RUNNING;
+        boolean active = state == ModelPreviewState.QUEUED
+            || state == ModelPreviewState.WORKER_UNAVAILABLE
+            || state == ModelPreviewState.RUNNING;
         boolean failed = state == ModelPreviewState.FAILED;
         String modelId = source.modelId();
         String revisionId = source.revisionId();

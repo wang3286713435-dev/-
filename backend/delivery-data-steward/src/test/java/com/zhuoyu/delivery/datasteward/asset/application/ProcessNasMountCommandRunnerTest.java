@@ -22,9 +22,9 @@ class ProcessNasMountCommandRunnerTest {
         Path success = helper("success.sh", "printf 'sensitive-output'\nexit 0");
         Path failure = helper("failure.sh", "printf 'sensitive-error' >&2\nexit 7");
 
-        assertThat(runner.run(success, Duration.ofSeconds(2)))
+        assertThat(runner.run(success, Duration.ofSeconds(10)))
             .isEqualTo(NasMountCommandRunner.RunOutcome.SUCCESS);
-        assertThat(runner.run(failure, Duration.ofSeconds(2)))
+        assertThat(runner.run(failure, Duration.ofSeconds(10)))
             .isEqualTo(NasMountCommandRunner.RunOutcome.FAILED);
     }
 

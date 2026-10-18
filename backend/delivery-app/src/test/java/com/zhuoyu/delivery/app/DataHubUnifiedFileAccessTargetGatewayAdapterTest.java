@@ -72,6 +72,46 @@ class DataHubUnifiedFileAccessTargetGatewayAdapterTest {
     }
 
     @Test
+    void dataHubInternalFileIdIsRecheckedAndProjectedToTheCurrentOpaqueTarget() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        List<String> sqlSeen = new ArrayList<>();
+        when(jdbc.queryForList(anyString(), any(MapSqlParameterSource.class)))
+            .thenAnswer(invocation -> {
+                String sql = invocation.getArgument(0);
+                sqlSeen.add(sql);
+                if (sql.contains("data_project_storage_workspaces")) {
+                    return List.of(Map.of(
+                        "namespace_key", NAMESPACE,
+                        "storage_mode", "LEGACY_HYBRID"
+                    ));
+                }
+                if (sql.contains("SELECT f.asset_uuid")) {
+                    return List.of(Map.of("asset_uuid", ASSET_UUID));
+                }
+                return List.of(Map.of("file_id", 936L, "current_revision_id", 73L));
+            });
+        UnifiedFileOpaqueCodec codec = new UnifiedFileOpaqueCodec();
+
+        var target = new DataHubUnifiedFileAccessTargetGatewayAdapter(jdbc, codec)
+            .resolveCurrentInternal(PROJECT_ID, 936L);
+
+        assertThat(target.fileId()).isEqualTo("lfh_" + ASSET_UUID);
+        assertThat(target.revisionId()).startsWith("lrh_").doesNotContain("73");
+        assertThat(target.internalFileId()).isEqualTo(936L);
+        assertThat(target.internalRevisionId()).isEqualTo(73L);
+        assertThat(sqlSeen.get(1))
+            .contains("f.project_id = :projectId")
+            .contains("f.id = :fileId")
+            .contains("f.logical_quarantine_record_id IS NULL")
+            .doesNotContain("data_file_revisions");
+        assertThat(sqlSeen.get(2))
+            .contains("f.asset_uuid = :assetUuid")
+            .contains("revision.id = f.current_revision_id")
+            .contains("binding.current_read = 1")
+            .contains("version.active = 1");
+    }
+
+    @Test
     void explicitRevisionUsesNamespaceBoundDigestAndRequiresReadyRevision() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         List<String> sqlSeen = new ArrayList<>();

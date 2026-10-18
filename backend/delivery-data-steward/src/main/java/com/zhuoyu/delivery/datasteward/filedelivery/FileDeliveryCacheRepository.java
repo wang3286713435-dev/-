@@ -86,6 +86,10 @@ class FileDeliveryCacheRepository implements FileDeliveryCacheStore {
            AND storage_object.exact_source_pin <> ''
         """;
 
+    private static final String REVISION_SOURCE_SELECT = SOURCE_SELECT
+        .replace("   AND revision.id = file.current_revision_id\n", "")
+        .replace("   AND object_version.active = 1\n", "");
+
     private static final String CACHE_SELECT = """
         SELECT cache.id,
                cache.cache_uuid,
@@ -140,6 +144,27 @@ class FileDeliveryCacheRepository implements FileDeliveryCacheStore {
         }
         List<SourceIdentity> rows = jdbcTemplate.query(
             SOURCE_SELECT.formatted(
+                "AND file.id = :fileId AND revision.id = :revisionId"
+            ) + " LIMIT 2",
+            new MapSqlParameterSource()
+                .addValue("projectId", projectId)
+                .addValue("fileId", fileId)
+                .addValue("revisionId", revisionId),
+            FileDeliveryCacheRepository::mapSource
+        );
+        if (rows.size() != 1) {
+            throw sourceNotObjectified();
+        }
+        return rows.getFirst();
+    }
+
+    @Override
+    public SourceIdentity resolveRevisionSource(long projectId, long fileId, long revisionId) {
+        if (fileId <= 0L || revisionId <= 0L) {
+            throw sourceNotObjectified();
+        }
+        List<SourceIdentity> rows = jdbcTemplate.query(
+            REVISION_SOURCE_SELECT.formatted(
                 "AND file.id = :fileId AND revision.id = :revisionId"
             ) + " LIMIT 2",
             new MapSqlParameterSource()

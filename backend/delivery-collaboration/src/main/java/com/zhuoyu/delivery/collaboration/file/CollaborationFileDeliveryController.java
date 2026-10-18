@@ -36,4 +36,44 @@ public class CollaborationFileDeliveryController {
             ))
         );
     }
+
+    @PostMapping(
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}"
+            + "/download-decisions"
+    )
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>> decideDownload(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
+        String workspaceToken,
+        @RequestHeader("Idempotency-Key") String idempotencyKey
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            ApiResponse.success(service.decideDownload(
+                projectId, fileId, workspaceToken, idempotencyKey
+            ))
+        );
+    }
+
+    @PostMapping(
+        "/api/collaboration/projects/{projectId}/files-v2/files/{fileId}"
+            + "/revisions/{revisionId}/download-decisions"
+    )
+    public ResponseEntity<ApiResponse<FileDeliveryDtos.UnifiedDownloadDecision>>
+        decideRevisionDownload(
+            @PathVariable Long projectId,
+            @PathVariable String fileId,
+            @PathVariable String revisionId,
+            @RequestHeader(
+                name = CollaborationController.SESSION_HEADER,
+                required = false
+            ) String workspaceToken,
+            @RequestHeader("Idempotency-Key") String idempotencyKey
+        ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            ApiResponse.success(service.decideRevisionDownload(
+                projectId, fileId, revisionId, workspaceToken, idempotencyKey
+            ))
+        );
+    }
 }

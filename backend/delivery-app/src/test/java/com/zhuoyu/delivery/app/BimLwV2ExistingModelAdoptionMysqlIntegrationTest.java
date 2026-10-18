@@ -17,6 +17,7 @@ import com.zhuoyu.delivery.datasteward.revision.FileRevisionRepository;
 import com.zhuoyu.delivery.datasteward.revision.RevisionObjectBindingService;
 import com.zhuoyu.delivery.datasteward.revision.RevisionObjectRepository;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.maintenance.JdbcBimLwV2IfcOnDemandNormalizationRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -49,7 +50,7 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
         Flyway.configure()
             .dataSource(dataSource)
             .locations("classpath:db/migration")
-            .target("93")
+            .target("102")
             .cleanDisabled(true)
             .load()
             .migrate();
@@ -84,12 +85,17 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
         properties.setConverterVersion("windows-ifc-worker-candidate-v1");
         properties.setConfigDigest("b".repeat(64));
         properties.afterPropertiesSet();
-        BimLwV2FileSubmissionService service = new BimLwV2FileSubmissionService(
+        BimLwV2FileSubmissionService serviceTarget = new BimLwV2FileSubmissionService(
             adoption,
             new BimLwV2PublicationRepository(named, transactions),
             mock(EventApplicationService.class),
             mock(AuditLogApplicationService.class),
-            properties
+            properties,
+            new JdbcBimLwV2IfcOnDemandNormalizationRepository(named)
+        );
+        BimLwV2FileSubmissionService service = transactionalProxy(
+            serviceTarget,
+            transactions
         );
 
         BimLwV2FileSubmissionService.SubmissionResult first = service.submit(
@@ -105,6 +111,19 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
         assertThat(count(sql, "data_file_revision_objects", fixture.projectId())).isEqualTo(1);
         assertThat(count(sql, "data_model_integrations", fixture.projectId())).isEqualTo(1);
         assertThat(count(sql, "visualization_bim_lw_jobs", fixture.projectId())).isEqualTo(1);
+        assertThat(sql.queryForObject("""
+            SELECT CONCAT_WS('|', file.mime_type, revision.mime_type,
+                version.content_type, object.content_type)
+            FROM data_file_resources file
+            JOIN data_file_revisions revision ON revision.id=file.current_revision_id
+            JOIN data_file_revision_objects binding
+              ON binding.file_id=file.id AND binding.revision_id=revision.id
+             AND binding.current_read=1
+            JOIN data_file_object_versions version ON version.id=binding.object_version_id
+            JOIN data_storage_objects object ON object.id=version.storage_object_id
+            WHERE file.id=?
+            """, String.class, fixture.fileId()))
+            .isEqualTo("application/ifc|application/ifc|application/ifc|application/ifc");
         assertThat(sql.queryForObject("""
             SELECT source_physical_object_version_id
             FROM visualization_bim_lw_jobs
@@ -161,6 +180,19 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
         return (BimLwV2ExistingModelAdoptionService) proxy.getProxy();
     }
 
+    private static BimLwV2FileSubmissionService transactionalProxy(
+        BimLwV2FileSubmissionService target,
+        DataSourceTransactionManager transactionManager
+    ) {
+        ProxyFactory proxy = new ProxyFactory(target);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(
+            transactionManager,
+            new AnnotationTransactionAttributeSource()
+        ));
+        return (BimLwV2FileSubmissionService) proxy.getProxy();
+    }
+
     private static String required(String name) {
         String value = System.getenv(name);
         if (value == null || value.isBlank()) throw new IllegalStateException(name + " is required");
@@ -201,7 +233,7 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
                     project_id, original_name, file_kind, mime_type, size_bytes,
                     storage_uri, storage_provider, checksum, version_no,
                     process_status, deleted
-                ) VALUES (?, 'candidate.ifc', 'MODEL', 'application/ifc', ?,
+                ) VALUES (?, 'candidate.ifc', 'MODEL', 'application/octet-stream', ?,
                           'object://candidate', 'MINIO', ?, 'V1', 'PROCESSED', 0)
                 """, projectId, SIZE, CHECKSUM);
             long fileId = sql.queryForObject(
@@ -213,7 +245,7 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
                 INSERT INTO data_storage_objects (
                     provider, bucket, object_key, etag, checksum, content_type,
                     size_bytes, storage_state, migration_status, deleted
-                ) VALUES ('MINIO', 'candidate-bucket', ?, ?, ?, 'application/ifc',
+                ) VALUES ('MINIO', 'candidate-bucket', ?, ?, ?, 'application/octet-stream',
                           ?, 'OBJECT_STORED', 'COMPLETED', 0)
                 """, "candidate/" + suffix + "/source.ifc",
                 '"' + "c".repeat(32) + '"', CHECKSUM, SIZE);
@@ -228,7 +260,7 @@ class BimLwV2ExistingModelAdoptionMysqlIntegrationTest {
                     storage_state, migration_status, checksum, content_type,
                     size_bytes, deleted
                 ) VALUES (?, ?, 'V1', 1, 'OBJECT_STORED', 'COMPLETED',
-                          ?, 'application/ifc', ?, 0)
+                          ?, 'application/octet-stream', ?, 0)
                 """, fileId, storageObjectId, CHECKSUM, SIZE);
             long objectVersionId = sql.queryForObject(
                 "SELECT id FROM data_file_object_versions WHERE file_id = ? AND active = 1",
