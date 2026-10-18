@@ -450,6 +450,77 @@ class JdbcBimWorkerRemoteControlLedgerTest {
     }
 
     @Test
+    void leaseReplayDigestBindsTheDetailedProgressEnvelope() {
+        var first = new BimWorkerControlContracts.AttemptLeaseRenewRequest(
+            metadata(), binding(), opaque("bimcred_", '2'),
+            BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+            4_000, NOW,
+            BimWorkerControlContracts.AttemptDetailPhase.IFCOPENSHELL,
+            100L, 1_000L, null, null
+        );
+        var second = new BimWorkerControlContracts.AttemptLeaseRenewRequest(
+            metadata(), binding(), opaque("bimcred_", '2'),
+            BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+            4_000, NOW,
+            BimWorkerControlContracts.AttemptDetailPhase.FRAGMENTS,
+            100L, 1_000L, null, null
+        );
+
+        assertThat(BimWorkerRemoteControlRequestDigest.leaseRenew(first))
+            .isNotEqualTo(BimWorkerRemoteControlRequestDigest.leaseRenew(second));
+    }
+
+    @Test
+    void detailedLeaseProgressIsPersistedOnlyAfterExactAuthorization() {
+        FakeStore store = new FakeStore();
+        RecordingLifecycle lifecycle = new RecordingLifecycle();
+        JdbcBimWorkerRemoteControlLedger ledger = ledger(
+            store,
+            lifecycle,
+            request -> authorized(request.binding()),
+            tokens()
+        );
+        var detailed = new BimWorkerControlContracts.AttemptLeaseRenewRequest(
+            metadata('8'), binding(), opaque("bimcred_", '2'),
+            BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+            4_000, NOW,
+            BimWorkerControlContracts.AttemptDetailPhase.FRAGMENTS,
+            100L, 1_000L, 4_096L, 8_192L
+        );
+
+        ledger.renewLease(detailed);
+
+        assertThat(store.lastProgress).isEqualTo(
+            new JdbcBimWorkerRemoteControlLedger.AttemptProgressCommand(
+                detailed.binding(), detailed.detailPhase(),
+                detailed.progressBasisPoints(), detailed.completedUnits(),
+                detailed.totalUnits(), detailed.loadedBytes(),
+                detailed.totalBytes(), detailed.observedAt(), NOW
+            )
+        );
+    }
+
+    @Test
+    void legacyLeaseRenewalRemainsValidWithoutWritingDetailedProgress() {
+        FakeStore store = new FakeStore();
+        JdbcBimWorkerRemoteControlLedger ledger = ledger(
+            store,
+            new RecordingLifecycle(),
+            request -> authorized(request.binding()),
+            tokens()
+        );
+
+        ledger.renewLease(new BimWorkerControlContracts
+            .AttemptLeaseRenewRequest(
+                metadata('9'), binding(), opaque("bimcred_", '2'),
+                BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+                4_000, NOW
+            ));
+
+        assertThat(store.lastProgress).isNull();
+    }
+
+    @Test
     void recordsRetryableFinalStatusThroughTheFencedLifecycle() {
         FakeStore store = new FakeStore();
         RecordingLifecycle lifecycle = new RecordingLifecycle();
@@ -1209,6 +1280,8 @@ class JdbcBimWorkerRemoteControlLedgerTest {
             .TerminalCleanupAuthorizationRecord terminalCleanupAuthorization;
         private JdbcBimWorkerRemoteControlLedger.TerminalCleanupAckRecord
             terminalCleanupAcknowledgement;
+        private JdbcBimWorkerRemoteControlLedger.AttemptProgressCommand
+            lastProgress;
 
         @Override
         public Optional<JdbcBimWorkerRemoteControlLedger.RequestReservation>
@@ -1447,6 +1520,13 @@ class JdbcBimWorkerRemoteControlLedgerTest {
             String reason
         ) {
             closedState = state;
+        }
+
+        @Override
+        public void recordAttemptProgress(
+            JdbcBimWorkerRemoteControlLedger.AttemptProgressCommand command
+        ) {
+            lastProgress = command;
         }
 
         @Override

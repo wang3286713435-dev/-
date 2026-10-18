@@ -45,9 +45,17 @@ final class BimWorkerRemoteControlRequestDigest {
         ).add(request.nodeId()).add(request.state().name());
         request.attempts().forEach(attempt -> {
             binding(canonical, attempt.binding());
-            canonical.add(attempt.phase().name())
-                .add(attempt.progressBasisPoints())
-                .add(attempt.observedAt().toString());
+            canonical.add(attempt.phase().name());
+            progress(
+                canonical,
+                attempt.progressBasisPoints(),
+                attempt.observedAt(),
+                attempt.detailPhase(),
+                attempt.completedUnits(),
+                attempt.totalUnits(),
+                attempt.loadedBytes(),
+                attempt.totalBytes()
+            );
         });
         resources(canonical, request.resources());
         return canonical.digest();
@@ -82,14 +90,22 @@ final class BimWorkerRemoteControlRequestDigest {
             request.metadata()
         );
         binding(canonical, request.binding());
-        return canonical
+        canonical
             .add(JdbcBimWorkerRemoteControlLedger.sha256(
                 request.attemptCredential()
             ))
-            .add(request.phase().name())
-            .add(request.progressBasisPoints())
-            .add(request.observedAt().toString())
-            .digest();
+            .add(request.phase().name());
+        progress(
+            canonical,
+            request.progressBasisPoints(),
+            request.observedAt(),
+            request.detailPhase(),
+            request.completedUnits(),
+            request.totalUnits(),
+            request.loadedBytes(),
+            request.totalBytes()
+        );
+        return canonical.digest();
     }
 
     static String finalStatus(
@@ -205,6 +221,30 @@ final class BimWorkerRemoteControlRequestDigest {
             .add(resources.maxIfcSlots())
             .add(resources.maxDownloadSlots())
             .add(resources.maxUploadSlots());
+    }
+
+    private static void progress(
+        Canonical canonical,
+        Integer progressBasisPoints,
+        java.time.Instant observedAt,
+        BimWorkerControlContracts.AttemptDetailPhase detailPhase,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes
+    ) {
+        canonical
+            .addNullable(stringValue(progressBasisPoints))
+            .addNullable(observedAt == null ? null : observedAt.toString())
+            .addNullable(detailPhase == null ? null : detailPhase.name())
+            .addNullable(stringValue(completedUnits))
+            .addNullable(stringValue(totalUnits))
+            .addNullable(stringValue(loadedBytes))
+            .addNullable(stringValue(totalBytes));
+    }
+
+    private static String stringValue(Number value) {
+        return value == null ? null : value.toString();
     }
 
     private static final class Canonical {

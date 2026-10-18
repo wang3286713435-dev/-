@@ -93,18 +93,15 @@ public final class DurableBimWorkerArtifactUploadService
         Instant now = clock.instant();
         requireFresh(safe.metadata(), now);
         requireDeclaredArtifactSizes(safe);
-        if (!replayGuard.consume(new BimWorkerRequestReplayPort.Request(
-            authenticatedNodeId,
-            safe.metadata().requestId(),
-            BimWorkerRequestReplayPort.Operation.ARTIFACT_UPLOAD_CREATE,
-            safe.metadata().sentAt(),
-            now
-        ))) {
-            throw failure(
-                BimWorkerErrorCode.REQUEST_REPLAYED,
-                "worker request was already consumed"
-            );
-        }
+        boolean firstRequest = replayGuard.consume(
+            new BimWorkerRequestReplayPort.Request(
+                authenticatedNodeId,
+                safe.metadata().requestId(),
+                BimWorkerRequestReplayPort.Operation.ARTIFACT_UPLOAD_CREATE,
+                safe.metadata().sentAt(),
+                now
+            )
+        );
         BimWorkerAttemptAccessPort.AuthorizedAttempt authorized = authorize(
             authenticatedNodeId,
             safe.binding(),
@@ -120,6 +117,12 @@ public final class DurableBimWorkerArtifactUploadService
                 requireLive(snapshot.expiresAt(), now);
             }
             return createResponse(snapshot, safe.metadata());
+        }
+        if (!firstRequest) {
+            throw failure(
+                BimWorkerErrorCode.REQUEST_REPLAYED,
+                "worker request was already consumed"
+            );
         }
         if (ledger.countActive(now) >= limits.maxSessions()) {
             throw failure(

@@ -68,6 +68,8 @@ delivery:
     maintenance:
       stale-binding:
         enabled: ${DELIVERY_BIM_LW_STALE_BINDING_MAINTENANCE_ENABLED:false}
+      node-activation:
+        enabled: ${DELIVERY_BIM_LW_NODE_ACTIVATION_MAINTENANCE_ENABLED:false}
     submission:
       enabled: ${DELIVERY_BIM_LW_SUBMISSION_ENABLED:false}
       worker-build-id: ${DELIVERY_BIM_LW_SUBMISSION_WORKER_BUILD_ID:}

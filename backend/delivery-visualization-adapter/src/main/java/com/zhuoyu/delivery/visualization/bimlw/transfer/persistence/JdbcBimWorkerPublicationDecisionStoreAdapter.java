@@ -74,8 +74,7 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
             if (row == null || !sameCandidate(row, safe)) {
                 return conflict(row, safe);
             }
-            if (row.state() == DecisionState.PENDING
-                || row.state() == DecisionState.OUTCOME_UNKNOWN) {
+            if (readyEvidenceMayReconcile(row)) {
                 ReadyEvidence evidence = findReadyEvidence(row.sessionId());
                 if (evidence != null) {
                     Row reconciled = reconcileAccepted(
@@ -224,8 +223,7 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
             if (row == null || !row.batchHandle().equals(safe.batchHandle())) {
                 return Optional.empty();
             }
-            if (row.state() == DecisionState.PENDING
-                || row.state() == DecisionState.OUTCOME_UNKNOWN) {
+            if (readyEvidenceMayReconcile(row)) {
                 ReadyEvidence evidence = findReadyEvidence(row.sessionId());
                 if (evidence != null) {
                     row = reconcileAccepted(row, evidence, now);
@@ -245,8 +243,7 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
         return Objects.requireNonNull(participatingTransactions.execute(status -> {
             Row row = findByAttempt(safe, true);
             if (row == null) return Optional.empty();
-            if (row.state() == DecisionState.PENDING
-                || row.state() == DecisionState.OUTCOME_UNKNOWN) {
+            if (readyEvidenceMayReconcile(row)) {
                 ReadyEvidence evidence = findReadyEvidence(row.sessionId());
                 if (evidence != null) {
                     row = reconcileAccepted(row, evidence, now);
@@ -532,7 +529,13 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
                 row_version = row_version + 1
             WHERE session_id = :sessionId
               AND row_version = :rowVersion
-              AND state IN ('PENDING', 'OUTCOME_UNKNOWN')
+              AND (
+                state IN ('PENDING', 'OUTCOME_UNKNOWN')
+                OR (
+                  state = 'REJECTED'
+                  AND safe_reason_code = 'REMOTE_CANDIDATE_REJECTED'
+                )
+              )
             """,
             new MapSqlParameterSource()
                 .addValue("publicationHandle", publicationHandle)
@@ -557,7 +560,13 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
                 completed_at = COALESCE(completed_at, UTC_TIMESTAMP(6)),
                 row_version = row_version + 1
             WHERE id = :sessionId
-              AND state IN ('PUBLISHING', 'OUTCOME_UNKNOWN')
+              AND (
+                state IN ('PUBLISHING', 'OUTCOME_UNKNOWN')
+                OR (
+                  state = 'REJECTED'
+                  AND last_error_code = 'PUBLICATION_REJECTED'
+                )
+              )
             """,
             Map.of("sessionId", sessionId)
         );
@@ -651,7 +660,7 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
               ON node.id = binding.node_id
             WHERE binding.attempt_handle = :attemptHandle
               AND node.node_handle = :nodeHandle
-              AND node.status = 'ACTIVE'
+              AND node.status IN ('ACTIVE', 'PAUSED')
               AND node.revoked_at IS NULL
               AND binding.state = 'ACTIVE'
               AND binding.attempt_lease_epoch = :leaseEpoch
@@ -743,6 +752,15 @@ public final class JdbcBimWorkerPublicationDecisionStoreAdapter
         return row.batchHandle().equals(command.batchHandle())
             && row.semanticCandidateDigest().equals(
                 command.semanticCandidateDigest()
+            );
+    }
+
+    private static boolean readyEvidenceMayReconcile(Row row) {
+        return row.state() == DecisionState.PENDING
+            || row.state() == DecisionState.OUTCOME_UNKNOWN
+            || (
+                row.state() == DecisionState.REJECTED
+                && "REMOTE_CANDIDATE_REJECTED".equals(row.safeReasonCode())
             );
     }
 

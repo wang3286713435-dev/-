@@ -140,12 +140,11 @@ class BimLwV2FilePreviewApplicationServiceTest {
 
         assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
         assertThat(result.pollAfterMs()).isEqualTo(2_000);
-        assertThat(result.phase()).isEqualTo("QUEUED");
-        assertThat(result.progressUpdatedAt())
-            .isEqualTo(Instant.parse("2026-08-20T10:15:30Z"));
+        assertThat(result.phase()).isNull();
+        assertThat(result.progressUpdatedAt()).isNull();
         assertThat(result.progressBasisPoints()).isNull();
         assertThat(result.totalUnits()).isNull();
-        assertThat(result.progressStaleAfterMs()).isEqualTo(120_000);
+        assertThat(result.progressStaleAfterMs()).isNull();
         verify(submissions).submitExact(7L, source().expectedSubmissionSource());
     }
 
@@ -196,7 +195,8 @@ class BimLwV2FilePreviewApplicationServiceTest {
 
         assertThat(result.state())
             .isEqualTo(BimLwDtos.ModelPreviewState.WORKER_UNAVAILABLE);
-        assertThat(result.phase()).isEqualTo("QUEUED");
+        assertThat(result.phase()).isNull();
+        assertThat(result.progressUpdatedAt()).isNull();
         assertThat(result.pollAfterMs()).isEqualTo(2_000);
         assertThat(result.jobId()).isNotNull();
     }
@@ -274,18 +274,27 @@ class BimLwV2FilePreviewApplicationServiceTest {
     }
 
     @Test
-    void mapsOnlyPersistedLifecycleStagesWithoutInventingPercentages() {
-        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("PENDING"))
-            .isEqualTo("QUEUED");
-        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("RUNNING"))
-            .isEqualTo("CONVERTING");
-        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("VALIDATING"))
-            .isEqualTo("VALIDATING");
-        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("PUBLISHING"))
-            .isEqualTo("PUBLISHING_READY");
-        assertThatThrownBy(() ->
-            BimLwV2FilePreviewApplicationService.progressPhase("SUCCEEDED")
-        ).isInstanceOf(IllegalArgumentException.class);
+    void returnsThePersistedDetailedProgressWithoutStatusInference() {
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(
+            new JobSnapshot(
+                1L, 74L, 73_341L, "RUNNING", null, null, false,
+                "FRAGMENTS", 4_250, 425L, 1_000L,
+                8_192L, 16_384L,
+                Instant.parse("2026-08-20T10:15:30Z")
+            )
+        ));
+
+        BimLwDtos.FileModelPreviewResult result = service.status(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.phase()).isEqualTo("FRAGMENTS");
+        assertThat(result.progressBasisPoints()).isEqualTo(4_250);
+        assertThat(result.completedUnits()).isEqualTo(425L);
+        assertThat(result.loadedBytes()).isEqualTo(8_192L);
+        assertThat(result.progressUpdatedAt())
+            .isEqualTo(Instant.parse("2026-08-20T10:15:30Z"));
     }
 
     private void enableSubmission() {
@@ -330,8 +339,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
             "PENDING",
             null,
             null,
-            false,
-            Instant.parse("2026-08-20T10:15:30Z")
+            false
         );
     }
 
@@ -343,8 +351,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
             "RETRYABLE_FAILED",
             "IFC_PARSE_FAILED",
             "provider detail that must not escape",
-            true,
-            Instant.parse("2026-08-20T10:15:30Z")
+            true
         );
     }
 

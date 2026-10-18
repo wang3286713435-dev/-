@@ -37,6 +37,16 @@ public final class BimWorkerControlContracts {
         CLEANING
     }
 
+    public enum AttemptDetailPhase {
+        PREPARING,
+        DOWNLOADING,
+        IFCOPENSHELL,
+        FRAGMENTS,
+        VALIDATING,
+        UPLOADING,
+        PUBLISHING
+    }
+
     public enum DrainMode {
         GRACEFUL,
         EMERGENCY
@@ -128,18 +138,33 @@ public final class BimWorkerControlContracts {
     public record ActiveAttemptHeartbeat(
         BimWorkerProtocolV1.WorkerBinding binding,
         LocalAttemptPhase phase,
-        int progressBasisPoints,
-        Instant observedAt
+        Integer progressBasisPoints,
+        Instant observedAt,
+        AttemptDetailPhase detailPhase,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes
     ) {
+        public ActiveAttemptHeartbeat(
+            BimWorkerProtocolV1.WorkerBinding binding,
+            LocalAttemptPhase phase,
+            int progressBasisPoints,
+            Instant observedAt
+        ) {
+            this(
+                binding, phase, progressBasisPoints, observedAt,
+                null, null, null, null, null
+            );
+        }
+
         public ActiveAttemptHeartbeat {
             binding = Objects.requireNonNull(binding, "binding");
             phase = Objects.requireNonNull(phase, "phase");
-            if (progressBasisPoints < 0 || progressBasisPoints > 10_000) {
-                throw new IllegalArgumentException(
-                    "progressBasisPoints must be between zero and 10000"
-                );
-            }
-            observedAt = Objects.requireNonNull(observedAt, "observedAt");
+            validateProgress(
+                progressBasisPoints, observedAt, detailPhase,
+                completedUnits, totalUnits, loadedBytes, totalBytes
+            );
         }
     }
 
@@ -348,9 +373,29 @@ public final class BimWorkerControlContracts {
         BimWorkerProtocolV1.WorkerBinding binding,
         String attemptCredential,
         LocalAttemptPhase phase,
-        int progressBasisPoints,
-        Instant observedAt
+        Integer progressBasisPoints,
+        Instant observedAt,
+        AttemptDetailPhase detailPhase,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes
     ) {
+        public AttemptLeaseRenewRequest(
+            BimWorkerProtocolV1.Metadata metadata,
+            BimWorkerProtocolV1.WorkerBinding binding,
+            String attemptCredential,
+            LocalAttemptPhase phase,
+            int progressBasisPoints,
+            Instant observedAt
+        ) {
+            this(
+                metadata, binding, attemptCredential, phase,
+                progressBasisPoints, observedAt,
+                null, null, null, null, null
+            );
+        }
+
         public AttemptLeaseRenewRequest {
             metadata = Objects.requireNonNull(metadata, "metadata");
             binding = Objects.requireNonNull(binding, "binding");
@@ -360,12 +405,10 @@ public final class BimWorkerControlContracts {
                 "attemptCredential"
             );
             phase = Objects.requireNonNull(phase, "phase");
-            if (progressBasisPoints < 0 || progressBasisPoints > 10_000) {
-                throw new IllegalArgumentException(
-                    "progressBasisPoints must be between zero and 10000"
-                );
-            }
-            observedAt = Objects.requireNonNull(observedAt, "observedAt");
+            validateProgress(
+                progressBasisPoints, observedAt, detailPhase,
+                completedUnits, totalUnits, loadedBytes, totalBytes
+            );
         }
 
         @Override
@@ -374,7 +417,56 @@ public final class BimWorkerControlContracts {
                 + ", binding=" + binding
                 + ", attemptCredential=<redacted>, phase=" + phase
                 + ", progressBasisPoints=" + progressBasisPoints
+                + ", detailPhase=" + detailPhase
                 + ", observedAt=" + observedAt + "]";
+        }
+    }
+
+    private static void validateProgress(
+        Integer progressBasisPoints,
+        Instant observedAt,
+        AttemptDetailPhase detailPhase,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes
+    ) {
+        if (progressBasisPoints != null
+            && (progressBasisPoints < 0 || progressBasisPoints > 10_000)) {
+            throw new IllegalArgumentException(
+                "progressBasisPoints must be between zero and 10000"
+            );
+        }
+        validateProgressPair("units", completedUnits, totalUnits);
+        validateProgressPair("bytes", loadedBytes, totalBytes);
+        boolean hasDetailedProgress = detailPhase != null
+            || completedUnits != null || totalUnits != null
+            || loadedBytes != null || totalBytes != null;
+        if (hasDetailedProgress && detailPhase == null) {
+            throw new IllegalArgumentException(
+                "detailed progress requires detailPhase"
+            );
+        }
+        if (detailPhase != null && observedAt == null) {
+            throw new IllegalArgumentException(
+                "detailed progress requires observedAt"
+            );
+        }
+    }
+
+    private static void validateProgressPair(
+        String label,
+        Long completed,
+        Long total
+    ) {
+        if ((completed == null) != (total == null)) {
+            throw new IllegalArgumentException(
+                label + " progress requires completed and total values"
+            );
+        }
+        if (completed != null
+            && (completed < 0L || total <= 0L || completed > total)) {
+            throw new IllegalArgumentException(label + " progress is invalid");
         }
     }
 

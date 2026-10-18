@@ -250,6 +250,42 @@ class BimWorkerProtocolV1Test {
     }
 
     @Test
+    void leaseRenewalAcceptsOptionalDetailedProgressWithoutBreakingLegacyWorkers() {
+        BimWorkerControlContracts.AttemptLeaseRenewRequest legacy =
+            new BimWorkerControlContracts.AttemptLeaseRenewRequest(
+                metadata(),
+                binding(),
+                opaque("bimcred_", '1'),
+                BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+                4_000,
+                Instant.parse("2026-08-08T00:00:01Z")
+            );
+        BimWorkerControlContracts.AttemptLeaseRenewRequest detailed =
+            new BimWorkerControlContracts.AttemptLeaseRenewRequest(
+                metadata(),
+                binding(),
+                opaque("bimcred_", '1'),
+                BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+                4_000,
+                Instant.parse("2026-08-08T00:00:01Z"),
+                BimWorkerControlContracts.AttemptDetailPhase.FRAGMENTS,
+                287L,
+                5667L,
+                32_000_000L,
+                96_000_000L
+            );
+
+        assertThat(legacy.detailPhase()).isNull();
+        assertThat(legacy.completedUnits()).isNull();
+        assertThat(detailed.detailPhase())
+            .isEqualTo(BimWorkerControlContracts.AttemptDetailPhase.FRAGMENTS);
+        assertThat(detailed.completedUnits()).isEqualTo(287L);
+        assertThat(detailed.totalUnits()).isEqualTo(5667L);
+        assertThat(detailed.loadedBytes()).isEqualTo(32_000_000L);
+        assertThat(detailed.totalBytes()).isEqualTo(96_000_000L);
+    }
+
+    @Test
     void finalReportUsesTheExistingServerAttemptStatesExactly() {
         assertThat(BimWorkerControlContracts.ServerAttemptStatus.values())
             .containsExactly(

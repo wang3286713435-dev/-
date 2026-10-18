@@ -240,7 +240,7 @@ public final class JdbcBimWorkerRemoteControlLedger
     private HeartbeatResult heartbeatInTransaction(
         BimWorkerControlContracts.NodeHeartbeatRequest safe
     ) {
-        NodeRecord node = requireNode(safe.nodeId());
+        NodeRecord node = requireHeartbeatNode(safe.nodeId());
         RequestReservation replay = reserveRequest(
             node,
             safe.metadata(),
@@ -254,7 +254,14 @@ public final class JdbcBimWorkerRemoteControlLedger
                 BimWorkerControlContracts.HeartbeatDirective.DRAIN
             );
         }
-        store.recordHeartbeat(node, safe, clock.instant());
+        Instant receivedAt = clock.instant();
+        store.recordHeartbeat(node, safe, receivedAt);
+        for (BimWorkerControlContracts.ActiveAttemptHeartbeat attempt
+            : safe.attempts()) {
+            progressCommand(attempt, receivedAt).ifPresent(
+                store::recordAttemptProgress
+            );
+        }
         boolean resourcesLow = safe.resources().freeMemoryBytes()
             < MIN_FREE_MEMORY_BYTES
             || safe.resources().freeWorkDiskBytes()
@@ -486,6 +493,9 @@ public final class JdbcBimWorkerRemoteControlLedger
         Instant expiresAt = store.synchronizeLease(
             authorized,
             policy.leaseSeconds()
+        );
+        progressCommand(safe, clock.instant()).ifPresent(
+            store::recordAttemptProgress
         );
         store.completeRequest(replay.replayId(), "CONSUMED", null);
         return new LeaseResult(
@@ -1288,9 +1298,61 @@ public final class JdbcBimWorkerRemoteControlLedger
         }
     }
 
+    private static Optional<AttemptProgressCommand> progressCommand(
+        BimWorkerControlContracts.ActiveAttemptHeartbeat progress,
+        Instant receivedAt
+    ) {
+        return progress.detailPhase() == null
+            ? Optional.empty()
+            : Optional.of(new AttemptProgressCommand(
+                progress.binding(),
+                progress.detailPhase(),
+                progress.progressBasisPoints(),
+                progress.completedUnits(),
+                progress.totalUnits(),
+                progress.loadedBytes(),
+                progress.totalBytes(),
+                progress.observedAt(),
+                receivedAt
+            ));
+    }
+
+    private static Optional<AttemptProgressCommand> progressCommand(
+        BimWorkerControlContracts.AttemptLeaseRenewRequest progress,
+        Instant receivedAt
+    ) {
+        return progress.detailPhase() == null
+            ? Optional.empty()
+            : Optional.of(new AttemptProgressCommand(
+                progress.binding(),
+                progress.detailPhase(),
+                progress.progressBasisPoints(),
+                progress.completedUnits(),
+                progress.totalUnits(),
+                progress.loadedBytes(),
+                progress.totalBytes(),
+                progress.observedAt(),
+                receivedAt
+            ));
+    }
+
     private NodeRecord requireNode(String nodeId) {
         try {
             return store.requireNode(nodeId);
+        } catch (IllegalStateException missing) {
+            throw new BimWorkerRemoteControlException(
+                BimWorkerErrorCode.NODE_NOT_REGISTERED,
+                "worker node is not registered"
+            );
+        }
+    }
+
+    private NodeRecord requireHeartbeatNode(String nodeId) {
+        try {
+            // Lock the node before replay reservation adds its FK read lock.
+            // This gives concurrent heartbeats a single deterministic lock
+            // order and avoids a shared-to-exclusive upgrade deadlock.
+            return store.requireNodeForClaim(nodeId);
         } catch (IllegalStateException missing) {
             throw new BimWorkerRemoteControlException(
                 BimWorkerErrorCode.NODE_NOT_REGISTERED,
@@ -1446,6 +1508,8 @@ public final class JdbcBimWorkerRemoteControlLedger
             return attempt.leaseExpiresAt().plusSeconds(leaseSeconds);
         }
 
+        default void recordAttemptProgress(AttemptProgressCommand command) { }
+
         default void closeBinding(
             BimWorkerProtocolV1.WorkerBinding binding,
             String state,
@@ -1591,6 +1655,18 @@ public final class JdbcBimWorkerRemoteControlLedger
         int attemptNumber,
         Instant leaseIssuedAt,
         BimWorkerControlContracts.ServerAttemptStatus terminalStatus
+    ) { }
+
+    record AttemptProgressCommand(
+        BimWorkerProtocolV1.WorkerBinding binding,
+        BimWorkerControlContracts.AttemptDetailPhase detailPhase,
+        Integer progressBasisPoints,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes,
+        Instant observedAt,
+        Instant receivedAt
     ) { }
 
     record CancelAckCommand(
@@ -1980,6 +2056,23 @@ public final class JdbcBimWorkerRemoteControlLedger
             BimWorkerControlContracts.NodeHeartbeatRequest request,
             Instant receivedAt
         ) {
+            int updated = jdbc.update("""
+                UPDATE visualization_bim_worker_nodes
+                SET last_seen_at = :receivedAt,
+                    row_version = row_version + 1
+                WHERE id = :nodePk
+                  AND node_handle = :nodeHandle
+                  AND status = 'ACTIVE'
+                """, new MapSqlParameterSource()
+                .addValue("receivedAt", receivedAt)
+                .addValue("nodePk", node.nodePk())
+                .addValue("nodeHandle", node.nodeHandle()));
+            if (updated != 1) {
+                throw new BimWorkerRemoteControlException(
+                    BimWorkerErrorCode.NODE_DRAINING,
+                    "worker node is no longer active"
+                );
+            }
             for (BimWorkerControlContracts.ActiveAttemptHeartbeat attempt
                 : request.attempts()) {
                 Integer count = jdbc.queryForObject("""
@@ -2022,23 +2115,6 @@ public final class JdbcBimWorkerRemoteControlLedger
                         "worker attempt binding is no longer valid"
                     );
                 }
-            }
-            int updated = jdbc.update("""
-                UPDATE visualization_bim_worker_nodes
-                SET last_seen_at = :receivedAt,
-                    row_version = row_version + 1
-                WHERE id = :nodePk
-                  AND node_handle = :nodeHandle
-                  AND status = 'ACTIVE'
-                """, new MapSqlParameterSource()
-                .addValue("receivedAt", receivedAt)
-                .addValue("nodePk", node.nodePk())
-                .addValue("nodeHandle", node.nodeHandle()));
-            if (updated != 1) {
-                throw new BimWorkerRemoteControlException(
-                    BimWorkerErrorCode.NODE_DRAINING,
-                    "worker node is no longer active"
-                );
             }
         }
 
@@ -2191,6 +2267,110 @@ public final class JdbcBimWorkerRemoteControlLedger
                     "attemptHandle",
                     attempt.binding().attemptHandle()
                 ), (row, ignored) -> instant(row, "lease_expires_at"));
+        }
+
+        @Override
+        public void recordAttemptProgress(AttemptProgressCommand command) {
+            MapSqlParameterSource binding = bindingParameters(command.binding())
+                .addValue("receivedAt", command.receivedAt());
+            List<AttemptProgressRow> rows = jdbc.query("""
+                SELECT attempt.id, attempt.job_id,
+                       attempt.progress_row_version,
+                       attempt.detail_phase,
+                       attempt.progress_basis_points,
+                       attempt.progress_completed_units,
+                       attempt.progress_total_units,
+                       attempt.progress_loaded_bytes,
+                       attempt.progress_total_bytes,
+                       attempt.progress_observed_at
+                FROM visualization_bim_worker_attempt_bindings binding
+                JOIN visualization_bim_worker_nodes node
+                  ON node.id = binding.node_id
+                JOIN visualization_bim_lw_attempts attempt
+                  ON attempt.id = binding.attempt_id
+                 AND attempt.job_id = binding.job_id
+                WHERE node.node_handle = :nodeHandle
+                  AND node.status = 'ACTIVE'
+                  AND binding.attempt_handle = :attemptHandle
+                  AND binding.state = 'ACTIVE'
+                  AND binding.attempt_lease_epoch = :leaseEpoch
+                  AND binding.fencing_token_digest = :fenceDigest
+                  AND binding.lease_expires_at > :receivedAt
+                  AND attempt.status IN ('RUNNING', 'VALIDATING', 'PUBLISHING')
+                  AND attempt.lease_epoch = binding.attempt_lease_epoch
+                  AND SHA2(attempt.fencing_token, 256) =
+                      binding.fencing_token_digest
+                  AND attempt.lease_expires_at > :receivedAt
+                FOR UPDATE
+                """, binding, (row, ignored) -> new AttemptProgressRow(
+                    row.getLong("id"),
+                    row.getLong("job_id"),
+                    row.getLong("progress_row_version"),
+                    progress(row)
+                ));
+            if (rows.size() != 1) {
+                throw new BimWorkerRemoteControlException(
+                    BimWorkerErrorCode.LEASE_EPOCH_MISMATCH,
+                    "worker attempt progress lost its exact lease"
+                );
+            }
+            AttemptProgressRow current = rows.getFirst();
+            BimWorkerAttemptProgressPolicy.Progress next = new
+                BimWorkerAttemptProgressPolicy.Progress(
+                    command.detailPhase(),
+                    command.progressBasisPoints(),
+                    command.completedUnits(),
+                    command.totalUnits(),
+                    command.loadedBytes(),
+                    command.totalBytes(),
+                    command.observedAt()
+                );
+            BimWorkerAttemptProgressPolicy.Decision decision =
+                BimWorkerAttemptProgressPolicy.decide(
+                    current.progress(),
+                    next
+                );
+            if (decision == BimWorkerAttemptProgressPolicy.Decision.IDEMPOTENT) {
+                return;
+            }
+            int updated = jdbc.update("""
+                UPDATE visualization_bim_lw_attempts
+                SET detail_phase = :detailPhase,
+                    progress_basis_points = :progressBasisPoints,
+                    progress_completed_units = :completedUnits,
+                    progress_total_units = :totalUnits,
+                    progress_loaded_bytes = :loadedBytes,
+                    progress_total_bytes = :totalBytes,
+                    progress_observed_at = :observedAt,
+                    progress_row_version = progress_row_version + 1,
+                    progress_updated_at = :receivedAt
+                WHERE id = :attemptId
+                  AND job_id = :jobId
+                  AND status IN ('RUNNING', 'VALIDATING', 'PUBLISHING')
+                  AND lease_epoch = :leaseEpoch
+                  AND SHA2(fencing_token, 256) = :fenceDigest
+                  AND lease_expires_at > :receivedAt
+                  AND progress_row_version = :progressRowVersion
+                """, binding
+                .addValue("attemptId", current.attemptId())
+                .addValue("jobId", current.jobId())
+                .addValue("progressRowVersion", current.rowVersion())
+                .addValue("detailPhase", command.detailPhase().name())
+                .addValue(
+                    "progressBasisPoints",
+                    command.progressBasisPoints()
+                )
+                .addValue("completedUnits", command.completedUnits())
+                .addValue("totalUnits", command.totalUnits())
+                .addValue("loadedBytes", command.loadedBytes())
+                .addValue("totalBytes", command.totalBytes())
+                .addValue("observedAt", next.observedAt()));
+            if (updated != 1) {
+                throw new BimWorkerRemoteControlException(
+                    BimWorkerErrorCode.LEASE_EPOCH_MISMATCH,
+                    "worker attempt progress lost its concurrency fence"
+                );
+            }
         }
 
         @Override
@@ -2820,16 +3000,25 @@ public final class JdbcBimWorkerRemoteControlLedger
                   AND binding.attempt_lease_epoch = :leaseEpoch
                   AND binding.fencing_token_digest = :fenceDigest
                   AND (
-                    attempt.lease_epoch = binding.attempt_lease_epoch
+                    (
+                      job.status = 'READY'
+                      AND attempt.status = 'SUCCEEDED'
+                      AND attempt.lease_epoch >= binding.attempt_lease_epoch
+                    )
                     OR (
-                      attempt.status = 'RETRYABLE_FAILED'
-                      AND attempt.failure_code = 'LEASE_EXPIRED'
-                      AND attempt.lease_epoch =
-                          binding.attempt_lease_epoch + 1
+                      (
+                        attempt.lease_epoch = binding.attempt_lease_epoch
+                        OR (
+                          attempt.status = 'RETRYABLE_FAILED'
+                          AND attempt.failure_code = 'LEASE_EXPIRED'
+                          AND attempt.lease_epoch =
+                              binding.attempt_lease_epoch + 1
+                        )
+                      )
+                      AND SHA2(attempt.fencing_token, 256) =
+                          binding.fencing_token_digest
                     )
                   )
-                  AND SHA2(attempt.fencing_token, 256) =
-                      binding.fencing_token_digest
                   AND (
                     (
                       job.status = 'RUNNING'
@@ -3028,6 +3217,34 @@ public final class JdbcBimWorkerRemoteControlLedger
             return row.wasNull() ? null : value;
         }
 
+        private static Integer nullableInteger(ResultSet row, String column)
+            throws SQLException {
+            int value = row.getInt(column);
+            return row.wasNull() ? null : value;
+        }
+
+        private static Instant nullableInstant(ResultSet row, String column)
+            throws SQLException {
+            java.sql.Timestamp value = row.getTimestamp(column);
+            return value == null ? null : value.toInstant();
+        }
+
+        private static BimWorkerAttemptProgressPolicy.Progress progress(
+            ResultSet row
+        ) throws SQLException {
+            String phase = row.getString("detail_phase");
+            if (phase == null) return null;
+            return new BimWorkerAttemptProgressPolicy.Progress(
+                BimWorkerControlContracts.AttemptDetailPhase.valueOf(phase),
+                nullableInteger(row, "progress_basis_points"),
+                nullableLong(row, "progress_completed_units"),
+                nullableLong(row, "progress_total_units"),
+                nullableLong(row, "progress_loaded_bytes"),
+                nullableLong(row, "progress_total_bytes"),
+                nullableInstant(row, "progress_observed_at")
+            );
+        }
+
         private record RequestReplayRow(
             long replayId,
             long nodePk,
@@ -3047,6 +3264,13 @@ public final class JdbcBimWorkerRemoteControlLedger
             String attemptStatus,
             Instant startedAt,
             Instant leaseExpiresAt
+        ) { }
+
+        private record AttemptProgressRow(
+            long attemptId,
+            long jobId,
+            long rowVersion,
+            BimWorkerAttemptProgressPolicy.Progress progress
         ) { }
     }
 }

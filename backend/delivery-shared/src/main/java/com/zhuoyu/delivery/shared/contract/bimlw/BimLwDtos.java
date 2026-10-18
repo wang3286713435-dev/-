@@ -25,7 +25,13 @@ public final class BimLwDtos {
         "CONVERTING",
         "VALIDATING",
         "UPLOADING_ARTIFACTS",
-        "PUBLISHING_READY"
+        "PUBLISHING_READY",
+        "PREPARING",
+        "DOWNLOADING",
+        "IFCOPENSHELL",
+        "FRAGMENTS",
+        "UPLOADING",
+        "PUBLISHING"
     );
 
     private BimLwDtos() {
@@ -356,23 +362,32 @@ public final class BimLwDtos {
             boolean active = state == ProjectBimLwItemState.QUEUED
                 || state == ProjectBimLwItemState.RUNNING;
             if (active) {
-                if (phase == null || progressUpdatedAt == null) {
-                    throw new IllegalArgumentException(
-                        "active dashboard work requires persisted progress"
+                requireDashboardTaskIdentity(modelId, revisionId, jobId);
+                boolean hasProgress = phase != null
+                    || progressBasisPoints != null || completedUnits != null
+                    || totalUnits != null || loadedBytes != null
+                    || totalBytes != null || progressUpdatedAt != null
+                    || progressStaleAfterMs != null;
+                if (hasProgress) {
+                    if (phase == null || progressUpdatedAt == null) {
+                        throw new IllegalArgumentException(
+                            "persisted dashboard progress requires phase and time"
+                        );
+                    }
+                    if (!ACTIVE_CONVERSION_PHASES.contains(phase)) {
+                        throw new IllegalArgumentException(
+                            "unsupported dashboard progress phase"
+                        );
+                    }
+                    validateProgressNumbers(
+                        progressBasisPoints,
+                        completedUnits,
+                        totalUnits,
+                        loadedBytes,
+                        totalBytes,
+                        progressStaleAfterMs
                     );
                 }
-                if (!ACTIVE_CONVERSION_PHASES.contains(phase)) {
-                    throw new IllegalArgumentException("unsupported dashboard progress phase");
-                }
-                requireDashboardTaskIdentity(modelId, revisionId, jobId);
-                validateProgressNumbers(
-                    progressBasisPoints,
-                    completedUnits,
-                    totalUnits,
-                    loadedBytes,
-                    totalBytes,
-                    progressStaleAfterMs
-                );
             } else if (phase != null || progressBasisPoints != null
                 || completedUnits != null || totalUnits != null
                 || loadedBytes != null || totalBytes != null
@@ -630,9 +645,15 @@ public final class BimLwDtos {
                 }
                 return;
             }
+            boolean hasProgress = phase != null
+                || progressBasisPoints != null || completedUnits != null
+                || totalUnits != null || loadedBytes != null
+                || totalBytes != null || progressUpdatedAt != null
+                || progressStaleAfterMs != null;
+            if (!hasProgress) return;
             if (phase == null || progressUpdatedAt == null) {
                 throw new IllegalArgumentException(
-                    "active work requires a persisted phase and progressUpdatedAt"
+                    "persisted progress requires phase and progressUpdatedAt"
                 );
             }
             if (!ACTIVE_CONVERSION_PHASES.contains(phase)) {

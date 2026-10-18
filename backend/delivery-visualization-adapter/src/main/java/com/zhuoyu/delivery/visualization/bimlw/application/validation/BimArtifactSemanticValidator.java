@@ -60,18 +60,18 @@ public final class BimArtifactSemanticValidator {
     static final long MAX_JSON_BYTES = 128L * 1024 * 1024;
     static final long MAX_IMAGE_BYTES = 32L * 1024 * 1024;
     static final long MAX_COMPONENT_INDEX_JSON_TOKENS = 1_000_000L;
-    static final long MAX_PROPERTIES_JSON_TOKENS = 8_000_000L;
+    static final long MAX_PROPERTIES_JSON_TOKENS = 12_000_000L;
     static final long MAX_RELATIONS_JSON_TOKENS = 8_500_000L;
     static final long MAX_MODEL_METADATA_JSON_TOKENS = 50_000L;
     static final long MAX_QUALITY_REPORT_JSON_TOKENS = 500_000L;
-    static final long MAX_TOTAL_JSON_TOKENS = 13_000_000L;
+    static final long MAX_TOTAL_JSON_TOKENS = 17_000_000L;
     static final long MAX_COMPONENT_INDEX_JSON_TEXT_CHARACTERS =
         8L * 1024 * 1024;
-    static final long MAX_PROPERTIES_JSON_TEXT_CHARACTERS = 32L * 1024 * 1024;
+    static final long MAX_PROPERTIES_JSON_TEXT_CHARACTERS = 64L * 1024 * 1024;
     static final long MAX_RELATIONS_JSON_TEXT_CHARACTERS = 32L * 1024 * 1024;
     static final long MAX_MODEL_METADATA_JSON_TEXT_CHARACTERS = 1L * 1024 * 1024;
     static final long MAX_QUALITY_REPORT_JSON_TEXT_CHARACTERS = 8L * 1024 * 1024;
-    static final long MAX_TOTAL_JSON_TEXT_CHARACTERS = 64L * 1024 * 1024;
+    static final long MAX_TOTAL_JSON_TEXT_CHARACTERS = 96L * 1024 * 1024;
     static final int MAX_COMPONENTS = 100_000;
     static final int MAX_PROPERTY_RECORDS = 100_000;
     static final int MAX_SPATIAL_NODES = 200_000;

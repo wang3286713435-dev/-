@@ -55,6 +55,8 @@ export const DATAHUB_RESUMABLE_UPLOAD_OPERATIONS = {
 } as const;
 
 export const FILE_DELIVERY_OPERATIONS = {
+  dataHubCurrentDownloadDecision: 'decideDataHubFileDownload',
+  dataHubRevisionDownloadDecision: 'decideDataHubFileRevisionDownload',
   dataHubPrepare: 'createDataHubFileDeliveryPreparation',
   dataHubPreparation: 'readDataHubFileDeliveryPreparation',
   dataHubDownloadSession: 'createDataHubFileDeliveryDownloadSession',
@@ -67,7 +69,11 @@ export const FILE_DELIVERY_OPERATIONS = {
   mobilePrepare: 'createMobileFileDeliveryPreparation',
   mobilePreparation: 'readMobileFileDeliveryPreparation',
   mobileDownloadSession: 'createMobileFileDeliveryDownloadSession',
+  mobileCurrentDownloadDecision: 'decideMobileFileDownload',
+  mobileRevisionDownloadDecision: 'decideMobileFileRevisionDownload',
   collaborationDownloadSession: 'createCollaborationFileDeliveryDownloadSession',
+  collaborationCurrentDownloadDecision: 'decideCollaborationFileDownload',
+  collaborationRevisionDownloadDecision: 'decideCollaborationFileRevisionDownload',
   mobileCreateShare: 'createMobileFileShare',
   mobileResolveShare: 'resolveMobileFileShare',
   mobileListShares: 'listMobileFileShares',
@@ -98,14 +104,37 @@ export const BIM_LW_VIEWER_OPERATIONS = {
   collaborationOpenFilePreview: 'openCollaborationFileModelPreview',
   collaborationReadFilePreviewStatus: 'readCollaborationFileModelPreviewStatus',
   collaborationRetryFilePreview: 'retryCollaborationFileModelPreview',
+  collaborationPrioritizeFilePreview: 'prioritizeCollaborationFileModelPreview',
   collaborationProjectDashboard: 'readCollaborationProjectBimLwDashboard',
+  collaborationUpdateProjectAutomationPolicy: 'updateCollaborationProjectBimLwAutomationPolicy',
+  dataHubReadGlobalAutomationPolicy: 'readGlobalBimLwAutomationPolicy',
+  dataHubUpdateGlobalAutomationPolicy: 'updateGlobalBimLwAutomationPolicy',
   mobileLaunch: 'createMobileBimLwViewerLaunch',
   mobileReadyModels: 'listMobileBimLwReadyModels',
   mobileExchange: 'exchangeMobileBimLwViewerLaunch',
   mobileCatalog: 'listMobileBimLwViewerArtifacts',
   mobileComponents: 'listMobileBimLwViewerComponents',
   mobileContent: 'readMobileBimLwViewerArtifactContent',
-  mobileHead: 'headMobileBimLwViewerArtifactContent'
+  mobileHead: 'headMobileBimLwViewerArtifactContent',
+  dataHubTimeline: 'readDataHubBimLwModelTimeline',
+  dataHubCreatePreviewShare: 'createDataHubBimLwPreviewShare',
+  dataHubExtendPreviewShare: 'extendDataHubBimLwPreviewShare',
+  dataHubRevokePreviewShare: 'revokeDataHubBimLwPreviewShare',
+  collaborationTimeline: 'readCollaborationBimLwModelTimeline',
+  collaborationCreatePreviewShare: 'createCollaborationBimLwPreviewShare',
+  collaborationExtendPreviewShare: 'extendCollaborationBimLwPreviewShare',
+  collaborationRevokePreviewShare: 'revokeCollaborationBimLwPreviewShare',
+  mobileTimeline: 'readMobileBimLwModelTimeline',
+  mobileCreatePreviewShare: 'createMobileBimLwPreviewShare',
+  mobileExtendPreviewShare: 'extendMobileBimLwPreviewShare',
+  mobileRevokePreviewShare: 'revokeMobileBimLwPreviewShare',
+  publicExchangePreviewShare: 'exchangePublicBimLwPreviewShare',
+  publicPreviewContext: 'readPublicBimLwPreviewContext',
+  publicPreviewResources: 'listPublicBimLwPreviewResources',
+  publicPreviewComponents: 'listPublicBimLwPreviewComponents',
+  publicPreviewComponentProperties: 'readPublicBimLwPreviewComponentProperties',
+  publicPreviewResource: 'readPublicBimLwPreviewResource',
+  publicPreviewResourceHead: 'headPublicBimLwPreviewResource'
 } as const;
 
 export const BIM_LW_VIEWER_SESSION_HEADER = 'X-Zhuoyu-BIM-Viewer-Session' as const;
@@ -182,6 +211,34 @@ function bimLwViewerComponentsPath(
     + '/viewer-session/components';
 }
 
+function bimLwModelTimelinePath(
+  surface: BimLwViewerSurface,
+  projectId: string,
+  modelId: string
+): string {
+  return `${bimLwViewerRoot(surface, projectId)}`
+    + `/models/${segment(modelId)}/versions`;
+}
+
+function bimLwPreviewShareCollectionPath(
+  surface: BimLwViewerSurface,
+  projectId: string,
+  modelId: string,
+  revisionId: string
+): string {
+  return `${bimLwViewerRoot(surface, projectId)}`
+    + `/models/${segment(modelId)}/revisions/${segment(revisionId)}/preview-shares`;
+}
+
+function bimLwPreviewSharePath(
+  surface: BimLwViewerSurface,
+  projectId: string,
+  shareId: string
+): string {
+  return `${bimLwViewerRoot(surface, projectId)}`
+    + `/preview-shares/${segment(shareId)}`;
+}
+
 export const dataHubBimLwViewerLaunchPath = (
   projectId: string, modelId: string, revisionId: string
 ): string => bimLwViewerLaunchPath('datahub', projectId, modelId, revisionId);
@@ -256,14 +313,89 @@ export const collaborationFileModelPreviewRetryPath = (
   fileId: string
 ): string => `${collaborationFileModelPreviewRoot(projectId, fileId)}:retry-model-preview`;
 
+export const collaborationFileModelPreviewPrioritizePath = (
+  projectId: string,
+  fileId: string
+): string => `${collaborationFileModelPreviewRoot(projectId, fileId)}:prioritize-model-preview`;
+
 export const collaborationProjectBimLwDashboardPath = (
   projectId: string
 ): string => `/api/collaboration/projects/${segment(projectId)}/bim-lw/dashboard`;
+
+export const collaborationProjectBimLwAutomationPolicyPath = (
+  projectId: string
+): string => `/api/collaboration/projects/${segment(projectId)}/bim-lw/automation-policy`;
+
+export const dataHubGlobalBimLwAutomationPolicyPath =
+  '/api/core/admin/bim-lw/automation-policy' as const;
 export const mobileBimLwViewerArtifactContentPath = (
   projectId: string, artifactHandle: string
 ): string => bimLwViewerArtifactContentPath(
   'mobile', projectId, artifactHandle
 );
+
+export const dataHubBimLwModelTimelinePath = (
+  projectId: string, modelId: string
+): string => bimLwModelTimelinePath('datahub', projectId, modelId);
+export const collaborationBimLwModelTimelinePath = (
+  projectId: string, modelId: string
+): string => bimLwModelTimelinePath('collaboration', projectId, modelId);
+export const mobileBimLwModelTimelinePath = (
+  projectId: string, modelId: string
+): string => bimLwModelTimelinePath('mobile', projectId, modelId);
+
+export const dataHubBimLwPreviewShareCollectionPath = (
+  projectId: string, modelId: string, revisionId: string
+): string => bimLwPreviewShareCollectionPath(
+  'datahub', projectId, modelId, revisionId
+);
+export const collaborationBimLwPreviewShareCollectionPath = (
+  projectId: string, modelId: string, revisionId: string
+): string => bimLwPreviewShareCollectionPath(
+  'collaboration', projectId, modelId, revisionId
+);
+export const mobileBimLwPreviewShareCollectionPath = (
+  projectId: string, modelId: string, revisionId: string
+): string => bimLwPreviewShareCollectionPath(
+  'mobile', projectId, modelId, revisionId
+);
+
+export const dataHubBimLwPreviewSharePath = (
+  projectId: string, shareId: string
+): string => bimLwPreviewSharePath('datahub', projectId, shareId);
+export const collaborationBimLwPreviewSharePath = (
+  projectId: string, shareId: string
+): string => bimLwPreviewSharePath('collaboration', projectId, shareId);
+export const mobileBimLwPreviewSharePath = (
+  projectId: string, shareId: string
+): string => bimLwPreviewSharePath('mobile', projectId, shareId);
+
+export const dataHubBimLwPreviewShareExpiryPath = (
+  projectId: string, shareId: string
+): string => `${dataHubBimLwPreviewSharePath(projectId, shareId)}/expiry`;
+export const collaborationBimLwPreviewShareExpiryPath = (
+  projectId: string, shareId: string
+): string => `${collaborationBimLwPreviewSharePath(projectId, shareId)}/expiry`;
+export const mobileBimLwPreviewShareExpiryPath = (
+  projectId: string, shareId: string
+): string => `${mobileBimLwPreviewSharePath(projectId, shareId)}/expiry`;
+
+export const PUBLIC_BIM_LW_PREVIEW_PATHS = {
+  exchange: '/api/public/bim-lw/model-preview/shares:exchange',
+  context: '/api/public/bim-lw/model-preview/session',
+  resources: '/api/public/bim-lw/model-preview/session/resources',
+  components: '/api/public/bim-lw/model-preview/session/components'
+} as const;
+
+export const publicBimLwPreviewComponentPropertiesPath = (
+  componentRef: string
+): string => `${PUBLIC_BIM_LW_PREVIEW_PATHS.components}`
+  + `/${segment(componentRef)}/properties`;
+
+export const publicBimLwPreviewResourceContentPath = (
+  resourceHandle: string
+): string => `${PUBLIC_BIM_LW_PREVIEW_PATHS.resources}`
+  + `/${segment(resourceHandle)}/content`;
 
 function dataHubProjectPath(projectId: string): string {
   return `/api/data-steward/projects/${segment(projectId)}`;
@@ -289,6 +421,22 @@ export function dataHubFileDeliveryDownloadSessionPath(
   fileId: string
 ): string {
   return `${dataHubFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}/download-sessions`;
+}
+
+export function dataHubCurrentFileDownloadDecisionPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `${dataHubFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}/download-decisions`;
+}
+
+export function dataHubFileRevisionDownloadDecisionPath(
+  projectId: string,
+  fileId: string,
+  revisionId: string
+): string {
+  return `${dataHubFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}`
+    + `/revisions/${segment(revisionId)}/download-decisions`;
 }
 
 export function dataHubFileSharePath(projectId: string, fileId: string): string {
@@ -329,6 +477,22 @@ export function mobileFileDeliveryDownloadSessionPath(
   return `${mobileFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}/delivery-download-sessions`;
 }
 
+export function mobileCurrentFileDownloadDecisionPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `${mobileFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}/download-decisions`;
+}
+
+export function mobileFileRevisionDownloadDecisionPath(
+  projectId: string,
+  fileId: string,
+  revisionId: string
+): string {
+  return `${mobileFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}`
+    + `/revisions/${segment(revisionId)}/download-decisions`;
+}
+
 export function mobileFileShareResolvePath(projectId: string, fileId: string): string {
   return `${mobileFileDeliveryProjectPath(projectId)}/files/${segment(fileId)}/shares:resolve`;
 }
@@ -345,6 +509,23 @@ export function collaborationFileDeliveryDownloadSessionPath(
   fileId: string
 ): string {
   return `/api/collaboration/projects/${segment(projectId)}/files-v2/files/${segment(fileId)}/delivery-download-sessions`;
+}
+
+export function collaborationCurrentFileDownloadDecisionPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `/api/collaboration/projects/${segment(projectId)}/files-v2/files/${segment(fileId)}`
+    + '/download-decisions';
+}
+
+export function collaborationFileRevisionDownloadDecisionPath(
+  projectId: string,
+  fileId: string,
+  revisionId: string
+): string {
+  return `/api/collaboration/projects/${segment(projectId)}/files-v2/files/${segment(fileId)}`
+    + `/revisions/${segment(revisionId)}/download-decisions`;
 }
 
 function collaborationFileManagerProjectPath(projectId: string): string {

@@ -144,6 +144,23 @@ class BimLwV2PublicationRepositoryContractTest {
         );
     }
 
+    @Test
+    void successfulPublicationIsTheOnlyPathThatPersistsFullProgress()
+        throws Exception {
+        String source = repositorySource();
+        String body = source.substring(
+            source.indexOf("SET status = 'SUCCEEDED', finished_at = NOW()"),
+            source.indexOf("if (attemptUpdated != 1)")
+        );
+
+        assertThat(body).contains(
+            "detail_phase = 'PUBLISHING'",
+            "progress_basis_points = 10000",
+            "progress_row_version = progress_row_version + 1",
+            "progress_updated_at = NOW(6)"
+        );
+    }
+
     private static String repositorySource() throws Exception {
         return Files.readString(Path.of(
             "src/main/java/com/zhuoyu/delivery/visualization/bimlw/persistence/"

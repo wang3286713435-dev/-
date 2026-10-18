@@ -59,7 +59,7 @@ public final class MinioArtifactStoreAdapter implements ArtifactStorePort {
         0x78, (byte) 0x9c
     };
     private static final long DEFAULT_MAX_JSON_TOKENS = 2_000_000L;
-    private static final long PROPERTIES_MAX_JSON_TOKENS = 8_000_000L;
+    private static final long PROPERTIES_MAX_JSON_TOKENS = 12_000_000L;
     private static final Pattern SHA_256 = Pattern.compile("[0-9a-f]{64}");
     private static final JsonFactory STRICT_JSON = JsonFactory.builder()
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)

@@ -68,7 +68,8 @@ class JdbcBimWorkerAttemptAccessAdapterTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(jdbc).query(sql.capture(), anyMap(), any(RowMapper.class));
         assertThat(sql.getValue())
-            .contains("node.status = 'ACTIVE'")
+            .contains("node.status IN ('ACTIVE', 'PAUSED')")
+            .contains("node.revoked_at IS NULL")
             .contains("binding.state = 'ACTIVE'")
             .contains("attempt.lease_epoch = binding.attempt_lease_epoch")
             .contains("attempt.lease_expires_at > UTC_TIMESTAMP(6)")

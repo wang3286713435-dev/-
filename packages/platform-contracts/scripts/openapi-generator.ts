@@ -37,6 +37,7 @@ type OpenApiPathItem = {
   post?: OpenApiOperation;
   put?: OpenApiOperation;
   patch?: OpenApiOperation;
+  delete?: OpenApiOperation;
 };
 
 type OpenApiOperation = {
@@ -126,6 +127,8 @@ const RESUMABLE_UPLOAD_OPERATION_GATES = [
 ] as const;
 
 const FILE_DELIVERY_OPERATION_GATES = [
+  ['/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/download-decisions', 'post', 'decideDataHubFileDownload'],
+  ['/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/revisions/{revisionId}/download-decisions', 'post', 'decideDataHubFileRevisionDownload'],
   ['/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/preparations', 'post', 'createDataHubFileDeliveryPreparation'],
   ['/api/data-steward/file-delivery/projects/{projectId}/preparations/{preparationId}', 'get', 'readDataHubFileDeliveryPreparation'],
   ['/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/download-sessions', 'post', 'createDataHubFileDeliveryDownloadSession'],
@@ -138,7 +141,11 @@ const FILE_DELIVERY_OPERATION_GATES = [
   ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/delivery-preparations', 'post', 'createMobileFileDeliveryPreparation'],
   ['/api/mobile/v1/projects/{projectId}/files-v2/delivery-preparations/{preparationId}', 'get', 'readMobileFileDeliveryPreparation'],
   ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions', 'post', 'createMobileFileDeliveryDownloadSession'],
+  ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-decisions', 'post', 'decideMobileFileDownload'],
+  ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-decisions', 'post', 'decideMobileFileRevisionDownload'],
   ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions', 'post', 'createCollaborationFileDeliveryDownloadSession'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-decisions', 'post', 'decideCollaborationFileDownload'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-decisions', 'post', 'decideCollaborationFileRevisionDownload'],
   ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/shares', 'post', 'createMobileFileShare'],
   ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/shares:resolve', 'post', 'resolveMobileFileShare'],
   ['/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/shares', 'get', 'listMobileFileShares'],
@@ -170,14 +177,37 @@ const BIM_LW_VIEWER_OPERATION_GATES = [
   ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:open-model-preview', 'post', 'openCollaborationFileModelPreview'],
   ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/model-preview-status', 'get', 'readCollaborationFileModelPreviewStatus'],
   ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:retry-model-preview', 'post', 'retryCollaborationFileModelPreview'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:prioritize-model-preview', 'post', 'prioritizeCollaborationFileModelPreview'],
   ['/api/collaboration/projects/{projectId}/bim-lw/dashboard', 'get', 'readCollaborationProjectBimLwDashboard'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/automation-policy', 'patch', 'updateCollaborationProjectBimLwAutomationPolicy'],
+  ['/api/core/admin/bim-lw/automation-policy', 'get', 'readGlobalBimLwAutomationPolicy'],
+  ['/api/core/admin/bim-lw/automation-policy', 'patch', 'updateGlobalBimLwAutomationPolicy'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/viewer-launches', 'post', 'createMobileBimLwViewerLaunch'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/ready-models', 'get', 'listMobileBimLwReadyModels'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-launches:exchange', 'post', 'exchangeMobileBimLwViewerLaunch'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-session/artifacts', 'get', 'listMobileBimLwViewerArtifacts'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-session/components', 'get', 'listMobileBimLwViewerComponents'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-session/artifacts/{artifactHandle}/content', 'get', 'readMobileBimLwViewerArtifactContent'],
-  ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-session/artifacts/{artifactHandle}/content', 'head', 'headMobileBimLwViewerArtifactContent']
+  ['/api/mobile/v1/projects/{projectId}/bim-lw/viewer-session/artifacts/{artifactHandle}/content', 'head', 'headMobileBimLwViewerArtifactContent'],
+  ['/api/data-steward/projects/{projectId}/bim-lw/models/{modelId}/versions', 'get', 'readDataHubBimLwModelTimeline'],
+  ['/api/data-steward/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/preview-shares', 'post', 'createDataHubBimLwPreviewShare'],
+  ['/api/data-steward/projects/{projectId}/bim-lw/preview-shares/{shareId}/expiry', 'patch', 'extendDataHubBimLwPreviewShare'],
+  ['/api/data-steward/projects/{projectId}/bim-lw/preview-shares/{shareId}', 'delete', 'revokeDataHubBimLwPreviewShare'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/models/{modelId}/versions', 'get', 'readCollaborationBimLwModelTimeline'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/preview-shares', 'post', 'createCollaborationBimLwPreviewShare'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/preview-shares/{shareId}/expiry', 'patch', 'extendCollaborationBimLwPreviewShare'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/preview-shares/{shareId}', 'delete', 'revokeCollaborationBimLwPreviewShare'],
+  ['/api/mobile/v1/projects/{projectId}/bim-lw/models/{modelId}/versions', 'get', 'readMobileBimLwModelTimeline'],
+  ['/api/mobile/v1/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/preview-shares', 'post', 'createMobileBimLwPreviewShare'],
+  ['/api/mobile/v1/projects/{projectId}/bim-lw/preview-shares/{shareId}/expiry', 'patch', 'extendMobileBimLwPreviewShare'],
+  ['/api/mobile/v1/projects/{projectId}/bim-lw/preview-shares/{shareId}', 'delete', 'revokeMobileBimLwPreviewShare'],
+  ['/api/public/bim-lw/model-preview/shares:exchange', 'post', 'exchangePublicBimLwPreviewShare'],
+  ['/api/public/bim-lw/model-preview/session', 'get', 'readPublicBimLwPreviewContext'],
+  ['/api/public/bim-lw/model-preview/session/resources', 'get', 'listPublicBimLwPreviewResources'],
+  ['/api/public/bim-lw/model-preview/session/components', 'get', 'listPublicBimLwPreviewComponents'],
+  ['/api/public/bim-lw/model-preview/session/components/{componentRef}/properties', 'get', 'readPublicBimLwPreviewComponentProperties'],
+  ['/api/public/bim-lw/model-preview/session/resources/{resourceHandle}/content', 'get', 'readPublicBimLwPreviewResource'],
+  ['/api/public/bim-lw/model-preview/session/resources/{resourceHandle}/content', 'head', 'headPublicBimLwPreviewResource']
 ] as const;
 
 const COLLABORATION_MESSAGING_OPERATION_GATES = [
@@ -408,6 +438,7 @@ const RESUMABLE_UPLOAD_CONTRACT_SCHEMA_NAMES = [
 ] as const;
 
 const FILE_DELIVERY_CONTRACT_SCHEMA_NAMES = [
+  'FileDeliveryDownloadMode',
   'FileDeliveryPreparationState',
   'FileDeliveryCacheState',
   'FileDeliveryShareState',
@@ -425,6 +456,7 @@ const FILE_DELIVERY_CONTRACT_SCHEMA_NAMES = [
   'FileDeliveryShareDownloadReceiptRequest',
   'FileDeliveryShareDownloadReceipt',
   'FileDeliveryAuthenticatedDownloadSession',
+  'FileDeliveryUnifiedDownloadDecision',
   'FileDeliveryCacheUsageSummary',
   'FileDeliveryNotification'
 ] as const;
@@ -435,6 +467,11 @@ const BIM_LW_VIEWER_CONTRACT_SCHEMA_NAMES = [
   'ProjectBimLwSummary',
   'ProjectBimLwItem',
   'ProjectBimLwDashboard',
+  'AutomationPolicyView',
+  'WorkerNodeView',
+  'ProjectBimLwQueueSummary',
+  'AutomationPolicyUpdateRequest',
+  'PriorityUpdateResult',
   'ViewerArtifactCode',
   'ReadyModelSummary',
   'ReadyModelPage',
@@ -445,7 +482,25 @@ const BIM_LW_VIEWER_CONTRACT_SCHEMA_NAMES = [
   'ViewerArtifactCatalog',
   'StandardMappingStatus',
   'ComponentRow',
-  'ComponentPage'
+  'ComponentPage',
+  'ReadinessLevel',
+  'ViewerCapability',
+  'ModelTimeline',
+  'ModelVersion',
+  'CreatePreviewShareRequest',
+  'ExtendPreviewShareRequest',
+  'PreviewShare',
+  'PublicExchangeRequest',
+  'PublicViewerContext',
+  'Vector3',
+  'ComponentBounds',
+  'PreviewComponentSummary',
+  'PreviewComponentPage',
+  'PropertyItem',
+  'PropertyGroup',
+  'PreviewComponentProperties',
+  'PublicViewerResource',
+  'PublicViewerResourceCatalog'
 ] as const;
 
 const COLLABORATION_CONTRACT_SCHEMA_NAMES = [
@@ -541,11 +596,14 @@ const ENUM_CONSTANT_NAMES: Record<string, string> = {
   ResumableUploadConflictAction: 'RESUMABLE_UPLOAD_CONFLICT_ACTIONS',
   ResumableUploadErrorCode: 'RESUMABLE_UPLOAD_ERROR_CODES',
   FileDeliveryPreparationState: 'FILE_DELIVERY_PREPARATION_STATES',
+  FileDeliveryDownloadMode: 'FILE_DELIVERY_DOWNLOAD_MODES',
   FileDeliveryCacheState: 'FILE_DELIVERY_CACHE_STATES',
   FileDeliveryShareState: 'FILE_DELIVERY_SHARE_STATES',
   FileDeliveryErrorCode: 'FILE_DELIVERY_ERROR_CODES',
   ViewerAction: 'BIM_LW_VIEWER_ACTIONS',
   ViewerArtifactCode: 'BIM_LW_VIEWER_ARTIFACT_CODES',
+  ReadinessLevel: 'BIM_LW_READINESS_LEVELS',
+  ViewerCapability: 'BIM_LW_VIEWER_CAPABILITIES',
   StandardMappingStatus: 'STANDARD_MAPPING_STATUSES',
   UnifiedFileErrorCode: 'UNIFIED_FILE_ERROR_CODES',
   FileSearchScope: 'FILE_SEARCH_SCOPES',
@@ -682,12 +740,29 @@ export function renderBimLwViewerContracts(document: OpenApiDocument): string {
     'BIM_LW_VIEWER_ARTIFACT_UNAVAILABLE',
     'BIM_LW_VIEWER_RANGE_NOT_SATISFIABLE',
     'BIM_LW_VIEWER_COMPONENT_QUERY_INVALID',
+    'BIM_LW_VIEWER_COMPONENTS_NOT_READY',
     'BIM_LW_VIEWER_READY_MODEL_QUERY_INVALID',
     'BIM_LW_SOURCE_NOT_FOUND',
     'BIM_LW_SOURCE_NOT_READY',
     'BIM_LW_SOURCE_CHANGED',
     'BIM_LW_SOURCE_UNSUPPORTED',
-    'BIM_LW_RETRY_NOT_AVAILABLE'
+    'BIM_LW_RETRY_NOT_AVAILABLE',
+    'BIM_LW_PREVIEW_MODEL_NOT_FOUND',
+    'BIM_LW_INTERACTIVE_NOT_READY',
+    'BIM_LW_GEOMETRY_NOT_READY',
+    'BIM_LW_PUBLIC_SHARE_UNSUPPORTED',
+    'BIM_LW_PREVIEW_SHARE_FORBIDDEN',
+    'BIM_LW_PREVIEW_SHARE_INACTIVE',
+    'BIM_LW_PREVIEW_SHARE_NOT_FOUND',
+    'BIM_LW_PREVIEW_SHARE_SOURCE_INVALID',
+    'BIM_LW_PUBLIC_VIEWER_SESSION_EXPIRED',
+    'BIM_LW_COMPONENT_QUERY_INVALID',
+    'BIM_LW_COMPONENT_NOT_FOUND',
+    'BIM_LW_COMPONENT_PROPERTIES_UNAVAILABLE',
+    'BIM_LW_COMPONENT_PROPERTIES_TOO_LARGE',
+    'BIM_LW_VIEWER_RESOURCE_NOT_FOUND',
+    'BIM_LW_PREVIEW_SHARE_CONFLICT',
+    'BIM_LW_PREVIEW_SHARE_EXPIRY_INVALID'
   ];
   const errorSection = `export const BIM_LW_VIEWER_ERROR_CODES = [`
     + `${errors.map(tsLiteral).join(', ')}] as const;\n`

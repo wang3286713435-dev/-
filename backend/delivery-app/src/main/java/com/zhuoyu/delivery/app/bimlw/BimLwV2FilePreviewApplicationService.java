@@ -385,30 +385,19 @@ public class BimLwV2FilePreviewApplicationService {
             revisionId,
             jobId,
             active ? POLL_AFTER_MS : null,
-            active ? progressPhase(job.status()) : null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            active ? job.progressUpdatedAt() : null,
-            active ? PROGRESS_STALE_AFTER_MS : null,
+            active && job != null ? job.detailPhase() : null,
+            active && job != null ? job.progressBasisPoints() : null,
+            active && job != null ? job.completedUnits() : null,
+            active && job != null ? job.totalUnits() : null,
+            active && job != null ? job.loadedBytes() : null,
+            active && job != null ? job.totalBytes() : null,
+            active && job != null ? job.progressUpdatedAt() : null,
+            active && job != null && job.detailPhase() != null
+                ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(job) : null,
             failed ? "模型轻量化失败，可在确认来源版本后重试" : null,
             boundLaunch
         );
-    }
-
-    static String progressPhase(String status) {
-        return switch (status) {
-            case "PENDING", "QUEUED" -> "QUEUED";
-            case "RUNNING" -> "CONVERTING";
-            case "VALIDATING" -> "VALIDATING";
-            case "PUBLISHING", "OUTCOME_UNKNOWN" -> "PUBLISHING_READY";
-            default -> throw new IllegalArgumentException(
-                "status does not describe active BIM-LW work"
-            );
-        };
     }
 
     private static String safeFailureCode(JobSnapshot job) {

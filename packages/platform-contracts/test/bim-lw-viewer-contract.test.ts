@@ -7,6 +7,11 @@ import {
   BIM_LW_VIEWER_ERROR_CODES,
   BIM_LW_VIEWER_OPERATIONS,
   BIM_LW_VIEWER_SESSION_HEADER,
+  PUBLIC_BIM_LW_PREVIEW_PATHS,
+  collaborationBimLwModelTimelinePath,
+  collaborationBimLwPreviewShareCollectionPath,
+  collaborationBimLwPreviewShareExpiryPath,
+  collaborationBimLwPreviewSharePath,
   collaborationBimLwViewerArtifactContentPath,
   collaborationBimLwViewerComponentsPath,
   collaborationBimLwViewerLaunchPath,
@@ -14,9 +19,14 @@ import {
   collaborationFileModelPreviewOpenPath,
   collaborationFileModelPreviewStatusPath,
   collaborationFileModelPreviewRetryPath,
+  collaborationFileModelPreviewPrioritizePath,
+  collaborationProjectBimLwAutomationPolicyPath,
   collaborationProjectBimLwDashboardPath,
+  dataHubGlobalBimLwAutomationPolicyPath,
   dataHubBimLwViewerCatalogPath,
   mobileBimLwViewerExchangePath,
+  publicBimLwPreviewComponentPropertiesPath,
+  publicBimLwPreviewResourceContentPath,
   type ComponentPage,
   type FileModelPreviewResult,
   type ProjectBimLwDashboard,
@@ -94,12 +104,52 @@ test('exports encoded paths for all three surfaces', () => {
     '/api/collaboration/projects/505/files-v2/files/cfh_a%2Fb:retry-model-preview'
   );
   assert.equal(
+    collaborationFileModelPreviewPrioritizePath('505', 'cfh_a/b'),
+    '/api/collaboration/projects/505/files-v2/files/cfh_a%2Fb:prioritize-model-preview'
+  );
+  assert.equal(
     collaborationProjectBimLwDashboardPath('项目/505'),
     '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F505/bim-lw/dashboard'
   );
+  assert.equal(
+    collaborationProjectBimLwAutomationPolicyPath('项目/505'),
+    '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F505/bim-lw/automation-policy'
+  );
+  assert.equal(
+    dataHubGlobalBimLwAutomationPolicyPath,
+    '/api/core/admin/bim-lw/automation-policy'
+  );
+  assert.equal(
+    collaborationBimLwModelTimelinePath('项目/505', 'm/74'),
+    '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F505/bim-lw/models/m%2F74/versions'
+  );
+  assert.equal(
+    collaborationBimLwPreviewShareCollectionPath('505', '74', 'v/1'),
+    '/api/collaboration/projects/505/bim-lw/models/74/revisions/v%2F1/preview-shares'
+  );
+  assert.equal(
+    collaborationBimLwPreviewShareExpiryPath('505', 'bmshare_a/b'),
+    '/api/collaboration/projects/505/bim-lw/preview-shares/bmshare_a%2Fb/expiry'
+  );
+  assert.equal(
+    collaborationBimLwPreviewSharePath('505', 'bmshare_a/b'),
+    '/api/collaboration/projects/505/bim-lw/preview-shares/bmshare_a%2Fb'
+  );
+  assert.equal(
+    PUBLIC_BIM_LW_PREVIEW_PATHS.exchange,
+    '/api/public/bim-lw/model-preview/shares:exchange'
+  );
+  assert.equal(
+    publicBimLwPreviewComponentPropertiesPath('bimcmp_a/b'),
+    '/api/public/bim-lw/model-preview/session/components/bimcmp_a%2Fb/properties'
+  );
+  assert.equal(
+    publicBimLwPreviewResourceContentPath('bimres_a/b'),
+    '/api/public/bim-lw/model-preview/session/resources/bimres_a%2Fb/content'
+  );
 });
 
-test('freezes all twenty-five Viewer, preview and dashboard operation ids', () => {
+test('freezes all shared Viewer, preview and dashboard operation ids', () => {
   const surfaces = [
     ['/api/data-steward/projects/{projectId}/bim-lw', 'DataHub'],
     ['/api/collaboration/projects/{projectId}/bim-lw', 'Collaboration'],
@@ -126,6 +176,18 @@ test('freezes all twenty-five Viewer, preview and dashboard operation ids', () =
       get: { operationId: `read${name}BimLwViewerArtifactContent` },
       head: { operationId: `head${name}BimLwViewerArtifactContent` }
     };
+    paths[`${root}/models/{modelId}/versions`] = {
+      get: { operationId: `read${name}BimLwModelTimeline` }
+    };
+    paths[`${root}/models/{modelId}/revisions/{revisionId}/preview-shares`] = {
+      post: { operationId: `create${name}BimLwPreviewShare` }
+    };
+    paths[`${root}/preview-shares/{shareId}/expiry`] = {
+      patch: { operationId: `extend${name}BimLwPreviewShare` }
+    };
+    paths[`${root}/preview-shares/{shareId}`] = {
+      delete: { operationId: `revoke${name}BimLwPreviewShare` }
+    };
   }
   paths['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:open-model-preview'] = {
     post: { operationId: 'openCollaborationFileModelPreview' }
@@ -136,8 +198,37 @@ test('freezes all twenty-five Viewer, preview and dashboard operation ids', () =
   paths['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:retry-model-preview'] = {
     post: { operationId: 'retryCollaborationFileModelPreview' }
   };
+  paths['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:prioritize-model-preview'] = {
+    post: { operationId: 'prioritizeCollaborationFileModelPreview' }
+  };
   paths['/api/collaboration/projects/{projectId}/bim-lw/dashboard'] = {
     get: { operationId: 'readCollaborationProjectBimLwDashboard' }
+  };
+  paths['/api/collaboration/projects/{projectId}/bim-lw/automation-policy'] = {
+    patch: { operationId: 'updateCollaborationProjectBimLwAutomationPolicy' }
+  };
+  paths['/api/core/admin/bim-lw/automation-policy'] = {
+    get: { operationId: 'readGlobalBimLwAutomationPolicy' },
+    patch: { operationId: 'updateGlobalBimLwAutomationPolicy' }
+  };
+  paths['/api/public/bim-lw/model-preview/shares:exchange'] = {
+    post: { operationId: 'exchangePublicBimLwPreviewShare' }
+  };
+  paths['/api/public/bim-lw/model-preview/session'] = {
+    get: { operationId: 'readPublicBimLwPreviewContext' }
+  };
+  paths['/api/public/bim-lw/model-preview/session/resources'] = {
+    get: { operationId: 'listPublicBimLwPreviewResources' }
+  };
+  paths['/api/public/bim-lw/model-preview/session/components'] = {
+    get: { operationId: 'listPublicBimLwPreviewComponents' }
+  };
+  paths['/api/public/bim-lw/model-preview/session/components/{componentRef}/properties'] = {
+    get: { operationId: 'readPublicBimLwPreviewComponentProperties' }
+  };
+  paths['/api/public/bim-lw/model-preview/session/resources/{resourceHandle}/content'] = {
+    get: { operationId: 'readPublicBimLwPreviewResource' },
+    head: { operationId: 'headPublicBimLwPreviewResource' }
   };
   assert.equal(BIM_LW_VIEWER_OPERATIONS.mobileCatalog, 'listMobileBimLwViewerArtifacts');
   assert.doesNotThrow(() => assertBimLwViewerOperations({ paths }));
@@ -162,7 +253,19 @@ test('freezes the project BIM-LW dashboard without storage coordinates', () => {
       sourceSizeBytes: 1024, state: 'NOT_LIGHTWEIGHTED',
       allowedActions: ['SUBMIT_LIGHTWEIGHT']
     }],
-    hasMore: false
+    hasMore: false,
+    automation: {
+      safetyEnabled: false, globalEnabled: false, projectEnabled: false,
+      effectiveEnabled: false, globalRowVersion: 0, projectRowVersion: 0,
+      modifiableScopes: []
+    },
+    workers: [],
+    queue: {
+      manualHighWaiting: 0,
+      autoNormalWaiting: 0,
+      nextManualQueuedAt: null,
+      nextAutoQueuedAt: null
+    }
   } satisfies ProjectBimLwDashboard;
   assert.equal('objectKey' in dashboard.items[0], false);
   assert.equal(dashboard.items[0].state, 'NOT_LIGHTWEIGHTED');

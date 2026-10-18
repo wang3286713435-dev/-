@@ -1,5 +1,8 @@
 // Generated from the backend OpenAPI document. Do not edit by hand.
 
+export const FILE_DELIVERY_DOWNLOAD_MODES = ['DIRECT', 'DIRECT_AND_WARMING', 'CACHE_READY'] as const;
+export type FileDeliveryDownloadMode = (typeof FILE_DELIVERY_DOWNLOAD_MODES)[number];
+
 export const FILE_DELIVERY_PREPARATION_STATES = ['NOT_CACHED', 'QUEUED', 'UPLOADING', 'VERIFYING', 'READY', 'QUOTA_WAITING', 'FAILED', 'CANCELLED'] as const;
 export type FileDeliveryPreparationState = (typeof FILE_DELIVERY_PREPARATION_STATES)[number];
 
@@ -131,6 +134,20 @@ export interface FileDeliveryAuthenticatedDownloadSession {
   cacheHit: boolean;
   sourceClient: string;
   newlyIssued: boolean;
+}
+
+export interface FileDeliveryUnifiedDownloadDecision {
+  projectId: string;
+  fileId: string;
+  revisionId: string;
+  checksum: string;
+  mode: FileDeliveryDownloadMode;
+  downloadUrl: string;
+  expiresAt: string;
+  rangeSupported: boolean;
+  cachePreparationId: string | null;
+  cacheState: FileDeliveryCacheState | null;
+  message: string;
 }
 
 export interface FileDeliveryCacheUsageSummary {

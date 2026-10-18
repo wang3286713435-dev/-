@@ -301,7 +301,7 @@ public final class JdbcBimWorkerAttemptAccessAdapter
          AND source_object.exact_source_pin =
              job.source_physical_object_version_id
         WHERE node.node_handle = :nodeHandle
-          AND node.status = 'ACTIVE'
+          AND node.status IN ('ACTIVE', 'PAUSED')
           AND node.revoked_at IS NULL
           AND binding.attempt_handle = :attemptHandle
           AND binding.state = 'ACTIVE'

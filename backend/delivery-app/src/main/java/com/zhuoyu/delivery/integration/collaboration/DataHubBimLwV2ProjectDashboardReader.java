@@ -95,7 +95,13 @@ public class DataHubBimLwV2ProjectDashboardReader {
                     nullable("queue_position", row.getObject("queue_position")),
                     nullable("job_updated_at", row.getTimestamp("job_updated_at")),
                     nullable("attempt_status", row.getObject("attempt_status")),
-                    nullable("attempt_updated_at", row.getTimestamp("attempt_updated_at")),
+                    nullable("detail_phase", row.getObject("detail_phase")),
+                    nullable("progress_basis_points", row.getObject("progress_basis_points")),
+                    nullable("progress_completed_units", row.getObject("progress_completed_units")),
+                    nullable("progress_total_units", row.getObject("progress_total_units")),
+                    nullable("progress_loaded_bytes", row.getObject("progress_loaded_bytes")),
+                    nullable("progress_total_bytes", row.getObject("progress_total_bytes")),
+                    nullable("progress_updated_at", row.getTimestamp("progress_updated_at")),
                     nullable("failure_code", row.getObject("failure_code")),
                     nullable("ready_id", row.getObject("ready_id")),
                     nullable("admission_status", row.getObject("admission_status")),
@@ -197,7 +203,25 @@ public class DataHubBimLwV2ProjectDashboardReader {
         boolean failed = state == ProjectBimLwItemState.FAILED;
         boolean queued = state == ProjectBimLwItemState.QUEUED
             || state == ProjectBimLwItemState.QUEUE_PAUSED;
-        Instant firstQueuedAt = queued ? instant(row.get("first_queued_at")) : null;
+        Integer queuePosition = queued
+            ? integerValue(row.get("queue_position")) : null;
+        PriorityClass priorityClass = queued
+            ? enumValue(PriorityClass.class, text(row, "priority_class")) : null;
+        RequestOrigin requestOrigin = queued
+            ? enumValue(RequestOrigin.class, text(row, "request_origin")) : null;
+        Instant firstQueuedAt = queued
+            ? instantOrNull(row.get("first_queued_at")) : null;
+        Long queuedForSeconds = firstQueuedAt == null ? null
+            : Math.max(0L, Duration.between(firstQueuedAt, Instant.now()).toSeconds());
+        // Legacy retries may lack queue timing; omit the tuple instead of inventing it.
+        if (queued && (queuePosition == null || priorityClass == null
+            || requestOrigin == null || firstQueuedAt == null)) {
+            queuePosition = null;
+            priorityClass = null;
+            requestOrigin = null;
+            firstQueuedAt = null;
+            queuedForSeconds = null;
+        }
         return new ProjectBimLwItem(
             fileHandle,
             name,
@@ -209,22 +233,23 @@ public class DataHubBimLwV2ProjectDashboardReader {
             modelHandle,
             modelRevisionHandle,
             jobHandle,
-            active ? phase(effectiveJobStatus) : null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            active ? latestInstant(row) : null,
-            active ? PROGRESS_STALE_AFTER_MS : null,
+            active ? text(row, "detail_phase") : null,
+            active ? nonNegativeInteger(row.get("progress_basis_points")) : null,
+            active ? nonNegativeLong(row.get("progress_completed_units")) : null,
+            active ? nonNegativeLong(row.get("progress_total_units")) : null,
+            active ? nonNegativeLong(row.get("progress_loaded_bytes")) : null,
+            active ? nonNegativeLong(row.get("progress_total_bytes")) : null,
+            active ? instantOrNull(row.get("progress_updated_at")) : null,
+            active && text(row, "detail_phase") != null
+                ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(text(row, "failure_code")) : null,
             failed ? "模型轻量化失败，可在确认来源版本后重试" : null,
             allowedActions(state, grantedActions),
-            queued ? integerValue(row.get("queue_position")) : null,
-            queued ? PriorityClass.valueOf(text(row, "priority_class")) : null,
-            queued ? RequestOrigin.valueOf(text(row, "request_origin")) : null,
+            queuePosition,
+            priorityClass,
+            requestOrigin,
             firstQueuedAt,
-            queued ? Math.max(0L, Duration.between(firstQueuedAt, Instant.now()).toSeconds()) : null
+            queuedForSeconds
         );
     }
 
@@ -364,7 +389,13 @@ public class DataHubBimLwV2ProjectDashboardReader {
                    ) ELSE NULL END AS queue_position,
                    job.updated_at AS job_updated_at,
                    attempt.status AS attempt_status,
-                   attempt.updated_at AS attempt_updated_at,
+                   attempt.detail_phase,
+                   attempt.progress_basis_points,
+                   attempt.progress_completed_units,
+                   attempt.progress_total_units,
+                   attempt.progress_loaded_bytes,
+                   attempt.progress_total_bytes,
+                   attempt.progress_updated_at,
                    attempt.failure_code,
                    ready.id AS ready_id,
                    admission.status AS admission_status,
@@ -473,34 +504,34 @@ public class DataHubBimLwV2ProjectDashboardReader {
         return "PENDING".equals(job) || attempt == null ? job : attempt;
     }
 
-    private static String phase(String status) {
-        return switch (status) {
-            case "PENDING", "QUEUED" -> "QUEUED";
-            case "RUNNING" -> "CONVERTING";
-            case "VALIDATING" -> "VALIDATING";
-            case "PUBLISHING", "OUTCOME_UNKNOWN" -> "PUBLISHING_READY";
-            default -> throw new IllegalStateException("active BIM-LW status is invalid");
-        };
-    }
-
-    private static Instant latestInstant(Map<String, Object> row) {
-        Object attemptUpdatedAt = row.get("attempt_updated_at");
-        Object value = attemptUpdatedAt == null || attemptUpdatedAt == NullValue.INSTANCE
-            ? row.get("job_updated_at") : attemptUpdatedAt;
+    private static Instant instantOrNull(Object value) {
         if (value instanceof Timestamp timestamp) return timestamp.toInstant();
         if (value instanceof Instant instant) return instant;
-        throw new IllegalStateException("active BIM-LW task has no persisted progress time");
-    }
-
-    private static Instant instant(Object value) {
-        if (value instanceof Timestamp timestamp) return timestamp.toInstant();
-        if (value instanceof Instant instant) return instant;
-        throw new IllegalStateException("queued BIM-LW task has no first queued time");
+        return null;
     }
 
     private static Integer integerValue(Object value) {
         return value instanceof Number number && number.intValue() > 0
             ? number.intValue() : null;
+    }
+
+    private static <E extends Enum<E>> E enumValue(Class<E> type, String value) {
+        if (value == null) return null;
+        try {
+            return Enum.valueOf(type, value);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static Integer nonNegativeInteger(Object value) {
+        return value instanceof Number number && number.intValue() >= 0
+            ? number.intValue() : null;
+    }
+
+    private static Long nonNegativeLong(Object value) {
+        return value instanceof Number number && number.longValue() >= 0L
+            ? number.longValue() : null;
     }
 
     private static String safeFailureCode(String code) {

@@ -26,16 +26,17 @@ import org.springframework.transaction.PlatformTransactionManager;
 public class BimLwV2RetryConfiguration {
 
     @Bean
-    BimLwV2RetryRepository bimLwV2RetryRequeuePort(
+    BimLwV2RetryRequeuePort bimLwV2RetryRequeuePort(
         NamedParameterJdbcTemplate jdbcTemplate,
         PlatformTransactionManager transactionManager,
         BimLwV2RetryAdmissionPort admission
     ) {
-        return new BimLwV2RetryRepository(
+        BimLwV2RetryRepository repository = new BimLwV2RetryRepository(
             jdbcTemplate,
             transactionManager,
             admission
         );
+        return repository::requeueDue;
     }
 
     @Bean

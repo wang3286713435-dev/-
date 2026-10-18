@@ -6,11 +6,17 @@ import {
   FILE_DELIVERY_ERROR_CODES,
   FILE_DELIVERY_OPERATIONS,
   FILE_DELIVERY_PREPARATION_STATES,
+  collaborationCurrentFileDownloadDecisionPath,
+  collaborationFileRevisionDownloadDecisionPath,
+  dataHubCurrentFileDownloadDecisionPath,
+  dataHubFileRevisionDownloadDecisionPath,
   dataHubFileDeliveryPreparationPath,
   dataHubFileDeliveryDownloadSessionPath,
   collaborationFileDeliveryDownloadSessionPath,
   mobileFileDeliveryPreparationPath,
   mobileFileDeliveryDownloadSessionPath,
+  mobileCurrentFileDownloadDecisionPath,
+  mobileFileRevisionDownloadDecisionPath,
   mobileFileShareResolvePath,
   mobileFileShareRetryPreparationPath,
   publicFileShareAccessPath,
@@ -81,11 +87,41 @@ test('exports separate encoded DataHub, mobile, and public paths', () => {
     '/api/collaboration/projects/503/files-v2/files/lfh_1/delivery-download-sessions'
   );
   assert.equal(
+    dataHubCurrentFileDownloadDecisionPath('503', 'lfh/1'),
+    '/api/data-steward/file-delivery/projects/503/files/lfh%2F1/download-decisions'
+  );
+  assert.equal(
+    dataHubFileRevisionDownloadDecisionPath('503', 'lfh_1', 'lrh/2'),
+    '/api/data-steward/file-delivery/projects/503/files/lfh_1/revisions/lrh%2F2/download-decisions'
+  );
+  assert.equal(
+    mobileCurrentFileDownloadDecisionPath('503', 'lfh_1'),
+    '/api/mobile/v1/projects/503/files-v2/files/lfh_1/download-decisions'
+  );
+  assert.equal(
+    mobileFileRevisionDownloadDecisionPath('503', 'lfh_1', 'lrh_2'),
+    '/api/mobile/v1/projects/503/files-v2/files/lfh_1/revisions/lrh_2/download-decisions'
+  );
+  assert.equal(
+    collaborationCurrentFileDownloadDecisionPath('503', 'lfh_1'),
+    '/api/collaboration/projects/503/files-v2/files/lfh_1/download-decisions'
+  );
+  assert.equal(
+    collaborationFileRevisionDownloadDecisionPath('503', 'lfh_1', 'lrh_2'),
+    '/api/collaboration/projects/503/files-v2/files/lfh_1/revisions/lrh_2/download-decisions'
+  );
+  assert.equal(
     publicFileShareDownloadReceiptPath('opaque/token', 'download/session'),
     '/api/public/file-shares/opaque%2Ftoken/download-sessions/download%2Fsession:record-success'
   );
 
   const paths: NonNullable<OpenApiDocument['paths']> = {
+    '/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/download-decisions': {
+      post: { operationId: 'decideDataHubFileDownload' }
+    },
+    '/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/revisions/{revisionId}/download-decisions': {
+      post: { operationId: 'decideDataHubFileRevisionDownload' }
+    },
     '/api/data-steward/file-delivery/projects/{projectId}/files/{fileId}/preparations': {
       post: { operationId: 'createDataHubFileDeliveryPreparation' }
     },
@@ -120,8 +156,20 @@ test('exports separate encoded DataHub, mobile, and public paths', () => {
     '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions': {
       post: { operationId: 'createMobileFileDeliveryDownloadSession' }
     },
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/download-decisions': {
+      post: { operationId: 'decideMobileFileDownload' }
+    },
+    '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-decisions': {
+      post: { operationId: 'decideMobileFileRevisionDownload' }
+    },
     '/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/delivery-download-sessions': {
       post: { operationId: 'createCollaborationFileDeliveryDownloadSession' }
+    },
+    '/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-decisions': {
+      post: { operationId: 'decideCollaborationFileDownload' }
+    },
+    '/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-decisions': {
+      post: { operationId: 'decideCollaborationFileRevisionDownload' }
     },
     '/api/mobile/v1/projects/{projectId}/files-v2/files/{fileId}/shares': {
       post: { operationId: 'createMobileFileShare' },
@@ -162,6 +210,7 @@ test('exports separate encoded DataHub, mobile, and public paths', () => {
 
 test('generates file delivery contracts from OpenAPI components', () => {
   const schemas: NonNullable<NonNullable<OpenApiDocument['components']>['schemas']> = {
+    FileDeliveryDownloadMode: { type: 'string', enum: ['DIRECT', 'DIRECT_AND_WARMING', 'CACHE_READY'] },
     FileDeliveryPreparationState: { type: 'string', enum: ['NOT_CACHED', 'READY'] },
     FileDeliveryCacheState: { type: 'string', enum: ['NOT_CACHED', 'READY'] },
     FileDeliveryShareState: { type: 'string', enum: ['PENDING_CACHE', 'ACTIVE'] },
@@ -194,11 +243,20 @@ test('generates file delivery contracts from OpenAPI components', () => {
     FileDeliveryShareDownloadReceiptRequest: { type: 'object', properties: {} },
     FileDeliveryShareDownloadReceipt: { type: 'object', properties: {} },
     FileDeliveryAuthenticatedDownloadSession: { type: 'object', properties: {} },
+    FileDeliveryUnifiedDownloadDecision: {
+      type: 'object',
+      properties: {
+        mode: { $ref: '#/components/schemas/FileDeliveryDownloadMode' },
+        downloadUrl: { type: 'string' }
+      }
+    },
     FileDeliveryCacheUsageSummary: { type: 'object', properties: {} },
     FileDeliveryNotification: { type: 'object', properties: {} }
   };
   const generated = renderFileDeliveryContracts({ components: { schemas } });
   assert.match(generated, /export interface FileDeliveryPreparation/);
+  assert.match(generated, /export type FileDeliveryDownloadMode/);
+  assert.match(generated, /export interface FileDeliveryUnifiedDownloadDecision/);
   assert.match(generated, /checksum: string;/);
   assert.match(generated, /errorCode: FileDeliveryErrorCode \| null;/);
   assert.doesNotMatch(generated, /objectKey:/);
@@ -207,6 +265,7 @@ test('generates file delivery contracts from OpenAPI components', () => {
 test('rejects provider storage locators from file delivery DTOs', () => {
   const schemas = Object.fromEntries([
     'FileDeliveryPreparationState',
+    'FileDeliveryDownloadMode',
     'FileDeliveryCacheState',
     'FileDeliveryShareState',
     'FileDeliveryErrorCode'
@@ -225,6 +284,7 @@ test('rejects provider storage locators from file delivery DTOs', () => {
     'FileDeliveryShareDownloadReceiptRequest',
     'FileDeliveryShareDownloadReceipt',
     'FileDeliveryAuthenticatedDownloadSession',
+    'FileDeliveryUnifiedDownloadDecision',
     'FileDeliveryCacheUsageSummary',
     'FileDeliveryNotification'
   ]) {
@@ -248,6 +308,7 @@ test('rejects extract-code encryption material from file delivery DTOs', () => {
     'extractCodeKeyVersion'
   ]) {
     const schemas = Object.fromEntries([
+      'FileDeliveryDownloadMode',
       'FileDeliveryPreparationState',
       'FileDeliveryCacheState',
       'FileDeliveryShareState',
@@ -267,6 +328,7 @@ test('rejects extract-code encryption material from file delivery DTOs', () => {
       'FileDeliveryShareDownloadReceiptRequest',
       'FileDeliveryShareDownloadReceipt',
       'FileDeliveryAuthenticatedDownloadSession',
+      'FileDeliveryUnifiedDownloadDecision',
       'FileDeliveryCacheUsageSummary',
       'FileDeliveryNotification'
     ]) {

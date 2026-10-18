@@ -21,13 +21,21 @@ class BimLwV2FilePreviewJobReaderTest {
     }
 
     @Test
-    void readerSelectsPersistedAttemptAndJobUpdateTimesForProgressFreshness() {
+    void readerSelectsOnlyPersistedDetailedAttemptProgress() {
         String source = readSource(BimLwV2FilePreviewJobReader.class);
 
         assertThat(source)
-            .contains("latest.updated_at AS latest_attempt_updated_at")
-            .contains("job.updated_at AS job_updated_at")
-            .doesNotContain("progressBasisPoints");
+            .contains(
+                "latest.detail_phase",
+                "latest.progress_basis_points",
+                "latest.progress_completed_units",
+                "latest.progress_total_units",
+                "latest.progress_loaded_bytes",
+                "latest.progress_total_bytes",
+                "latest.progress_updated_at"
+            )
+            .doesNotContain("latest.updated_at AS latest_attempt_updated_at")
+            .doesNotContain("job.updated_at AS job_updated_at");
     }
 
     private static String readSource(Class<?> type) {

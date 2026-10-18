@@ -837,7 +837,14 @@ public class BimLwV2PublicationRepository {
         int attemptUpdated = jdbcTemplate.update("""
             UPDATE visualization_bim_lw_attempts
             SET status = 'SUCCEEDED', finished_at = NOW(),
-                lease_owner = NULL, lease_expires_at = NULL
+                lease_owner = NULL, lease_expires_at = NULL,
+                detail_phase = 'PUBLISHING',
+                progress_basis_points = 10000,
+                progress_completed_units = progress_total_units,
+                progress_loaded_bytes = progress_total_bytes,
+                progress_observed_at = NOW(6),
+                progress_row_version = progress_row_version + 1,
+                progress_updated_at = NOW(6)
             WHERE id = :attemptId
               AND job_id = :jobId
               AND status = 'PUBLISHING'

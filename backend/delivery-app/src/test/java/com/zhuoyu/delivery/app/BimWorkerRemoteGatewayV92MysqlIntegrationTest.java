@@ -94,6 +94,44 @@ class BimWorkerRemoteGatewayV92MysqlIntegrationTest {
 
     @Test
     @EnabledIfEnvironmentVariable(
+        named = "BIM_WORKER_V106_FRESH_URL",
+        matches = ".+"
+    )
+    void freshV1ToV106AddsEmptyBackwardCompatibleAttemptProgress()
+        throws Exception {
+        String url = required("BIM_WORKER_V106_FRESH_URL");
+        preflight(url);
+        migrate(url, "106");
+        assertProgressSchema(url);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(
+        named = "BIM_WORKER_V106_UPGRADE_URL",
+        matches = ".+"
+    )
+    void v105ToV106PersistsOnlyFencedMonotonicProgress() throws Exception {
+        String url = required("BIM_WORKER_V106_UPGRADE_URL");
+        preflight(url);
+        migrate(url, "105");
+        seedTransportFixture(url);
+        long attemptsBefore = queryLong(
+            url,
+            "SELECT COUNT(*) FROM visualization_bim_lw_attempts"
+        );
+
+        migrate(url, "106");
+
+        assertProgressSchema(url);
+        assertThat(queryLong(
+            url,
+            "SELECT COUNT(*) FROM visualization_bim_lw_attempts"
+        )).isEqualTo(attemptsBefore);
+        proveFencedMonotonicProgress(url);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(
         named = "BIM_WORKER_V92_FRESH_URL",
         matches = ".+"
     )
@@ -1189,6 +1227,153 @@ class BimWorkerRemoteGatewayV92MysqlIntegrationTest {
             }
         }
         seedRemoteClaimFixture(jdbc);
+    }
+
+    private static void proveFencedMonotonicProgress(String url)
+        throws Exception {
+        Instant mysqlRoundedReplay = CONTROL_NOW.plusNanos(123_456_700L);
+        var first = progressHeartbeat('2', 4_000, mysqlRoundedReplay);
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<?> one = pool.submit(() -> {
+                start.await();
+                progressLedger(url).heartbeat(first);
+                return null;
+            });
+            Future<?> two = pool.submit(() -> {
+                start.await();
+                progressLedger(url).heartbeat(progressHeartbeat(
+                    '3', 4_000, mysqlRoundedReplay
+                ));
+                return null;
+            });
+            start.countDown();
+            one.get();
+            two.get();
+        }
+        assertThat(queryString(url, """
+            SELECT CONCAT_WS(':', detail_phase, progress_basis_points,
+                progress_completed_units, progress_total_units,
+                progress_loaded_bytes, progress_total_bytes,
+                progress_row_version)
+            FROM visualization_bim_lw_attempts WHERE id = 701
+            """)).isEqualTo("FRAGMENTS:4000:40:100:4096:8192:1");
+        assertThat(queryString(url, """
+            SELECT DATE_FORMAT(
+                progress_observed_at,
+                '%Y-%m-%dT%H:%i:%s.%fZ'
+            )
+            FROM visualization_bim_lw_attempts WHERE id = 701
+            """)).isEqualTo("2026-08-08T03:00:00.123457Z");
+
+        assertThatThrownBy(() -> progressLedger(url).heartbeat(
+            progressHeartbeat('4', 3_999, mysqlRoundedReplay.plusSeconds(1))
+        )).isInstanceOf(BimWorkerRemoteControlException.class)
+            .extracting(failure ->
+                ((BimWorkerRemoteControlException) failure).code()
+            )
+            .isEqualTo(BimWorkerErrorCode.PROTOCOL_MESSAGE_INVALID);
+        assertThat(queryLong(url, """
+            SELECT progress_row_version
+            FROM visualization_bim_lw_attempts WHERE id = 701
+            """)).isEqualTo(1L);
+
+        BimWorkerProtocolV1.WorkerBinding lostLease = new
+            BimWorkerProtocolV1.WorkerBinding(
+                NODE, ATTEMPT, 2L, FENCING_DIGEST
+            );
+        assertThatThrownBy(() -> progressLedger(url).heartbeat(
+            progressHeartbeat(
+                '5', lostLease, 5_000, mysqlRoundedReplay.plusSeconds(2)
+            )
+        )).isInstanceOf(BimWorkerRemoteControlException.class)
+            .extracting(failure ->
+                ((BimWorkerRemoteControlException) failure).code()
+            )
+            .isIn(
+                BimWorkerErrorCode.ATTEMPT_BINDING_MISMATCH,
+                BimWorkerErrorCode.LEASE_EPOCH_MISMATCH
+            );
+        assertThat(queryLong(url, """
+            SELECT progress_row_version
+            FROM visualization_bim_lw_attempts WHERE id = 701
+            """)).isEqualTo(1L);
+    }
+
+    private static JdbcBimWorkerRemoteControlLedger progressLedger(
+        String url
+    ) {
+        return controlLedger(
+            url,
+            request -> List.of(),
+            request -> {
+                throw new AssertionError(
+                    "node heartbeat must use its exact binding, not access tokens"
+                );
+            },
+            controlPolicy(),
+            Clock.fixed(CONTROL_NOW, ZoneOffset.UTC),
+            controlTokens()
+        );
+    }
+
+    private static BimWorkerControlContracts.NodeHeartbeatRequest
+        progressHeartbeat(char requestSeed, int basisPoints, Instant observedAt) {
+        return progressHeartbeat(
+            requestSeed, workerBinding(), basisPoints, observedAt
+        );
+    }
+
+    private static BimWorkerControlContracts.NodeHeartbeatRequest
+        progressHeartbeat(
+            char requestSeed,
+            BimWorkerProtocolV1.WorkerBinding binding,
+            int basisPoints,
+            Instant observedAt
+        ) {
+        return new BimWorkerControlContracts.NodeHeartbeatRequest(
+            controlMetadata(requestSeed),
+            NODE,
+            BimWorkerControlContracts.NodeRuntimeState.ACTIVE,
+            List.of(new BimWorkerControlContracts.ActiveAttemptHeartbeat(
+                binding,
+                BimWorkerControlContracts.LocalAttemptPhase.CONVERTING,
+                basisPoints,
+                observedAt,
+                BimWorkerControlContracts.AttemptDetailPhase.FRAGMENTS,
+                40L,
+                100L,
+                4_096L,
+                8_192L
+            )),
+            new BimWorkerNodeContracts.ResourceCapacity(
+                4, 8,
+                8L * 1024 * 1024 * 1024,
+                4L * 1024 * 1024 * 1024,
+                100L * 1024 * 1024 * 1024,
+                50L * 1024 * 1024 * 1024,
+                0, 1, 1, 1
+            )
+        );
+    }
+
+    private static void assertProgressSchema(String url) throws Exception {
+        assertThat(queryString(url, """
+            SELECT CONCAT(MAX(CAST(version AS UNSIGNED)), ':', SUM(success = 0))
+            FROM flyway_schema_history WHERE version IS NOT NULL
+            """)).isEqualTo("106:0");
+        assertThat(queryLong(url, """
+            SELECT COUNT(*) FROM information_schema.columns
+            WHERE table_schema = DATABASE()
+              AND table_name = 'visualization_bim_lw_attempts'
+              AND column_name IN (
+                'detail_phase', 'progress_basis_points',
+                'progress_completed_units', 'progress_total_units',
+                'progress_loaded_bytes', 'progress_total_bytes',
+                'progress_observed_at', 'progress_row_version',
+                'progress_updated_at'
+              )
+            """)).isEqualTo(9L);
     }
 
     private static void seedRemoteClaimFixture(JdbcTemplate jdbc) {

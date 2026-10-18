@@ -1,6 +1,5 @@
 package com.zhuoyu.delivery.visualization.bimlw.persistence;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -26,10 +25,15 @@ public class BimLwV2FilePreviewJobReader {
         Objects.requireNonNull(source, "source");
         List<JobSnapshot> rows = jdbc.query("""
             SELECT job.id, job.model_id, job.revision_id, job.status,
-                   job.updated_at AS job_updated_at,
                    latest.status AS latest_attempt_status,
                    latest.failure_code, latest.failure_message,
-                   latest.updated_at AS latest_attempt_updated_at
+                   latest.detail_phase,
+                   latest.progress_basis_points,
+                   latest.progress_completed_units,
+                   latest.progress_total_units,
+                   latest.progress_loaded_bytes,
+                   latest.progress_total_bytes,
+                   latest.progress_updated_at
             FROM visualization_bim_lw_jobs job
             LEFT JOIN visualization_bim_lw_attempts latest
               ON latest.job_id = job.id
@@ -74,10 +78,6 @@ public class BimLwV2FilePreviewJobReader {
                 String jobStatus = row.getString("status");
                 String attemptStatus = row.getString("latest_attempt_status");
                 String effective = effectiveStatus(jobStatus, attemptStatus);
-                Timestamp attemptUpdatedAt = row.getTimestamp(
-                    "latest_attempt_updated_at"
-                );
-                Timestamp jobUpdatedAt = row.getTimestamp("job_updated_at");
                 return new JobSnapshot(
                     row.getLong("id"),
                     row.getLong("model_id"),
@@ -87,9 +87,15 @@ public class BimLwV2FilePreviewJobReader {
                     row.getString("failure_message"),
                     "RETRYABLE_FAILED".equals(jobStatus)
                         && "RETRYABLE_FAILED".equals(effective),
-                    attemptUpdatedAt == null
-                        ? jobUpdatedAt.toInstant()
-                        : attemptUpdatedAt.toInstant()
+                    row.getString("detail_phase"),
+                    nullableInteger(row.getObject("progress_basis_points")),
+                    nullableLong(row.getObject("progress_completed_units")),
+                    nullableLong(row.getObject("progress_total_units")),
+                    nullableLong(row.getObject("progress_loaded_bytes")),
+                    nullableLong(row.getObject("progress_total_bytes")),
+                    row.getTimestamp("progress_updated_at") == null
+                        ? null
+                        : row.getTimestamp("progress_updated_at").toInstant()
                 );
             });
         if (rows.size() > 1) {
@@ -103,6 +109,14 @@ public class BimLwV2FilePreviewJobReader {
             return jobStatus;
         }
         return latestAttemptStatus == null ? jobStatus : latestAttemptStatus;
+    }
+
+    private static Integer nullableInteger(Object value) {
+        return value instanceof Number number ? number.intValue() : null;
+    }
+
+    private static Long nullableLong(Object value) {
+        return value instanceof Number number ? number.longValue() : null;
     }
 
     public record ExactSource(
@@ -138,10 +152,28 @@ public class BimLwV2FilePreviewJobReader {
         String failureCode,
         String failureMessage,
         boolean retryable,
+        String detailPhase,
+        Integer progressBasisPoints,
+        Long completedUnits,
+        Long totalUnits,
+        Long loadedBytes,
+        Long totalBytes,
         Instant progressUpdatedAt
     ) {
-        public JobSnapshot {
-            Objects.requireNonNull(progressUpdatedAt, "progressUpdatedAt");
+        public JobSnapshot(
+            long jobId,
+            long modelId,
+            long revisionId,
+            String status,
+            String failureCode,
+            String failureMessage,
+            boolean retryable
+        ) {
+            this(
+                jobId, modelId, revisionId, status, failureCode,
+                failureMessage, retryable, null, null, null, null,
+                null, null, null
+            );
         }
     }
 }

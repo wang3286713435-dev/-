@@ -55,6 +55,20 @@ class BimArtifactSemanticValidatorTest {
     );
 
     @Test
+    void keepsTheDefaultBudgetLargeEnoughForDenseEnterpriseIfcProperties() {
+        assertThat(BimArtifactSemanticValidator.MAX_PROPERTIES_JSON_TOKENS)
+            .isGreaterThanOrEqualTo(12_000_000L);
+        assertThat(
+            BimArtifactSemanticValidator.MAX_PROPERTIES_JSON_TEXT_CHARACTERS
+        ).isGreaterThanOrEqualTo(64L * 1024 * 1024);
+        assertThat(BimArtifactSemanticValidator.MAX_TOTAL_JSON_TOKENS)
+            .isGreaterThanOrEqualTo(17_000_000L);
+        assertThat(
+            BimArtifactSemanticValidator.MAX_TOTAL_JSON_TEXT_CHARACTERS
+        ).isGreaterThanOrEqualTo(96L * 1024 * 1024);
+    }
+
+    @Test
     void validatesOneCompleteSemanticallyConsistentArtifactSet() throws Exception {
         Fixture fixture = validFixture();
         BimArtifactSemanticValidator validator = new BimArtifactSemanticValidator();
