@@ -2603,7 +2603,15 @@ public class AssetApplicationService {
     }
 
     private boolean isBrowserNativePreview(FileAssetResponse file) {
-        return FilePreviewPolicy.isBrowserNative(normalizePreviewExt(file.fileExt(), file.fileName()));
+        if (!FilePreviewPolicy.isBrowserNative(normalizePreviewExt(file.fileExt(), file.fileName()))) {
+            return false;
+        }
+        ActiveObjectVersion activeObject = findActiveObjectVersion(file.fileId());
+        if (activeObject == null || activeObject.contentType() == null) {
+            return false;
+        }
+        String trustedMime = activeObject.contentType().trim().toLowerCase(java.util.Locale.ROOT);
+        return "application/pdf".equals(trustedMime) || trustedMime.startsWith("image/");
     }
 
     private void validateFileLifecycle(FileAssetResponse file) {

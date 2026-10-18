@@ -77,10 +77,18 @@ class BimLwV2FileSubmissionServiceTest {
         assertThat(command.getValue().sourceObjectVersionId()).isEqualTo(11458L);
         assertThat(command.getValue().desiredWorkerBuildId()).isEqualTo("sha256:" + "a".repeat(64));
         assertThat(command.getValue().desiredConfigHash()).isEqualTo("b".repeat(64));
+        assertThat(command.getValue().priorityClass()).isEqualTo("MANUAL_HIGH");
+        assertThat(command.getValue().requestOrigin()).isEqualTo("MANUAL");
         assertThat(command.getValue().jobKey()).matches("[0-9a-f]{64}");
         verify(audit).record(
             505L, "visualization-adapter", "bim-lw-v2.file.submit", "BIM_LW_JOB", "904", 1L,
-            Map.of("fileId", 18497L, "modelId", 903L, "revisionId", 901L, "format", "IFC")
+            Map.of(
+                "fileId", 18497L,
+                "modelId", 903L,
+                "revisionId", 901L,
+                "format", "IFC",
+                "requestOrigin", "MANUAL"
+            )
         );
     }
 

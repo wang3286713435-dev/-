@@ -18,10 +18,12 @@ import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJob
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
+import com.zhuoyu.delivery.visualization.bimlw.automation.BimLwV2PriorityRepository;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -40,6 +42,32 @@ public class BimLwV2FilePreviewApplicationService {
     private final BimLwV2WorkerAvailabilityReader workerAvailability;
     private final UnifiedFileOpaqueCodec codec;
     private final AuditLogApplicationService audit;
+    private final BimLwV2PriorityRepository priorities;
+
+    @Autowired
+    public BimLwV2FilePreviewApplicationService(
+        DataHubBimLwV2FilePreviewSourceResolver sources,
+        BimLwV2FilePreviewJobReader jobs,
+        BimLwV2FileSubmissionService submissions,
+        BimLwV2SubmissionProperties submissionProperties,
+        BimLwV2ViewerAccessService viewer,
+        ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider,
+        BimLwV2WorkerAvailabilityReader workerAvailability,
+        UnifiedFileOpaqueCodec codec,
+        AuditLogApplicationService audit,
+        BimLwV2PriorityRepository priorities
+    ) {
+        this.sources = sources;
+        this.jobs = jobs;
+        this.submissions = submissions;
+        this.submissionProperties = submissionProperties;
+        this.viewer = viewer;
+        this.retryProvider = retryProvider;
+        this.workerAvailability = workerAvailability;
+        this.codec = codec;
+        this.audit = audit;
+        this.priorities = priorities;
+    }
 
     public BimLwV2FilePreviewApplicationService(
         DataHubBimLwV2FilePreviewSourceResolver sources,
@@ -52,15 +80,10 @@ public class BimLwV2FilePreviewApplicationService {
         UnifiedFileOpaqueCodec codec,
         AuditLogApplicationService audit
     ) {
-        this.sources = sources;
-        this.jobs = jobs;
-        this.submissions = submissions;
-        this.submissionProperties = submissionProperties;
-        this.viewer = viewer;
-        this.retryProvider = retryProvider;
-        this.workerAvailability = workerAvailability;
-        this.codec = codec;
-        this.audit = audit;
+        this(
+            sources, jobs, submissions, submissionProperties, viewer,
+            retryProvider, workerAvailability, codec, audit, null
+        );
     }
 
     public FileModelPreviewResult open(
@@ -96,8 +119,12 @@ public class BimLwV2FilePreviewApplicationService {
 
         Optional<JobSnapshot> existing = findJob(source);
         if (existing.isPresent()) {
-            record(userId, source, "bim-lw-v2.file-preview.reuse-job", existing.get().jobId());
-            return fromJob(source, existing.get(), grantedActions);
+            JobSnapshot current = promoteIfPending(
+                userId, source, existing.get(),
+                "open-" + source.internalObjectVersionId()
+            ).snapshot();
+            record(userId, source, "bim-lw-v2.file-preview.reuse-job", current.jobId());
+            return fromJob(source, current, grantedActions);
         }
         requireAction(grantedActions, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
         if (!submissionProperties.isEnabled()) {
@@ -125,6 +152,63 @@ public class BimLwV2FilePreviewApplicationService {
         record(userId, refreshed, "bim-lw-v2.file-preview.submit", created.get().jobId());
         return fromJob(refreshed, created.get(), grantedActions);
     }
+
+    public BimLwDtos.PriorityUpdateResult prioritize(
+        long userId,
+        long projectId,
+        String fileId,
+        Set<ModelPreviewAction> grantedActions,
+        String idempotencyKey
+    ) {
+        requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
+        requireAction(grantedActions, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        ResolvedSource source = sources.resolve(projectId, fileId);
+        FileModelPreviewResult unavailable = unavailable(source, grantedActions);
+        if (unavailable != null) {
+            return new BimLwDtos.PriorityUpdateResult(
+                unavailable, BimLwDtos.PriorityClass.MANUAL_HIGH, false
+            );
+        }
+        Optional<JobSnapshot> existing = findJob(source);
+        if (existing.isEmpty()) {
+            FileModelPreviewResult created = open(
+                userId, projectId, fileId, grantedActions
+            );
+            return new BimLwDtos.PriorityUpdateResult(
+                created, BimLwDtos.PriorityClass.MANUAL_HIGH,
+                created.jobId() != null
+            );
+        }
+        JobSnapshot before = existing.get();
+        Promotion promotion = promoteIfPending(
+            userId, source, before, idempotencyKey
+        );
+        return new BimLwDtos.PriorityUpdateResult(
+            fromJob(source, promotion.snapshot(), grantedActions),
+            BimLwDtos.PriorityClass.MANUAL_HIGH,
+            promotion.promoted()
+        );
+    }
+
+    private Promotion promoteIfPending(
+        long userId,
+        ResolvedSource source,
+        JobSnapshot job,
+        String idempotencyKey
+    ) {
+        if (priorities == null || !"PENDING".equals(job.status())) {
+            return new Promotion(job, false);
+        }
+        BimLwV2PriorityRepository.PromotionResult result = priorities.promotePending(
+            job.jobId(), userId, idempotencyKey,
+            "Explicit BIM-LW preview priority request"
+        );
+        JobSnapshot refreshed = findJob(source).orElseThrow(() ->
+            new IllegalStateException("promoted BIM-LW job is not visible"));
+        return new Promotion(refreshed, result.promoted());
+    }
+
+    private record Promotion(JobSnapshot snapshot, boolean promoted) { }
 
     public FileModelPreviewResult status(
         long userId,

@@ -7,6 +7,10 @@ import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessServ
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.FileModelPreviewResult;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewAction;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwDashboard;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyUpdateRequest;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyView;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.PriorityUpdateResult;
+import com.zhuoyu.delivery.collaboration.membership.application.ProjectOwnerActionGuard;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.Set;
 import org.springframework.stereotype.Service;
@@ -25,13 +29,16 @@ public class CollaborationFileModelPreviewService {
 
     private final WorkspaceAccessService workspaces;
     private final CollaborationFileModelPreviewGateway gateway;
+    private final ProjectOwnerActionGuard ownerGuard;
 
     public CollaborationFileModelPreviewService(
         WorkspaceAccessService workspaces,
-        CollaborationFileModelPreviewGateway gateway
+        CollaborationFileModelPreviewGateway gateway,
+        ProjectOwnerActionGuard ownerGuard
     ) {
         this.workspaces = workspaces;
         this.gateway = gateway;
+        this.ownerGuard = ownerGuard;
     }
 
     public FileModelPreviewResult open(
@@ -76,8 +83,44 @@ public class CollaborationFileModelPreviewService {
         }
         WorkspaceAccessContext actor = actor(projectId, workspaceToken);
         return gateway.dashboard(
-            actor.userId(), projectId, cursor, pageSize, V1_ACTIONS
+            actor.userId(), projectId, cursor, pageSize, V1_ACTIONS,
+            isOwner(actor)
         );
+    }
+
+    public PriorityUpdateResult prioritize(
+        Long projectId,
+        String fileId,
+        String idempotencyKey,
+        String workspaceToken
+    ) {
+        WorkspaceAccessContext actor = actor(projectId, workspaceToken);
+        return gateway.prioritize(
+            actor.userId(), projectId, fileId, V1_ACTIONS, idempotencyKey
+        );
+    }
+
+    public AutomationPolicyView updateProjectPolicy(
+        Long projectId,
+        AutomationPolicyUpdateRequest request,
+        String idempotencyKey,
+        String workspaceToken
+    ) {
+        WorkspaceAccessContext actor = ownerGuard.requireOwner(
+            actor(projectId, workspaceToken)
+        );
+        return gateway.updateProjectPolicy(
+            actor.userId(), projectId, request, idempotencyKey
+        );
+    }
+
+    private boolean isOwner(WorkspaceAccessContext actor) {
+        try {
+            ownerGuard.requireOwner(actor);
+            return true;
+        } catch (BusinessException notOwner) {
+            return false;
+        }
     }
 
     private WorkspaceAccessContext actor(Long projectId, String workspaceToken) {

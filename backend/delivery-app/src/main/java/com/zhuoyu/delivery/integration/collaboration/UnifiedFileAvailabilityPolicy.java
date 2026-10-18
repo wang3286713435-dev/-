@@ -6,9 +6,9 @@ import java.util.Set;
 
 final class UnifiedFileAvailabilityPolicy {
 
-    private static final Set<String> NATIVE_PREVIEW_EXTENSIONS = Set.of(
-        "bmp", "doc", "docx", "gif", "heic", "heif", "jpeg", "jpg", "pdf",
-        "png", "ppt", "pptx", "svg", "webp", "xls", "xlsx"
+    private static final Set<String> TRUSTED_PREVIEW_MIME_TYPES = Set.of(
+        "application/pdf",
+        "text/plain"
     );
 
     private UnifiedFileAvailabilityPolicy() {
@@ -43,14 +43,11 @@ final class UnifiedFileAvailabilityPolicy {
 
     private static boolean supportsNativePreview(String fileName, String mimeType) {
         String normalizedMime = normalize(mimeType);
-        if (normalizedMime.startsWith("image/") || "application/pdf".equals(normalizedMime)) {
+        if (normalizedMime.startsWith("image/")
+            || TRUSTED_PREVIEW_MIME_TYPES.contains(normalizedMime)) {
             return true;
         }
-        String normalizedName = normalize(fileName);
-        int separator = normalizedName.lastIndexOf('.');
-        return separator >= 0
-            && separator < normalizedName.length() - 1
-            && NATIVE_PREVIEW_EXTENSIONS.contains(normalizedName.substring(separator + 1));
+        return false;
     }
 
     private static boolean isProcessing(String value) {

@@ -296,7 +296,11 @@ public class AssetAccessService {
         }
         workspaceAccess.requireResourceProject(context, target.projectId());
         requireModelDownloadPermission(context, action, target);
-        contentGateway.verifyReadable(target);
+        if (action == AssetAccessSession.Action.PREVIEW) {
+            verifyPreviewable(target);
+        } else {
+            contentGateway.verifyReadable(target);
+        }
         var fileState = requireMatchingFileState(selectionMode, target);
         Instant now = clock.instant();
         Instant expiresAt = earlier(now.plus(ACCESS_TTL), context.expiresAt());
@@ -352,6 +356,25 @@ public class AssetAccessService {
         return state;
     }
 
+    private void verifyPreviewable(AssetAccessSession.Target target) {
+        AssetContentGateway.OpenedContent opened = contentGateway.open(target);
+        if (opened == null || opened.resource() == null
+            || opened.contentType() == null || opened.contentType().isBlank()) {
+            throw resourceNotFound();
+        }
+        MediaType mediaType;
+        try {
+            mediaType = MediaType.parseMediaType(opened.contentType());
+        } catch (RuntimeException invalidType) {
+            closeQuietly(opened.resource());
+            throw previewUnsupported();
+        }
+        closeQuietly(opened.resource());
+        if (!isSafeInline(mediaType)) {
+            throw previewUnsupported();
+        }
+    }
+
     private void requireModelDownloadPermission(
         WorkspaceAccessContext context,
         AssetAccessSession.Action action,
@@ -391,6 +414,14 @@ public class AssetAccessService {
             "COLLAB_RESOURCE_NOT_FOUND",
             "目标资源不存在或已无权访问",
             HttpStatus.NOT_FOUND
+        );
+    }
+
+    private static BusinessException previewUnsupported() {
+        return new BusinessException(
+            "FILE_PREVIEW_UNSUPPORTED",
+            "当前文件格式不支持安全在线预览，请使用下载",
+            HttpStatus.PRECONDITION_FAILED
         );
     }
 

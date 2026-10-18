@@ -61,6 +61,15 @@ public class BimLwV2ExistingModelAdoptionService {
         return adopt(userId, projectId, fileId, MODEL_VIEW);
     }
 
+    @Transactional
+    public AdoptedModel adoptForAutomation(
+        Long serviceUserId,
+        Long projectId,
+        Long fileId
+    ) {
+        return adopt(serviceUserId, projectId, fileId, null);
+    }
+
     private AdoptedModel adopt(
         Long userId,
         Long projectId,
@@ -70,8 +79,10 @@ public class BimLwV2ExistingModelAdoptionService {
         requirePositive(userId);
         requirePositive(projectId);
         requirePositive(fileId);
-        projects.requireAccessibleProject(userId, projectId);
-        authorization.requireAllowed(userId, projectId, permissionCode, "PROJECT");
+        if (permissionCode != null) {
+            projects.requireAccessibleProject(userId, projectId);
+            authorization.requireAllowed(userId, projectId, permissionCode, "PROJECT");
+        }
 
         ControlledNasRepository.FileRecord file = files.findFileForUpdate(projectId, fileId)
             .orElseThrow(BimLwV2ExistingModelAdoptionService::notFound);

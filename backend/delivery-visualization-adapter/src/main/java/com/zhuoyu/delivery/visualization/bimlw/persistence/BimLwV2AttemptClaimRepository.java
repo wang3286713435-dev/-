@@ -184,6 +184,10 @@ public class BimLwV2AttemptClaimRepository
              AND source_object.id = job.source_storage_object_id
              AND source_object.exact_source_pin =
                  job.source_physical_object_version_id
+            LEFT JOIN visualization_bim_lw_global_automation_policy global_policy
+              ON global_policy.singleton_id = 1
+            LEFT JOIN visualization_bim_lw_project_automation_policies project_policy
+              ON project_policy.project_id = job.project_id
             WHERE job.status = 'PENDING'
               AND job.desired_profile = 'BIM_VIEW'
               AND job.package_schema_version = :packageSchemaVersion
@@ -239,7 +243,47 @@ public class BimLwV2AttemptClaimRepository
                   ';',
                   1
               ))) IN ('application/ifc', 'application/x-step', 'model/ifc')
-            ORDER BY job.created_at, job.id
+              AND (
+                  (
+                      job.priority_class = 'AUTO_NORMAL'
+                      AND job.request_origin = 'AUTO'
+                      AND global_policy.enabled = 1
+                      AND project_policy.enabled = 1
+                  )
+                  OR (
+                      job.priority_class = 'MANUAL_HIGH'
+                      AND job.request_origin = 'MANUAL'
+                      AND job.requested_by_user_id IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1
+                          FROM core_users actor
+                          JOIN collab_project_members member
+                            ON member.user_id = actor.id
+                           AND member.project_id = job.project_id
+                           AND member.member_type = 'INTERNAL'
+                           AND member.status = 'ACTIVE'
+                          JOIN core_user_project_roles user_role
+                            ON user_role.user_id = actor.id
+                           AND user_role.project_id = job.project_id
+                           AND user_role.deleted = 0
+                          JOIN core_roles role
+                            ON role.id = user_role.role_id
+                           AND role.deleted = 0
+                           AND role.template_status = 'ACTIVE'
+                          JOIN core_role_permissions assignment
+                            ON assignment.role_id = role.id
+                           AND assignment.deleted = 0
+                          JOIN core_permissions permission
+                            ON permission.id = assignment.permission_id
+                           AND permission.deleted = 0
+                           AND permission.code = 'VISUALIZATION_LIGHTWEIGHT_REQUEST'
+                          WHERE actor.id = job.requested_by_user_id
+                            AND actor.status = 'ACTIVE'
+                            AND actor.deleted = 0
+                      )
+                  )
+              )
+            ORDER BY job.priority_rank, job.first_queued_at, job.id
             LIMIT :maxJobs
             """, new MapSqlParameterSource()
             .addValue(

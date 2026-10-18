@@ -7,10 +7,13 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwItem;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwItemState;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwSourceFormat;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwSummary;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.PriorityClass;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.RequestOrigin;
 import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -86,6 +89,10 @@ public class DataHubBimLwV2ProjectDashboardReader {
                     nullable("model_id", row.getObject("model_id")),
                     nullable("job_id", row.getObject("job_id")),
                     nullable("job_status", row.getObject("job_status")),
+                    nullable("priority_class", row.getObject("priority_class")),
+                    nullable("request_origin", row.getObject("request_origin")),
+                    nullable("first_queued_at", row.getTimestamp("first_queued_at")),
+                    nullable("queue_position", row.getObject("queue_position")),
                     nullable("job_updated_at", row.getTimestamp("job_updated_at")),
                     nullable("attempt_status", row.getObject("attempt_status")),
                     nullable("attempt_updated_at", row.getTimestamp("attempt_updated_at")),
@@ -188,6 +195,9 @@ public class DataHubBimLwV2ProjectDashboardReader {
         boolean active = state == ProjectBimLwItemState.QUEUED
             || state == ProjectBimLwItemState.RUNNING;
         boolean failed = state == ProjectBimLwItemState.FAILED;
+        boolean queued = state == ProjectBimLwItemState.QUEUED
+            || state == ProjectBimLwItemState.QUEUE_PAUSED;
+        Instant firstQueuedAt = queued ? instant(row.get("first_queued_at")) : null;
         return new ProjectBimLwItem(
             fileHandle,
             name,
@@ -209,7 +219,12 @@ public class DataHubBimLwV2ProjectDashboardReader {
             active ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(text(row, "failure_code")) : null,
             failed ? "模型轻量化失败，可在确认来源版本后重试" : null,
-            allowedActions(state, grantedActions)
+            allowedActions(state, grantedActions),
+            queued ? integerValue(row.get("queue_position")) : null,
+            queued ? PriorityClass.valueOf(text(row, "priority_class")) : null,
+            queued ? RequestOrigin.valueOf(text(row, "request_origin")) : null,
+            firstQueuedAt,
+            queued ? Math.max(0L, Duration.between(firstQueuedAt, Instant.now()).toSeconds()) : null
         );
     }
 
@@ -328,6 +343,25 @@ public class DataHubBimLwV2ProjectDashboardReader {
                    object.storage_state AS object_storage_state,
                    model.id AS model_id,
                    job.id AS job_id, job.status AS job_status,
+                   job.priority_class, job.request_origin, job.first_queued_at,
+                   CASE WHEN job.status = 'PENDING' THEN (
+                       SELECT COUNT(*) + 1
+                       FROM visualization_bim_lw_jobs queued_job
+                       WHERE queued_job.project_id = file.project_id
+                         AND queued_job.status = 'PENDING'
+                         AND (
+                             queued_job.priority_rank < job.priority_rank
+                             OR (
+                                 queued_job.priority_rank = job.priority_rank
+                                 AND queued_job.first_queued_at < job.first_queued_at
+                             )
+                             OR (
+                                 queued_job.priority_rank = job.priority_rank
+                                 AND queued_job.first_queued_at = job.first_queued_at
+                                 AND queued_job.id < job.id
+                             )
+                         )
+                   ) ELSE NULL END AS queue_position,
                    job.updated_at AS job_updated_at,
                    attempt.status AS attempt_status,
                    attempt.updated_at AS attempt_updated_at,
@@ -456,6 +490,17 @@ public class DataHubBimLwV2ProjectDashboardReader {
         if (value instanceof Timestamp timestamp) return timestamp.toInstant();
         if (value instanceof Instant instant) return instant;
         throw new IllegalStateException("active BIM-LW task has no persisted progress time");
+    }
+
+    private static Instant instant(Object value) {
+        if (value instanceof Timestamp timestamp) return timestamp.toInstant();
+        if (value instanceof Instant instant) return instant;
+        throw new IllegalStateException("queued BIM-LW task has no first queued time");
+    }
+
+    private static Integer integerValue(Object value) {
+        return value instanceof Number number && number.intValue() > 0
+            ? number.intValue() : null;
     }
 
     private static String safeFailureCode(String code) {

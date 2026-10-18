@@ -6,6 +6,11 @@ import com.zhuoyu.delivery.collaboration.file.CollaborationFileModelPreviewGatew
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.FileModelPreviewResult;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewAction;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwDashboard;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyUpdateRequest;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyView;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.PriorityUpdateResult;
+import com.zhuoyu.delivery.app.bimlw.BimLwV2AutomationPolicyService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -15,13 +20,19 @@ public class CollaborationFileModelPreviewGatewayAdapter
 
     private final BimLwV2FilePreviewApplicationService service;
     private final BimLwV2ProjectDashboardApplicationService dashboards;
+    private final BimLwV2AutomationPolicyService policies;
+    private final AuthorizationGateway authorization;
 
     public CollaborationFileModelPreviewGatewayAdapter(
         BimLwV2FilePreviewApplicationService service,
-        BimLwV2ProjectDashboardApplicationService dashboards
+        BimLwV2ProjectDashboardApplicationService dashboards,
+        BimLwV2AutomationPolicyService policies,
+        AuthorizationGateway authorization
     ) {
         this.service = service;
         this.dashboards = dashboards;
+        this.policies = policies;
+        this.authorization = authorization;
     }
 
     @Override
@@ -60,8 +71,40 @@ public class CollaborationFileModelPreviewGatewayAdapter
         long projectId,
         String cursor,
         int pageSize,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        boolean canManageProjectPolicy
     ) {
-        return dashboards.read(userId, projectId, cursor, pageSize, actions);
+        return dashboards.read(
+            userId, projectId, cursor, pageSize, actions,
+            canManageProjectPolicy
+        );
+    }
+
+    @Override
+    public PriorityUpdateResult prioritize(
+        long userId,
+        long projectId,
+        String fileId,
+        Set<ModelPreviewAction> actions,
+        String idempotencyKey
+    ) {
+        authorization.requireAllowed(
+            userId, projectId, "VISUALIZATION_LIGHTWEIGHT_REQUEST", "PROJECT"
+        );
+        return service.prioritize(
+            userId, projectId, fileId, actions, idempotencyKey
+        );
+    }
+
+    @Override
+    public AutomationPolicyView updateProjectPolicy(
+        long userId,
+        long projectId,
+        AutomationPolicyUpdateRequest request,
+        String idempotencyKey
+    ) {
+        return policies.updateProject(
+            userId, projectId, request, idempotencyKey
+        );
     }
 }

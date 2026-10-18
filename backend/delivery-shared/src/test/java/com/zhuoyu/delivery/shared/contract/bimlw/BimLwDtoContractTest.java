@@ -326,7 +326,9 @@ class BimLwDtoContractTest {
                 "revisionId", "jobId", "phase", "progressBasisPoints",
                 "completedUnits", "totalUnits", "loadedBytes", "totalBytes",
                 "progressUpdatedAt", "progressStaleAfterMs", "failureCode",
-                "failureSummary", "allowedActions"
+                "failureSummary", "allowedActions", "queuePosition",
+                "priorityClass", "requestOrigin", "firstQueuedAt",
+                "queuedForSeconds"
             )
             .doesNotContain(
                 "internalFileId", "objectVersionId", "revisionObjectId",
@@ -334,7 +336,8 @@ class BimLwDtoContractTest {
             );
         assertThat(recordFields(BimLwDtos.ProjectBimLwDashboard.class))
             .containsExactlyInAnyOrder(
-                "projectId", "summary", "items", "nextCursor", "hasMore"
+                "projectId", "summary", "items", "nextCursor", "hasMore",
+                "automation", "workers", "queue"
             );
 
         var item = new BimLwDtos.ProjectBimLwItem(
@@ -368,6 +371,40 @@ class BimLwDtoContractTest {
             false
         );
         assertThat(dashboard.items()).containsExactly(item);
+    }
+
+    @Test
+    void automationDashboardFreezesIndependentPoliciesWorkersAndQueuePriority() {
+        assertThat(BimLwDtos.PriorityClass.values())
+            .containsExactly(BimLwDtos.PriorityClass.MANUAL_HIGH,
+                BimLwDtos.PriorityClass.AUTO_NORMAL,
+                BimLwDtos.PriorityClass.LEGACY);
+        assertThat(BimLwDtos.RequestOrigin.values())
+            .containsExactly(BimLwDtos.RequestOrigin.MANUAL,
+                BimLwDtos.RequestOrigin.AUTO,
+                BimLwDtos.RequestOrigin.LEGACY);
+        assertThat(recordFields(BimLwDtos.AutomationPolicyView.class))
+            .containsExactlyInAnyOrder(
+                "safetyEnabled", "globalEnabled", "projectEnabled",
+                "effectiveEnabled", "globalRowVersion", "projectRowVersion",
+                "modifiableScopes"
+            );
+        assertThat(recordFields(BimLwDtos.WorkerNodeView.class))
+            .containsExactlyInAnyOrder(
+                "nodeHandle", "displayName", "status", "sourceFormats",
+                "lastHeartbeatAt", "maxConcurrency", "activeAttempts",
+                "currentAttemptHandle"
+            );
+        assertThatThrownBy(() -> new BimLwDtos.AutomationPolicyView(
+            true, true, false, true, 1L, 1L, Set.of()
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("effectiveEnabled");
+        assertThatThrownBy(() -> new BimLwDtos.WorkerNodeView(
+            "bimnode_" + "a".repeat(64), "Windows IFC",
+            BimLwDtos.WorkerNodeStatus.OFFLINE, Set.of("IFC"),
+            null, 1, 1, "bimattempt_" + "b".repeat(64)
+        )).isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("OFFLINE");
     }
 
     @Test

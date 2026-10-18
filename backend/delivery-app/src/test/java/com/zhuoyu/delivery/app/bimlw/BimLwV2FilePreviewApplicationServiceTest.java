@@ -22,6 +22,7 @@ import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJob
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
+import com.zhuoyu.delivery.visualization.bimlw.automation.BimLwV2PriorityRepository;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
@@ -146,6 +147,41 @@ class BimLwV2FilePreviewApplicationServiceTest {
         assertThat(result.totalUnits()).isNull();
         assertThat(result.progressStaleAfterMs()).isEqualTo(120_000);
         verify(submissions).submitExact(7L, source().expectedSubmissionSource());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void explicitPriorityRequestPromotesOnePendingAutomaticJobInPlace() {
+        BimLwV2PriorityRepository priorities = mock(BimLwV2PriorityRepository.class);
+        ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider = mock(ObjectProvider.class);
+        when(retryProvider.getIfAvailable()).thenReturn(retries);
+        var prioritizedService = new BimLwV2FilePreviewApplicationService(
+            sources, jobs, submissions, submissionProperties, viewer,
+            retryProvider, workerAvailability, new UnifiedFileOpaqueCodec(),
+            audit, priorities
+        );
+        readyIs(false);
+        when(jobs.find(source().exactSource()))
+            .thenReturn(Optional.of(pendingJob()))
+            .thenReturn(Optional.of(pendingJob()));
+        when(priorities.promotePending(
+            1L, 7L, "priority-key", "Explicit BIM-LW preview priority request"
+        )).thenReturn(new BimLwV2PriorityRepository.PromotionResult(
+            true, "MANUAL_HIGH", "PENDING"
+        ));
+        when(workerAvailability.hasHealthyIfcWorker()).thenReturn(true);
+
+        BimLwDtos.PriorityUpdateResult result = prioritizedService.prioritize(
+            7L, 505L, fileHandle(), allActions(), "priority-key"
+        );
+
+        assertThat(result.promoted()).isTrue();
+        assertThat(result.priorityClass()).isEqualTo(BimLwDtos.PriorityClass.MANUAL_HIGH);
+        assertThat(result.preview().jobId()).isNotNull();
+        verify(priorities).promotePending(
+            1L, 7L, "priority-key", "Explicit BIM-LW preview priority request"
+        );
+        verify(submissions, never()).submitExact(anyLong(), any());
     }
 
     @Test

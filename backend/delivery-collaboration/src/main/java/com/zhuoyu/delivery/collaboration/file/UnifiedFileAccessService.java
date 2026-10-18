@@ -119,6 +119,16 @@ public class UnifiedFileAccessService {
                 HttpStatus.PRECONDITION_FAILED
             );
         }
+        if (action == FileAction.PREVIEW
+            && "UNSUPPORTED_PREVIEW".equals(String.valueOf(
+                detail.access().availabilityReason()
+            ))) {
+            throw new BusinessException(
+                "FILE_PREVIEW_UNSUPPORTED",
+                "当前文件格式不支持安全在线预览，请使用下载",
+                HttpStatus.PRECONDITION_FAILED
+            );
+        }
         if (detail.access().allowedActions() == null
             || !detail.access().allowedActions().contains(action)) {
             throw new BusinessException(

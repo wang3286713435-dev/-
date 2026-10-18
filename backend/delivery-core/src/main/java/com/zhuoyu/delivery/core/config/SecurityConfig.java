@@ -108,6 +108,8 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/files/*/revisions/*/preview-tickets",
                     "/api/collaboration/projects/*/files-v2/files/*/revisions/*/download-tickets",
                     "/api/collaboration/projects/*/files-v2/files/*/delivery-download-sessions",
+                    "/api/collaboration/projects/*/files-v2/files/*/download-decisions",
+                    "/api/collaboration/projects/*/files-v2/files/*/revisions/*/download-decisions",
                     "/api/collaboration/projects/*/files-v2/directories",
                     "/api/collaboration/projects/*/files-v2/directories/*:move",
                     "/api/collaboration/projects/*/files-v2/directories/*:trash",

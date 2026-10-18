@@ -105,7 +105,7 @@ class BimLwV2AttemptClaimRepositoryTest {
     }
 
     @Test
-    void jdbcSelectionFiltersExactPendingTargetAndOrdersOldestFirst() {
+    void jdbcSelectionFiltersExactPendingTargetAndOrdersManualBeforeAutomatic() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
         BimLwV2PublicationRepository publications = mock(
             BimLwV2PublicationRepository.class
@@ -157,8 +157,10 @@ class BimLwV2AttemptClaimRepositoryTest {
             .contains("source_binding.retired_at IS NULL")
             .contains("source_version.active = 1")
             .contains("source_version.storage_state = 'OBJECT_STORED'")
+            .contains("source_version.migration_status IN ('COMPLETED', 'NOT_REQUIRED')")
             .contains("source_object.provider = 'MINIO'")
             .contains("source_object.storage_state = 'OBJECT_STORED'")
+            .contains("source_object.migration_status IN ('COMPLETED', 'NOT_REQUIRED')")
             .contains("source_object.id = job.source_storage_object_id")
             .contains(
                 "source_object.exact_source_pin =",
@@ -170,8 +172,16 @@ class BimLwV2AttemptClaimRepositoryTest {
             .contains("revision.size_bytes = job.source_size_bytes")
             .contains("source_version.size_bytes = job.source_size_bytes")
             .contains("source_object.size_bytes = job.source_size_bytes")
+            .contains("job.priority_class = 'AUTO_NORMAL'")
+            .contains("job.request_origin = 'AUTO'")
+            .contains("global_policy.enabled = 1")
+            .contains("project_policy.enabled = 1")
+            .contains("job.priority_class = 'MANUAL_HIGH'")
+            .contains("job.request_origin = 'MANUAL'")
+            .contains("permission.code = 'VISUALIZATION_LIGHTWEIGHT_REQUEST'")
+            .doesNotContain("job.priority_class = 'LEGACY'")
             .containsSubsequence(
-                "ORDER BY job.created_at, job.id",
+                "ORDER BY job.priority_rank, job.first_queued_at, job.id",
                 "LIMIT :maxJobs"
             )
             .doesNotContain("job.status = 'READY'", "RETRYABLE_FAILED");

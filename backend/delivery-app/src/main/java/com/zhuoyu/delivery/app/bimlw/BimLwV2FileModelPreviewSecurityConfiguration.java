@@ -36,7 +36,12 @@ public class BimLwV2FileModelPreviewSecurityConfiguration {
             new AntPathRequestMatcher(FILE + ":open-model-preview", "POST"),
             new AntPathRequestMatcher(FILE + "/model-preview-status", "GET"),
             new AntPathRequestMatcher(FILE + ":retry-model-preview", "POST"),
-            new AntPathRequestMatcher(DASHBOARD, "GET")
+            new AntPathRequestMatcher(FILE + ":prioritize-model-preview", "POST"),
+            new AntPathRequestMatcher(DASHBOARD, "GET"),
+            new AntPathRequestMatcher(
+                "/api/collaboration/projects/*/bim-lw/automation-policy",
+                "PATCH"
+            )
         );
     }
 

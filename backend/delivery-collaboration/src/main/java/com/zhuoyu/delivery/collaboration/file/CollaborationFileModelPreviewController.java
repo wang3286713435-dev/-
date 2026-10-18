@@ -4,6 +4,9 @@ import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.FileModelPreviewResult;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwDashboard;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyUpdateRequest;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyView;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.PriorityUpdateResult;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
@@ -13,6 +16,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -77,6 +82,34 @@ public class CollaborationFileModelPreviewController {
     ) {
         return noStore(service.dashboard(
             projectId, cursor, pageSize, workspaceToken
+        ));
+    }
+
+    @PostMapping(FILE + ":prioritize-model-preview")
+    @Operation(operationId = "prioritizeCollaborationFileModelPreview")
+    public ResponseEntity<ApiResponse<PriorityUpdateResult>> prioritize(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
+        @RequestHeader(name = "Idempotency-Key") String idempotencyKey,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
+        String workspaceToken
+    ) {
+        return noStore(service.prioritize(
+            projectId, fileId, idempotencyKey, workspaceToken
+        ));
+    }
+
+    @PatchMapping("/api/collaboration/projects/{projectId}/bim-lw/automation-policy")
+    @Operation(operationId = "updateCollaborationProjectBimLwAutomationPolicy")
+    public ResponseEntity<ApiResponse<AutomationPolicyView>> updatePolicy(
+        @PathVariable Long projectId,
+        @RequestBody AutomationPolicyUpdateRequest request,
+        @RequestHeader(name = "Idempotency-Key") String idempotencyKey,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
+        String workspaceToken
+    ) {
+        return noStore(service.updateProjectPolicy(
+            projectId, request, idempotencyKey, workspaceToken
         ));
     }
 

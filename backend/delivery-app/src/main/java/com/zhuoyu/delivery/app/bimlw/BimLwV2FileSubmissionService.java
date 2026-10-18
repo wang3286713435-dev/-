@@ -14,6 +14,8 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.zhuoyu.delivery.visualization.bimlw.automation.BimLwV2PriorityRepository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +28,26 @@ public class BimLwV2FileSubmissionService {
     private final AuditLogApplicationService audit;
     private final BimLwV2SubmissionProperties properties;
     private final BimLwV2IfcOnDemandNormalizationRepository normalizer;
+    private final BimLwV2PriorityRepository priorities;
+
+    @Autowired
+    public BimLwV2FileSubmissionService(
+        BimLwV2ExistingModelAdoptionService adoption,
+        BimLwV2PublicationRepository jobs,
+        EventApplicationService events,
+        AuditLogApplicationService audit,
+        BimLwV2SubmissionProperties properties,
+        BimLwV2IfcOnDemandNormalizationRepository normalizer,
+        BimLwV2PriorityRepository priorities
+    ) {
+        this.adoption = adoption;
+        this.jobs = jobs;
+        this.events = events;
+        this.audit = audit;
+        this.properties = properties;
+        this.normalizer = normalizer;
+        this.priorities = priorities;
+    }
 
     public BimLwV2FileSubmissionService(
         BimLwV2ExistingModelAdoptionService adoption,
@@ -35,12 +57,7 @@ public class BimLwV2FileSubmissionService {
         BimLwV2SubmissionProperties properties,
         BimLwV2IfcOnDemandNormalizationRepository normalizer
     ) {
-        this.adoption = adoption;
-        this.jobs = jobs;
-        this.events = events;
-        this.audit = audit;
-        this.properties = properties;
-        this.normalizer = normalizer;
+        this(adoption, jobs, events, audit, properties, normalizer, null);
     }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -48,7 +65,9 @@ public class BimLwV2FileSubmissionService {
         BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
         BimLwV2ExistingModelAdoptionService.AdoptedModel source =
             adoption.adopt(userId, projectId, fileId);
-        return submitAdopted(userId, source, target, false);
+        return submitAdopted(
+            userId, source, target, false, "MANUAL_HIGH", "MANUAL", "WEB"
+        );
     }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -66,14 +85,34 @@ public class BimLwV2FileSubmissionService {
                 org.springframework.http.HttpStatus.CONFLICT
             );
         }
-        return submitAdopted(userId, source, target, true);
+        return submitAdopted(
+            userId, source, target, true, "MANUAL_HIGH", "MANUAL", "WEB"
+        );
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SubmissionResult submitAutomatic(
+        Long serviceUserId,
+        Long projectId,
+        Long fileId
+    ) {
+        BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
+        BimLwV2ExistingModelAdoptionService.AdoptedModel source =
+            adoption.adoptForAutomation(serviceUserId, projectId, fileId);
+        return submitAdopted(
+            serviceUserId, source, target, true,
+            "AUTO_NORMAL", "AUTO", "SYSTEM"
+        );
     }
 
     private SubmissionResult submitAdopted(
         Long userId,
         BimLwV2ExistingModelAdoptionService.AdoptedModel source,
         BimLwV2SubmissionProperties.SubmissionTarget target,
-        boolean requireApprovedRollout
+        boolean requireApprovedRollout,
+        String priorityClass,
+        String requestOrigin,
+        String eventSource
     ) {
         Runnable sourcePreparation = sourcePreparation(source);
         String schema = BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION;
@@ -92,7 +131,10 @@ public class BimLwV2FileSubmissionService {
             target.configDigest(),
             source.sourceChecksum(),
             source.sourceSizeBytes(),
-            source.sourceMimeType()
+            source.sourceMimeType(),
+            priorityClass,
+            requestOrigin,
+            "MANUAL".equals(requestOrigin) ? userId : null
         );
         long jobId;
         if (requireApprovedRollout) {
@@ -113,6 +155,14 @@ public class BimLwV2FileSubmissionService {
         } else {
             jobId = jobs.createOrFindJob(command, sourcePreparation);
         }
+        if (priorities != null && "MANUAL".equals(requestOrigin)) {
+            priorities.promotePending(
+                jobId,
+                userId,
+                "submit-exact-" + source.sourceObjectVersionId(),
+                "Explicit BIM-LW file submission"
+            );
+        }
         events.record(
             "MODEL",
             source.projectId(),
@@ -120,7 +170,7 @@ public class BimLwV2FileSubmissionService {
             String.valueOf(jobId),
             "model.lightweight.v2.requested",
             userId,
-            "WEB",
+            eventSource,
             "模型已进入 BIM-LW V2 轻量化队列",
             "{\"fileId\":%d,\"modelId\":%d,\"revisionId\":%d}".formatted(
                 source.fileId(), source.modelId(), source.revisionId())
@@ -128,7 +178,9 @@ public class BimLwV2FileSubmissionService {
         audit.record(
             source.projectId(),
             "visualization-adapter",
-            "bim-lw-v2.file.submit",
+            "AUTO".equals(requestOrigin)
+                ? "bim-lw-v2.file.auto-submit"
+                : "bim-lw-v2.file.submit",
             "BIM_LW_JOB",
             String.valueOf(jobId),
             userId,
@@ -136,7 +188,8 @@ public class BimLwV2FileSubmissionService {
                 "fileId", source.fileId(),
                 "modelId", source.modelId(),
                 "revisionId", source.revisionId(),
-                "format", source.format()
+                "format", source.format(),
+                "requestOrigin", requestOrigin
             )
         );
         return new SubmissionResult(

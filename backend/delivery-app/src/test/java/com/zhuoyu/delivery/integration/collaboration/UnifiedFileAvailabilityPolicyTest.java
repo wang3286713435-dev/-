@@ -15,7 +15,10 @@ class UnifiedFileAvailabilityPolicyTest {
             .isEqualTo(FileAvailabilityReason.NOT_OBJECTIFIED);
         assertThat(resolve("SOURCE_ACTIVE", "ACTIVE", "NAS_ONLY", 1, "处理中.pdf"))
             .isEqualTo(FileAvailabilityReason.PROCESSING);
-        assertThat(resolve("SOURCE_MISSING_CONFIRMED", "ACTIVE", "OBJECT_STORED", 0, "可用.pdf"))
+        assertThat(resolve(
+            "SOURCE_MISSING_CONFIRMED", "ACTIVE", "OBJECT_STORED", 0,
+            "可用.pdf", "application/pdf"
+        ))
             .isEqualTo(FileAvailabilityReason.AVAILABLE);
         assertThat(resolve("SOURCE_ACTIVE", "ACTIVE", "OBJECT_STORED", 0, "模型.rvt"))
             .isEqualTo(FileAvailabilityReason.UNSUPPORTED_PREVIEW);
@@ -28,9 +31,23 @@ class UnifiedFileAvailabilityPolicyTest {
         int queueItems,
         String fileName
     ) {
+        return resolve(
+            sourceState, processStatus, storageState, queueItems, fileName,
+            "application/octet-stream"
+        );
+    }
+
+    private static FileAvailabilityReason resolve(
+        String sourceState,
+        String processStatus,
+        String storageState,
+        int queueItems,
+        String fileName,
+        String mimeType
+    ) {
         return UnifiedFileAvailabilityPolicy.resolve(
             "FILE", sourceState, processStatus, storageState, queueItems, fileName,
-            "application/octet-stream"
+            mimeType
         );
     }
 }

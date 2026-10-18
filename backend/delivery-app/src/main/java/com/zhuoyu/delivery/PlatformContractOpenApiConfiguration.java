@@ -95,7 +95,12 @@ public class PlatformContractOpenApiConfiguration {
         "ViewerArtifact",
         "ViewerArtifactCatalog",
         "ComponentRow",
-        "ComponentPage"
+        "ComponentPage",
+        "AutomationPolicyView",
+        "WorkerNodeView",
+        "ProjectBimLwQueueSummary",
+        "AutomationPolicyUpdateRequest",
+        "PriorityUpdateResult"
     );
 
     private static final Map<String, List<String>> NULLABLE_FIELDS = nullableFields();
@@ -420,6 +425,18 @@ public class PlatformContractOpenApiConfiguration {
             "sourceNativeId"
         ));
         fields.put("ComponentPage", List.of("filePlatformCode", "nextCursor"));
+        fields.put("WorkerNodeView", List.of("currentAttemptHandle"));
+        fields.put("ProjectBimLwQueueSummary", List.of(
+            "nextManualQueuedAt", "nextAutoQueuedAt"
+        ));
+        fields.put("ProjectBimLwItem", List.of(
+            "sourceRevisionId", "sourceChecksum", "modelId", "revisionId",
+            "jobId", "phase", "progressBasisPoints", "completedUnits",
+            "totalUnits", "loadedBytes", "totalBytes", "progressUpdatedAt",
+            "progressStaleAfterMs", "failureCode", "failureSummary",
+            "queuePosition", "priorityClass", "requestOrigin",
+            "firstQueuedAt", "queuedForSeconds"
+        ));
         return Map.copyOf(fields);
     }
 
@@ -447,7 +464,10 @@ public class PlatformContractOpenApiConfiguration {
             "projectId",
             "summary",
             "items",
-            "hasMore"
+            "hasMore",
+            "automation",
+            "workers",
+            "queue"
         ));
         return Map.copyOf(fields);
     }

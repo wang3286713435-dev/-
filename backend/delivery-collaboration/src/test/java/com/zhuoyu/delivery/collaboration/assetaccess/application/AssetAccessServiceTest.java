@@ -98,6 +98,10 @@ class AssetAccessServiceTest {
         when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW))
             .thenReturn(context);
         when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        when(contentGateway.open(target)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "report.pdf", "application/pdf", 1L,
+            new ByteArrayResource(new byte[] {1})
+        ));
         when(sessions.lockActiveFileState(PROJECT_ID, 88L)).thenReturn(Optional.of(
             new JdbcAssetAccessSessionRepository.ActiveFileState(12L, 7L, 9L)
         ));
@@ -123,7 +127,7 @@ class AssetAccessServiceTest {
         order.verify(workspaceAccess).requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW);
         order.verify(contentGateway).resolveCurrent(PROJECT_ID, 88L);
         order.verify(workspaceAccess).requireResourceProject(context, PROJECT_ID);
-        order.verify(contentGateway).verifyReadable(target);
+        order.verify(contentGateway).open(target);
         order.verify(sessions).lockActiveFileState(PROJECT_ID, 88L);
         order.verify(sessions).insert(any());
     }
@@ -138,7 +142,7 @@ class AssetAccessServiceTest {
             "COLLAB_RESOURCE_NOT_FOUND",
             "目标资源不存在或已无权访问",
             HttpStatus.NOT_FOUND
-        )).when(contentGateway).verifyReadable(target);
+        )).when(contentGateway).open(target);
 
         assertThatThrownBy(() -> service.issueCurrent(
             PROJECT_ID, 88L, AssetAccessSession.Action.PREVIEW, WORKSPACE_TOKEN
@@ -182,6 +186,10 @@ class AssetAccessServiceTest {
         when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_DOWNLOAD))
             .thenReturn(context);
         when(contentGateway.resolveRevision(PROJECT_ID, 88L, 12L)).thenReturn(target);
+        when(contentGateway.open(target)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "report.pdf", "application/pdf", 1L,
+            new ByteArrayResource(new byte[] {1})
+        ));
         when(workspaceAccess.requireResourceProject(context, 999L)).thenThrow(new BusinessException(
             "COLLAB_RESOURCE_NOT_FOUND", "目标资源不存在或已无权访问", HttpStatus.NOT_FOUND
         ));
@@ -203,6 +211,10 @@ class AssetAccessServiceTest {
         when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW))
             .thenReturn(context);
         when(contentGateway.resolveRevision(PROJECT_ID, 88L, 12L)).thenReturn(target);
+        when(contentGateway.open(target)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "report.pdf", "application/pdf", 1L,
+            new ByteArrayResource(new byte[] {1})
+        ));
         when(sessions.lockActiveFileState(PROJECT_ID, 88L)).thenReturn(Optional.of(
             new JdbcAssetAccessSessionRepository.ActiveFileState(35L, 8L, 9L)
         ));
@@ -218,6 +230,28 @@ class AssetAccessServiceTest {
             .isEqualTo(AssetAccessSession.SelectionMode.FIXED_REVISION);
         assertThat(captured.getValue().currentRevisionEpoch()).isNull();
         assertThat(captured.getValue().lifecycleEpoch()).isEqualTo(9L);
+    }
+
+    @Test
+    void unsupportedPreviewIsRejectedBeforeTicketPersistenceInsteadOfDownloading() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW))
+            .thenReturn(context);
+        when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        when(contentGateway.open(target)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "archive.zip", "application/octet-stream", 1L,
+            new ByteArrayResource(new byte[] {1})
+        ));
+
+        assertThatThrownBy(() -> service.issueCurrent(
+            PROJECT_ID, 88L, AssetAccessSession.Action.PREVIEW, WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_PREVIEW_UNSUPPORTED");
+
+        verify(sessions, never()).insert(any());
+        verifyNoInteractions(audit);
     }
 
     @Test

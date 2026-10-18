@@ -3,6 +3,9 @@ package com.zhuoyu.delivery.collaboration.file;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.FileModelPreviewResult;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewAction;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ProjectBimLwDashboard;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyUpdateRequest;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.AutomationPolicyView;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.PriorityUpdateResult;
 import java.util.Set;
 
 public interface CollaborationFileModelPreviewGateway {
@@ -33,6 +36,22 @@ public interface CollaborationFileModelPreviewGateway {
         long projectId,
         String cursor,
         int pageSize,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        boolean canManageProjectPolicy
+    );
+
+    PriorityUpdateResult prioritize(
+        long userId,
+        long projectId,
+        String fileId,
+        Set<ModelPreviewAction> actions,
+        String idempotencyKey
+    );
+
+    AutomationPolicyView updateProjectPolicy(
+        long userId,
+        long projectId,
+        AutomationPolicyUpdateRequest request,
+        String idempotencyKey
     );
 }

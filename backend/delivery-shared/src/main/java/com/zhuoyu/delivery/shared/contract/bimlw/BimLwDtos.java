@@ -71,6 +71,157 @@ public final class BimLwDtos {
         QUEUE_PAUSED
     }
 
+    public enum PriorityClass {
+        MANUAL_HIGH,
+        AUTO_NORMAL,
+        LEGACY
+    }
+
+    public enum RequestOrigin {
+        MANUAL,
+        AUTO,
+        LEGACY
+    }
+
+    public enum WorkerNodeStatus {
+        ACTIVE,
+        PAUSED,
+        DRAINING,
+        OFFLINE
+    }
+
+    public enum AutomationPolicyScope {
+        GLOBAL,
+        PROJECT
+    }
+
+    public record AutomationPolicyView(
+        boolean safetyEnabled,
+        boolean globalEnabled,
+        boolean projectEnabled,
+        boolean effectiveEnabled,
+        long globalRowVersion,
+        long projectRowVersion,
+        Set<AutomationPolicyScope> modifiableScopes
+    ) {
+        public AutomationPolicyView {
+            if (effectiveEnabled != (safetyEnabled && globalEnabled && projectEnabled)) {
+                throw new IllegalArgumentException(
+                    "effectiveEnabled does not match policy gates"
+                );
+            }
+            if (globalRowVersion < 0L || projectRowVersion < 0L) {
+                throw new IllegalArgumentException(
+                    "policy row versions must be non-negative"
+                );
+            }
+            modifiableScopes = Set.copyOf(Objects.requireNonNull(
+                modifiableScopes, "modifiableScopes"
+            ));
+        }
+    }
+
+    public record WorkerNodeView(
+        String nodeHandle,
+        String displayName,
+        WorkerNodeStatus status,
+        Set<String> sourceFormats,
+        Instant lastHeartbeatAt,
+        int maxConcurrency,
+        int activeAttempts,
+        String currentAttemptHandle
+    ) {
+        public WorkerNodeView {
+            nodeHandle = requireOpaqueHandle("nodeHandle", nodeHandle, "bimnode_");
+            displayName = requireText("displayName", displayName);
+            status = Objects.requireNonNull(status, "status");
+            if (lastHeartbeatAt == null) {
+                throw new IllegalArgumentException(
+                    status == WorkerNodeStatus.OFFLINE
+                        ? "OFFLINE worker requires its last heartbeat"
+                        : "lastHeartbeatAt is required"
+                );
+            }
+            sourceFormats = Set.copyOf(Objects.requireNonNull(
+                sourceFormats, "sourceFormats"
+            ));
+            if (sourceFormats.isEmpty() || sourceFormats.stream().anyMatch(String::isBlank)) {
+                throw new IllegalArgumentException("sourceFormats must not be empty");
+            }
+            if (maxConcurrency < 1 || activeAttempts < 0
+                || activeAttempts > maxConcurrency) {
+                throw new IllegalArgumentException("worker concurrency is invalid");
+            }
+            currentAttemptHandle = requireOptionalOpaqueHandle(
+                "currentAttemptHandle", currentAttemptHandle, "bimattempt_"
+            );
+            if (status == WorkerNodeStatus.OFFLINE
+                && (activeAttempts != 0 || currentAttemptHandle != null)) {
+                throw new IllegalArgumentException(
+                    "OFFLINE worker cannot report active work"
+                );
+            }
+            if (activeAttempts == 0 && currentAttemptHandle != null) {
+                throw new IllegalArgumentException(
+                    "current attempt requires active work"
+                );
+            }
+        }
+    }
+
+    public record ProjectBimLwQueueSummary(
+        long manualHighWaiting,
+        long autoNormalWaiting,
+        Instant nextManualQueuedAt,
+        Instant nextAutoQueuedAt
+    ) {
+        public ProjectBimLwQueueSummary {
+            if (manualHighWaiting < 0L || autoNormalWaiting < 0L) {
+                throw new IllegalArgumentException("queue counts must be non-negative");
+            }
+            if ((manualHighWaiting == 0L) != (nextManualQueuedAt == null)
+                || (autoNormalWaiting == 0L) != (nextAutoQueuedAt == null)) {
+                throw new IllegalArgumentException(
+                    "queue timestamps must match queue counts"
+                );
+            }
+        }
+    }
+
+    public record AutomationPolicyUpdateRequest(
+        boolean enabled,
+        long expectedRowVersion,
+        String reason
+    ) {
+        public AutomationPolicyUpdateRequest {
+            if (expectedRowVersion < 0L) {
+                throw new IllegalArgumentException(
+                    "expectedRowVersion must be non-negative"
+                );
+            }
+            reason = requireText("reason", reason);
+            if (reason.length() > 512) {
+                throw new IllegalArgumentException("reason is too long");
+            }
+        }
+    }
+
+    public record PriorityUpdateResult(
+        FileModelPreviewResult preview,
+        PriorityClass priorityClass,
+        boolean promoted
+    ) {
+        public PriorityUpdateResult {
+            preview = Objects.requireNonNull(preview, "preview");
+            priorityClass = Objects.requireNonNull(priorityClass, "priorityClass");
+            if (promoted && priorityClass != PriorityClass.MANUAL_HIGH) {
+                throw new IllegalArgumentException(
+                    "promoted work must be MANUAL_HIGH"
+                );
+            }
+        }
+    }
+
     public record ProjectBimLwSummary(
         long ifcTotal,
         long rvtTotal,
@@ -111,8 +262,45 @@ public final class BimLwDtos {
         Integer progressStaleAfterMs,
         String failureCode,
         String failureSummary,
-        Set<ModelPreviewAction> allowedActions
+        Set<ModelPreviewAction> allowedActions,
+        Integer queuePosition,
+        PriorityClass priorityClass,
+        RequestOrigin requestOrigin,
+        Instant firstQueuedAt,
+        Long queuedForSeconds
     ) {
+        public ProjectBimLwItem(
+            String fileId,
+            String fileName,
+            ProjectBimLwSourceFormat sourceFormat,
+            String sourceRevisionId,
+            String sourceChecksum,
+            long sourceSizeBytes,
+            ProjectBimLwItemState state,
+            String modelId,
+            String revisionId,
+            String jobId,
+            String phase,
+            Integer progressBasisPoints,
+            Long completedUnits,
+            Long totalUnits,
+            Long loadedBytes,
+            Long totalBytes,
+            Instant progressUpdatedAt,
+            Integer progressStaleAfterMs,
+            String failureCode,
+            String failureSummary,
+            Set<ModelPreviewAction> allowedActions
+        ) {
+            this(
+                fileId, fileName, sourceFormat, sourceRevisionId, sourceChecksum,
+                sourceSizeBytes, state, modelId, revisionId, jobId, phase,
+                progressBasisPoints, completedUnits, totalUnits, loadedBytes,
+                totalBytes, progressUpdatedAt, progressStaleAfterMs, failureCode,
+                failureSummary, allowedActions, null, null, null, null, null
+            );
+        }
+
         public ProjectBimLwItem {
             fileId = requireOneOfOpaqueHandles("fileId", fileId, "lfh_", "cfh_");
             fileName = requireText("fileName", fileName);
@@ -140,6 +328,30 @@ public final class BimLwDtos {
             allowedActions = Set.copyOf(
                 Objects.requireNonNull(allowedActions, "allowedActions")
             );
+            if (queuePosition != null && queuePosition < 1) {
+                throw new IllegalArgumentException("queuePosition must be positive");
+            }
+            if (queuedForSeconds != null && queuedForSeconds < 0L) {
+                throw new IllegalArgumentException("queuedForSeconds must be non-negative");
+            }
+            boolean hasQueueMetadata = queuePosition != null || priorityClass != null
+                || requestOrigin != null || firstQueuedAt != null
+                || queuedForSeconds != null;
+            boolean queued = state == ProjectBimLwItemState.QUEUED
+                || state == ProjectBimLwItemState.QUEUE_PAUSED;
+            if (hasQueueMetadata && !queued) {
+                throw new IllegalArgumentException(
+                    "queue metadata is only valid for queued work"
+                );
+            }
+            if (queued && hasQueueMetadata
+                && (queuePosition == null || priorityClass == null
+                    || requestOrigin == null || firstQueuedAt == null
+                    || queuedForSeconds == null)) {
+                throw new IllegalArgumentException(
+                    "queued work requires complete queue metadata"
+                );
+            }
 
             boolean active = state == ProjectBimLwItemState.QUEUED
                 || state == ProjectBimLwItemState.RUNNING;
@@ -241,8 +453,21 @@ public final class BimLwDtos {
         ProjectBimLwSummary summary,
         List<ProjectBimLwItem> items,
         String nextCursor,
-        boolean hasMore
+        boolean hasMore,
+        AutomationPolicyView automation,
+        List<WorkerNodeView> workers,
+        ProjectBimLwQueueSummary queue
     ) {
+        public ProjectBimLwDashboard(
+            String projectId,
+            ProjectBimLwSummary summary,
+            List<ProjectBimLwItem> items,
+            String nextCursor,
+            boolean hasMore
+        ) {
+            this(projectId, summary, items, nextCursor, hasMore, null, List.of(), null);
+        }
+
         public ProjectBimLwDashboard {
             projectId = requireText("projectId", projectId);
             summary = Objects.requireNonNull(summary, "summary");
@@ -253,6 +478,7 @@ public final class BimLwDtos {
                     "hasMore and nextCursor must describe the same page state"
                 );
             }
+            workers = List.copyOf(Objects.requireNonNull(workers, "workers"));
         }
     }
 

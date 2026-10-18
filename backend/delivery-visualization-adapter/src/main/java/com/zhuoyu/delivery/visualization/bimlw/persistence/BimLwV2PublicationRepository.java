@@ -30,6 +30,7 @@ import java.util.function.Supplier;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -60,6 +61,12 @@ public class BimLwV2PublicationRepository {
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
     private final BimLwV2RetryAdmissionPort rolloutAdmission;
+    private boolean submissionEnabled = true;
+
+    @Value("${delivery.bim-lw.submission.enabled:false}")
+    void setSubmissionEnabled(boolean submissionEnabled) {
+        this.submissionEnabled = submissionEnabled;
+    }
 
     @Autowired
     public BimLwV2PublicationRepository(
@@ -431,7 +438,10 @@ public class BimLwV2PublicationRepository {
             .addValue("desiredConfigHash", command.desiredConfigHash())
             .addValue("sourceChecksum", command.sourceChecksum())
             .addValue("sourceSizeBytes", command.sourceSizeBytes())
-            .addValue("sourceMimeType", command.sourceMimeType());
+            .addValue("sourceMimeType", command.sourceMimeType())
+            .addValue("priorityClass", command.priorityClass())
+            .addValue("requestOrigin", command.requestOrigin())
+            .addValue("requestedByUserId", command.requestedByUserId());
         TargetScope targetScope = targetScope(command);
         CanonicalPublicationTarget canonical =
             lockCanonicalTargetScopeForPublication(targetScope);
@@ -481,7 +491,9 @@ public class BimLwV2PublicationRepository {
                 desired_profile, package_schema_version,
                 desired_worker_build_id, desired_converter_version, desired_config_hash,
                 target_generation,
-                source_checksum, source_size_bytes, source_mime_type
+                source_checksum, source_size_bytes, source_mime_type,
+                priority_class, request_origin, requested_by_user_id,
+                first_queued_at
             ) VALUES (
                 :jobKey, :projectId, :modelId, :fileId, :revisionId,
                 :sourceRevisionObjectId, :sourceObjectVersionId,
@@ -489,7 +501,9 @@ public class BimLwV2PublicationRepository {
                 :desiredProfile, :packageSchemaVersion,
                 :desiredWorkerBuildId, :desiredConverterVersion, :desiredConfigHash,
                 :targetGeneration,
-                :sourceChecksum, :sourceSizeBytes, :sourceMimeType
+                :sourceChecksum, :sourceSizeBytes, :sourceMimeType,
+                :priorityClass, :requestOrigin, :requestedByUserId,
+                NOW()
             )
             """, parameters, keyHolder, new String[] {"id"});
         Number key = keyHolder.getKey();
@@ -573,6 +587,9 @@ public class BimLwV2PublicationRepository {
                 if (assessment.decision() != AdmissionDecision.ADMITTED) {
                     return Optional.empty();
                 }
+                if (!claimPolicyAllows(command.jobId())) {
+                    return Optional.empty();
+                }
             }
             Integer activeCount = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*)
@@ -634,6 +651,78 @@ public class BimLwV2PublicationRepository {
             result,
             "BIM-LW attempt transaction result"
         );
+    }
+
+    private boolean claimPolicyAllows(long jobId) {
+        if (!submissionEnabled) {
+            return false;
+        }
+        ClaimPolicy policy = jdbcTemplate.queryForObject("""
+            SELECT project_id, priority_class, request_origin, requested_by_user_id
+            FROM visualization_bim_lw_jobs
+            WHERE id = :jobId
+            FOR UPDATE
+            """, Map.of("jobId", jobId), (row, ignored) -> new ClaimPolicy(
+                row.getLong("project_id"),
+                row.getString("priority_class"),
+                row.getString("request_origin"),
+                nullableLong(row.getObject("requested_by_user_id"))
+            ));
+        if (policy == null) return false;
+        if ("AUTO_NORMAL".equals(policy.priorityClass())
+            && "AUTO".equals(policy.requestOrigin())) {
+            List<Long> enabled = jdbcTemplate.query("""
+                SELECT project_policy.project_id
+                FROM visualization_bim_lw_global_automation_policy global_policy
+                JOIN visualization_bim_lw_project_automation_policies project_policy
+                  ON project_policy.project_id = :projectId
+                WHERE global_policy.singleton_id = 1
+                  AND global_policy.enabled = 1
+                  AND project_policy.enabled = 1
+                LIMIT 1
+                FOR UPDATE
+                """, Map.of("projectId", policy.projectId()),
+                (row, ignored) -> row.getLong("project_id"));
+            return enabled.size() == 1;
+        }
+        if (!"MANUAL_HIGH".equals(policy.priorityClass())
+            || !"MANUAL".equals(policy.requestOrigin())
+            || policy.requestedByUserId() == null) {
+            return false;
+        }
+        List<Long> allowed = jdbcTemplate.query("""
+            SELECT actor.id
+            FROM core_users actor
+            JOIN collab_project_members member
+              ON member.user_id = actor.id
+             AND member.project_id = :projectId
+             AND member.member_type = 'INTERNAL'
+             AND member.status = 'ACTIVE'
+            JOIN core_user_project_roles user_role
+              ON user_role.user_id = actor.id
+             AND user_role.project_id = :projectId
+             AND user_role.deleted = 0
+            JOIN core_roles role
+              ON role.id = user_role.role_id
+             AND role.deleted = 0
+             AND role.template_status = 'ACTIVE'
+            JOIN core_role_permissions assignment
+              ON assignment.role_id = role.id
+             AND assignment.deleted = 0
+            JOIN core_permissions permission
+              ON permission.id = assignment.permission_id
+             AND permission.deleted = 0
+             AND permission.code = 'VISUALIZATION_LIGHTWEIGHT_REQUEST'
+            WHERE actor.id = :userId
+              AND actor.status = 'ACTIVE'
+              AND actor.deleted = 0
+            LIMIT 1
+            FOR UPDATE
+            """, Map.of(
+                "projectId", policy.projectId(),
+                "userId", policy.requestedByUserId()
+            ), (row, ignored) -> row.getLong("id"));
+        return allowed.size() == 1;
     }
 
     private int updateStartedJob(
@@ -2319,8 +2408,50 @@ public class BimLwV2PublicationRepository {
         String desiredConfigHash,
         String sourceChecksum,
         long sourceSizeBytes,
-        String sourceMimeType
+        String sourceMimeType,
+        String priorityClass,
+        String requestOrigin,
+        Long requestedByUserId
     ) {
+        public CreateJobCommand(
+            String jobKey,
+            long projectId,
+            long modelId,
+            long fileId,
+            long revisionId,
+            long sourceRevisionObjectId,
+            long sourceObjectVersionId,
+            String desiredProfile,
+            String packageSchemaVersion,
+            String desiredWorkerBuildId,
+            String desiredConverterVersion,
+            String desiredConfigHash,
+            String sourceChecksum,
+            long sourceSizeBytes,
+            String sourceMimeType
+        ) {
+            this(
+                jobKey, projectId, modelId, fileId, revisionId,
+                sourceRevisionObjectId, sourceObjectVersionId, desiredProfile,
+                packageSchemaVersion, desiredWorkerBuildId,
+                desiredConverterVersion, desiredConfigHash, sourceChecksum,
+                sourceSizeBytes, sourceMimeType, "LEGACY", "LEGACY", null
+            );
+        }
+
+        public CreateJobCommand {
+            if (!Set.of("MANUAL_HIGH", "AUTO_NORMAL", "LEGACY")
+                .contains(priorityClass)) {
+                throw new IllegalArgumentException("BIM-LW priority class is invalid");
+            }
+            if (!Set.of("MANUAL", "AUTO", "LEGACY").contains(requestOrigin)) {
+                throw new IllegalArgumentException("BIM-LW request origin is invalid");
+            }
+            if ("MANUAL".equals(requestOrigin)
+                && (requestedByUserId == null || requestedByUserId <= 0L)) {
+                throw new IllegalArgumentException("manual BIM-LW job requires an actor");
+            }
+        }
     }
 
     private record CanonicalPhysicalSource(
@@ -2337,6 +2468,13 @@ public class BimLwV2PublicationRepository {
             }
         }
     }
+
+    private record ClaimPolicy(
+        long projectId,
+        String priorityClass,
+        String requestOrigin,
+        Long requestedByUserId
+    ) { }
 
     public record StartAttemptCommand(
         long jobId,
