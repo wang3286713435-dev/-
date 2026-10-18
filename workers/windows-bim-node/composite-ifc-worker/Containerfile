@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+FROM --platform=$BUILDPLATFORM node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c AS fragments-build
+
+ENV PNPM_HOME=/pnpm
+ENV PATH=/pnpm:$PATH
+WORKDIR /app
+RUN corepack enable \
+    && corepack prepare pnpm@10.11.1 --activate
+COPY bim-fragments-worker/package.json bim-fragments-worker/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts
+COPY bim-fragments-worker/tsconfig.json ./
+COPY bim-fragments-worker/src ./src
+RUN pnpm run build \
+    && pnpm prune --prod
+
+FROM --platform=$TARGETPLATFORM node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c AS node-runtime
+
+FROM --platform=$TARGETPLATFORM python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de AS python-build
+COPY ifc-open-shell-worker/pyproject.toml /build/ifc-open-shell-worker/
+COPY ifc-open-shell-worker/src /build/ifc-open-shell-worker/src
+RUN python -m pip install \
+      --no-cache-dir \
+      --disable-pip-version-check \
+      --prefix=/python-runtime \
+      /build/ifc-open-shell-worker
+
+FROM --platform=$TARGETPLATFORM python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de AS runtime
+
+ARG TARGETARCH=amd64
+ARG SOURCE_WORKTREE_COMMIT=526c9e2c8d06d9dcc911981295495c8bd9abcda8
+RUN test "${TARGETARCH}" = "amd64" \
+    && test "${SOURCE_WORKTREE_COMMIT}" = "526c9e2c8d06d9dcc911981295495c8bd9abcda8"
+
+LABEL com.zhuoyu.bim-lw.profile="IFC_OPEN_SHELL_PLUS_FRAGMENTS" \
+      com.zhuoyu.bim-lw.source-commit="${SOURCE_WORKTREE_COMMIT}" \
+      org.opencontainers.image.architecture="amd64"
+
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    NODE_ENV=production \
+    NODE_OPTIONS=--max-old-space-size=6144 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+COPY --from=python-build /python-runtime/ /usr/local/
+COPY --from=node-runtime /usr/local/bin/node /nodejs/bin/node
+COPY --from=fragments-build --chown=65532:65532 /app/package.json /opt/zhuoyu/fragments/package.json
+COPY --from=fragments-build --chown=65532:65532 /app/pnpm-lock.yaml /opt/zhuoyu/fragments/pnpm-lock.yaml
+COPY --from=fragments-build --chown=65532:65532 /app/node_modules /opt/zhuoyu/fragments/node_modules
+COPY --from=fragments-build --chown=65532:65532 /app/dist /opt/zhuoyu/fragments/dist
+COPY --chown=65532:65532 --chmod=0555 windows-bim-node/composite-ifc-worker/entrypoint/convert_ifc.py /opt/zhuoyu/bin/convert-ifc
+
+WORKDIR /
+USER 65532:65532
+ENTRYPOINT ["/opt/zhuoyu/bin/convert-ifc"]

@@ -1,0 +1,52 @@
+{
+  "metadata": {
+    "contractVersion": "bim-worker-control/1",
+    "requestId": "bimrequest_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sentAt": "2026-08-08T00:00:00Z"
+  },
+  "disposition": "CLAIMED",
+  "claimedAttempt": {
+    "attemptCredential": "bimcred_1111111111111111111111111111111111111111111111111111111111111111",
+    "nodeId": "bimnode_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "jobHandle": "bimjob_cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "attemptHandle": "bimattempt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "capability": "IFC_OPEN_SOURCE",
+    "leaseEpoch": 7,
+    "fencingTokenDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "leaseIssuedAt": "2026-08-08T00:00:00Z",
+    "leaseExpiresAt": "2026-08-08T00:10:00Z",
+    "source": {
+      "sourceHandle": "bimsource_2222222222222222222222222222222222222222222222222222222222222222",
+      "projectHandle": "bimproject_3333333333333333333333333333333333333333333333333333333333333333",
+      "modelHandle": "bimmodel_4444444444444444444444444444444444444444444444444444444444444444",
+      "fileHandle": "bimfile_5555555555555555555555555555555555555555555555555555555555555555",
+      "revisionHandle": "bimrevision_6666666666666666666666666666666666666666666666666666666666666666",
+      "sourceBindingDigest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "format": "IFC",
+      "sizeBytes": 1024,
+      "contentSha256": "8888888888888888888888888888888888888888888888888888888888888888",
+      "contentType": "application/ifc"
+    }
+  },
+  "execution": {
+    "attemptNumber": 2,
+    "desiredProfile": "BIM_VIEW",
+    "providerId": "IFC_OPEN_SOURCE",
+    "configDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "packagePlan": {
+      "packageSchemaVersion": "bim-lw-artifact-set/3",
+      "requiredSlots": [
+        "FRAGMENTS_MODEL",
+        "PROPERTIES",
+        "RELATIONS",
+        "COMPONENT_INDEX",
+        "MODEL_METADATA",
+        "QUALITY_REPORT",
+        "THUMBNAIL_IMAGE",
+        "PREVIEW_IMAGE"
+      ],
+      "planDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "retryAfter": null
+}

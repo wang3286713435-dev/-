@@ -1,0 +1,15 @@
+**
+!ifc-open-shell-worker/
+!ifc-open-shell-worker/pyproject.toml
+!ifc-open-shell-worker/src/
+!ifc-open-shell-worker/src/**
+!bim-fragments-worker/
+!bim-fragments-worker/package.json
+!bim-fragments-worker/pnpm-lock.yaml
+!bim-fragments-worker/tsconfig.json
+!bim-fragments-worker/src/
+!bim-fragments-worker/src/**
+!windows-bim-node/
+!windows-bim-node/composite-ifc-worker/
+!windows-bim-node/composite-ifc-worker/bin/
+!windows-bim-node/composite-ifc-worker/entrypoint/convert_ifc.py

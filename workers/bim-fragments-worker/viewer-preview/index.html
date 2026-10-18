@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>卓羽 BIM 轻量化 Viewer · 本地预览</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside class="rail" aria-label="卓羽 Viewer">
+        <div class="logo">ZY</div>
+        <span class="rail-line"></span>
+        <span class="rail-label">BIM</span>
+      </aside>
+
+      <main class="shell">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">真实 IFC 轻量化结果 · READY 产物验收</p>
+            <h1>CTXM-CD-ZJAZ-1#-MEP-11F.ifc</h1>
+          </div>
+          <div class="facts" aria-label="模型信息">
+            <span><b>5,667</b> 构件</span>
+            <span><b>1,572,662</b> 三角面</span>
+            <span><b>4.44 MB</b> 几何包</span>
+          </div>
+        </header>
+
+        <section class="viewer-card">
+          <div class="toolbar" role="toolbar" aria-label="模型查看工具">
+            <div class="tool-group">
+              <button id="reset" type="button">重置视角</button>
+              <button id="fit" type="button">适配窗口</button>
+              <button id="hide" type="button" disabled>隐藏选中</button>
+              <button id="restore" type="button">恢复全部</button>
+              <button
+                id="colors-toggle"
+                type="button"
+                aria-controls="color-panel"
+                aria-expanded="false"
+              >构件颜色</button>
+            </div>
+            <div class="explode-control">
+              <label for="explode">构件级爆炸</label>
+              <input id="explode" type="range" min="0" max="100" value="0" disabled />
+              <output id="explode-value">0%</output>
+            </div>
+          </div>
+
+          <div class="stage-wrap">
+            <canvas id="stage" aria-label="三维模型画布"></canvas>
+            <div id="loading" class="loading">
+              <div class="spinner"></div>
+              <strong>正在读取真实轻量化几何包</strong>
+              <span id="progress">准备模型…</span>
+            </div>
+            <div class="gesture-card">
+              <span><i class="mouse left"></i>左键旋转</span>
+              <span><i class="mouse right"></i>右键平移</span>
+              <span><i class="wheel"></i>滚轮缩放</span>
+              <span>单击选择构件</span>
+            </div>
+            <div id="status" class="status">正在初始化 Viewer</div>
+            <aside
+              id="color-panel"
+              class="color-panel"
+              aria-labelledby="color-panel-title"
+              hidden
+            >
+              <header class="color-panel__header">
+                <div>
+                  <p class="color-panel__eyebrow">显示设置</p>
+                  <h2 id="color-panel-title">构件颜色</h2>
+                </div>
+                <button id="close-colors" type="button" aria-label="关闭构件颜色面板">关闭</button>
+              </header>
+              <p class="color-panel__intro">按 IFC 构件类型着色。修改只影响当前浏览器显示，不改变模型文件。</p>
+              <div class="selection-color-row color-row">
+                <input
+                  id="selection-color"
+                  class="color-input"
+                  type="color"
+                  value="#FFD400"
+                  aria-label="修改选中高亮颜色"
+                />
+                <span>
+                  <span class="color-row__name">选中高亮</span>
+                  <span id="selection-color-value" class="color-row__meta">#FFD400</span>
+                </span>
+                <button
+                  id="reset-selection-color"
+                  type="button"
+                  class="color-row__reset"
+                  aria-label="恢复选中高亮默认颜色"
+                >恢复</button>
+              </div>
+              <div id="color-list" class="color-list" aria-live="polite"></div>
+              <footer class="color-panel__footer">
+                <button id="reset-colors" type="button">恢复平台默认色</button>
+              </footer>
+            </aside>
+          </div>
+        </section>
+
+        <footer class="footnote">
+          当前页面读取经完整性校验的 Fragments 几何包；数据来源与发布状态由平台运行环境决定。
+        </footer>
+      </main>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

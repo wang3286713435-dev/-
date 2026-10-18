@@ -1,0 +1,49 @@
+{
+  "schema": "zhuoyu.windows-bim-worker.w0.v1",
+  "observedAt": "2026-08-08T00:16:00+08:00",
+  "gitSha": "4d9e1269",
+  "candidateGitSha": "26d87d74",
+  "status": "W0_READONLY_BASELINE_PASS",
+  "nodeReadiness": "NODE_PREPARATION_REQUIRED",
+  "releaseState": "NOT_RELEASED",
+  "workerEnabled": false,
+  "formalServiceAfter": {
+    "port": 8080,
+    "pid": 12774,
+    "health": "UP"
+  },
+  "host": {
+    "identityVerifiedByKnownHostAndKey": true,
+    "hostname": "ZhuoyuSmart",
+    "os": "Windows 11 Pro",
+    "build": "10.0.26200.8875"
+  },
+  "hardware": {
+    "cpu": "Intel Core i9-12900KF",
+    "cores": 16,
+    "logicalProcessors": 24,
+    "memoryGiB": 63.8,
+    "gpu": "NVIDIA GeForce RTX 4060",
+    "gpuMemoryMiB": 8188,
+    "initialConcurrency": {
+      "rvtCurrent": 0,
+      "rvtPlannedAfterW3W5": 1,
+      "ifc": 1,
+      "downloads": 2,
+      "uploads": 2
+    }
+  },
+  "gates": {
+    "hostIdentity": "PASS",
+    "hardwareForConcurrency1": "PASS",
+    "bitLocker": "BLOCKED",
+    "wsl2": "BLOCKED",
+    "rootlessContainerRuntime": "BLOCKED",
+    "sshKeyOnlyServerPolicy": "NOT_PROVEN",
+    "timeSync": "BLOCKED",
+    "revitInstalled": "PASS",
+    "revitBridge": "BLOCKED",
+    "revitLicense": "NOT_MEASURED"
+  },
+  "externalResourcesModified": false
+}

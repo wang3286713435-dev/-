@@ -1,0 +1,23 @@
+{
+  "metadata": {
+    "contractVersion": "bim-worker-control/1",
+    "requestId": "bimrequest_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sentAt": "2026-08-08T00:00:00Z"
+  },
+  "binding": {
+    "nodeId": "bimnode_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attemptHandle": "bimattempt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "leaseEpoch": 7,
+    "fencingTokenDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "authorizationHandle": "bimcleanupauth_9999999999999999999999999999999999999999999999999999999999999999",
+  "cleanupCredential": "bimcleanup_8888888888888888888888888888888888888888888888888888888888888888",
+  "publicationHandle": "bimpublication_7777777777777777777777777777777777777777777777777777777777777777",
+  "batchHandle": "bimbatch_6666666666666666666666666666666666666666666666666666666666666666",
+  "artifactSetDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+  "result": "DELETED",
+  "failureCode": null,
+  "failureSummary": null,
+  "cleanupEvidenceDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+  "completedAt": "2026-08-08T00:00:05Z"
+}

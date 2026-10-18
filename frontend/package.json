@@ -1,0 +1,44 @@
+{
+  "name": "delivery-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.11.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "tsx --tsconfig tsconfig.app.json --test src/app/*.test.ts src/stores/*.test.ts src/modules/auth/api/*.test.ts src/modules/core/api/*.test.ts src/modules/core/layout/*.test.ts src/modules/core/utils/*.test.ts src/modules/data-steward/utils/*.test.ts src/modules/visualization/api/*.test.ts",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "@react-three/drei": "10.7.6",
+    "@react-three/fiber": "9.4.2",
+    "@thatopen/fragments": "3.4.7",
+    "@zhuoyu/bim-viewer-runtime": "file:../packages/bim-viewer-runtime",
+    "@zhuoyu/platform-contracts": "file:../packages/platform-contracts",
+    "axios": "^1.9.0",
+    "dompurify": "^3.4.5",
+    "element-plus": "^2.10.1",
+    "marked": "^18.0.4",
+    "pinia": "^3.0.3",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "three": "0.183.2",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "19.1.16",
+    "@types/react-dom": "19.1.9",
+    "@types/three": "0.181.0",
+    "@vitejs/plugin-react": "4.3.4",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "tsx": "4.23.1",
+    "typescript": "^5.8.3",
+    "vite": "^5.4.19",
+    "vue-tsc": "^2.2.10"
+  }
+}

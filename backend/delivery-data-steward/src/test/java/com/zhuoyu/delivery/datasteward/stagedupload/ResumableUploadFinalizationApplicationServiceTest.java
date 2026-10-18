@@ -1,0 +1,180 @@
+package com.zhuoyu.delivery.datasteward.stagedupload;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
+
+import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.project.domain.AccessibleProject;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
+import com.zhuoyu.delivery.datasteward.storage.StorageService;
+import com.zhuoyu.delivery.datasteward.fieldupload.FieldContentSafetyScanner.ScanResult;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.io.ByteArrayInputStream;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class ResumableUploadFinalizationApplicationServiceTest {
+
+    private static final String SESSION_ID = "bf7037d0-7ddc-45b6-b809-887d50326a31";
+    private static final String CHECKSUM = "a".repeat(64);
+
+    private ProjectAccessApplicationService projectAccess;
+    private AuthorizationGateway authorization;
+    private ResumableUploadSessionRepository repository;
+    private StorageService storage;
+    private ResumableUploadContentSafetyScanner scanner;
+    private ResumableUploadLedgerCommitService commits;
+    private ResumableUploadFinalizationApplicationService service;
+
+    @BeforeEach
+    void setUp() {
+        projectAccess = mock(ProjectAccessApplicationService.class);
+        authorization = mock(AuthorizationGateway.class);
+        repository = mock(ResumableUploadSessionRepository.class);
+        storage = mock(StorageService.class);
+        scanner = mock(ResumableUploadContentSafetyScanner.class);
+        commits = mock(ResumableUploadLedgerCommitService.class);
+        service = new ResumableUploadFinalizationApplicationService(
+            projectAccess,
+            authorization,
+            repository,
+            storage,
+            scanner,
+            commits,
+            Clock.fixed(Instant.parse("2026-08-09T12:00:00Z"), ZoneOffset.UTC)
+        );
+    }
+
+    @Test
+    void composesOnlyTheStoredPartsOfTheAuthorizedUploadEntry() throws Exception {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(claim());
+        when(storage.composeResumableUploadObject(any(), eq("document.pdf"), eq("application/pdf"),
+            eq(11L), eq(CHECKSUM))).thenReturn(object());
+        when(repository.recordComposedObject(any(), any(), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn(new ResumableUploadSessionRepository.ComposedObjectReceipt(701L, "SCANNING"));
+        when(storage.openResumableUploadObject(any())).thenReturn(new ByteArrayInputStream("upload-part".getBytes()));
+        when(scanner.scan(any(), eq("document.pdf"), eq("application/pdf"), eq(11L))).thenReturn(ScanResult.safe());
+        when(repository.markScanPassed(any(), eq(701L), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn("COMMITTING");
+        when(commits.commit(any())).thenReturn(new ResumableUploadLedgerCommitService.CommitResult(
+            91L, 411L, 211L, "AVAILABLE"
+        ));
+
+        var response = service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ));
+
+        assertThat(response.storageObjectId()).isEqualTo(701L);
+        assertThat(response.state()).isEqualTo("AVAILABLE");
+        verify(authorization).requireAllowed(7L, 503L, FileAction.UPLOAD.permissionCode(), "PROJECT");
+        verify(storage).composeResumableUploadObject(any(), eq("document.pdf"), eq("application/pdf"),
+            eq(11L), eq(CHECKSUM));
+        verify(scanner).scan(any(), eq("document.pdf"), eq("application/pdf"), eq(11L));
+        verify(commits).commit(new ResumableUploadLedgerCommitService.CommitCommand(
+            7L, 503L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")
+        ));
+    }
+
+    @Test
+    void returnsTheEntryToRetryingWhenMinioCannotComposeTheFinalObject() throws Exception {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        ResumableUploadSessionRepository.FinalizationClaim claim = claim();
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(claim);
+        when(storage.composeResumableUploadObject(any(), any(), any(), eq(11L), eq(CHECKSUM)))
+            .thenThrow(new BusinessException(
+                "UPLOAD_FINAL_STORAGE_UNAVAILABLE", "对象存储暂不可用", org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+            ));
+
+        assertThatThrownBy(() -> service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        )))
+            .isInstanceOf(BusinessException.class)
+            .extracting(exception -> ((BusinessException) exception).getCode())
+            .isEqualTo("UPLOAD_FINAL_STORAGE_UNAVAILABLE");
+
+        verify(repository).markRetrying(claim);
+    }
+
+    @Test
+    void retainsTheComposedObjectInScanningWhenClamAvIsUnavailable() throws Exception {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(claim());
+        when(storage.composeResumableUploadObject(any(), any(), any(), eq(11L), eq(CHECKSUM))).thenReturn(object());
+        when(repository.recordComposedObject(any(), any(), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn(new ResumableUploadSessionRepository.ComposedObjectReceipt(701L, "SCANNING"));
+        when(storage.openResumableUploadObject(any())).thenReturn(new ByteArrayInputStream("upload-part".getBytes()));
+        when(scanner.scan(any(), eq("document.pdf"), eq("application/pdf"), eq(11L)))
+            .thenReturn(ScanResult.unavailable("扫描服务暂不可用"));
+
+        var response = service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ));
+
+        assertThat(response.storageObjectId()).isEqualTo(701L);
+        assertThat(response.state()).isEqualTo("SCANNING");
+        verify(repository, never()).markScanPassed(any(), any(), any());
+    }
+
+    @Test
+    void retainsTheComposedObjectInScanningWhenTheObjectCannotBeReadForScanning() throws Exception {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(claim());
+        when(storage.composeResumableUploadObject(any(), any(), any(), eq(11L), eq(CHECKSUM))).thenReturn(object());
+        when(repository.recordComposedObject(any(), any(), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn(new ResumableUploadSessionRepository.ComposedObjectReceipt(701L, "SCANNING"));
+        when(storage.openResumableUploadObject(any())).thenThrow(new BusinessException(
+            "UPLOAD_FINAL_STORAGE_UNAVAILABLE", "对象存储暂不可用", org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+        ));
+
+        var response = service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ));
+
+        assertThat(response.storageObjectId()).isEqualTo(701L);
+        assertThat(response.state()).isEqualTo("SCANNING");
+        verify(storage, never()).removeUncommittedUploadObject(any());
+        verify(repository, never()).markRetrying(any());
+    }
+
+    private static AccessibleProject project() {
+        return new AccessibleProject(503L, "P-503", "测试项目", "OTHER", "ACTIVE", null,
+            "PROJECT_MEMBER", "项目成员");
+    }
+
+    private static ResumableUploadSessionRepository.FinalizationClaim claim() {
+        return new ResumableUploadSessionRepository.FinalizationClaim(
+            new ResumableUploadSessionRepository.FinalizationTarget(
+                SESSION_ID, 503L, 7L, 81L, 44L, null, "document.pdf", "application/pdf", 11L,
+                CHECKSUM, null, "UPLOADING", "UPLOADING", 1, 32L * 1024L * 1024L,
+                Instant.parse("2026-08-10T12:00:00Z")
+            ),
+            List.of(new StorageService.ResumableUploadPartReference(
+                1, "MINIO", "private", "staging/resumable/" + "a".repeat(64) + "/81/1/" + "b".repeat(32),
+                CHECKSUM, 11L
+            ))
+        );
+    }
+
+    private static StorageService.ObjectWriteResult object() {
+        return new StorageService.ObjectWriteResult(
+            "MINIO", "private", "objects/ab/" + "b".repeat(32), "etag", CHECKSUM,
+            "application/pdf", 11L, "c".repeat(64), Instant.parse("2026-08-09T12:00:00Z")
+        );
+    }
+}

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhuoyu-ifc-worker"
+version = "0.1.0"
+description = "Isolated IFC validation and metadata worker for Zhuoyu BIM-LW"
+requires-python = ">=3.10,<3.15"
+dependencies = [
+  "ifcopenshell==0.8.5",
+]
+
+[project.scripts]
+zhuoyu-ifc-worker = "zhuoyu_ifc_worker.cli:entrypoint"
+zhuoyu-ifc-evidence = "zhuoyu_ifc_worker.evidence_cli:entrypoint"
+zhuoyu-ifc-worker-sandbox = "zhuoyu_ifc_worker.runtime_cli:entrypoint"
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8.3,<9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

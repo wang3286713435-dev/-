@@ -1,0 +1,187 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: delivery-app
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  datasource:
+    url: ${DELIVERY_DB_URL:jdbc:mysql://localhost:3306/delivery_platform?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8}
+    username: ${DELIVERY_DB_USERNAME:delivery}
+    password: ${DELIVERY_DB_PASSWORD:delivery123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    time-zone: UTC
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+  mvc:
+    problemdetails:
+      enabled: false
+  servlet:
+    multipart:
+      max-file-size: ${DELIVERY_HTTP_MAX_FILE_SIZE:100MB}
+      max-request-size: ${DELIVERY_HTTP_MAX_REQUEST_SIZE:105MB}
+  task:
+    scheduling:
+      pool:
+        size: ${DELIVERY_SCHEDULING_POOL_SIZE:4}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    org.flywaydb.core: WARN
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+delivery:
+  asset:
+    job-worker:
+      enabled: ${DELIVERY_ASSET_JOB_WORKER_ENABLED:true}
+  collaboration:
+    legacy-workspace-header-enabled: ${DELIVERY_COLLABORATION_LEGACY_WORKSPACE_HEADER_ENABLED:false}
+    viewer-enabled: ${DELIVERY_COLLABORATION_VIEWER_ENABLED:false}
+    external-members-enabled: ${DELIVERY_COLLABORATION_EXTERNAL_MEMBERS_ENABLED:false}
+    team-management-enabled: ${DELIVERY_COLLABORATION_TEAM_MANAGEMENT_ENABLED:false}
+    business-writes-enabled: ${DELIVERY_COLLABORATION_BUSINESS_WRITES_ENABLED:false}
+    model-mutations-enabled: ${DELIVERY_COLLABORATION_MODEL_MUTATIONS_ENABLED:false}
+    asset-share-enabled: ${DELIVERY_COLLABORATION_ASSET_SHARE_ENABLED:false}
+    model-upload:
+      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_ENABLED:false}
+    model-upload-cleanup:
+      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_CLEANUP_ENABLED:false}
+    legacy-file-access:
+      enabled: ${DELIVERY_COLLABORATION_LEGACY_FILE_ACCESS_ENABLED:false}
+  bim-lw:
+    viewer:
+      enabled: ${DELIVERY_BIM_LW_VIEWER_ENABLED:false}
+    maintenance:
+      stale-binding:
+        enabled: ${DELIVERY_BIM_LW_STALE_BINDING_MAINTENANCE_ENABLED:false}
+    submission:
+      enabled: ${DELIVERY_BIM_LW_SUBMISSION_ENABLED:false}
+      worker-build-id: ${DELIVERY_BIM_LW_SUBMISSION_WORKER_BUILD_ID:}
+      converter-version: ${DELIVERY_BIM_LW_SUBMISSION_CONVERTER_VERSION:}
+      config-digest: ${DELIVERY_BIM_LW_SUBMISSION_CONFIG_DIGEST:}
+    remote-gateway:
+      enabled: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_ENABLED:false}
+      token-hmac-key-base64: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TOKEN_HMAC_KEY_BASE64:}
+      staging-root: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_STAGING_ROOT:}
+      publication-root: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_PUBLICATION_ROOT:}
+      publisher-instance-id: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_PUBLISHER_INSTANCE_ID:}
+      expected-agent-build-digest: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_EXPECTED_AGENT_BUILD_DIGEST:}
+      worker-build-id: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_WORKER_BUILD_ID:}
+      converter-version: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_CONVERTER_VERSION:}
+      provider-version: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_PROVIDER_VERSION:}
+      config-digest: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_CONFIG_DIGEST:}
+      lease-seconds: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_LEASE_SECONDS:300}
+      ticket-ttl: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TICKET_TTL:PT2M}
+      transfer-session-ttl: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TRANSFER_SESSION_TTL:PT15M}
+      upload-session-ttl: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_UPLOAD_SESSION_TTL:PT30M}
+      max-clock-skew: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_CLOCK_SKEW:PT2M}
+      replay-retention: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_REPLAY_RETENTION:PT1H}
+      cleanup-authorization-ttl: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_CLEANUP_AUTHORIZATION_TTL:PT15M}
+      publication-reservation-ttl: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_PUBLICATION_RESERVATION_TTL:PT5M}
+      max-tickets: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_TICKETS:32}
+      max-transfer-sessions: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_TRANSFER_SESSIONS:8}
+      max-concurrent-ranges: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_CONCURRENT_RANGES:2}
+      upload-part-size-bytes: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_UPLOAD_PART_SIZE_BYTES:8388608}
+      max-upload-sessions: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_UPLOAD_SESSIONS:4}
+      max-concurrent-parts: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_CONCURRENT_PARTS:2}
+      max-concurrent-parts-per-session: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_CONCURRENT_PARTS_PER_SESSION:2}
+      max-package-bytes: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_MAX_PACKAGE_BYTES:1073741824}
+      fragments-probe-docker-executable: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_FRAGMENTS_PROBE_DOCKER_EXECUTABLE:}
+      fragments-probe-image: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_FRAGMENTS_PROBE_IMAGE:}
+      fragments-probe-timeout: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_FRAGMENTS_PROBE_TIMEOUT:PT10M}
+    activation:
+      worker: ${DELIVERY_BIM_LW_ACTIVATION_WORKER:false}
+      retry: ${DELIVERY_BIM_LW_ACTIVATION_RETRY:false}
+    worker:
+      runtime-executable: ${DELIVERY_BIM_LW_WORKER_RUNTIME_EXECUTABLE:}
+      work-root: ${DELIVERY_BIM_LW_WORKER_WORK_ROOT:}
+      ifc-image: ${DELIVERY_BIM_LW_WORKER_IFC_IMAGE:}
+      ifc-worker-build-id: ${DELIVERY_BIM_LW_WORKER_IFC_BUILD_ID:}
+      fragments-image: ${DELIVERY_BIM_LW_WORKER_FRAGMENTS_IMAGE:}
+      fragments-worker-build-id: ${DELIVERY_BIM_LW_WORKER_FRAGMENTS_BUILD_ID:}
+      host-uid: ${DELIVERY_BIM_LW_WORKER_HOST_UID:-1}
+      host-gid: ${DELIVERY_BIM_LW_WORKER_HOST_GID:-1}
+      max-jobs: ${DELIVERY_BIM_LW_WORKER_MAX_JOBS:1}
+      lease-duration: ${DELIVERY_BIM_LW_WORKER_LEASE_DURATION:PT5M}
+      source-grant-ttl: ${DELIVERY_BIM_LW_WORKER_SOURCE_GRANT_TTL:PT30M}
+      runtime-timeout: ${DELIVERY_BIM_LW_WORKER_RUNTIME_TIMEOUT:PT30M}
+      probe-runtime-timeout: ${DELIVERY_BIM_LW_WORKER_PROBE_RUNTIME_TIMEOUT:PT10M}
+      initial-delay: ${DELIVERY_BIM_LW_WORKER_INITIAL_DELAY:PT30S}
+      poll-delay: ${DELIVERY_BIM_LW_WORKER_POLL_DELAY:PT5S}
+      local-cleanup-batch-size: ${DELIVERY_BIM_LW_WORKER_LOCAL_CLEANUP_BATCH_SIZE:25}
+      local-cleanup-lease-duration: ${DELIVERY_BIM_LW_WORKER_LOCAL_CLEANUP_LEASE_DURATION:PT2M}
+      local-cleanup-initial-delay: ${DELIVERY_BIM_LW_WORKER_LOCAL_CLEANUP_INITIAL_DELAY:PT30S}
+      local-cleanup-poll-delay: ${DELIVERY_BIM_LW_WORKER_LOCAL_CLEANUP_POLL_DELAY:PT30S}
+      local-cleanup-node-identity-file: ${DELIVERY_BIM_LW_WORKER_LOCAL_CLEANUP_NODE_IDENTITY_FILE:/etc/zhuoyu/bim-lw/cleanup-node-id}
+    retry:
+      max-jobs: ${DELIVERY_BIM_LW_RETRY_MAX_JOBS:8}
+      max-attempts: ${DELIVERY_BIM_LW_RETRY_MAX_ATTEMPTS:3}
+      initial-backoff: ${DELIVERY_BIM_LW_RETRY_INITIAL_BACKOFF:PT1M}
+      max-backoff: ${DELIVERY_BIM_LW_RETRY_MAX_BACKOFF:PT1H}
+      initial-delay: ${DELIVERY_BIM_LW_RETRY_INITIAL_DELAY:PT30S}
+      poll-delay: ${DELIVERY_BIM_LW_RETRY_POLL_DELAY:PT30S}
+  mobile:
+    enabled: ${DELIVERY_MOBILE_ENABLED:false}
+    development-password-login:
+      enabled: ${DELIVERY_MOBILE_DEV_PASSWORD_LOGIN_ENABLED:false}
+    registration:
+      enabled: ${DELIVERY_MOBILE_REGISTRATION_ENABLED:false}
+    upload:
+      enabled: ${DELIVERY_MOBILE_UPLOAD_ENABLED:false}
+      scanner-mode: ${DELIVERY_MOBILE_UPLOAD_SCANNER_MODE:STRUCTURAL}
+      require-external-scanner: ${DELIVERY_MOBILE_UPLOAD_REQUIRE_EXTERNAL_SCANNER:false}
+      clamav:
+        host: ${DELIVERY_CLAMAV_HOST:127.0.0.1}
+        port: ${DELIVERY_CLAMAV_PORT:3310}
+        connect-timeout-millis: ${DELIVERY_CLAMAV_CONNECT_TIMEOUT_MILLIS:5000}
+        read-timeout-millis: ${DELIVERY_CLAMAV_READ_TIMEOUT_MILLIS:120000}
+    viewer:
+      enabled: ${DELIVERY_MOBILE_VIEWER_ENABLED:false}
+  security:
+    jwt:
+      issuer: delivery-platform
+      secret: ${DELIVERY_JWT_SECRET:delivery-platform-phase1-secret-key-change-me-2026}
+      access-token-ttl: ${DELIVERY_JWT_ACCESS_TOKEN_TTL:PT15M}
+      refresh-token-ttl: ${DELIVERY_JWT_REFRESH_TOKEN_TTL:P7D}
+  hermes-agent-gateway:
+    enabled: ${HERMES_AGENT_GATEWAY_ENABLED:false}
+    mode: ${HERMES_AGENT_GATEWAY_MODE:openai_compatible}
+    base-url: ${HERMES_AGENT_GATEWAY_BASE_URL:${HERMES_MEMORY_BASE_URL:http://127.0.0.1:8642}}
+    chat-path: ${HERMES_AGENT_GATEWAY_CHAT_PATH:/v1/chat/completions}
+    health-path: ${HERMES_AGENT_GATEWAY_HEALTH_PATH:/health}
+    model: ${HERMES_AGENT_GATEWAY_MODEL:hermes-agent}
+    timeout: ${HERMES_AGENT_GATEWAY_TIMEOUT:PT30S}
+    readonly: ${HERMES_AGENT_GATEWAY_READONLY:true}
+    catalog-only-default: ${HERMES_AGENT_GATEWAY_CATALOG_ONLY_DEFAULT:true}
+    contract-version: ${HERMES_AGENT_GATEWAY_CONTRACT_VERSION:delivery_platform.asset_views.v1.1}
+    service-token: ${HERMES_AGENT_GATEWAY_SERVICE_TOKEN:}
+  storage:
+    objectification:
+      queue-worker:
+        enabled: ${DELIVERY_STORAGE_OBJECTIFICATION_QUEUE_WORKER_ENABLED:true}
+    minio:
+      enabled: ${DELIVERY_MINIO_ENABLED:true}
+      endpoint: ${DELIVERY_MINIO_ENDPOINT:http://127.0.0.1:19000}
+      access-key: ${DELIVERY_MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${DELIVERY_MINIO_SECRET_KEY:minioadmin123}
+      default-bucket: ${DELIVERY_MINIO_DEFAULT_BUCKET:delivery-m3a-smoke}
+    s3-compatible:
+      enabled: ${DELIVERY_S3_COMPATIBLE_ENABLED:false}
+      endpoint: ${DELIVERY_S3_COMPATIBLE_ENDPOINT:}
+      access-key: ${DELIVERY_S3_COMPATIBLE_ACCESS_KEY:}
+      secret-key: ${DELIVERY_S3_COMPATIBLE_SECRET_KEY:}
+      default-bucket: ${DELIVERY_S3_COMPATIBLE_DEFAULT_BUCKET:}

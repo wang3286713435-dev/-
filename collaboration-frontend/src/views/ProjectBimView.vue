@@ -1,0 +1,69 @@
+<template>
+  <WorkspaceShell
+    v-if="validProjectId"
+    :project-id="projectId"
+    :project-name="context?.projectName || workspaceSession?.projectName"
+    :role-name="context?.roleName || workspaceSession?.roleName"
+    :permissions="context?.permissions"
+    :bim-ready="false"
+  >
+    <section class="workspace-view workspace-view--bim" :aria-busy="pageState === 'loading'">
+      <header class="page-heading page-heading--compact">
+        <div>
+          <p class="eyebrow">BIM 协同</p>
+          <h1>项目模型</h1>
+          <p>模型元数据继续由项目管理平台统一管理。</p>
+        </div>
+        <p class="project-lock project-lock--heading"><span aria-hidden="true" />已锁定当前项目</p>
+      </header>
+
+      <section v-if="pageState === 'loading'" class="workspace-state" aria-live="polite">
+        <div class="spinner spinner--blue" aria-hidden="true" />
+        <h2>正在确认项目权限</h2>
+        <p>页面刷新后会从服务器重新校验，不依赖浏览器保存的令牌。</p>
+      </section>
+
+      <section v-else-if="pageState === 'ready'" class="workspace-state" role="status">
+        <div class="state-icon" aria-hidden="true">i</div>
+        <h2>模型预览尚未开放</h2>
+        <p>当前阶段只验收统一账号和项目隔离，不会签发旧 Viewer 票据，也不会创建 BIM-LW 任务。</p>
+        <RouterLink class="primary-button" :to="{ name: 'project-overview', params: { projectId } }">
+          返回项目概览
+        </RouterLink>
+      </section>
+
+      <section v-else class="workspace-state" role="alert">
+        <div class="state-icon" aria-hidden="true">!</div>
+        <h2>{{ pageState === 'expired' ? '项目会话已失效' : '项目权限校验失败' }}</h2>
+        <p>{{ errorMessage }}</p>
+        <button v-if="pageState === 'error'" type="button" class="primary-button" @click="loadWorkspace">
+          重新校验
+        </button>
+        <RouterLink v-else class="primary-button" to="/projects">返回项目大厅</RouterLink>
+      </section>
+    </section>
+  </WorkspaceShell>
+
+  <main v-else class="auth-page auth-page--compact">
+    <section class="auth-panel inline-state" role="alert">
+      <h1>项目地址无效</h1>
+      <p>请返回项目大厅，重新选择一个已授权项目。</p>
+      <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+    </section>
+  </main>
+</template>
+
+<script setup lang="ts">
+import WorkspaceShell from '@/components/WorkspaceShell.vue';
+import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
+
+const {
+  projectId,
+  validProjectId,
+  pageState,
+  workspaceSession,
+  context,
+  errorMessage,
+  loadWorkspace
+} = useProjectWorkspace();
+</script>

@@ -1,0 +1,11 @@
+{
+  "metadata": {
+    "contractVersion": "bim-worker-control/1",
+    "requestId": "bimrequest_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sentAt": "2026-08-08T00:00:06Z"
+  },
+  "authorizationHandle": "bimcleanupauth_9999999999999999999999999999999999999999999999999999999999999999",
+  "receiptHandle": "bimcleanupack_3333333333333333333333333333333333333333333333333333333333333333",
+  "result": "DELETED",
+  "serverTime": "2026-08-08T00:00:06Z"
+}

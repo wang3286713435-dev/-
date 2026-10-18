@@ -1,0 +1,19 @@
+{
+  "metadata": {
+    "contractVersion": "bim-worker-control/1",
+    "requestId": "bimrequest_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sentAt": "2026-08-08T00:00:00Z"
+  },
+  "binding": {
+    "nodeId": "bimnode_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attemptHandle": "bimattempt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "leaseEpoch": 7,
+    "fencingTokenDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "batchHandle": "bimbatch_6666666666666666666666666666666666666666666666666666666666666666",
+  "commandHandle": "bimcmd_2222222222222222222222222222222222222222222222222222222222222222",
+  "state": "UPLOAD_COMPLETE",
+  "inventoryDigest": "9999999999999999999999999999999999999999999999999999999999999999",
+  "idempotentReplay": false,
+  "serverTime": "2026-08-08T00:00:02Z"
+}

@@ -1,0 +1,35 @@
+server:
+  address: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_BIND_ADDRESS:127.0.0.1}
+  port: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_PORT:18443}
+  ssl:
+    enabled: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_ENABLED:true}
+    client-auth: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_CLIENT_AUTH:need}
+    key-store: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_KEY_STORE:}
+    key-store-password: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_KEY_STORE_PASSWORD:}
+    trust-store: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_TRUST_STORE:}
+    trust-store-password: ${DELIVERY_BIM_LW_REMOTE_GATEWAY_TLS_TRUST_STORE_PASSWORD:}
+
+spring:
+  flyway:
+    enabled: false
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+delivery:
+  asset:
+    job-worker:
+      enabled: false
+  storage:
+    objectification:
+      queue-worker:
+        enabled: false
+  bim-lw:
+    activation:
+      worker: false
+      retry: false
+  mobile:
+    enabled: false

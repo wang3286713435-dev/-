@@ -1,0 +1,75 @@
+import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+import {
+  assertCollaborationMessagingOperations,
+  assertMobileMessagingOperations,
+  assertMobileUnifiedFileAccessOperations,
+  assertCollaborationFileManagerM1Operations,
+  assertCollaborationFileManagerM2Operations,
+  assertProjectContractQueryOperations,
+  assertResumableUploadOperations,
+  assertFileDeliveryOperations,
+  assertBimLwViewerOperations,
+  renderCollaborationContracts,
+  renderProjectContractContracts,
+  renderResumableUploadContracts,
+  renderFileDeliveryContracts,
+  renderBimLwViewerContracts,
+  renderUnifiedFileContracts,
+  type OpenApiDocument
+} from './openapi-generator.js';
+
+const sourceUrl = process.env.PLATFORM_OPENAPI_URL ?? 'http://127.0.0.1:18184/v3/api-docs';
+const response = await fetch(sourceUrl);
+if (!response.ok) {
+  throw new Error(`OpenAPI request failed with HTTP ${response.status}`);
+}
+const document = await response.json() as OpenApiDocument;
+assertMobileUnifiedFileAccessOperations(document);
+assertCollaborationFileManagerM1Operations(document);
+assertCollaborationFileManagerM2Operations(document);
+assertCollaborationMessagingOperations(document);
+assertMobileMessagingOperations(document);
+assertProjectContractQueryOperations(document);
+assertResumableUploadOperations(document);
+assertFileDeliveryOperations(document);
+assertBimLwViewerOperations(document);
+const unifiedFileContracts = renderUnifiedFileContracts(document);
+const collaborationContracts = renderCollaborationContracts(document);
+const projectContractContracts = renderProjectContractContracts(document);
+const resumableUploadContracts = renderResumableUploadContracts(document);
+const fileDeliveryContracts = renderFileDeliveryContracts(document);
+const bimLwViewerContracts = renderBimLwViewerContracts(document);
+await Promise.all([
+  writeFile(
+    resolve('src/generated/unified-file-contracts.ts'),
+    unifiedFileContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/collaboration-contracts.ts'),
+    collaborationContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/project-contracts.ts'),
+    projectContractContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/resumable-upload-contracts.ts'),
+    resumableUploadContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/file-delivery-contracts.ts'),
+    fileDeliveryContracts,
+    'utf8'
+  ),
+  writeFile(
+    resolve('src/generated/bim-lw-viewer-contracts.ts'),
+    bimLwViewerContracts,
+    'utf8'
+  )
+]);

@@ -1,0 +1,311 @@
+package com.zhuoyu.delivery.app.bimlw;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.ResolvedSource;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.SourceKind;
+import com.zhuoyu.delivery.integration.collaboration.UnifiedFileOpaqueCodec;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExplicitRetryPort;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
+import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
+import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+
+class BimLwV2FilePreviewApplicationServiceTest {
+
+    private DataHubBimLwV2FilePreviewSourceResolver sources;
+    private BimLwV2FilePreviewJobReader jobs;
+    private BimLwV2FileSubmissionService submissions;
+    private BimLwV2SubmissionProperties submissionProperties;
+    private BimLwV2ViewerAccessService viewer;
+    private BimLwV2ExplicitRetryPort retries;
+    private AuditLogApplicationService audit;
+    private BimLwV2FilePreviewApplicationService service;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        sources = mock(DataHubBimLwV2FilePreviewSourceResolver.class);
+        jobs = mock(BimLwV2FilePreviewJobReader.class);
+        submissions = mock(BimLwV2FileSubmissionService.class);
+        submissionProperties = new BimLwV2SubmissionProperties();
+        viewer = mock(BimLwV2ViewerAccessService.class);
+        retries = mock(BimLwV2ExplicitRetryPort.class);
+        audit = mock(AuditLogApplicationService.class);
+        ObjectProvider<BimLwV2ExplicitRetryPort> retryProvider = mock(ObjectProvider.class);
+        when(retryProvider.getIfAvailable()).thenReturn(retries);
+        service = new BimLwV2FilePreviewApplicationService(
+            sources,
+            jobs,
+            submissions,
+            submissionProperties,
+            viewer,
+            retryProvider,
+            new UnifiedFileOpaqueCodec(),
+            audit
+        );
+        when(sources.resolve(505L, fileHandle())).thenReturn(source());
+    }
+
+    @Test
+    void openReadyIssuesExactlyOneLaunchWithoutCreatingAJob() {
+        when(viewer.isReadyForSource(7L, 505L, 74L, 73_341L, 11_458L))
+            .thenReturn(true);
+        when(viewer.issueLaunchForSource(
+            7L, 505L, 74L, 73_341L, 11_458L, BimLwV2ViewerSurface.COLLAB
+        )).thenReturn(launch());
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
+        assertThat(result.viewerLaunch()).isNotNull();
+        assertThat(result.viewerLaunch().projectId()).isEqualTo(result.projectId());
+        assertThat(result.viewerLaunch().modelId()).isEqualTo(result.modelId());
+        assertThat(result.viewerLaunch().revisionId()).isEqualTo(result.revisionId());
+        assertThat(result.viewerLaunch().launchCode()).isEqualTo(launch().launchCode());
+        verify(submissions, never()).submit(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void statusNeverIssuesViewerLaunch() {
+        when(viewer.isReadyForSource(7L, 505L, 74L, 73_341L, 11_458L))
+            .thenReturn(true);
+
+        BimLwDtos.FileModelPreviewResult result = service.status(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
+        assertThat(result.viewerLaunch()).isNull();
+        verify(viewer, never()).issueLaunchForSource(
+            anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), any()
+        );
+    }
+
+    @Test
+    void disabledSubmissionReturnsQueuePausedWithoutWriting() {
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.empty());
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state())
+            .isEqualTo(BimLwDtos.ModelPreviewState.QUEUE_PAUSED);
+        verify(submissions, never()).submitExact(anyLong(), any());
+    }
+
+    @Test
+    void firstOpenCreatesOneExactJobAndReturnsQueued() {
+        enableSubmission();
+        readyIs(false);
+        when(jobs.find(source().exactSource()))
+            .thenReturn(Optional.empty())
+            .thenReturn(Optional.of(pendingJob()));
+        when(submissions.submitExact(7L, source().expectedSubmissionSource()))
+            .thenReturn(new BimLwV2FileSubmissionService.SubmissionResult(
+                1L, 505L, 74L, 18_497L, 73_341L, 11_458L,
+                "IFC", "V1", "PENDING"
+            ));
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
+        assertThat(result.pollAfterMs()).isEqualTo(2_000);
+        assertThat(result.phase()).isEqualTo("QUEUED");
+        assertThat(result.progressUpdatedAt())
+            .isEqualTo(Instant.parse("2026-08-20T10:15:30Z"));
+        assertThat(result.progressBasisPoints()).isNull();
+        assertThat(result.totalUnits()).isNull();
+        assertThat(result.progressStaleAfterMs()).isEqualTo(120_000);
+        verify(submissions).submitExact(7L, source().expectedSubmissionSource());
+    }
+
+    @Test
+    void approvedFeatureFlagWithoutProjectAdmissionReturnsQueuePaused() {
+        enableSubmission();
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.empty());
+        when(submissions.submitExact(7L, source().expectedSubmissionSource()))
+            .thenThrow(new BusinessException(
+                "BIM_LW_QUEUE_PAUSED",
+                "当前项目的轻量化队列尚未开放",
+                org.springframework.http.HttpStatus.CONFLICT
+            ));
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUE_PAUSED);
+        assertThat(result.jobId()).isNull();
+    }
+
+    @Test
+    void failedOpenNeverRetriesImplicitly() {
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()));
+
+        BimLwDtos.FileModelPreviewResult result = service.open(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.FAILED);
+        verify(retries, never()).requeue(any());
+        verify(submissions, never()).submitExact(anyLong(), any());
+    }
+
+    @Test
+    void explicitRetryUsesExistingAdmissionPortAndNeverCreatesANewJob() {
+        readyIs(false);
+        when(jobs.find(source().exactSource()))
+            .thenReturn(Optional.of(failedJob()))
+            .thenReturn(Optional.of(pendingJob()));
+        when(retries.requeue(any())).thenReturn(
+            BimLwV2ExplicitRetryPort.ExplicitRetryResult.REQUEUED
+        );
+
+        BimLwDtos.FileModelPreviewResult result = service.retry(
+            7L, 505L, fileHandle(), allActions()
+        );
+
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
+        verify(retries).requeue(any());
+        verify(submissions, never()).submitExact(anyLong(), any());
+    }
+
+    @Test
+    void rejectsSubmissionWhenCurrentVersionDriftsBeforeCommit() {
+        enableSubmission();
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.empty());
+        when(submissions.submitExact(7L, source().expectedSubmissionSource()))
+            .thenThrow(new BusinessException(
+                "BIM_LW_SOURCE_CHANGED",
+                "当前模型版本已变化，请刷新后重试",
+                org.springframework.http.HttpStatus.CONFLICT
+            ));
+
+        assertThatThrownBy(() -> service.open(
+            7L, 505L, fileHandle(), allActions()
+        )).isInstanceOf(BusinessException.class)
+            .hasMessageContaining("版本已变化");
+    }
+
+    @Test
+    void mapsOnlyPersistedLifecycleStagesWithoutInventingPercentages() {
+        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("PENDING"))
+            .isEqualTo("QUEUED");
+        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("RUNNING"))
+            .isEqualTo("CONVERTING");
+        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("VALIDATING"))
+            .isEqualTo("VALIDATING");
+        assertThat(BimLwV2FilePreviewApplicationService.progressPhase("PUBLISHING"))
+            .isEqualTo("PUBLISHING_READY");
+        assertThatThrownBy(() ->
+            BimLwV2FilePreviewApplicationService.progressPhase("SUCCEEDED")
+        ).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private void enableSubmission() {
+        submissionProperties.setEnabled(true);
+        submissionProperties.setWorkerBuildId("sha256:" + "1".repeat(64));
+        submissionProperties.setConverterVersion("ifc-converter-1");
+        submissionProperties.setConfigDigest("2".repeat(64));
+    }
+
+    private void readyIs(boolean ready) {
+        when(viewer.isReadyForSource(7L, 505L, 74L, 73_341L, 11_458L))
+            .thenReturn(ready);
+    }
+
+    private static ResolvedSource source() {
+        return new ResolvedSource(
+            SourceKind.ELIGIBLE,
+            505L,
+            fileHandle(),
+            "crh_" + "a".repeat(64),
+            18_497L,
+            73_341L,
+            61_964L,
+            11_458L,
+            9_001L,
+            "b".repeat(64),
+            1_024L,
+            "application/ifc",
+            74L,
+            "bmm_" + "c".repeat(64),
+            "bmr_" + "d".repeat(64),
+            null,
+            null
+        );
+    }
+
+    private static JobSnapshot pendingJob() {
+        return new JobSnapshot(
+            1L,
+            74L,
+            73_341L,
+            "PENDING",
+            null,
+            null,
+            false,
+            Instant.parse("2026-08-20T10:15:30Z")
+        );
+    }
+
+    private static JobSnapshot failedJob() {
+        return new JobSnapshot(
+            1L,
+            74L,
+            73_341L,
+            "RETRYABLE_FAILED",
+            "IFC_PARSE_FAILED",
+            "provider detail that must not escape",
+            true,
+            Instant.parse("2026-08-20T10:15:30Z")
+        );
+    }
+
+    private static BimLwDtos.ViewerLaunch launch() {
+        return new BimLwDtos.ViewerLaunch(
+            "bimlaunch_0123456789abcdef",
+            "505",
+            "74",
+            "73341",
+            "e".repeat(64),
+            Instant.parse("2026-08-19T10:00:00Z"),
+            Set.of(BimLwDtos.ViewerAction.VIEW_MODEL)
+        );
+    }
+
+    private static Set<BimLwDtos.ModelPreviewAction> allActions() {
+        return Set.of(BimLwDtos.ModelPreviewAction.values());
+    }
+
+    private static String fileHandle() {
+        return "cfh_123e4567-e89b-12d3-a456-426614174000";
+    }
+}

@@ -1,0 +1,25 @@
+# FILE-DELIVERY-1 Tencent COS private cache. Keep both switches false until
+# an isolated test bucket has passed and a separate release is approved.
+delivery.file-delivery.enabled=false
+delivery.file-delivery.worker-enabled=false
+delivery.file-delivery.cos.enabled=false
+delivery.file-delivery.public-base-url=https://download.zhuoyusmart.top
+delivery.file-delivery.share-secret=<generate-with-configure-helper>
+delivery.file-delivery.extract-code-encryption.active-key-version=v1
+delivery.file-delivery.extract-code-encryption.keys.v1=<generate-with-configure-helper>
+delivery.file-delivery.cos.region=<cos-region>
+delivery.file-delivery.cos.bucket=<private-test-bucket-with-appid-suffix>
+delivery.file-delivery.cos.prefix=datahub-file-delivery
+delivery.file-delivery.cos.secret-id=<read-from-private-local-file-only>
+delivery.file-delivery.cos.secret-key=<read-from-private-local-file-only>
+delivery.file-delivery.signed-url-ttl=PT5M
+delivery.file-delivery.share-access-session-ttl=PT10M
+delivery.file-delivery.part-size-bytes=16777216
+delivery.file-delivery.max-concurrent-files=1
+delivery.file-delivery.max-concurrent-parts=2
+delivery.file-delivery.max-in-flight-bytes=67108864
+# 0 means no application-side throttle; the physical uplink remains the ceiling.
+delivery.file-delivery.max-bytes-per-second=0
+delivery.file-delivery.quota.hard-limit-bytes=214748364800
+delivery.file-delivery.quota.cleanup-trigger-bytes=193273528320
+delivery.file-delivery.quota.cleanup-target-bytes=171798691840

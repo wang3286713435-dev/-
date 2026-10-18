@@ -1,0 +1,73 @@
+{
+  "metadata": {
+    "contractVersion": "bim-worker-control/1",
+    "requestId": "bimrequest_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sentAt": "2026-08-08T00:00:00Z"
+  },
+  "binding": {
+    "nodeId": "bimnode_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attemptHandle": "bimattempt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "leaseEpoch": 7,
+    "fencingTokenDigest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "attemptCredential": "bimcred_1111111111111111111111111111111111111111111111111111111111111111",
+  "commandHandle": "bimcmd_2222222222222222222222222222222222222222222222222222222222222222",
+  "packageSchemaVersion": "bim-lw-artifact-set/3",
+  "members": [
+    {
+      "slot": "FRAGMENTS_MODEL",
+      "sizeBytes": 10485760,
+      "contentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "mimeType": "application/octet-stream"
+    },
+    {
+      "slot": "PROPERTIES",
+      "sizeBytes": 2097152,
+      "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "mimeType": "application/json"
+    },
+    {
+      "slot": "RELATIONS",
+      "sizeBytes": 2097153,
+      "contentSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "mimeType": "application/json"
+    },
+    {
+      "slot": "COMPONENT_INDEX",
+      "sizeBytes": 2097154,
+      "contentSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "mimeType": "application/json"
+    },
+    {
+      "slot": "MODEL_METADATA",
+      "sizeBytes": 8192,
+      "contentSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "mimeType": "application/json"
+    },
+    {
+      "slot": "QUALITY_REPORT",
+      "sizeBytes": 8193,
+      "contentSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "mimeType": "application/json"
+    },
+    {
+      "slot": "THUMBNAIL_IMAGE",
+      "sizeBytes": 131072,
+      "contentSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "mimeType": "image/png"
+    },
+    {
+      "slot": "PREVIEW_IMAGE",
+      "sizeBytes": 524288,
+      "contentSha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "mimeType": "image/png"
+    },
+    {
+      "slot": "CANDIDATE_MANIFEST",
+      "sizeBytes": 16384,
+      "contentSha256": "8888888888888888888888888888888888888888888888888888888888888888",
+      "mimeType": "application/json"
+    }
+  ],
+  "inventoryDigest": "9999999999999999999999999999999999999999999999999999999999999999"
+}

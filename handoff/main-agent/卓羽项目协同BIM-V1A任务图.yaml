@@ -1,0 +1,916 @@
+version: "1.0"
+product: "卓羽项目协同"
+batch: "COLLAB-BIM-V1A"
+name: "模型版本、项目文件、工程树与经营权限"
+updatedAt: "2026-07-22"
+status: "IN_PROGRESS"
+implementationAuthorized: true
+userDecisionRequired: "ACCEPTED_2026-07-20"
+formalRelease: "NOT_STARTED"
+releaseRule: "先报告，不直接发布；正式 8080 切换必须另获用户明确批准"
+
+source:
+  spec: "docs/superpowers/specs/2026-07-20-collaboration-model-revision-business-boundary-design.md"
+  userConfirmedSpecCommit: "618c8cbcd158d52bbae16383464fcb9039ce682d"
+  specStatusUpdate: "随本计划提交；不把旧提交误写成当前文件指纹"
+  plan: "docs/superpowers/plans/2026-07-20-collaboration-bim-v1a-model-revision-implementation-plan.md"
+  integrationGateBaseSha: "65be324ce2a6de49459cec1d1bd85d55c53df2b3"
+  requiredImplementationBaseline: "main@65be324ce2a6de49459cec1d1bd85d55c53df2b3"
+  mainIntegratedCodeBaseline: "main@83696be629f287b473737673ac7c990190953b50"
+
+decision: >-
+  书面规格与任务图已由用户确认，授权从 Loop A 开始开发。
+  本批完成项目文件、模型新增、模型版本历史、按版本 Viewer、工程树挂接和负责人经营页面；
+  质量问题、小程序、企业微信和正式发布不属于本批。多分支集成门禁已在
+  main@65be324 完成；M3Y-5A/V55、协同安全候选、V56-V58 和 BASE-0/CONTRACT-0
+  共享契约现已合入 main。SHARED-REV、SHARED-OBJECT-BIND、SHARED-BIZ、
+  SHARED-TREE、SHARED-UPLOAD、SHARED-VIEWER 和 SHARED-ACCESS 已在 main 完成，
+  FOUNDATION-GATE 已通过 18184 空库与正式结构隔离快照验证。协同侧后续
+  只同步 main 明确白名单的共享窄提交并继续协同专属实现。
+
+executionState:
+  currentLoop: "SHARED_FOUNDATION_DONE_COLLAB_ROUTES_READY"
+  startedAt: "2026-07-20"
+  mainGate: "PASSED_MAIN_83696BE6_SHARED_FOUNDATION"
+  developmentBranch: "codex/collaboration-bim-v1a-loopb"
+  developmentWorktree: "/Users/vc/.codex/worktrees/collaboration-bim-v1a-loopb/数字化交付平台"
+  formalRelease: "NOT_STARTED"
+
+preGateWork:
+  status: "CANDIDATE_READY"
+  purpose: "只推进与 M3Y-4/miniapp 不重叠且不依赖正式迁移号的准备工作"
+  allowed:
+    - "独立 WorkspaceAccessService/Context 与单元测试，不接旧入口"
+    - "DefaultProjectRoleCatalog 权限白名单与单元测试"
+    - "协同前端 raw PUT、ApiError.data、workspace composable 与 API 类型契约"
+    - "无编号迁移申请、预检 SQL 和契约文档"
+  completionRule: "只能形成可复核候选；MAIN-M3Y4-GATE 和 CONTRACT-0 未完成前不得宣称 COLLAB-ACCESS/FE-CONTRACT 完成"
+  forbidden:
+    - "修改 CollaborationApplicationService.java"
+    - "修改 Viewer、Storage、SecurityConfig 或正式 Flyway"
+    - "停止或覆盖 miniapp 占用的 18184"
+
+preGateEvidence:
+  backend:
+    command: "cd backend && ./mvnw -pl delivery-collaboration -am test"
+    result: "PASS; delivery-collaboration 273 tests, 0 failures, 0 errors, 2 environment skips"
+    workspaceAccess: "11/11 PASS"
+    roleCatalog: "4/4 PASS"
+  frontend:
+    tests: "178/178 PASS"
+    typecheck: "PASS"
+    build: "PASS"
+  securityReview: "P0=0; P1=0 for pre-gate candidate code and SQL"
+  frontendReview: "P0=0; P1=0; P2=0 after workspace lifecycle race fixes"
+  migration: "无编号 SQL 候选；未写 Flyway、未执行任何数据库"
+  integrationBoundary: >-
+    WorkspaceAccessService 尚未接入生产 Controller；CONTRACT-0、main 共享基线与路由级负向测试完成前，
+    COLLAB-ACCESS、COLLAB-PERM、FE-CONTRACT 均保持 BLOCKED，不能宣称可上线。
+
+currentCandidateEvidence:
+  baseline: "main@83696be629f287b473737673ac7c990190953b50"
+  backend:
+    command: "cd backend && ./mvnw -pl delivery-app -am test"
+    result: "PASS; 统一 reactor 402 tests；0 failures, 0 errors, 2 environment skips"
+    additions:
+      - "保护权限防提权 7 项新测试"
+      - "ProjectOwnerActionGuard 6 项新测试"
+      - "工程树服务与 Controller 6 项新测试"
+  frontend:
+    tests: "180/180 PASS"
+    typecheck: "PASS"
+    build: "PASS"
+    addition: "工程树 workspace API 契约 2 项新测试"
+  runtimeBoundary: >-
+    EngineeringTreeGateway 的 MasterData adapter、Core 精确白名单、V56-V58 与共享契约已合入 main，
+    并在 18184 隔离快照库和空库验证。文件、模型、经营等后续协同业务路由尚未实现；
+    本状态不代表正式发布，8080、正式数据库和静态站点均未切换。
+
+statusLegend:
+  DONE: "已完成且有证据"
+  CANDIDATE_READY: "不冲突候选已完成，但尚未接入或通过 main 集成门禁"
+  REVIEW: "等待用户确认"
+  READY: "依赖已满足，可启动"
+  IN_PROGRESS: "正在执行"
+  BLOCKED: "等待前置任务"
+  WAITING_MAIN: "等待 main agent 裁决或合入"
+  WAITING_EXTERNAL: "等待外部处理资源或真实 fixture"
+  WAITING_USER_APPROVAL: "必须由用户明确批准"
+  FUTURE: "后续独立批次"
+
+scope:
+  included:
+    - "当前项目普通文件列表、预览和下载"
+    - "新增逻辑模型并生成 V1"
+    - "为同一逻辑模型上传 V2/V3，保留上传人、时间、备注和状态"
+    - "失败版本保留且不替换旧当前版本"
+    - "按 revisionId 绑定下载票据、Viewer 任务和历史查看"
+    - "存在 ACTIVE 非 ROOT 工程节点时可选挂接"
+    - "项目负责人维护现有预算、合同额和回款台账"
+    - "普通员工经营字段后端零暴露"
+    - "1440/1024/390 响应式 Web"
+  excluded:
+    - "质量问题页面和数据库模型"
+    - "模型几何差异与构件增删改分析"
+    - "成本、发票、供应商付款和应付账款系统"
+    - "微信小程序和企业微信入口"
+    - "项目管理平台 frontend/** 改造"
+    - "正式 8080、正式数据库和正式发布"
+
+hardBoundaries:
+  collaborationAgent:
+    branch: "协同功能分支"
+    allowedPaths:
+      - "backend/delivery-collaboration/**"
+      - "collaboration-frontend/**"
+      - "scripts/dev/check-collaboration-bim-v1a-*.sh"
+      - "docs/superpowers/specs/2026-07-20-collaboration-model-revision-business-boundary-design.md"
+      - "docs/superpowers/plans/2026-07-20-collaboration-bim-v1a-model-revision-implementation-plan.md"
+      - "handoff/main-agent/卓羽项目协同BIM-V1A任务图.yaml"
+      - "handoff/main-agent/COLLAB-BIM-V1A迁移申请与SQL候选.*"
+      - "handoff/test-agent/卓羽项目协同BIM-V1A*"
+    forbiddenPaths:
+      - "frontend/**"
+      - "backend/delivery-app/src/main/resources/db/migration/**"
+      - "backend/delivery-core/**"
+      - "backend/delivery-shared/**"
+      - "backend/delivery-data-steward/**"
+      - "backend/delivery-master-data/**"
+      - "backend/delivery-visualization-adapter/**"
+      - "handoff/test-agent/latest-report.md"
+  mainAgent:
+    owns:
+      - "所有正式 Flyway 版本号和迁移文件"
+      - "共享版本、存储、Viewer、经营、工程树和 Core 安全配置"
+      - "18184 统一 JAR、fresh/snapshot 迁移与双端回归"
+    forbidden:
+      - "未获用户批准直接替换正式 8080"
+  testAgent:
+    rule: "只测试冻结候选；候选指纹变化即退回集成门禁"
+
+environments:
+  collaborationBackend:
+    port: 18081
+    flywayEnabled: false
+    mysqlPortSuggested: 13317
+    databasePattern: "delivery_platform_collab_bim_v1a_%"
+    databaseAccount: "DML_ONLY"
+  collaborationFrontend:
+    port: 15174
+    path: "collaboration-frontend/**"
+  mainUnifiedCandidate:
+    port: 18184
+    owner: "MAIN"
+    databases:
+      - "FRESH_ISOLATED"
+      - "FORMAL_SCHEMA_CONTROLLED_SNAPSHOT"
+  formal:
+    backendPortForbidden: 8080
+    databaseFlywayForbidden: true
+    deploymentMutationForbidden: true
+
+databaseDecision:
+  migrationRequired: true
+  flywayVersion:
+    expand: "V56"
+    backfill: "V57"
+    constraints: "V58"
+  V51ReservedBy: "M3Y-4"
+  reservedSchemaVersions:
+    - "V52 miniapp-v1 mobile foundation"
+    - "V53 miniapp upload hardening"
+    - "V54 miniapp BIM source object version"
+  miniappProductStatus: "HELD_NOT_IN_MAIN"
+  V55ReservedBy: "M3Y-5A object primary logical directory"
+  collaborationDeliverable: "迁移申请、无编号 SQL 候选、预检 SQL、兼容与清理说明"
+  mainDeliverable: "由 MAIN_SHARED_INTEGRATOR 生成 V56-V58，并在 fresh 与 snapshot 候选库验证"
+  strategy: "expand -> 保守回填或治理清单 -> constraints；候选阶段不对正式库执行 down"
+
+activeConflicts:
+  m3y5a:
+    integrationBaseSha: "65be324ce2a6de49459cec1d1bd85d55c53df2b3"
+    status: "COMMITTED_AS_C3F90EF4_V55_ISOLATED_ACCEPTANCE_PASSED"
+    occupied:
+      - "V55"
+      - "AssetApplicationService.java"
+      - "CatalogApplicationService.java"
+      - "ControlledNas*"
+      - "LogicalDirectory*"
+      - "StorageService.java"
+      - "frontend/**"
+    rule: "协同分支不触碰上述文件，不引用 main 未提交的开发现场"
+  miniapp:
+    branch: "codex/miniapp-v1"
+    integrationDecision: "PRODUCT_HELD_SCHEMA_V52_V54_RESERVED"
+    occupied:
+      - "V52-V54"
+      - "StorageService.java"
+      - "CollaborationApplicationService.java"
+      - "VisualizationAdapterApplicationService.java"
+      - "GlandarModelOutputAccessService.java"
+      - "LightweightJobRepository.java"
+    rule: "新 main 仅保留 V52-V54 schema；小程序产品代码须修复历史 READY Viewer 回归后重新过门禁，协同旧分支不得摘取小程序宽提交"
+
+mainActionRequired:
+  title: "FOUNDATION-GATE 已关闭，协同分支可按白名单继续业务路由"
+  request:
+    - "以 main@83696be629f287b473737673ac7c990190953b50 作为已验证共享代码基线"
+    - "M3Y-5A 只使用 V55；COLLAB-BIM-V1A 只使用 V56-V58"
+    - "协同 HEAD 1589f4ef 先同步 28ebaa65 补齐 V55，再按 sharedIntegration.allowedSyncCommits 顺序摘取"
+    - "继续 COLLAB-FACADE、COLLAB-UPLOAD 和 COLLAB-ASSET-TICKET，不得越过共享门面直连存储或 Viewer 库"
+    - "继续实现文件、模型、经营业务路由时仍须遵守项目隔离和正式环境禁改边界"
+  forbidden:
+    - "不得因为完成门禁就发布 V51、启动正式全项目对象化或切换 8080"
+
+contractDecisions:
+  identityHeader: "X-Collaboration-Session"
+  uploadCapabilityHeader: "X-Collaboration-Upload-Ticket"
+  uploadCapabilityRule: "短时、单次、非身份凭证、日志脱敏"
+  assetContentPath: "/api/collaboration/asset-content/{handle}"
+  viewerContentPath: "/api/collaboration/viewer-assets/{handle}/..."
+  contentReadRule: "每次普通读取和 Range 都重验 workspace、member、authVersion、action、revision/object/checksum"
+  businessConflict:
+    httpStatus: 409
+    code: "COLLAB_BUSINESS_VERSION_CONFLICT"
+    responseData: "LATEST_BUSINESS_PROFILE"
+  businessMoneySerialization: "BIGDECIMAL_AS_EXACT_DECIMAL_TEXT"
+  protectedActions:
+    - "BUSINESS:VIEW"
+    - "BUSINESS:EDIT"
+    - "BIM:MOVE_NODE"
+    - "BIM:ARCHIVE"
+    - "BIM:RESTORE"
+  externalAssetAccess: "DENY_BY_DEFAULT"
+  engineeringTreeResponse: "隐藏 ROOT 的嵌套树；仅 ACTIVE 非 ROOT；字段 id,parentId,code,name,pathLabel,children；仅 ROOT 时空数组"
+
+sharedIntegration:
+  status: "DONE"
+  verifiedOn: "18184_WITH_ISOLATED_SNAPSHOT_AND_FRESH_DATABASE"
+  allowedSyncCommits:
+    v55Prerequisite: "28ebaa65d61e0891d95d55896bb20f4afe44a0e1"
+    migration: "54ad0362"
+    contractsAndGateway: "1e78c289"
+    revisionFoundation: "08b91a08559c4ae623230e38bb060f3c77aa9bd7"
+    engineeringTreeFacade: "224c9d4691f838464dbb15c2f8b4af9e7a7c9157"
+    revisionContentAccess: "956725172490e0e8ff1ef99334430560650d6254"
+    businessVersioning: "cb31c0f03959806d19fd2dceecdb29c5ee76d4a6"
+    stagedUpload: "962313a516e6ab86f3c9c63976212e16dabcce81"
+    revisionViewerBinding: "f757ec0f2510f868a611e2d6e10828f914edc83e"
+    v57LegacyViewerCorrection: "83696be629f287b473737673ac7c990190953b50"
+  evidence:
+    - "空库从零迁移到 V58：PASS=13 FAIL=0"
+    - "正式结构隔离快照双端 smoke：PASS=34 FAIL=0"
+    - "共享数据不变量与跨项目负向门禁：PASS=14 FAIL=0"
+    - "统一 Maven reactor：402 tests，0 failures，0 errors，2 environment skips"
+    - "正式 8080 PID/JAR/SHA 和正式库 V51 前后不变；18184 与隔离资源已清理"
+  forbidden:
+    - "不得重新编号或修改 V52-V58"
+    - "不得从 main 同步未列入白名单的宽提交"
+    - "不得据此切换正式 8080、推进正式数据库或发布静态站点"
+
+centralHotspots:
+  collaborationBackend:
+    owner: "COLLAB-ASSET-TICKET-INTEGRATOR"
+    files:
+      - "ProjectSessionInvalidationService.java"
+      - "ProjectAuditService.java"
+      - "协同路由汇总文件"
+    rule: "COLLAB-UPLOAD 和 COLLAB-MODEL 只调用新增接口，不并行修改这些文件"
+  shared:
+    owner: "MAIN_SHARED_INTEGRATOR"
+    files:
+      - "AssetDtos.java"
+      - "StorageService.java"
+      - "StorageMigrationApplicationService.java"
+      - "VisualizationAdapterApplicationService.java"
+      - "SecurityConfig.java"
+      - "backend/delivery-app/src/main/resources/db/migration/**"
+      - "packages/platform-contracts/**"
+    rule: "M3Y-5A 与协同 agent 均不得并行修改；通过 main 的窄提交统一下发"
+
+estimates:
+  method: "Codex 长循环加最多三个互不重叠子 agent；按墙钟关键路径，不把并行工时相加"
+  loopA: "4-6h"
+  loopB: "8-12h"
+  loopC: "8-12h"
+  loopD: "4-6h"
+  independentQa: "3-4h"
+  main18184: "3-5h"
+  expectedCalendarToCandidate: "3-5 natural days"
+  mainClosure: "通常约 0.5 natural day，可与后半段测试部分重叠"
+  userTime: "30-60min，分三次确认"
+  excludedWait:
+    - "M3Y-4 文件冻结"
+    - "GLANDAR 真实模型处理排队"
+    - "正式发布窗口"
+
+executionLoops:
+  - id: "LOOP-A"
+    hours: "4-6"
+    tasks: ["MAIN-M3Y4-GATE", "BASE-0", "AUD-DATA", "AUD-AUTH", "AUD-QA", "CONTRACT-0", "COLLAB-ACCESS", "FE-CONTRACT"]
+  - id: "LOOP-B"
+    hours: "8-12"
+    tasks: ["SHARED-REV", "SHARED-OBJECT-BIND", "SHARED-BIZ", "SHARED-TREE", "COLLAB-PERM", "COLLAB-FACADE", "FE-BUSINESS"]
+  - id: "LOOP-C"
+    hours: "8-12"
+    tasks: ["SHARED-UPLOAD", "SHARED-VIEWER", "SHARED-ACCESS", "COLLAB-ASSET-TICKET", "COLLAB-UPLOAD", "COLLAB-MODEL", "FE-FILES", "FE-MODELS", "FE-DETAIL"]
+  - id: "LOOP-D"
+    hours: "4-6"
+    tasks: ["FE-ROUTES", "CORE-ROUTES", "FE-RESPONSIVE", "AUTO-3", "INT-18081"]
+  - id: "INDEPENDENT-QA"
+    hours: "3-4"
+    tasks: ["QA-AUTO", "QA-BROWSER", "QA-REAL"]
+  - id: "MAIN-CLOSURE"
+    hours: "3-5"
+    tasks: ["HO-18184"]
+
+graph:
+  - "SPEC-0 -> PLAN-0"
+  - "PLAN-0 -> MAIN-M3Y4-GATE"
+  - "MAIN-M3Y4-GATE -> BASE-0"
+  - "BASE-0 -> AUD-DATA"
+  - "BASE-0 -> AUD-AUTH"
+  - "BASE-0 -> AUD-QA"
+  - "AUD-DATA + AUD-AUTH + AUD-QA -> CONTRACT-0"
+  - "CONTRACT-0 -> SHARED-REV"
+  - "SHARED-REV -> SHARED-OBJECT-BIND"
+  - "CONTRACT-0 -> SHARED-BIZ"
+  - "CONTRACT-0 -> SHARED-TREE"
+  - "SHARED-OBJECT-BIND + SHARED-BIZ + SHARED-TREE -> FOUNDATION-GATE"
+  - "CONTRACT-0 -> COLLAB-ACCESS"
+  - "CONTRACT-0 -> COLLAB-PERM"
+  - "FOUNDATION-GATE -> SHARED-UPLOAD"
+  - "FOUNDATION-GATE -> SHARED-VIEWER"
+  - "FOUNDATION-GATE -> SHARED-ACCESS"
+  - "COLLAB-ACCESS + COLLAB-PERM + FOUNDATION-GATE -> COLLAB-FACADE"
+  - "SHARED-UPLOAD + COLLAB-ACCESS -> COLLAB-UPLOAD"
+  - "SHARED-ACCESS + COLLAB-ACCESS -> COLLAB-ASSET-TICKET"
+  - "SHARED-VIEWER + COLLAB-FACADE + COLLAB-UPLOAD + COLLAB-ASSET-TICKET -> COLLAB-MODEL"
+  - "COLLAB-MODEL -> CORE-ROUTES"
+  - "CONTRACT-0 -> FE-CONTRACT"
+  - "FE-CONTRACT + COLLAB-FACADE + COLLAB-ASSET-TICKET -> FE-FILES"
+  - "FE-CONTRACT + COLLAB-MODEL -> FE-MODELS"
+  - "COLLAB-MODEL + COLLAB-ASSET-TICKET -> FE-DETAIL"
+  - "FE-CONTRACT + COLLAB-FACADE -> FE-BUSINESS"
+  - "FE-FILES + FE-MODELS + FE-DETAIL + FE-BUSINESS -> FE-ROUTES"
+  - "FE-ROUTES -> FE-RESPONSIVE"
+  - "CORE-ROUTES + COLLAB-FACADE + COLLAB-MODEL + FE-RESPONSIVE + AUTO-3 -> INT-18081"
+  - "INT-18081 -> HO-18184"
+  - "HO-18184 -> QA-AUTO"
+  - "QA-AUTO -> QA-BROWSER"
+  - "QA-BROWSER -> QA-REAL"
+  - "QA-REAL -> USER-UAT"
+  - "USER-UAT -> CANDIDATE-DONE"
+  - "CANDIDATE-DONE -> REL-1 only after explicit approval"
+
+tasks:
+  - id: "SPEC-0"
+    title: "书面规格确认"
+    status: "DONE"
+    owner: "USER+ROOT"
+    dependsOn: []
+    outputs:
+      - "确认的模型版本、工程树、经营权限和环境边界规格"
+    acceptance:
+      - "用户已确认书面规格"
+      - "规格状态已更新"
+
+  - id: "PLAN-0"
+    title: "实施计划与任务图确认"
+    status: "DONE"
+    owner: "USER+ROOT"
+    dependsOn: ["SPEC-0"]
+    outputs:
+      - "docs/superpowers/plans/2026-07-20-collaboration-bim-v1a-model-revision-implementation-plan.md"
+      - "handoff/main-agent/卓羽项目协同BIM-V1A任务图.yaml"
+    acceptance:
+      - "用户明确确认任务图后 implementationAuthorized 才可改为 true"
+
+  - id: "MAIN-M3Y4-GATE"
+    title: "M3Y-4 合入与共享热点文件交权"
+    status: "DONE"
+    owner: "MAIN"
+    dependsOn: ["PLAN-0"]
+    acceptance:
+      - "M3Y-4 已合入或明确冻结可并行文件"
+      - "V51 不被本批占用"
+      - "存储和 Viewer 热点文件只有一个 owner"
+    evidence:
+      - "main 集成基线 65be324ce2a6de49459cec1d1bd85d55c53df2b3"
+      - "V52-V54 属于小程序结构，V55 属于 M3Y-5A，V56-V58 属于 COLLAB-BIM-V1A"
+      - "MAIN_SHARED_INTEGRATOR、M3Y-5A_OWNER、COLLAB_OWNER、MINIAPP_OWNER 已冻结"
+
+  - id: "BASE-0"
+    title: "基线、隔离环境、迁移号和真实 fixture 冻结"
+    status: "DONE"
+    owner: "MAIN"
+    dependsOn: ["MAIN-M3Y4-GATE"]
+    acceptance:
+      - "记录准确 main SHA、允许文件和 Flyway 号"
+      - "本次 main 集成只在 18184 与隔离 schema 验证；未触碰协同独立 18081"
+      - "冻结四身份、A/B 项目和真实可转换模型"
+      - "记录 8080、正式库、部署目录和 Nginx 未变化基线"
+    completedEvidence:
+      - "M3Y-5A/V55 代码候选以 c3f90ef4 提交且核心专项 29/0；独立正式验收因脚本 P0/P1 重新打开，不作为 M3Y-5A 收口证据"
+      - "协同候选 1f4053e 基于 65be324，经评审后摘取为 5be2c6bf"
+      - "V52-V54 归小程序结构、V55 归 M3Y-5A、V56-V58 归 COLLAB-BIM-V1A"
+      - "四类角色冻结为 PROJECT_OWNER、PARTICIPANT、EXTERNAL_PARTICIPANT、OBSERVER"
+      - "A/B 项目使用 503/504；job 32 只作安全夹具，不冒充真实渲染验收"
+      - "18184 在受控快照库与 fresh 空库均迁移到 V58，候选资源随后清理"
+      - "正式 8080、正式数据库和静态站点前后快照保持不变"
+    remaining: []
+
+  - id: "AUD-DATA"
+    title: "存量模型与跨项目关系只读审计"
+    status: "DONE"
+    owner: "AUDIT_AGENT"
+    dependsOn: ["BASE-0"]
+    parallelGroup: "AUDIT"
+    acceptance:
+      - "扫描重复 model_file_id 和跨项目脏关系"
+      - "无法证明的历史模型进入治理清单，不自动生成虚假 V1"
+    evidence:
+      - "V57 只对可证明的非模型历史文件保守回填 V1；模型自动回填数为 0"
+      - "快照库生成 45,025 条非模型 revision/object 绑定，未发现跨项目关系"
+      - "V58 跨项目外键负向插入被数据库拒绝"
+
+  - id: "AUD-AUTH"
+    title: "权限、旧角色和经营字段零暴露审计"
+    status: "DONE"
+    owner: "AUDIT_AGENT"
+    dependsOn: ["BASE-0"]
+    parallelGroup: "AUDIT"
+    acceptance:
+      - "识别新旧项目空间角色差异"
+      - "冻结受保护动作和 DTO 零暴露门禁"
+    candidateStatus: "STATIC_AND_18184_RUNTIME_AUDIT_COMPLETE"
+    candidateEvidence:
+      - "handoff/test-agent/卓羽项目协同BIM-V1A-AUD-AUTH-20260721.md"
+      - "确认 workspace 统一门禁只完成工程树条件接线，文件/模型/经营仍待生产接线"
+      - "确认自定义角色、经营 DTO 零暴露、409 data、Core/CORS 和 BigDecimal 六项契约缺口"
+      - "V57 精确 reconcile 后 PARTICIPANT 缺失/超额权限均为 0，外部资产权限为 0"
+      - "503 workspace 请求 504 工程树返回 403；旧会话随后因 authVersion 变化返回 401"
+
+  - id: "AUD-QA"
+    title: "四身份与真实模型验收资源审计"
+    status: "DONE"
+    owner: "QA_AGENT"
+    dependsOn: ["BASE-0"]
+    parallelGroup: "AUDIT"
+    acceptance:
+      - "负责人、员工、外部、观察者账号可测试"
+      - "真实模型和隔离对象前缀可用，job 32 仅作安全夹具"
+    evidence:
+      - "四身份角色契约、A/B 项目隔离和工程树负向用例已在 18184 固定"
+      - "job 32 明确仅作安全夹具；真实模型渲染仍由后续 QA-REAL 单独验收"
+
+  - id: "CONTRACT-0"
+    title: "DDL、OpenAPI、错误码、权限和票据契约冻结"
+    status: "DONE"
+    owner: "MAIN+ROOT"
+    dependsOn: ["AUD-DATA", "AUD-AUTH", "AUD-QA"]
+    acceptance:
+      - "冻结 model/revision/upload/ticket/tree/file/business DTO"
+      - "冻结 content URL、Range、上传头和日志脱敏"
+      - "冻结经营 409 携带最新数据"
+      - "提交迁移申请和无编号 SQL 候选"
+    candidateStatus: "MAIN_FROZEN_18184_VERIFIED"
+    candidateEvidence:
+      - "无编号 SQL 候选已覆盖预检、expand、保守回填、角色精确 reconcile 与 constraints"
+      - "V56-V58 已由 main 生成并通过 snapshot/fresh 隔离迁移"
+      - "Java/TypeScript DTO、经营 409 data 和金额十进制字符串契约已冻结"
+      - "工程树 Gateway、Core 精确白名单和同项目校验已在 18184 真实 HTTP 验证"
+
+  - id: "SHARED-REV"
+    title: "业务版本账本、幂等、并发和当前版本指针"
+    status: "DONE"
+    owner: "MAIN_SHARED"
+    dependsOn: ["CONTRACT-0"]
+    parallelGroup: "FOUNDATION"
+    allowedPaths:
+      - "backend/delivery-data-steward/**/revision/**"
+      - "backend/delivery-data-steward/**/FileResource*"
+      - "backend/delivery-data-steward/**/ModelIntegration*"
+      - "main 分配的 Flyway 文件"
+    acceptance:
+      - "同一 file 不产生两个相同 revision_no"
+      - "重复 finalize 返回原 ID，不同摘要 409"
+      - "V3 READY 后 V2 不回退 current"
+      - "FAILED 不替换 current，物理迁移不新增 revision"
+    evidence:
+      - "08b91a08559c4ae623230e38bb060f3c77aa9bd7"
+      - "FileRevisionApplicationServiceTest 覆盖 finalize 幂等、摘要冲突、并发唯一性和 current 指针"
+
+  - id: "SHARED-OBJECT-BIND"
+    title: "业务版本与物理副本绑定及迁移切换"
+    status: "DONE"
+    owner: "MAIN_STORAGE"
+    dependsOn: ["SHARED-REV"]
+    allowedPaths:
+      - "backend/delivery-data-steward/**/revision/RevisionObject*"
+      - "backend/delivery-data-steward/**/StorageService.java"
+      - "backend/delivery-data-steward/**/StorageMigrationApplicationService.java"
+      - "main 分配的 Flyway 文件"
+    acceptance:
+      - "一个 objectVersionId 只属于一个 revision"
+      - "同一 revision 同时只有一个当前读取副本"
+      - "先校验 checksum 再原子切换，失败保留旧副本"
+      - "迁移不改版本元数据、不新增 revision、旧 revision 票据内容不漂移"
+    evidence:
+      - "08b91a08559c4ae623230e38bb060f3c77aa9bd7"
+      - "956725172490e0e8ff1ef99334430560650d6254"
+      - "18184 验证一个 objectVersion 只属于一个 revision，且每个 revision 最多一个 current_read"
+
+  - id: "SHARED-BIZ"
+    title: "经营 rowVersion、409 和普通员工零字段"
+    status: "DONE"
+    owner: "MAIN_SHARED"
+    dependsOn: ["CONTRACT-0"]
+    parallelGroup: "FOUNDATION"
+    acceptance:
+      - "相同 expectedVersion 并发仅一个成功"
+      - "另一方 409 并收到最新经营数据"
+      - "普通员工原始 JSON 不含经营字段"
+    evidence:
+      - "cb31c0f03959806d19fd2dceecdb29c5ee76d4a6"
+      - "ProjectBusinessProfileApplicationServiceTest 覆盖 expectedVersion 冲突与零字段响应"
+
+  - id: "SHARED-TREE"
+    title: "工程节点同项目校验与子树删除阻断"
+    status: "DONE"
+    owner: "MAIN_MASTER_DATA"
+    dependsOn: ["CONTRACT-0"]
+    parallelGroup: "FOUNDATION"
+    acceptance:
+      - "仅返回 ACTIVE 非 ROOT 可选节点"
+      - "跨项目、停用和删除节点拒绝新绑定"
+      - "绑定模型的节点或祖先子树不能删除"
+    evidence:
+      - "224c9d4691f838464dbb15c2f8b4af9e7a7c9157"
+      - "18184 跨项目 model/file 和 model/section 负向写入均 fail-closed"
+
+  - id: "FOUNDATION-GATE"
+    title: "共享底座迁移和契约合并门禁"
+    status: "DONE"
+    owner: "MAIN"
+    dependsOn: ["SHARED-OBJECT-BIND", "SHARED-BIZ", "SHARED-TREE"]
+    acceptance:
+      - "fresh migrate PASS"
+      - "formal-schema snapshot validate/migrate candidate PASS"
+      - "重复/脏数据失败关闭和旧角色 reconcile PASS"
+    evidence:
+      - "main@83696be629f287b473737673ac7c990190953b50"
+      - "fresh V58 PASS=13 FAIL=0"
+      - "snapshot dual-end PASS=34 FAIL=0"
+      - "shared invariants PASS=14 FAIL=0"
+      - "正式 8080 和正式数据库未变，隔离资源已清理"
+
+  - id: "COLLAB-ACCESS"
+    title: "统一 workspace 四道闸门"
+    status: "DONE"
+    owner: "COLLAB_BACKEND"
+    dependsOn: ["CONTRACT-0"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "新门面共用 WorkspaceAccessService"
+      - "project/member/authVersion/action/resource 校验一致"
+    candidateStatus: "PRODUCTION_GUARD_WIRED_AND_18184_VERIFIED"
+    candidateEvidence:
+      - "实时校验 ACTIVE 公司账号、Core 项目访问、ACTIVE 协同空间、成员 reconcile、authVersion、动作和资源项目"
+      - "WorkspaceAccessServiceTest 11/11 PASS"
+      - "工程树生产 Controller 已接统一门禁；503 workspace 越权请求 504 返回 403，失效会话返回 401"
+
+  - id: "COLLAB-PERM"
+    title: "协同权限目录、受保护动作和旧空间对齐"
+    status: "DONE"
+    owner: "COLLAB_BACKEND+MAIN_MIGRATION"
+    dependsOn: ["CONTRACT-0"]
+    allowedPaths: ["backend/delivery-collaboration/**", "main 分配的角色回填迁移"]
+    acceptance:
+      - "PARTICIPANT 取得项目级文件与模型能力"
+      - "外部成员默认拒绝资产"
+      - "经营、移节点、归档在服务层 owner-only"
+      - "既有项目空间权限完成 reconcile"
+    candidateStatus: "PROTECTED_ACTION_GUARDS_AND_V57_RECONCILE_VERIFIED"
+    candidateEvidence:
+      - "新角色目录测试 4/4 PASS"
+      - "自定义角色创建、更新和分配均禁止 BUSINESS:VIEW/EDIT 与 BIM:MOVE_NODE/ARCHIVE/RESTORE"
+      - "协同前端自定义角色编辑器不再展示 BUSINESS 负责人专属权限，服务端仍作最终阻断"
+      - "ProjectOwnerActionGuard 重新读取 ACTIVE 成员并校验 memberId、userId、projectId、authVersion、memberType，同时实时校验协同 PROJECT_OWNER 和 Core PROJECT_ADMIN"
+      - "历史 PARTICIPANT 的 FILE/BIM 超额权限先删除，再精确形成七项 PROJECT 白名单"
+      - "V57 已由 main 分配并在 18184 快照库验证：PARTICIPANT 缺失/超额权限为 0，外部资产权限为 0"
+
+  - id: "COLLAB-FACADE"
+    title: "工程树、文件和经营协同门面"
+    status: "READY"
+    owner: "COLLAB_BACKEND"
+    dependsOn: ["COLLAB-ACCESS", "COLLAB-PERM", "FOUNDATION-GATE"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "协同前端不直连项目管理平台 JWT API"
+      - "文件、节点和经营资源均做同项目校验"
+      - "非负责人经营接口统一不可见"
+      - "需要跨模块调用时由单一集成人在 delivery-collaboration/pom.xml 增加显式依赖，不依赖传递依赖"
+    candidateStatus: "SHARED_FOUNDATION_READY_FOR_COLLAB_WIRING"
+    candidateEvidence:
+      - "GET /api/collaboration/projects/{projectId}/engineering-tree 的 service/controller 候选已完成"
+      - "先过 WorkspaceAccessService BIM:VIEW:PROJECT，再逐节点校验 resourceProjectId"
+      - "仅返回 ACTIVE、未删除、非 ROOT 嵌套树；跨项目节点失败关闭"
+      - "无 EngineeringTreeGateway 生产 Bean 时条件关闭，不影响现有应用启动"
+      - "MasterData adapter、pom 依赖、Core 精确白名单与共享契约已在 main 通过 18184 门禁"
+      - "协同分支同步白名单提交后可开始文件与经营生产接线"
+
+  - id: "SHARED-UPLOAD"
+    title: "共享暂存、原子 finalize 和孤儿清理"
+    status: "DONE"
+    owner: "MAIN_STORAGE"
+    dependsOn: ["FOUNDATION-GATE"]
+    acceptance:
+      - "流式写入，不缓存整个模型"
+      - "成功 finalize 才创建业务版本"
+      - "过期、撤销和失败对象可重试清理"
+    evidence:
+      - "962313a516e6ab86f3c9c63976212e16dabcce81"
+      - "StagedUploadApplicationServiceTest 9/9 PASS"
+
+  - id: "SHARED-VIEWER"
+    title: "GLANDAR、Native 和发布链绑定 revisionId"
+    status: "DONE"
+    owner: "MAIN_VIEWER"
+    dependsOn: ["FOUNDATION-GATE"]
+    acceptance:
+      - "Viewer 任务与复用键包含 source_revision_id"
+      - "旧 READY 不冒充新版本"
+      - "published_revision_id 冻结具体版本"
+    evidence:
+      - "f757ec0f2510f868a611e2d6e10828f914edc83e"
+      - "83696be629f287b473737673ac7c990190953b50"
+      - "Visualization adapter 23/23 PASS；18184 历史 READY Viewer 票据与 Range 206 PASS"
+
+  - id: "SHARED-ACCESS"
+    title: "共享层按 revision 或固定 legacy object 读取"
+    status: "DONE"
+    owner: "MAIN_ASSET"
+    dependsOn: ["FOUNDATION-GATE"]
+    acceptance:
+      - "revision 和 checksum 匹配"
+      - "legacy 票据固定 objectVersionId 和 checksum"
+      - "不返回 storageUri 或密钥"
+    evidence:
+      - "956725172490e0e8ff1ef99334430560650d6254"
+      - "RevisionContentAccessService 使用指定 objectVersion 和 checksum，不回退 current 副本"
+
+  - id: "COLLAB-ASSET-TICKET"
+    title: "可即时撤销的文件与 Viewer 访问会话"
+    status: "READY"
+    owner: "COLLAB_BACKEND"
+    dependsOn: ["COLLAB-ACCESS", "SHARED-ACCESS"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "票据仅存摘要并短时有效"
+      - "每次读取和 Range 重验成员与 authVersion"
+      - "成员移除后旧票据立即失效"
+
+  - id: "COLLAB-UPLOAD"
+    title: "prepare/content/finalize 上传会话"
+    status: "READY"
+    owner: "COLLAB_BACKEND"
+    dependsOn: ["COLLAB-ACCESS", "SHARED-UPLOAD"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "单次 upload ticket、请求摘要幂等、撤权复验"
+      - "内容不同的相同幂等键返回 409"
+      - "清理任务不在成员事务中执行存储 I/O"
+
+  - id: "COLLAB-MODEL"
+    title: "模型列表、详情、版本、说明、重试与归档 API"
+    status: "BLOCKED"
+    owner: "COLLAB_BACKEND"
+    dependsOn: ["COLLAB-FACADE", "COLLAB-UPLOAD", "SHARED-VIEWER", "COLLAB-ASSET-TICKET"]
+    allowedPaths: ["backend/delivery-collaboration/**"]
+    acceptance:
+      - "区分 currentReadyRevision 与 latestUploadedRevision"
+      - "新增模型和上传新版本语义分离"
+      - "旧 BIM 入口也冻结 revisionId"
+
+  - id: "CORE-ROUTES"
+    title: "Core 精确白名单与 CORS 契约"
+    status: "BLOCKED"
+    owner: "MAIN_CORE"
+    dependsOn: ["CONTRACT-0", "COLLAB-MODEL"]
+    acceptance:
+      - "新路径逐条精确允许"
+      - "禁止 /api/collaboration/** 粗放白名单"
+      - "上传头允许但不暴露票据"
+
+  - id: "FE-CONTRACT"
+    title: "公共 workspace composable、类型与 API 客户端"
+    status: "DONE"
+    owner: "COLLAB_FRONTEND"
+    dependsOn: ["CONTRACT-0"]
+    allowedPaths: ["collaboration-frontend/**"]
+    acceptance:
+      - "route project 变化、session stale 和 mismatch 只有一套逻辑"
+      - "raw PUT 不经过 JSON.stringify"
+      - "ApiError 保留 409 data"
+    candidateStatus: "MAIN_CONTRACT_FROZEN"
+    candidateEvidence:
+      - "前端 180/180 tests PASS；typecheck PASS；build PASS"
+      - "过期码、页面卸载旧请求和同项目 token 替换均不会保留或误删 workspace secret"
+      - "新增工程树项目路径与 workspace session 契约，空数组作为隐藏节点选择器的明确信号"
+      - "未接业务页面、未使用 localStorage 推断 projectId"
+      - "精确 Java/TypeScript DTO、409 data 和 BigDecimal 十进制字符串已由 main CONTRACT-0 冻结"
+
+  - id: "FE-ROUTES"
+    title: "文件、模型、详情和经营路由与导航"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_INTEGRATOR"
+    dependsOn: ["FE-CONTRACT", "FE-FILES", "FE-MODELS", "FE-DETAIL", "FE-BUSINESS"]
+    allowedPaths:
+      - "collaboration-frontend/src/router/index.ts"
+      - "collaboration-frontend/src/router/routes.ts"
+      - "collaboration-frontend/src/router/routes.test.ts"
+      - "collaboration-frontend/src/components/WorkspaceShell.vue"
+      - "collaboration-frontend/src/components/WorkspaceShell.test.ts"
+    acceptance:
+      - "新增 /files、/models、/models/:modelId、/business"
+      - "无 READY 模型时仍显示模型协同入口"
+      - "/bim 保持兼容"
+      - "不创建或编辑四个业务 View，View 分别归对应业务任务"
+
+  - id: "FE-FILES"
+    title: "项目文件页面"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_FILES"
+    dependsOn: ["FE-CONTRACT", "COLLAB-FACADE", "COLLAB-ASSET-TICKET"]
+    allowedPaths: ["collaboration-frontend/src/components/files/**", "collaboration-frontend/src/views/ProjectFilesView.vue"]
+    acceptance:
+      - "员工可筛选、预览和下载当前项目文件"
+      - "响应不显示内部存储地址"
+
+  - id: "FE-MODELS"
+    title: "模型列表、新增模型和上传新版本"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_MODELS"
+    dependsOn: ["FE-CONTRACT", "COLLAB-MODEL"]
+    allowedPaths:
+      - "collaboration-frontend/src/components/models/ModelFilters.vue"
+      - "collaboration-frontend/src/components/models/ModelList.vue"
+      - "collaboration-frontend/src/components/models/ModelUploadDialog.vue"
+      - "collaboration-frontend/src/components/models/EngineeringNodeSelect.vue"
+      - "collaboration-frontend/src/views/ProjectModelsView.vue"
+    acceptance:
+      - "新增模型与上传新版本入口明确分开"
+      - "仅有 ROOT 时隐藏工程节点选择器"
+      - "显示上传进度、失败原因和可重试动作"
+
+  - id: "FE-DETAIL"
+    title: "模型详情、版本时间线和按版本 Viewer"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_MODELS"
+    dependsOn: ["FE-CONTRACT", "COLLAB-MODEL", "COLLAB-ASSET-TICKET"]
+    allowedPaths:
+      - "collaboration-frontend/src/components/models/ModelViewerPanel.vue"
+      - "collaboration-frontend/src/components/models/ModelVersionTimeline.vue"
+      - "collaboration-frontend/src/components/models/ModelVersionActions.vue"
+      - "collaboration-frontend/src/views/ProjectModelDetailView.vue"
+      - "collaboration-frontend/src/components/GlandarCollaborationViewer.vue"
+    acceptance:
+      - "V1/V2 上传人、时间、备注和状态可追溯"
+      - "Viewer key/tag 使用 revisionId，不使用 jobId 代替版本"
+      - "FAILED 版本不替换当前可用 Viewer"
+
+  - id: "FE-BUSINESS"
+    title: "项目负责人经营页面"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_BUSINESS"
+    dependsOn: ["FE-CONTRACT", "COLLAB-FACADE"]
+    allowedPaths: ["collaboration-frontend/src/components/business/**", "collaboration-frontend/src/views/ProjectBusinessView.vue"]
+    acceptance:
+      - "负责人可读取和修改同一经营台账"
+      - "409 显示最新数据并要求重新确认"
+      - "员工不渲染入口或字段，直接 URL 后端拒绝"
+
+  - id: "FE-RESPONSIVE"
+    title: "页面集成、响应式和无障碍"
+    status: "BLOCKED"
+    owner: "COLLAB_FRONTEND_INTEGRATOR"
+    dependsOn: ["FE-ROUTES", "FE-FILES", "FE-MODELS", "FE-DETAIL", "FE-BUSINESS"]
+    allowedPaths: ["collaboration-frontend/**"]
+    acceptance:
+      - "1440/1024/390 无横向溢出"
+      - "手机可上传、查看进度、版本和经营信息"
+      - "导航、对话框、键盘和触控区域可用"
+      - "页面无不必要的架构解释"
+
+  - id: "AUTO-3"
+    title: "本批隔离 guard、自动回归和候选指纹"
+    status: "BLOCKED"
+    owner: "ROOT"
+    dependsOn: ["CONTRACT-0"]
+    allowedPaths: ["scripts/dev/check-collaboration-bim-v1a-*.sh", "handoff/test-agent/卓羽项目协同BIM-V1A*"]
+    acceptance:
+      - "state.env 0600 且绑定 PID/JAR/SHA/schema/dist/fixture"
+      - "正式 schema 负向拒绝与 trap 清理"
+      - "断言必需表列约束，不写死总表数"
+
+  - id: "INT-18081"
+    title: "18081 隔离全链联调与候选冻结"
+    status: "BLOCKED"
+    owner: "ROOT"
+    dependsOn: ["CORE-ROUTES", "COLLAB-MODEL", "FE-RESPONSIVE", "AUTO-3"]
+    acceptance:
+      - "仅同步 main 已冻结的共享底座提交 SHA 后构建候选，不手工修改共享文件"
+      - "跨项目、撤权、并发、幂等、失败版本和经营零暴露全部通过"
+      - "18081/15174/13317 候选指纹冻结"
+      - "8080 和正式库未变化"
+
+  - id: "HO-18184"
+    title: "统一 JAR fresh/snapshot 与双端回归"
+    status: "BLOCKED"
+    owner: "MAIN"
+    dependsOn: ["INT-18081"]
+    acceptance:
+      - "fresh migrate 和 snapshot validate PASS"
+      - "项目管理平台与协同端共享能力双端回归 PASS"
+      - "统一 JAR 和候选数据指纹冻结"
+      - "不替换正式 8080"
+
+  - id: "QA-AUTO"
+    title: "独立自动与数据库边界复验"
+    status: "BLOCKED"
+    owner: "TEST_AGENT"
+    dependsOn: ["HO-18184"]
+    acceptance:
+      - "并发版本、幂等、迁移、副本、撤权、跨项目和经营零字段通过"
+      - "P0=0、P1=0 或退回相应任务"
+
+  - id: "QA-BROWSER"
+    title: "四身份浏览器与响应式验收"
+    status: "BLOCKED"
+    owner: "TEST_AGENT"
+    dependsOn: ["QA-AUTO"]
+    acceptance:
+      - "负责人、员工、外部、观察者四身份边界通过"
+      - "V1/V2、失败版本、工程节点、经营和直接 URL 通过"
+      - "1440/1024/390、Console、键盘和上传进度通过"
+
+  - id: "QA-REAL"
+    title: "真实模型 revision 到三维渲染链"
+    status: "BLOCKED"
+    owner: "TEST_AGENT"
+    dependsOn: ["QA-BROWSER"]
+    acceptance:
+      - "真实模型 -> revisionId -> Viewer job -> READY -> 浏览器实际渲染"
+      - "旧 job 32 不计真实渲染证据"
+      - "外部处理条件缺失时标 WAITING_EXTERNAL，不能 PASS"
+
+  - id: "USER-UAT"
+    title: "用户三次短验收"
+    status: "BLOCKED"
+    owner: "USER"
+    dependsOn: ["QA-REAL"]
+    acceptance:
+      - "确认新增模型、上传新版本和工程节点操作"
+      - "确认负责人经营页与员工不可见"
+      - "确认真实 Viewer 和版本追溯"
+
+  - id: "CANDIDATE-DONE"
+    title: "候选完成并只报告"
+    status: "BLOCKED"
+    owner: "ROOT+MAIN"
+    dependsOn: ["USER-UAT"]
+    acceptance:
+      - "formalRelease: NOT_STARTED"
+      - "报告写明先报告，不直接发布"
+      - "8080、正式库、部署目录、静态目录和 Nginx 未变化"
+
+  - id: "ISSUE-Q1"
+    title: "质量问题绑定不可变 revisionId"
+    status: "FUTURE"
+    owner: "UNASSIGNED"
+    dependsOn: ["CANDIDATE-DONE"]
+    acceptance:
+      - "另行确认规格、迁移、API 和任务图后开发"
+      - "未接真实接口前不创建假页面或假导航"
+
+  - id: "REL-1"
+    title: "正式统一 JAR 与协同静态站点发布"
+    status: "WAITING_USER_APPROVAL"
+    owner: "MAIN"
+    dependsOn: ["CANDIDATE-DONE"]
+    acceptance:
+      - "必须取得用户单独明确发布授权"
+      - "发布前完成备份、回滚窗口和双端最终回归"
+
+globalAcceptance:
+  - "A 项目会话不能通过 URL、ID、搜索、通知、票据或 Viewer 读取 B 项目资源"
+  - "员工可访问当前项目文件和模型，但接口响应中不存在经营字段"
+  - "负责人维护现有经营台账，expectedVersion 冲突返回 409 最新数据"
+  - "同一逻辑模型 V1/V2/V3 不可覆盖，失败版本不替换当前"
+  - "成员移除后 workspace、上传、下载和 Viewer 立即失效"
+  - "物理存储迁移不产生业务版本，票据内容不漂移"
+  - "工程树仅 ACTIVE 非 ROOT 可选，绑定节点/子树删除受阻"
+  - "真实模型实际三维渲染通过"
+  - "项目管理平台与协同共享能力双端回归通过"
+  - "P0=0、P1=0，正式 8080 和正式库保持不变"

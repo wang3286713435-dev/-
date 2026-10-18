@@ -1,0 +1,36 @@
+package com.zhuoyu.delivery.integration.collaboration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason;
+import org.junit.jupiter.api.Test;
+
+class UnifiedFileAvailabilityPolicyTest {
+
+    @Test
+    void uses_authoritative_source_and_object_states_without_file_specific_overrides() {
+        assertThat(resolve("SOURCE_MISSING_CONFIRMED", "ACTIVE", "NAS_ONLY", 0, "缺失.pdf"))
+            .isEqualTo(FileAvailabilityReason.SOURCE_MISSING_CONFIRMED);
+        assertThat(resolve("SOURCE_ACTIVE", "ACTIVE", "NAS_ONLY", 0, "等待.pdf"))
+            .isEqualTo(FileAvailabilityReason.NOT_OBJECTIFIED);
+        assertThat(resolve("SOURCE_ACTIVE", "ACTIVE", "NAS_ONLY", 1, "处理中.pdf"))
+            .isEqualTo(FileAvailabilityReason.PROCESSING);
+        assertThat(resolve("SOURCE_MISSING_CONFIRMED", "ACTIVE", "OBJECT_STORED", 0, "可用.pdf"))
+            .isEqualTo(FileAvailabilityReason.AVAILABLE);
+        assertThat(resolve("SOURCE_ACTIVE", "ACTIVE", "OBJECT_STORED", 0, "模型.rvt"))
+            .isEqualTo(FileAvailabilityReason.UNSUPPORTED_PREVIEW);
+    }
+
+    private static FileAvailabilityReason resolve(
+        String sourceState,
+        String processStatus,
+        String storageState,
+        int queueItems,
+        String fileName
+    ) {
+        return UnifiedFileAvailabilityPolicy.resolve(
+            "FILE", sourceState, processStatus, storageState, queueItems, fileName,
+            "application/octet-stream"
+        );
+    }
+}

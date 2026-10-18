@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+FROM node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c AS build
+
+ENV PNPM_HOME=/pnpm
+ENV PATH=/pnpm:$PATH
+WORKDIR /app
+
+RUN corepack enable \
+    && corepack prepare pnpm@10.11.1 --activate
+
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts
+
+COPY tsconfig.json ./
+COPY src ./src
+RUN pnpm run build \
+    && pnpm prune --prod
+
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:fccdbb0a547c14e23fcf4ce8ad62ca5d43b4faae8d22cd292f490fef9946c96e AS runtime
+
+ENV NODE_ENV=production
+ENV HOME=/tmp
+ENV TMPDIR=/tmp
+WORKDIR /app
+
+COPY --from=build --chown=65532:65532 /usr/local/bin/node /nodejs/bin/node
+COPY --from=build --chown=65532:65532 /app/package.json ./
+COPY --from=build --chown=65532:65532 /app/pnpm-lock.yaml ./pnpm-lock.yaml
+COPY --from=build --chown=65532:65532 /app/node_modules ./node_modules
+COPY --from=build --chown=65532:65532 /app/dist ./dist
+
+USER 65532:65532
+ENTRYPOINT ["/nodejs/bin/node"]
+CMD ["/app/dist/src/fragments-probe-cli.js"]

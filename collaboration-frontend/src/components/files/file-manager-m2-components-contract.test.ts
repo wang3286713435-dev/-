@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+function source(name: string): string {
+  return readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
+}
+
+test('version timeline exposes fixed-version preview, download, switch and ordinary upload controls', () => {
+  const content = source('FileVersionTimeline.vue');
+  for (const event of ['previewVersion', 'downloadVersion', 'switchVersion', 'uploadVersion']) {
+    assert.match(content, new RegExp(event));
+  }
+  assert.match(content, /version\.current/);
+  assert.match(content, /type="file"/);
+  assert.match(content, /min-height:\s*44px/);
+});
+
+test('selection toolbar exposes current-page selection and only common batch actions', () => {
+  const content = source('FileSelectionToolbar.vue');
+  assert.match(content, /selectedCount/);
+  assert.match(content, /commonActions/);
+  assert.match(content, /selectPage/);
+  assert.match(content, /clear/);
+  assert.match(content, /batch/);
+  assert.match(content, /ZIP/);
+});
+
+test('long task drawer exposes progress, item failures, cancel and ready ZIP download', () => {
+  const content = source('FileLongTaskDrawer.vue');
+  assert.match(content, /task\.completedItems/);
+  assert.match(content, /task\.failures/);
+  assert.match(content, /emit\('cancel'/);
+  assert.match(content, /emit\('download'/);
+  assert.match(content, /SUCCEEDED/);
+  assert.match(content, /role="dialog"/);
+});
+
+test('batch result dialog renders every item outcome instead of claiming all-or-nothing success', () => {
+  const content = source('FileBatchResultDialog.vue');
+  assert.match(content, /result\.items/);
+  assert.match(content, /item\.errorCode/);
+  assert.match(content, /item\.message/);
+  assert.match(content, /role="dialog"/);
+});

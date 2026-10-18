@@ -1,0 +1,35 @@
+{
+  "name": "@zhuoyu/bim-fragments-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "zhuoyu-bim-fragments-worker": "dist/src/cli.js",
+    "zhuoyu-bim-fragments-probe": "dist/src/fragments-probe-cli.js"
+  },
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "candidate": "tsx src/cli.ts",
+    "probe": "tsx src/fragments-probe-cli.ts",
+    "viewer:preview": "vite viewer-preview --host 127.0.0.1 --port 15443 --strictPort",
+    "viewer:test": "node --test viewer-preview/src/viewer-colors.node-test.mjs viewer-preview/src/viewer-selection.node-test.mjs viewer-preview/src/viewer-relations.node-test.mjs viewer-preview/src/native-selection-controller.node-test.mjs viewer-preview/src/covering-depth-priority.node-test.mjs viewer-preview/src/viewer-render-loop.node-test.mjs viewer-preview/src/viewer-home-view.node-test.mjs viewer-preview/src/viewer-camera-clipping.node-test.mjs viewer-preview/src/viewer-ui.node-test.mjs",
+    "test": "pnpm build && vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@thatopen/fragments": "3.4.7",
+    "three": "0.182.0",
+    "web-ifc": "0.0.77"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.3",
+    "tsx": "4.20.3",
+    "typescript": "5.8.3",
+    "vite": "7.3.6",
+    "vitest": "3.2.4"
+  },
+  "packageManager": "pnpm@10.11.1"
+}

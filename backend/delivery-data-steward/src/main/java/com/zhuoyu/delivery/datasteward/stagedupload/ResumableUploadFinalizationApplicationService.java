@@ -1,0 +1,118 @@
+package com.zhuoyu.delivery.datasteward.stagedupload;
+
+import com.zhuoyu.delivery.core.project.application.ProjectAccessApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
+import com.zhuoyu.delivery.datasteward.storage.StorageService;
+import com.zhuoyu.delivery.datasteward.fieldupload.FieldContentSafetyScanner.Decision;
+import com.zhuoyu.delivery.datasteward.fieldupload.FieldContentSafetyScanner.ScanResult;
+import com.zhuoyu.delivery.shared.contract.file.FileAction;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.time.Clock;
+import java.time.Instant;
+import java.io.IOException;
+import java.io.InputStream;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+@Service
+public class ResumableUploadFinalizationApplicationService {
+
+    private final ProjectAccessApplicationService projectAccess;
+    private final AuthorizationGateway authorization;
+    private final ResumableUploadSessionRepository repository;
+    private final StorageService storage;
+    private final ResumableUploadContentSafetyScanner scanner;
+    private final ResumableUploadLedgerCommitService commits;
+    private final Clock clock;
+
+    public ResumableUploadFinalizationApplicationService(
+        ProjectAccessApplicationService projectAccess,
+        AuthorizationGateway authorization,
+        ResumableUploadSessionRepository repository,
+        StorageService storage,
+        ResumableUploadContentSafetyScanner scanner,
+        ResumableUploadLedgerCommitService commits,
+        Clock clock
+    ) {
+        this.projectAccess = projectAccess;
+        this.authorization = authorization;
+        this.repository = repository;
+        this.storage = storage;
+        this.scanner = scanner;
+        this.commits = commits;
+        this.clock = clock;
+    }
+
+    public VerificationResult verify(FinalizeCommand command) {
+        requireCommand(command);
+        projectAccess.requireAccessibleProject(command.userId(), command.projectId());
+        authorization.requireAllowed(
+            command.userId(), command.projectId(), FileAction.UPLOAD.permissionCode(), "PROJECT"
+        );
+        Instant now = clock.instant();
+        ResumableUploadSessionRepository.FinalizationClaim claim = repository.claimForVerification(
+            command.projectId(), command.userId(), command.sessionId(), command.entryId(), now
+        );
+        StorageService.ObjectWriteResult object;
+        try {
+            object = storage.composeResumableUploadObject(
+                claim.parts(), claim.target().originalName(), claim.target().declaredContentType(),
+                claim.target().declaredSizeBytes(), claim.target().declaredChecksum()
+            );
+        } catch (RuntimeException exception) {
+            repository.markRetrying(claim);
+            throw exception;
+        }
+        ResumableUploadSessionRepository.ComposedObjectReceipt receipt;
+        try {
+            receipt = repository.recordComposedObject(claim, object, now);
+        } catch (RuntimeException exception) {
+            storage.removeUncommittedUploadObject(object);
+            repository.markRetrying(claim);
+            throw exception;
+        }
+        ScanResult scan = scan(object, claim.target());
+        if (scan.decision() == Decision.SAFE) {
+            repository.markScanPassed(claim, receipt.storageObjectId(), now);
+            ResumableUploadLedgerCommitService.CommitResult committed = commits.commit(
+                new ResumableUploadLedgerCommitService.CommitCommand(
+                    command.userId(), command.projectId(), command.sessionId(), command.entryId(), now
+                )
+            );
+            return new VerificationResult(receipt.storageObjectId(), committed.state());
+        }
+        if (scan.decision() == Decision.UNAVAILABLE) {
+            return new VerificationResult(receipt.storageObjectId(), receipt.state());
+        }
+        repository.markScanRejected(
+            claim, receipt.storageObjectId(), scan.code(), scan.message(), now
+        );
+        throw new BusinessException("UPLOAD_MALWARE_REJECTED", "文件未通过安全检查", HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+
+    private ScanResult scan(
+        StorageService.ObjectWriteResult object,
+        ResumableUploadSessionRepository.FinalizationTarget target
+    ) {
+        try (InputStream input = storage.openResumableUploadObject(object)) {
+            return scanner.scan(input, target.originalName(), target.declaredContentType(), target.declaredSizeBytes());
+        } catch (IOException | BusinessException exception) {
+            return ScanResult.unavailable("上传恶意内容检查暂不可用");
+        }
+    }
+
+    private static void requireCommand(FinalizeCommand command) {
+        if (command == null || command.userId() == null || command.userId() <= 0
+            || command.projectId() == null || command.projectId() <= 0
+            || command.entryId() == null || command.entryId() <= 0
+            || command.sessionId() == null || command.sessionId().isBlank()) {
+            throw new BusinessException("UPLOAD_FINALIZATION_REQUIRED", "完成上传所需参数不完整", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    public record FinalizeCommand(Long userId, Long projectId, String sessionId, Long entryId) {
+    }
+
+    public record VerificationResult(Long storageObjectId, String state) {
+    }
+}
