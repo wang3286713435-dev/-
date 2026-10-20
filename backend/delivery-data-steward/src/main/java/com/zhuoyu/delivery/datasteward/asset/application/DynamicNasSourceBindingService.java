@@ -212,6 +212,7 @@ public class DynamicNasSourceBindingService {
                 updated_by = :operatorId
             WHERE id = :bindingId
               AND row_version = :rowVersion
+              AND source_state <> 'SOURCE_RETIRED'
               AND deleted = 0
             """, new MapSqlParameterSource()
             .addValue("bindingId", binding.id())
@@ -288,6 +289,7 @@ public class DynamicNasSourceBindingService {
             WHERE binding.project_id = :projectId
               AND binding.mapping_id = :mappingId
               AND binding.source_path_digest = :pathDigest
+              AND binding.source_state <> 'SOURCE_RETIRED'
               AND binding.deleted = 0
             ORDER BY binding.id
             LIMIT 1
@@ -312,6 +314,7 @@ public class DynamicNasSourceBindingService {
             WHERE binding.project_id = :projectId
               AND binding.mapping_id = :mappingId
               AND binding.source_file_key_digest = :fileKeyDigest
+              AND binding.source_state <> 'SOURCE_RETIRED'
               AND binding.deleted = 0
             ORDER BY binding.id
             FOR UPDATE
@@ -333,6 +336,7 @@ public class DynamicNasSourceBindingService {
               AND binding.size_bytes = :sizeBytes
               AND binding.checksum IS NOT NULL
               AND binding.checksum <> ''
+              AND binding.source_state <> 'SOURCE_RETIRED'
               AND binding.deleted = 0
             ORDER BY binding.id
             FOR UPDATE
@@ -361,6 +365,7 @@ public class DynamicNasSourceBindingService {
               AND binding.mapping_id = :mappingId
               AND binding.quick_fingerprint = :quickFingerprint
               AND binding.size_bytes = :sizeBytes
+              AND binding.source_state <> 'SOURCE_RETIRED'
               AND binding.deleted = 0
             ORDER BY binding.id
             FOR UPDATE
