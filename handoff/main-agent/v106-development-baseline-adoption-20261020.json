@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "decision": "ADOPT_VERIFIED_RECONSTRUCTION_FOR_DEVELOPMENT",
+  "approvedBy": "USER_IN_CURRENT_CONVERSATION",
+  "approvedOn": "2026-10-20",
+  "sourceCommit": "07705abda55a55e1b07dd8b1fe9d530319fdd3e1",
+  "sourceTree": "63f4be9f4ecc60f87526749046eb44ceb699c4a8",
+  "historicalGitAncestryRestored": false,
+  "releaseAuthorized": false,
+  "receipt": {
+    "path": "/Users/vc/.zhuoyu-delivery/recovery/v106-source-20261015/reconstruction-receipt.json",
+    "sha256": "42a95a8b3f76c5405c5190d9ee1b52e6804ecce26185c26c7bed8f503d4d0158"
+  },
+  "source": {
+    "formalIntegrationSha": "9816261a31fa439a002455ad39556470d4f7914b"
+  },
+  "runtime": {
+    "jarPath": "/Users/vc/.zhuoyu-delivery/releases/bim-lw-v106-ready-cleanup-fence-20260830-194223/staged/delivery-app-v106-ready-cleanup-fence-9816261a.jar",
+    "jarSha256": "5da4d44f6758f458b05d0933044a20f568133a698cedadb6bafeb64cfc981b72",
+    "flywayVersion": 106
+  }
+}
