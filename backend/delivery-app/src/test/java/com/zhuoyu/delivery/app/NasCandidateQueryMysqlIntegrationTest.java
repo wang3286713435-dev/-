@@ -350,11 +350,11 @@ class NasCandidateQueryMysqlIntegrationTest {
         }
     }
 
-    private static String membership(String sql) {
+    static String membership(String sql) {
         int start = sql.indexOf("FROM (\n");
         if (start < 0) start = sql.indexOf("FROM data_file_source_bindings binding");
         if (start < 0) throw new IllegalStateException("Missing candidate relation");
-        return "SELECT DISTINCT f.id " + sql.substring(start, sql.lastIndexOf("GROUP BY f.project_id"));
+        return "SELECT DISTINCT STRAIGHT_JOIN f.id " + sql.substring(start, sql.lastIndexOf("GROUP BY f.project_id"));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

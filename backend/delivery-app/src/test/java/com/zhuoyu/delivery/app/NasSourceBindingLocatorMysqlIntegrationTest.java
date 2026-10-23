@@ -236,7 +236,7 @@ class NasSourceBindingLocatorMysqlIntegrationTest {
     private static int migrate(Fixture fixture, String target) {
         var configuration = Flyway.configure().dataSource(fixture.dataSource())
             .locations("classpath:db/migration").cleanDisabled(true);
-        if (target != null) configuration.target(target);
+        configuration.target(target == null ? "107" : target);
         return configuration.load().migrate().migrationsExecuted;
     }
 
