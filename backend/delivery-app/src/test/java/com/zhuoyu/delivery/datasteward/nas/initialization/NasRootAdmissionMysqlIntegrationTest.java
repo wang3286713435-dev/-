@@ -441,6 +441,72 @@ class NasRootAdmissionMysqlIntegrationTest {
             com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.INITIALIZE, create, owner);
     }
 
+    @Test
+    @Order(18)
+    void aNewRunRequiresTheCurrentCandidateVersionWhileExactReplayRemainsValid() throws Exception {
+        var fixture = fixture("candidate-cas");
+        var service = service(fixture.authority());
+        var candidate = service.discover(1L).projects().getFirst();
+        var first = service.initialize(1L, candidate.candidateHandle(), "first-candidate-version", startRequest(false, null));
+        initialization().cancel(1L, first.projectHandle(), first.runHandle(), first.rowVersion());
+        var stale = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 1L,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.REBUILD, false, null);
+        assertThatThrownBy(() -> service.initialize(1L, candidate.candidateHandle(), "second-candidate-version", stale))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_VERSION_CONFLICT");
+        var current = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(1L, 1L,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.REBUILD, false, null);
+        var next = service.initialize(1L, candidate.candidateHandle(), "second-candidate-version", current);
+        assertThat(next.generation()).isEqualTo(2);
+    }
+
+    @Test
+    @Order(19)
+    void preflightReturnsVersionsExpiryAndTheLatestRunForLostClientRecovery() throws Exception {
+        var fixture = fixture("recover-preflight");
+        var service = service(fixture.authority());
+        var candidate = service.discover(1L).projects().getFirst();
+        var before = service.preflight(1L, candidate.candidateHandle());
+        assertThat(before.candidateRowVersion()).isZero();
+        assertThat(before.rootRowVersion()).isZero();
+        assertThat(before.proofExpiresAt()).isAfter(java.time.Instant.now());
+        assertThat(before.currentRun()).isNull();
+        var run = service.initialize(1L, candidate.candidateHandle(), "recover-preflight-run", startRequest(false, null));
+        var after = service.preflight(1L, candidate.candidateHandle());
+        assertThat(after.candidateRowVersion()).isEqualTo(1);
+        assertThat(after.rootRowVersion()).isEqualTo(1);
+        assertThat(after.currentRun()).isEqualTo(run);
+    }
+
+    @Test
+    @Order(20)
+    void resumeRequiresFreshPhysicalProofAndCannotUseAnotherProjectsCandidate() throws Exception {
+        var fixture = fixture("resume-proof");
+        var service = service(fixture.authority());
+        var candidate = service.discover(1L).projects().getFirst();
+        var run = service.initialize(1L, candidate.candidateHandle(), "resume-proof-start", startRequest(false, null));
+        var cancelled = initialization().cancel(1L, run.projectHandle(), run.runHandle(), run.rowVersion());
+        var request = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest(candidate.candidateHandle(), 1L, cancelled.rowVersion());
+        var resumed = service.resume(1L, run.projectHandle(), run.runHandle(), request);
+        assertThat(resumed.status().name()).isEqualTo("QUEUED");
+        assertThat(service.resume(1L, run.projectHandle(), run.runHandle(), request)).isEqualTo(resumed);
+        var again = initialization().cancel(1L, run.projectHandle(), run.runHandle(), resumed.rowVersion());
+        Files.move(fixture.directory(), fixture.authority().resolve("unproved-rename"));
+        assertThatThrownBy(() -> service.resume(1L, run.projectHandle(), run.runHandle(),
+            new com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest(candidate.candidateHandle(), 1L, again.rowVersion())))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_SOURCE_CHANGED");
+        assertThat(initialization().get(1L, run.projectHandle(), run.runHandle()).status().name()).isEqualTo("CANCELLED");
+        Path other = Files.createDirectory(fixture.authority().resolve("another-project"));
+        String code = "P2B-OTHER-" + UUID.randomUUID();
+        jdbc.update("INSERT INTO core_projects(code,name,industry_type) VALUES (?,'Other project','TEST')", code);
+        long project = jdbc.queryForObject("SELECT id FROM core_projects WHERE code=?", Long.class, code);
+        jdbc.update("INSERT INTO data_asset_project_path_mappings(project_id,provider_code,nas_path,match_strategy) VALUES (?,'NAS',?,'PREFIX')", project, other.toString());
+        var wrong = service.discover(1L).projects().stream().filter(item -> item.name().equals("another-project")).findFirst().orElseThrow();
+        assertThatThrownBy(() -> service.resume(1L, run.projectHandle(), run.runHandle(),
+            new com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest(wrong.candidateHandle(), 0L, again.rowVersion())))
+            .hasFieldOrPropertyWithValue("code", "NAS_ROOT_PROJECT_CONFLICT");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_roots WHERE project_id=?", Integer.class, project)).isZero();
+    }
+
     private static NasInitializationApplicationService initialization() {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));

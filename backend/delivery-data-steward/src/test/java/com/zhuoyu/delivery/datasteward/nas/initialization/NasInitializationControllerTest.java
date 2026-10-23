@@ -60,7 +60,7 @@ class NasInitializationControllerTest {
     void preflightUsesOnlyTheOpaqueCandidateAndTheCurrentActor() throws Exception {
         String candidate = "nsc_" + java.util.UUID.randomUUID();
         when(admission.preflight(7L, candidate)).thenReturn(new NasProjectPreflight(candidate,
-            "项目", "EXISTING_PROJECT", true, null, null, null));
+            "项目", "EXISTING_PROJECT", true, null, 0L, null, 0, Instant.EPOCH, false, null));
         mvc.perform(post("/api/data-steward/nas-initialization/candidates/" + candidate + ":preflight"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.candidateHandle").value(candidate))
@@ -112,5 +112,53 @@ class NasInitializationControllerTest {
                 .andExpect(jsonPath("$.code").value("NAS_INITIALIZATION_REQUEST_INVALID"));
         }
         org.mockito.Mockito.verifyNoInteractions(initialization);
+    }
+
+    @Test
+    void initializeUsesTheCurrentActorOpaqueCandidateAndRequiredIdempotencyKey() throws Exception {
+        String candidate = "nsc_" + java.util.UUID.randomUUID();
+        mvc.perform(post("/api/data-steward/nas-initialization/candidates/" + candidate + ":initialize")
+                .header("Idempotency-Key", "isolated-controller-key")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"expectedCandidateRowVersion\":0,\"expectedRootRowVersion\":0,\"mode\":\"INITIALIZE\",\"createProject\":true,\"projectManagerUserId\":12}"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        verify(admission).initialize(7L, candidate, "isolated-controller-key",
+            new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 0L,
+                com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.INITIALIZE, true, 12L));
+    }
+
+    @Test
+    void missingIdempotencyOrInvalidInitializationBodiesCannotReachTheService() throws Exception {
+        String path = "/api/data-steward/nas-initialization/candidates/nsc_" + java.util.UUID.randomUUID() + ":initialize";
+        String valid = "{\"expectedCandidateRowVersion\":0,\"expectedRootRowVersion\":0,\"mode\":\"INITIALIZE\",\"createProject\":false}";
+        mvc.perform(post(path).contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(valid))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("NAS_INITIALIZATION_REQUEST_INVALID"))
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        for (String body : List.of("{}", "{\"expectedCandidateRowVersion\":-1}", valid.replace("INITIALIZE", "UNKNOWN"))) {
+            mvc.perform(post(path).header("Idempotency-Key", "isolated-invalid-key")
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("NAS_INITIALIZATION_REQUEST_INVALID"));
+        }
+        org.mockito.Mockito.verifyNoInteractions(admission);
+    }
+
+    @Test
+    void resumeAndRebindAcceptOnlyOpaqueProofAndExpectedVersions() throws Exception {
+        String candidate = "nsc_" + java.util.UUID.randomUUID();
+        String project = "nsp_" + java.util.UUID.randomUUID();
+        String run = "nsr_" + java.util.UUID.randomUUID();
+        mvc.perform(post("/api/data-steward/nas-initialization/projects/" + project + "/runs/" + run + ":resume")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"candidateHandle\":\"" + candidate + "\",\"expectedCandidateRowVersion\":1,\"expectedRowVersion\":9}"))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        verify(admission).resume(7L, project, run,
+            new com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest(candidate, 1L, 9L));
+        mvc.perform(post("/api/data-steward/nas-initialization/candidates/" + candidate + ":rebind")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"projectHandle\":\"" + project + "\",\"expectedCandidateRowVersion\":1,\"expectedRootRowVersion\":3}"))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        verify(admission).rebind(7L, candidate, 1L, project, 3L);
     }
 }

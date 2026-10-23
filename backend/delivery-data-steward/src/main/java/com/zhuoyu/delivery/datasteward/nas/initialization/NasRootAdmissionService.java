@@ -10,6 +10,8 @@ import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRoot;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,7 +69,15 @@ public class NasRootAdmissionService {
         roles.requireSuperAdmin(actor);
         var candidate = repository.require(actor, candidateHandle, false);
         requireCurrent(candidate, scanner.scan());
-        return inTransaction(actor, () -> repository.resolve(repository.require(actor, candidateHandle, true)).view());
+        return inTransaction(actor, () -> {
+            var resolution = repository.resolve(repository.require(actor, candidateHandle, true));
+            var view = resolution.view();
+            String latest = resolution.projectId() == null ? null : repository.latestRun(resolution.projectId());
+            var run = latest == null || view.projectHandle() == null ? null : initialization.get(actor, view.projectHandle(), latest);
+            return new NasProjectPreflight(view.candidateHandle(), view.name(), view.disposition(), view.canInitialize(),
+                view.projectHandle(), view.rootRowVersion(), view.reasonCode(), view.candidateRowVersion(), view.proofExpiresAt(),
+                view.canCreateProject(), run);
+        });
     }
 
     public NasInitializationRoot admitExisting(long actor, String candidateHandle, long expectedCandidateVersion) {
@@ -165,6 +175,9 @@ public class NasRootAdmissionService {
             }
             var started = initialization.startPrepared(actor, root.projectHandle(), request.expectedRootRowVersion(),
                 idempotencyKey, request.mode().name(), scope);
+            if (started.created() && candidate.version() != request.expectedCandidateRowVersion()) {
+                throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+            }
             if (started.created() && !createdProject) {
                 var resolution = repository.resolve(candidate);
                 if (resolution.projectId() == null) throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
@@ -183,6 +196,34 @@ public class NasRootAdmissionService {
         var root = initialization.register(actor, resolution.projectId(), resolution.mappingId(), candidate.identity(), "nas-authority-v1");
         if (repository.admit(candidate, resolution.projectId(), expectedVersion)) recordAdmission(actor, candidate, resolution.projectId(), root);
         return root;
+    }
+
+    public NasInitializationRun resume(long actor, String projectHandle, String runHandle, NasInitializationResumeRequest request) {
+        requireEnabled();
+        if (request == null || request.expectedCandidateRowVersion() == null || request.expectedCandidateRowVersion() < 0
+            || request.expectedRowVersion() == null || request.expectedRowVersion() < 0
+            || projectHandle == null || !projectHandle.matches("nsp_[a-f0-9-]{36}")
+            || runHandle == null || !runHandle.matches("nsr_[a-f0-9-]{36}")) {
+            throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        }
+        requireHandle(request.candidateHandle());
+        roles.requireSuperAdmin(actor);
+        return inTransaction(actor, () -> {
+            var candidate = repository.require(actor, request.candidateHandle(), true);
+            requireCurrent(candidate, scanner.scan());
+            var resolution = repository.resolve(candidate);
+            if (!resolution.view().canInitialize() || !projectHandle.equals(resolution.view().projectHandle())) {
+                throw conflict("NAS_ROOT_PROJECT_CONFLICT");
+            }
+            var before = initialization.get(actor, projectHandle, runHandle);
+            if (before.status() != NasInitializationStatus.QUEUED && candidate.version() != request.expectedCandidateRowVersion()) {
+                throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+            }
+            admitCurrent(actor, candidate, request.expectedCandidateRowVersion());
+            var resumed = initialization.resume(actor, projectHandle, runHandle, request.expectedRowVersion());
+            requireCurrent(candidate, scanner.scan());
+            return resumed;
+        });
     }
 
     private void recordAdmission(long actor, NasRootAdmissionRepository.Candidate candidate, long project, NasInitializationRoot root) {

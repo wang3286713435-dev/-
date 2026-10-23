@@ -6,6 +6,10 @@ import com.zhuoyu.delivery.shared.contract.nas.NasProjectDiscovery;
 import com.zhuoyu.delivery.shared.contract.nas.NasProjectPreflight;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationVersionRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationResumeRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasRootRebindRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRoot;
 import jakarta.validation.Valid;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import org.springframework.http.CacheControl;
@@ -19,6 +23,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.MissingRequestHeaderException;
 
 @RestController
 @RequestMapping("/api/data-steward/nas-initialization")
@@ -44,6 +50,18 @@ public class NasInitializationController {
         return response(admission.preflight(actor(), candidateHandle));
     }
 
+    @PostMapping("/candidates/{candidateHandle}:initialize")
+    public ResponseEntity<ApiResponse<NasInitializationRun>> initialize(@PathVariable String candidateHandle,
+        @RequestHeader("Idempotency-Key") String idempotencyKey, @Valid @RequestBody NasInitializationStartRequest request) {
+        return response(admission.initialize(actor(), candidateHandle, idempotencyKey, request));
+    }
+
+    @PostMapping("/candidates/{candidateHandle}:rebind")
+    public ResponseEntity<ApiResponse<NasInitializationRoot>> rebind(@PathVariable String candidateHandle,
+        @Valid @RequestBody NasRootRebindRequest request) {
+        return response(admission.rebind(actor(), candidateHandle, request.expectedCandidateRowVersion(), request.projectHandle(), request.expectedRootRowVersion()));
+    }
+
     @GetMapping("/projects/{projectHandle}/runs/{runHandle}")
     public ResponseEntity<ApiResponse<NasInitializationRun>> progress(@PathVariable String projectHandle, @PathVariable String runHandle) {
         return response(initialization.get(actor(), projectHandle, runHandle));
@@ -55,6 +73,12 @@ public class NasInitializationController {
         return response(initialization.cancel(actor(), projectHandle, runHandle, request.expectedRowVersion()));
     }
 
+    @PostMapping("/projects/{projectHandle}/runs/{runHandle}:resume")
+    public ResponseEntity<ApiResponse<NasInitializationRun>> resume(@PathVariable String projectHandle, @PathVariable String runHandle,
+        @Valid @RequestBody NasInitializationResumeRequest request) {
+        return response(admission.resume(actor(), projectHandle, runHandle, request));
+    }
+
     private long actor() { return principals.requireCurrentPrincipal().userId(); }
 
     @ExceptionHandler(BusinessException.class)
@@ -63,7 +87,7 @@ public class NasInitializationController {
             .body(ApiResponse.error(error.getCode(), error.getMessage()));
     }
 
-    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class})
+    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MissingRequestHeaderException.class})
     public ResponseEntity<ApiResponse<Void>> invalidRequest(Exception error) {
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore().cachePrivate())
             .body(ApiResponse.error("NAS_INITIALIZATION_REQUEST_INVALID", "初始化请求参数无效，请刷新后重试"));

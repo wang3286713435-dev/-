@@ -52,7 +52,7 @@ public class NasRootAdmissionRepository {
             """ + (lock ? " FOR UPDATE" : ""), Map.of("handle", handle, "actor", actor), (rs, i) ->
             new Candidate(handle, rs.getString("directory_name"), Path.of(rs.getString("source_path")),
                 rs.getString("authority_identity_digest"), rs.getString("root_identity_digest"), rs.getLong("row_version"),
-                rs.getObject("admitted_project_id", Long.class)));
+                rs.getObject("admitted_project_id", Long.class), rs.getTimestamp("expires_at").toInstant()));
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_PREFLIGHT_EXPIRED", HttpStatus.NOT_FOUND);
         return rows.getFirst();
     }
@@ -112,7 +112,15 @@ public class NasRootAdmissionRepository {
     }
 
     private static Resolution result(Candidate c, String disposition, boolean allowed, String handle, Long version, String reason) {
-        return new Resolution(new NasProjectPreflight(c.handle(), c.name(), disposition, allowed, handle, version, reason), null, null);
+        return new Resolution(new NasProjectPreflight(c.handle(), c.name(), disposition, allowed, handle,
+            version == null && (allowed || "NEW_PROJECT".equals(disposition)) ? Long.valueOf(0) : version, reason,
+            c.version(), c.expiresAt(), "NEW_PROJECT".equals(disposition), null), null, null);
+    }
+
+    String latestRun(long projectId) {
+        var handles = jdbc.queryForList("SELECT run_handle FROM data_nas_initialization_runs WHERE project_id=:project ORDER BY generation DESC LIMIT 1",
+            Map.of("project", projectId), String.class);
+        return handles.isEmpty() ? null : handles.getFirst();
     }
 
     boolean admit(Candidate candidate, long project, long expected) {
@@ -155,7 +163,7 @@ public class NasRootAdmissionRepository {
         return Path.of(paths.getFirst()).normalize();
     }
 
-    record Candidate(String handle, String name, Path path, String authority, String identity, long version, Long admittedProject) {
+    record Candidate(String handle, String name, Path path, String authority, String identity, long version, Long admittedProject, Instant expiresAt) {
         @Override public String toString() { return "Candidate[handle=" + handle + ", version=" + version + "]"; }
     }
     record Resolution(NasProjectPreflight view, Long projectId, Long mappingId) {}
