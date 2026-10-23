@@ -68,6 +68,9 @@ public class NasRootAdmissionRepository {
                 rs.getBoolean("enabled"), !rs.getBoolean("deleted") && "ACTIVE".equals(rs.getString("status"))
                     && !"ARCHIVED".equals(rs.getString("asset_status"))));
         var exact = mappings.stream().filter(mapping -> samePath(mapping.path(), candidate.path())).toList();
+        if (exact.stream().anyMatch(mapping -> !canonicalMappingPath(mapping.path()))) {
+            return result(candidate, "BLOCKED", false, null, null, "NAS_ROOT_MAPPING_NOT_CANONICAL");
+        }
         if (exact.size() > 1) return result(candidate, "BLOCKED", false, null, null, "NAS_ROOT_MAPPING_AMBIGUOUS");
         var physical = jdbc.queryForList("""
             SELECT project_id,project_handle,row_version,mapping_id FROM data_nas_initialization_roots
@@ -98,6 +101,13 @@ public class NasRootAdmissionRepository {
         try {
             Path path = Path.of(existing);
             return path.isAbsolute() && path.normalize().equals(expected);
+        } catch (RuntimeException invalid) { return false; }
+    }
+
+    private static boolean canonicalMappingPath(String existing) {
+        try {
+            Path path = Path.of(existing);
+            return path.isAbsolute() && path.normalize().equals(path);
         } catch (RuntimeException invalid) { return false; }
     }
 

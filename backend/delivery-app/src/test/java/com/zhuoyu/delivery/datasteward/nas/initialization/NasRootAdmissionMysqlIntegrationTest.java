@@ -262,6 +262,54 @@ class NasRootAdmissionMysqlIntegrationTest {
         } finally { admin.execute("DROP DATABASE `" + fresh + "`"); }
     }
 
+    @Test
+    @Order(11)
+    void aLexicallyEquivalentMappingCannotHideAnUnverifiedTraversalPath() throws Exception {
+        var fixture = fixture("project");
+        String unsafe = fixture.authority().resolve("missing").resolve("..").resolve("project").toString();
+        jdbc.update("UPDATE data_asset_project_path_mappings SET nas_path=? WHERE project_id=?", unsafe, fixture.project());
+        var service = service(fixture.authority());
+        var candidate = service.discover(1L).projects().getFirst();
+        var preflight = service.preflight(1L, candidate.candidateHandle());
+        assertThat(preflight.disposition()).isEqualTo("BLOCKED");
+        assertThat(preflight.reasonCode()).isEqualTo("NAS_ROOT_MAPPING_NOT_CANONICAL");
+        assertThatThrownBy(() -> service.admitExisting(1L, candidate.candidateHandle(), 0))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_roots WHERE project_id=?", Integer.class, fixture.project())).isZero();
+    }
+
+    @Test
+    @Order(12)
+    @org.junit.jupiter.api.Timeout(5)
+    void aLateUninterruptibleNasTimeoutRollsBackTheAlreadyPreparedAdmission() throws Exception {
+        var fixture = fixture("timeout-project");
+        var files = org.mockito.Mockito.spy(new NioNasRootFileSystem());
+        var store = Files.getFileStore(fixture.authority());
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (var scanner = new NasProjectRootScanner(files, true, fixture.authority().toString(), store.name(), store.type(), 100)) {
+            var named = new NamedParameterJdbcTemplate(dataSource);
+            var service = service(scanner, new AuditLogApplicationService(new AuditLogRepository(named), new ObjectMapper()));
+            var candidate = service.discover(1L).projects().getFirst();
+            org.mockito.Mockito.doAnswer(invocation -> {
+                if (calls.incrementAndGet() >= 3) {
+                    while (release.getCount() != 0) {
+                        try { release.await(); } catch (InterruptedException ignored) { /* Simulate blocked SMB I/O. */ }
+                    }
+                }
+                return invocation.callRealMethod();
+            }).when(files).children(fixture.authority());
+            try {
+                assertThatThrownBy(() -> service.admitExisting(1L, candidate.candidateHandle(), 0))
+                    .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_SOURCE_TIMEOUT");
+                assertThat(calls.get()).isEqualTo(3);
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_roots WHERE project_id=?", Integer.class, fixture.project())).isZero();
+                assertThat(jdbc.queryForObject("SELECT admitted_project_id FROM data_nas_root_discoveries WHERE candidate_handle=?", Long.class, candidate.candidateHandle())).isNull();
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=? AND action_code='nas.initialization.admit'", Integer.class, candidate.candidateHandle())).isZero();
+            } finally { release.countDown(); }
+        }
+    }
+
     private static NasInitializationApplicationService initialization() {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));
@@ -290,12 +338,15 @@ class NasRootAdmissionMysqlIntegrationTest {
     }
 
     private static NasRootAdmissionService service(Path authority, AuditLogApplicationService audit) throws Exception {
+        var store = Files.getFileStore(authority);
+        return service(new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000), audit);
+    }
+
+    private static NasRootAdmissionService service(NasProjectRootScanner scanner, AuditLogApplicationService audit) {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));
         var roles = new SystemRoleApplicationService(new SystemRoleRepository(named),
             org.mockito.Mockito.mock(UnifiedSessionRevocationService.class), locks);
-        var store = Files.getFileStore(authority);
-        var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type());
         var manager = new DataSourceTransactionManager(dataSource);
         return new NasRootAdmissionService(scanner, new NasRootAdmissionRepository(named), roles,
             audit, manager, new NasInitializationApplicationService(new NasInitializationRepository(named), roles, locks, audit, manager,

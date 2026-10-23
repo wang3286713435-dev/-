@@ -43,13 +43,13 @@ for version in 8.0.39 8.4; do
     NAS_P2_MYSQL_URL="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC" \
     NAS_P2B_MYSQL_URL="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC" \
       ./mvnw -o -pl delivery-app -am \
-      -Dtest=NasInitializationMysqlIntegrationTest,NasInitializationProgressPolicyTest,NasProjectRootScannerTest,NasRootAdmissionMysqlIntegrationTest \
+      -Dtest=NasInitializationMysqlIntegrationTest,NasInitializationProgressPolicyTest,NasProjectRootScannerTest,NasRootAdmissionMysqlIntegrationTest,NasInitializationControllerTest \
       -Dsurefire.failIfNoSpecifiedTests=false test
   ) >"${OUT}/${version}-tests.log" 2>&1
-  for suite in NasInitializationMysqlIntegrationTest NasInitializationProgressPolicyTest NasProjectRootScannerTest NasRootAdmissionMysqlIntegrationTest; do
+  for suite in NasInitializationMysqlIntegrationTest NasInitializationProgressPolicyTest NasProjectRootScannerTest NasRootAdmissionMysqlIntegrationTest NasInitializationControllerTest; do
     module=delivery-app
     package=com.zhuoyu.delivery.app
-    if [[ "${suite}" == NasInitializationProgressPolicyTest || "${suite}" == NasProjectRootScannerTest ]]; then
+    if [[ "${suite}" == NasInitializationProgressPolicyTest || "${suite}" == NasProjectRootScannerTest || "${suite}" == NasInitializationControllerTest ]]; then
       module=delivery-data-steward
       package=com.zhuoyu.delivery.datasteward.nas.initialization
     fi
