@@ -483,6 +483,31 @@ public class LogicalDirectoryRepository {
             .addValue("operatorId", operatorId));
     }
 
+    public WorkspaceRecord ensureLegacyNasWorkspace(Long projectId, String name, Long actor) {
+        var workspace = lockWorkspace(projectId);
+        if (workspace.isPresent()) {
+            var root = findById(projectId, workspace.get().rootDirectoryId()).orElseThrow(() ->
+                new BusinessException("NAS_INITIALIZATION_WORKSPACE_CONFLICT", "项目根目录状态不一致", HttpStatus.CONFLICT));
+            if (!root.active() || !root.root() || root.parentId() != null || !root.relativePath().isEmpty()) {
+                throw new BusinessException("NAS_INITIALIZATION_WORKSPACE_CONFLICT", "项目根目录状态不一致", HttpStatus.CONFLICT);
+            }
+            return workspace.get();
+        }
+        var root = findActiveByPath(projectId, "");
+        if (root.isPresent() && (!root.get().root() || root.get().parentId() != null)) {
+            throw new BusinessException("NAS_INITIALIZATION_WORKSPACE_CONFLICT", "项目根目录状态不一致", HttpStatus.CONFLICT);
+        }
+        Long rootId = root.map(LogicalDirectoryRecord::id).orElseGet(() ->
+            insertDirectory(projectId, null, "", name, null, 0, "LEGACY_NAS", true, actor));
+        jdbcTemplate.update("""
+            INSERT INTO data_project_storage_workspaces(project_id,namespace_key,root_directory_id,
+                storage_provider,storage_mode,workspace_status,created_by,updated_by)
+            VALUES (:project,:namespace,:root,'MINIO','LEGACY_HYBRID','LEGACY_COMPATIBLE',:actor,:actor)
+            """, new MapSqlParameterSource("project", projectId).addValue("namespace", UUID.randomUUID().toString().replace("-", ""))
+                .addValue("root", rootId).addValue("actor", actor));
+        return lockWorkspace(projectId).orElseThrow();
+    }
+
     public void updateDirectoryTree(
         Long projectId,
         Long directoryId,

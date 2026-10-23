@@ -47,6 +47,8 @@ public class ProjectSpaceInitializationService {
         requireProjectAccess(projectId, actorUserId);
         if (created) {
             projectRoleRepository.seedDefaults(projectId, projectSpace.initializedBy());
+        } else {
+            projectRoleRepository.ensureMissingDefaults(projectId, projectSpace.initializedBy());
         }
         var reconciliation = reconciliationService.reconcileProject(projectId);
         Long creatorMemberId = projectMembershipRepository

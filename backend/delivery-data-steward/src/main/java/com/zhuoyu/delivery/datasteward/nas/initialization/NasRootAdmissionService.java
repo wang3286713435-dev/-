@@ -7,6 +7,9 @@ import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationServ
 import com.zhuoyu.delivery.shared.contract.nas.NasProjectDiscovery;
 import com.zhuoyu.delivery.shared.contract.nas.NasProjectPreflight;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRoot;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest;
+import com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,18 +29,20 @@ public class NasRootAdmissionService {
     private final SystemRoleApplicationService roles;
     private final AuditLogApplicationService audit;
     private final NasInitializationApplicationService initialization;
+    private final NasProjectProvisioningPort provisioner;
     private final TransactionTemplate transaction;
     private final boolean enabled;
 
     public NasRootAdmissionService(NasProjectRootScanner scanner, NasRootAdmissionRepository repository,
         SystemRoleApplicationService roles, AuditLogApplicationService audit, PlatformTransactionManager manager,
-        NasInitializationApplicationService initialization,
+        NasInitializationApplicationService initialization, NasProjectProvisioningPort provisioner,
         @Value("${delivery.nas.initialization.enabled:false}") boolean enabled) {
         this.scanner = scanner;
         this.repository = repository;
         this.roles = roles;
         this.audit = audit;
         this.initialization = initialization;
+        this.provisioner = provisioner;
         this.enabled = enabled;
         this.transaction = new TransactionTemplate(manager);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -73,15 +78,7 @@ public class NasRootAdmissionService {
         return inTransaction(actor, () -> {
             var candidate = repository.require(actor, candidateHandle, true);
             requireCurrent(candidate, scanner.scan());
-            var resolution = repository.resolve(candidate);
-            if (!resolution.view().canInitialize() || resolution.projectId() == null || resolution.mappingId() == null) {
-                throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
-            }
-            var root = initialization.register(actor, resolution.projectId(), resolution.mappingId(), candidate.identity(), "nas-authority-v1");
-            if (repository.admit(candidate, resolution.projectId(), expectedCandidateVersion)) {
-                audit.record(resolution.projectId(), "data-steward", "nas.initialization.admit", "NAS_ROOT_DISCOVERY",
-                    candidateHandle, actor, Map.of("projectHandle", root.projectHandle(), "ruleVersion", root.ruleVersion()));
-            }
+            var root = admitCurrent(actor, candidate, expectedCandidateVersion);
             requireCurrent(candidate, scanner.scan());
             return root;
         });
@@ -118,6 +115,81 @@ public class NasRootAdmissionService {
         });
     }
 
+    public NasInitializationRun initialize(long actor, String candidateHandle, String idempotencyKey,
+                                           NasInitializationStartRequest request) {
+        requireEnabled();
+        requireHandle(candidateHandle);
+        if (request == null || request.expectedCandidateRowVersion() == null || request.expectedCandidateRowVersion() < 0
+            || request.expectedRootRowVersion() == null || request.expectedRootRowVersion() < 0 || request.mode() == null
+            || request.createProject() == null
+            || request.projectManagerUserId() != null && request.projectManagerUserId() <= 0
+            || !Boolean.TRUE.equals(request.createProject()) && request.projectManagerUserId() != null
+            || Boolean.TRUE.equals(request.createProject()) && request.mode() != NasInitializationMode.INITIALIZE
+            || idempotencyKey == null || !idempotencyKey.matches("[A-Za-z0-9._-]{8,128}")) {
+            throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        }
+        roles.requireSuperAdmin(actor);
+        String scope = NasInitializationApplicationService.digest(candidateHandle + ":"
+            + request.expectedCandidateRowVersion() + ":" + request.expectedRootRowVersion() + ":"
+            + request.mode().name() + ":" + request.createProject() + ":"
+            + (request.projectManagerUserId() == null ? "none" : request.projectManagerUserId().toString())
+            + ":" + NasInitializationApplicationService.digest(idempotencyKey));
+        return inTransaction(actor, request.projectManagerUserId() == null ? List.of() : List.of(request.projectManagerUserId()), () -> {
+            var candidate = repository.require(actor, candidateHandle, true);
+            requireCurrent(candidate, scanner.scan());
+            boolean createdProject = false;
+            NasInitializationRoot root;
+            if (request.createProject()) {
+                if (candidate.admittedProject() == null) {
+                    if (candidate.version() != request.expectedCandidateRowVersion()
+                        || request.expectedRootRowVersion() != 0 || !"NEW_PROJECT".equals(repository.resolve(candidate).view().disposition())) {
+                        throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
+                    }
+                    var prepared = provisioner.create(actor, candidate.name(), candidate.path().toString(), request.projectManagerUserId());
+                    var resolution = repository.resolve(candidate);
+                    if (prepared == null || !resolution.view().canInitialize()
+                        || !Long.valueOf(prepared.projectId()).equals(resolution.projectId())
+                        || !Long.valueOf(prepared.mappingId()).equals(resolution.mappingId())) {
+                        throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
+                    }
+                    root = initialization.register(actor, prepared.projectId(), prepared.mappingId(), candidate.identity(), "nas-authority-v1");
+                    repository.admitCreated(candidate, prepared.projectId(), request.expectedCandidateRowVersion(), scope);
+                    recordAdmission(actor, candidate, prepared.projectId(), root);
+                    createdProject = true;
+                } else {
+                    if (!scope.equals(repository.admissionRequest(candidate))) throw conflict("NAS_INITIALIZATION_IDEMPOTENCY_CONFLICT");
+                    root = admitCurrent(actor, candidate, request.expectedCandidateRowVersion());
+                }
+            } else {
+                root = admitCurrent(actor, candidate, request.expectedCandidateRowVersion());
+            }
+            var started = initialization.startPrepared(actor, root.projectHandle(), request.expectedRootRowVersion(),
+                idempotencyKey, request.mode().name(), scope);
+            if (started.created() && !createdProject) {
+                var resolution = repository.resolve(candidate);
+                if (resolution.projectId() == null) throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
+                provisioner.ensureInfrastructure(actor, resolution.projectId());
+            }
+            requireCurrent(candidate, scanner.scan());
+            return started.run();
+        });
+    }
+
+    private NasInitializationRoot admitCurrent(long actor, NasRootAdmissionRepository.Candidate candidate, long expectedVersion) {
+        var resolution = repository.resolve(candidate);
+        if (!resolution.view().canInitialize() || resolution.projectId() == null || resolution.mappingId() == null) {
+            throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
+        }
+        var root = initialization.register(actor, resolution.projectId(), resolution.mappingId(), candidate.identity(), "nas-authority-v1");
+        if (repository.admit(candidate, resolution.projectId(), expectedVersion)) recordAdmission(actor, candidate, resolution.projectId(), root);
+        return root;
+    }
+
+    private void recordAdmission(long actor, NasRootAdmissionRepository.Candidate candidate, long project, NasInitializationRoot root) {
+        audit.record(project, "data-steward", "nas.initialization.admit", "NAS_ROOT_DISCOVERY", candidate.handle(), actor,
+            Map.of("projectHandle", root.projectHandle(), "ruleVersion", root.ruleVersion()));
+    }
+
     private static void requireCurrent(NasRootAdmissionRepository.Candidate candidate, NasProjectRootScanner.Snapshot snapshot) {
         boolean same = candidate.authority().equals(snapshot.authorityIdentityDigest()) && snapshot.roots().stream().anyMatch(root ->
             root.path().equals(candidate.path()) && Objects.equals(root.identityDigest(), candidate.identity()));
@@ -125,6 +197,10 @@ public class NasRootAdmissionService {
     }
 
     private <T> T inTransaction(long actor, Supplier<T> operation) {
+        return inTransaction(actor, List.of(), operation);
+    }
+
+    private <T> T inTransaction(long actor, List<Long> relatedUsers, Supplier<T> operation) {
         requireEnabled();
         if (TransactionSynchronizationManager.isActualTransactionActive()
             && (TransactionSynchronizationManager.isCurrentTransactionReadOnly()
@@ -133,7 +209,7 @@ public class NasRootAdmissionService {
             throw conflict("NAS_INITIALIZATION_ISOLATION_REQUIRED");
         }
         return transaction.execute(ignored -> {
-            roles.lockSuperAdminManagementWrite(actor, List.of());
+            roles.lockSuperAdminManagementWrite(actor, relatedUsers);
             return operation.get();
         });
     }

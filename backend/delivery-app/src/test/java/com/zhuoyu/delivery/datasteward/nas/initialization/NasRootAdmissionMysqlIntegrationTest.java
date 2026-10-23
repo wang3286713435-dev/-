@@ -310,6 +310,137 @@ class NasRootAdmissionMysqlIntegrationTest {
         }
     }
 
+    @Test
+    @Order(13)
+    void initializationCoordinatesInfrastructureAndOneDurableRunWithExactReplay() throws Exception {
+        var fixture = fixture("initialize-project");
+        var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
+        var named = new NamedParameterJdbcTemplate(dataSource);
+        var audit = new AuditLogApplicationService(new AuditLogRepository(named), new ObjectMapper());
+        var store = Files.getFileStore(fixture.authority());
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+            var service = service(scanner, audit, provisioner);
+            var candidate = service.discover(1L).projects().getFirst();
+            var request = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 0L,
+                com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.INITIALIZE, false, null);
+            var run = service.initialize(1L, candidate.candidateHandle(), "initialize-replay-key", request);
+            assertThat(run.status().name()).isEqualTo("QUEUED");
+            assertThat(service(scanner, audit, provisioner).initialize(1L, candidate.candidateHandle(), "initialize-replay-key", request)).isEqualTo(run);
+            org.mockito.Mockito.verify(provisioner).ensureInfrastructure(1L, fixture.project());
+            org.mockito.Mockito.verifyNoMoreInteractions(provisioner);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE project_id=?", Integer.class, fixture.project())).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=? AND action_code='nas.initialization.start'", Integer.class, run.runHandle())).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @Order(14)
+    void infrastructureFailureRollsBackAdmissionRunAndAuditTogether() throws Exception {
+        var fixture = fixture("infrastructure-rollback");
+        var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("isolated space failure")).when(provisioner)
+            .ensureInfrastructure(1L, fixture.project());
+        var store = Files.getFileStore(fixture.authority());
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+            var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
+            var service = service(scanner, audit, provisioner);
+            var candidate = service.discover(1L).projects().getFirst();
+            assertThatThrownBy(() -> service.initialize(1L, candidate.candidateHandle(), "rollback-infrastructure", startRequest(false, null)))
+                .hasMessageContaining("isolated space failure");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_roots WHERE project_id=?", Integer.class, fixture.project())).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE project_id=?", Integer.class, fixture.project())).isZero();
+            assertThat(jdbc.queryForObject("SELECT admitted_project_id FROM data_nas_root_discoveries WHERE candidate_handle=?", Long.class, candidate.candidateHandle())).isNull();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE project_id=?", Integer.class, fixture.project())).isZero();
+        }
+    }
+
+    @Test
+    @Order(15)
+    void sourceDriftDuringInfrastructurePreparationRollsBackTheWholeInitialization() throws Exception {
+        var fixture = fixture("source-drift");
+        var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
+        org.mockito.Mockito.doAnswer(ignored -> {
+            Files.move(fixture.directory(), fixture.authority().resolve("moved-during-prepare"));
+            return null;
+        }).when(provisioner).ensureInfrastructure(1L, fixture.project());
+        var store = Files.getFileStore(fixture.authority());
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+            var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
+            var service = service(scanner, audit, provisioner);
+            var candidate = service.discover(1L).projects().getFirst();
+            assertThatThrownBy(() -> service.initialize(1L, candidate.candidateHandle(), "source-drift-request", startRequest(false, null)))
+                .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_SOURCE_CHANGED");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_roots WHERE project_id=?", Integer.class, fixture.project())).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE project_id=?", Integer.class, fixture.project())).isZero();
+            assertThat(jdbc.queryForObject("SELECT admitted_project_id FROM data_nas_root_discoveries WHERE candidate_handle=?", Long.class, candidate.candidateHandle())).isNull();
+        }
+    }
+
+    @Test
+    @Order(16)
+    void tenConcurrentInitializationsReuseOneRunAndChangedPayloadCannotReplay() throws Exception {
+        var fixture = fixture("concurrent-initialize");
+        var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
+        var store = Files.getFileStore(fixture.authority());
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000);
+             var executor = java.util.concurrent.Executors.newFixedThreadPool(10)) {
+            var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
+            var service = service(scanner, audit, provisioner);
+            var candidate = service.discover(1L).projects().getFirst();
+            var gate = new java.util.concurrent.CountDownLatch(1);
+            var calls = java.util.stream.IntStream.range(0, 10).mapToObj(index -> executor.submit(() -> {
+                gate.await();
+                return service.initialize(1L, candidate.candidateHandle(), "concurrent-initialize", startRequest(false, null));
+            })).toList();
+            gate.countDown();
+            var results = new java.util.ArrayList<com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun>();
+            for (var call : calls) results.add(call.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(results.stream().map(com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun::runHandle).distinct()).hasSize(1);
+            org.mockito.Mockito.verify(provisioner).ensureInfrastructure(1L, fixture.project());
+            var changed = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 0L,
+                com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.REBUILD, false, null);
+            assertThatThrownBy(() -> service.initialize(1L, candidate.candidateHandle(), "concurrent-initialize", changed))
+                .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_IDEMPOTENCY_CONFLICT");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE project_id=?", Integer.class, fixture.project())).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @Order(17)
+    void newRootCreatesOneProjectAndReplaysOnlyTheSameOwnerAndRequest() throws Exception {
+        migrate("110");
+        Path authority = Files.createDirectory(temporary.resolve("new-authority")).toRealPath();
+        Path root = Files.createDirectory(authority.resolve("新项目-无编号"));
+        var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
+        org.mockito.Mockito.when(provisioner.create(1L, root.getFileName().toString(), root.toString(), null)).thenAnswer(ignored -> {
+            String code = "CREATED-" + UUID.randomUUID();
+            jdbc.update("INSERT INTO core_projects(code,name,industry_type) VALUES (?,?,'TEST')", code, root.getFileName().toString());
+            long project = jdbc.queryForObject("SELECT id FROM core_projects WHERE code=?", Long.class, code);
+            jdbc.update("INSERT INTO data_asset_project_path_mappings(project_id,provider_code,nas_path,match_strategy) VALUES (?,'NAS',?,'PREFIX')", project, root.toString());
+            long mapping = jdbc.queryForObject("SELECT id FROM data_asset_project_path_mappings WHERE project_id=?", Long.class, project);
+            return new NasProjectProvisioningPort.PreparedProject(project, mapping);
+        });
+        var store = Files.getFileStore(authority);
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000)) {
+            var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
+            var service = service(scanner, audit, provisioner);
+            var candidate = service.discover(1L).projects().getFirst();
+            assertThat(service.preflight(1L, candidate.candidateHandle()).disposition()).isEqualTo("NEW_PROJECT");
+            var run = service.initialize(1L, candidate.candidateHandle(), "create-new-root-once", startRequest(true, null));
+            assertThat(service.initialize(1L, candidate.candidateHandle(), "create-new-root-once", startRequest(true, null))).isEqualTo(run);
+            org.mockito.Mockito.verify(provisioner).create(1L, root.getFileName().toString(), root.toString(), null);
+            org.mockito.Mockito.verifyNoMoreInteractions(provisioner);
+            assertThatThrownBy(() -> service.initialize(1L, candidate.candidateHandle(), "create-new-root-once", startRequest(true, 1L)))
+                .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_IDEMPOTENCY_CONFLICT");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE run_handle=?", Integer.class, run.runHandle())).isEqualTo(1);
+        }
+    }
+
+    private static com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest startRequest(boolean create, Long owner) {
+        return new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 0L,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode.INITIALIZE, create, owner);
+    }
+
     private static NasInitializationApplicationService initialization() {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));
@@ -343,6 +474,10 @@ class NasRootAdmissionMysqlIntegrationTest {
     }
 
     private static NasRootAdmissionService service(NasProjectRootScanner scanner, AuditLogApplicationService audit) {
+        return service(scanner, audit, org.mockito.Mockito.mock(NasProjectProvisioningPort.class));
+    }
+
+    private static NasRootAdmissionService service(NasProjectRootScanner scanner, AuditLogApplicationService audit, NasProjectProvisioningPort provisioner) {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));
         var roles = new SystemRoleApplicationService(new SystemRoleRepository(named),
@@ -350,7 +485,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         var manager = new DataSourceTransactionManager(dataSource);
         return new NasRootAdmissionService(scanner, new NasRootAdmissionRepository(named), roles,
             audit, manager, new NasInitializationApplicationService(new NasInitializationRepository(named), roles, locks, audit, manager,
-                new com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository(named), true), true);
+                new com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository(named), true), provisioner, true);
     }
 
     private static int migrate(String target) {

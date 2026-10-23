@@ -53,6 +53,7 @@ import com.zhuoyu.delivery.datasteward.asset.repository.NonstandardDirectoryRepo
 import com.zhuoyu.delivery.datasteward.asset.repository.NasSourceStateRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.StorageRootRepository;
 import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
+import com.zhuoyu.delivery.datasteward.nas.initialization.NasProjectProvisioningPort;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.api.PageResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -282,6 +283,87 @@ public class AssetApplicationService {
             sectionRoot.nodeId(),
             project
         );
+    }
+
+    // Only the server-owned NAS admission coordinator calls this preparation step.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public NasProjectProvisioningPort.PreparedProject createPreparedNasProject(Long actor, String trustedName,
+                                                                             String privateSourcePath, Long ownerUserId) {
+        requireNasPreparationTransaction();
+        requireSuperAdmin(actor);
+        if (trustedName == null || trustedName.isBlank() || trustedName.length() > 255
+            || trustedName.chars().anyMatch(Character::isISOControl) || privateSourcePath == null || privateSourcePath.length() > 2048) {
+            throw new BusinessException("NAS_INITIALIZATION_REQUEST_INVALID", "项目来源参数无效", HttpStatus.BAD_REQUEST);
+        }
+        Path source;
+        try { source = Path.of(privateSourcePath); }
+        catch (java.nio.file.InvalidPathException invalid) {
+            throw new BusinessException("NAS_INITIALIZATION_REQUEST_INVALID", "项目来源参数无效", HttpStatus.BAD_REQUEST);
+        }
+        if (!source.isAbsolute() || !source.normalize().equals(source) || source.getFileName() == null
+            || !source.getFileName().toString().equals(trustedName)) {
+            throw new BusinessException("NAS_INITIALIZATION_SOURCE_CHANGED", "项目目录已变化，请重新预检", HttpStatus.CONFLICT);
+        }
+        systemRoles.lockSuperAdminManagementWrite(actor, ownerUserId == null ? List.of() : List.of(ownerUserId));
+        String ownerName = null;
+        if (ownerUserId != null) {
+            var names = jdbcTemplate.queryForList("""
+                SELECT display_name FROM core_users WHERE id=? AND account_type='COMPANY' AND status='ACTIVE' AND deleted=0
+                """, String.class, ownerUserId);
+            if (names.size() != 1) throw new BusinessException("NAS_PROJECT_OWNER_INVALID", "请选择有效的公司员工账号", HttpStatus.CONFLICT);
+            ownerName = names.getFirst();
+        }
+        Long projectId = upsertProjectAndGrantFrozenSuperAdmins("NAS-" + UUID.randomUUID(), trustedName,
+            "OTHER", "UNKNOWN", ownerName, null, "NAS_INITIALIZATION", actor);
+        if (ownerUserId != null) {
+            jdbcTemplate.update("UPDATE core_projects SET project_manager_user_id=? WHERE id=?", ownerUserId, projectId);
+            int granted = jdbcTemplate.update("""
+                INSERT INTO core_user_project_roles(user_id,project_id,role_id,grant_source,created_by,updated_by)
+                SELECT ?,?,id,'MANUAL',?,? FROM core_roles
+                WHERE code='PROJECT_ADMIN' AND template_status='ACTIVE' AND deleted=0
+                """, ownerUserId, projectId, actor, actor);
+            if (granted != 1) throw new BusinessException("NAS_PROJECT_OWNER_ROLE_UNAVAILABLE", "项目管理员角色尚未就绪", HttpStatus.CONFLICT);
+        }
+        ensureSectionRoot(projectId, trustedName, actor);
+        logicalDirectoryRepository.ensureLegacyNasWorkspace(projectId, trustedName, actor);
+        Long mappingId = pathMappingRepository.insert(projectId, "NAS", privateSourcePath, "PREFIX", 0,
+            "NAS initialization preparation", actor);
+        auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.nas.prepare", "PROJECT", String.valueOf(projectId), actor,
+            Map.of("ownerConfigured", ownerUserId != null, "source", "NAS_INITIALIZATION", "status", "PREPARED"));
+        eventApplicationService.record("PROJECT", projectId, "PROJECT", String.valueOf(projectId), "project.create", actor,
+            "NAS_INITIALIZATION", "NAS 项目准备完成", null);
+        return new NasProjectProvisioningPort.PreparedProject(projectId, mappingId);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void ensurePreparedNasInfrastructure(Long actor, Long projectId) {
+        requireNasPreparationTransaction();
+        requireSuperAdmin(actor);
+        systemRoles.lockSuperAdminManagementWrite(actor, List.of());
+        systemRoles.lockSuperAdminProjectMutation();
+        systemRoles.lockAllExistingProjectsBeforeSuperAdminUsers();
+        var project = requireActiveProject(projectId);
+        var frozen = systemRoles.freezeActiveSuperAdminsAfterProjectLocked();
+        systemRoles.materializeFrozenProjectGrant(frozen, projectId, actor);
+        boolean missingWorkspace = logicalDirectoryRepository.findWorkspace(projectId).isEmpty();
+        var section = ensureSectionRoot(projectId, project.name(), actor);
+        logicalDirectoryRepository.ensureLegacyNasWorkspace(projectId, project.name(), actor);
+        if (missingWorkspace || "CREATED".equals(section.status())) {
+            auditLogApplicationService.record(projectId, MODULE_CODE, "asset.project.nas.infrastructure.prepare", "PROJECT", String.valueOf(projectId), actor,
+                Map.of("rootWorkspaceCreated", missingWorkspace, "sectionRootStatus", section.status(), "status", "PREPARED"));
+        }
+    }
+
+    private void requireNasPreparationTransaction() {
+        if (!environment.getProperty("delivery.nas.initialization.enabled", Boolean.class, false)) {
+            throw new BusinessException("NAS_INITIALIZATION_DISABLED", "NAS 初始化尚未启用", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+            || TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+            || !Integer.valueOf(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED)
+                .equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel())) {
+            throw new BusinessException("NAS_INITIALIZATION_ISOLATION_REQUIRED", "NAS 项目准备必须使用受控事务", HttpStatus.CONFLICT);
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

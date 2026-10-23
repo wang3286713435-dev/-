@@ -65,19 +65,26 @@ public class NasInitializationApplicationService {
 
     public NasInitializationRun start(long actor, String projectHandle, long expectedRootVersion,
                                      String idempotencyKey, String mode) {
+        return startPrepared(actor, projectHandle, expectedRootVersion, idempotencyKey, mode, null).run();
+    }
+
+    NasInitializationRepository.StartedRun startPrepared(long actor, String projectHandle, long expectedRootVersion,
+                                                        String idempotencyKey, String mode, String requestScope) {
         requireText(idempotencyKey, "[A-Za-z0-9._-]{8,128}");
         requireText(mode, "INITIALIZE|REBUILD|RECONCILE");
+        if (requestScope != null) requireText(requestScope, "[a-f0-9]{64}");
         if (expectedRootVersion < 0) throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
         return inTransaction(() -> {
             var root = scope(actor, projectHandle);
-            String request = digest(mode + ":" + expectedRootVersion + ":" + root.identity() + ":" + root.rules());
+            String request = digest(mode + ":" + expectedRootVersion + ":" + root.identity() + ":" + root.rules()
+                + (requestScope == null ? "" : ":" + requestScope));
             var result = repository.start(root, actor, expectedRootVersion, digest(idempotencyKey), request, mode);
             var run = result.run();
             if (result.created()) {
                 audit.record(root.projectId(), "data-steward", "nas.initialization.start", "NAS_INITIALIZATION_RUN",
                     run.runHandle(), actor, Map.of("generation", run.generation(), "mode", mode));
             }
-            return run;
+            return result;
         });
     }
 

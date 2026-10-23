@@ -51,6 +51,23 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
     }
 
     @Override
+    @Transactional
+    public void ensureMissingDefaults(Long projectId, Long createdBy) {
+        for (RoleTemplate template : DefaultProjectRoleCatalog.templates()) {
+            int created = jdbcTemplate.update("""
+                INSERT INTO collab_roles(project_id,code,name,description,role_type,status,created_by)
+                SELECT :projectId,:code,:name,:description,'SYSTEM','ACTIVE',:createdBy
+                WHERE NOT EXISTS(SELECT 1 FROM collab_roles WHERE project_id=:projectId AND code=:code)
+                """, new MapSqlParameterSource("projectId", projectId).addValue("code", template.code().code())
+                    .addValue("name", template.name()).addValue("description", template.description()).addValue("createdBy", createdBy));
+            if (created == 1) {
+                ProjectRole role = requireByCode(projectId, template.code().code());
+                seedPermissions(projectId, role.id(), template.permissions(), createdBy);
+            }
+        }
+    }
+
+    @Override
     public ProjectRole requireByCode(Long projectId, String roleCode) {
         List<ProjectRole> rows = jdbcTemplate.query("""
             SELECT id, project_id, code, name, description, role_type, status

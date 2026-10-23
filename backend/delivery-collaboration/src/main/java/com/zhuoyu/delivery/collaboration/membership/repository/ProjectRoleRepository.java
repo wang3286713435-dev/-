@@ -9,6 +9,8 @@ public interface ProjectRoleRepository {
 
     void seedDefaults(Long projectId, Long createdBy);
 
+    void ensureMissingDefaults(Long projectId, Long createdBy);
+
     ProjectRole requireByCode(Long projectId, String roleCode);
 
     boolean memberHasRole(Long projectId, Long memberId, String roleCode);

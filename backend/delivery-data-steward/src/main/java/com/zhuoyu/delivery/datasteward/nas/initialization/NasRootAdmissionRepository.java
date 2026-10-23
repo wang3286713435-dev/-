@@ -129,6 +129,21 @@ public class NasRootAdmissionRepository {
         return true;
     }
 
+    String admissionRequest(Candidate candidate) {
+        return jdbc.queryForObject("SELECT admission_request_digest FROM data_nas_root_discoveries WHERE candidate_handle=:handle",
+            Map.of("handle", candidate.handle()), String.class);
+    }
+
+    void admitCreated(Candidate candidate, long project, long expected, String requestDigest) {
+        int changed = jdbc.update("""
+            UPDATE data_nas_root_discoveries SET admitted_project_id=:project,admission_request_digest=:request,
+                row_version=row_version+1
+            WHERE candidate_handle=:handle AND row_version=:expected AND admitted_project_id IS NULL
+                AND admission_request_digest IS NULL AND expires_at>CURRENT_TIMESTAMP(6)
+            """, Map.of("handle", candidate.handle(), "project", project, "expected", expected, "request", requestDigest));
+        if (changed != 1) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+    }
+
     Path mappingPath(String projectHandle) {
         var paths = jdbc.queryForList("""
             SELECT mapping.nas_path FROM data_nas_initialization_roots root

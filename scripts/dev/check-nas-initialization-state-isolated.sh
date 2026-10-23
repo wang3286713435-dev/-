@@ -43,18 +43,21 @@ for version in 8.0.39 8.4; do
     NAS_P2_MYSQL_URL="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC" \
     NAS_P2B_MYSQL_URL="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC" \
       ./mvnw -o -pl delivery-app -am \
-      -Dtest=NasInitializationMysqlIntegrationTest,NasInitializationProgressPolicyTest,NasProjectRootScannerTest,NasRootAdmissionMysqlIntegrationTest,NasInitializationControllerTest \
+      -Dtest=NasInitializationMysqlIntegrationTest,NasInitializationProgressPolicyTest,NasProjectRootScannerTest,NasRootAdmissionMysqlIntegrationTest,NasInitializationControllerTest,NasProjectProvisioningMysqlIntegrationTest,SharedNasProjectProvisioningAdapterTest \
       -Dsurefire.failIfNoSpecifiedTests=false test
   ) >"${OUT}/${version}-tests.log" 2>&1
-  for suite in NasInitializationMysqlIntegrationTest NasInitializationProgressPolicyTest NasProjectRootScannerTest NasRootAdmissionMysqlIntegrationTest NasInitializationControllerTest; do
+  for suite in NasInitializationMysqlIntegrationTest NasInitializationProgressPolicyTest NasProjectRootScannerTest NasRootAdmissionMysqlIntegrationTest NasInitializationControllerTest NasProjectProvisioningMysqlIntegrationTest SharedNasProjectProvisioningAdapterTest; do
     module=delivery-app
     package=com.zhuoyu.delivery.app
     if [[ "${suite}" == NasInitializationProgressPolicyTest || "${suite}" == NasProjectRootScannerTest || "${suite}" == NasInitializationControllerTest ]]; then
       module=delivery-data-steward
       package=com.zhuoyu.delivery.datasteward.nas.initialization
     fi
-    if [[ "${suite}" == NasRootAdmissionMysqlIntegrationTest ]]; then
+    if [[ "${suite}" == NasRootAdmissionMysqlIntegrationTest || "${suite}" == NasProjectProvisioningMysqlIntegrationTest ]]; then
       package=com.zhuoyu.delivery.datasteward.nas.initialization
+    fi
+    if [[ "${suite}" == SharedNasProjectProvisioningAdapterTest ]]; then
+      package=com.zhuoyu.delivery.integration.nas
     fi
     report="${ROOT}/backend/${module}/target/surefire-reports/${package}.${suite}.txt"
     grep -Eq 'Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0' "${report}"
