@@ -62,9 +62,11 @@
 - 详见 `handoff/main-agent/nas-initialization-p2a-state-core-20261023.md`。
 - 最终验收：MySQL 8.0.39 / 8.4 各 13 项实库 + 2 项规则测试无失败/错误/跳过；完整后端 3,446 项，0 失败/错误，160 条件跳过。正式仍 V106/0，原 PID/JAR 与 Autopilot RUNNING 保持；没有执行本批迁移。P2A 为隔离通过，不代表 P2 或全项目初始化已完成。
 
-### P2B：尚待完成的接入
+### P2B：接入进行中
 
-NAS 根发现/预检及可信根身份、经新预检后的受审计锚点重绑、管理员公开接口、真实员工负责人或 admin-only 新项目、共享根/Collab 空间/默认角色幂等补齐、OpenAPI/generated 契约与 18184 登录后验收。以下原始 P2 验收项仍按整体执行，不能因 P2A 通过被全部勾选完成。
+- 已实现内部候选：受控一级根发现、短期且绑定操作者的持久化预检凭据、现有项目准入、经唯一目录身份重新证明的受审计重绑。重复数字前缀不合并；不完整观察、歧义、身份缺失、撤权和映射变化关闭失败；重绑取消并隔离旧代次。
+- 追加候选 V109 为物理根唯一约束及发现准备表，不复制文件台账。MySQL 8.0.39 / 8.4 各 34 项组合测试通过，失败/错误/跳过均为 0，包含真实临时文件系统、并发、回滚、fresh 和连续升级；正式仍 V106，未执行本批迁移。详见 `handoff/main-agent/nas-initialization-p2b-root-admission-20261023.md`。
+- 尚待完成：管理员公开接口、真实员工负责人或 admin-only 新项目、共享根/Collab 空间/默认角色幂等补齐、OpenAPI/generated 契约与 18184 登录后验收。内部记录尚非外部冻结契约；以下原始 P2 验收项仍按整体执行，不能因局部通过被全部勾选完成。
 
 范围：delivery-shared、delivery-data-steward、delivery-app、platform-contracts。
 

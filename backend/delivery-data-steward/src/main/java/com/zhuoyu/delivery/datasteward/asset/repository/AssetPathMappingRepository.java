@@ -98,6 +98,15 @@ public class AssetPathMappingRepository {
             """, new MapSqlParameterSource("mappingId", mappingId));
     }
 
+    public boolean rebindExactNasRoot(long mappingId, long projectId, String expectedPathDigest, String nextPath, long operatorId) {
+        return jdbcTemplate.update("""
+            UPDATE data_asset_project_path_mappings SET nas_path=:path,updated_by=:actor
+            WHERE id=:mapping AND project_id=:project AND provider_code='NAS' AND deleted=0 AND enabled=1
+                AND SHA2(nas_path,256)=:expected
+            """, new MapSqlParameterSource("mapping", mappingId).addValue("project", projectId)
+                .addValue("expected", expectedPathDigest).addValue("path", nextPath).addValue("actor", operatorId)) == 1;
+    }
+
     public PathMappingResponse requireById(Long mappingId) {
         List<PathMappingResponse> rows = jdbcTemplate.query("""
             SELECT m.id, m.project_id, p.code AS project_code, p.name AS project_name,

@@ -47,6 +47,30 @@ public class NasInitializationRepository {
         return new RegisteredRoot(root(handle, true), true);
     }
 
+    Root rebind(Root root, String nextDigest, long actor) {
+        var active = jdbc.queryForList("""
+            SELECT run_handle,row_version FROM data_nas_initialization_runs WHERE active_project_id=:project FOR UPDATE
+            """, Map.of("project", root.projectId()));
+        for (var run : active) {
+            String handle = (String) run.get("run_handle");
+            long version = ((Number) run.get("row_version")).longValue();
+            int changed = jdbc.update("""
+                UPDATE data_nas_initialization_runs SET status='CANCELLED',lease_epoch=lease_epoch+1,
+                    lease_token_digest=NULL,lease_expires_at=NULL,worker_handle=NULL,row_version=row_version+1
+                WHERE run_handle=:handle AND row_version=:version
+                """, Map.of("handle", handle, "version", version));
+            if (changed != 1) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+            event(handle, version + 1, "CANCELLED", actor);
+        }
+        int changed = jdbc.update("""
+            UPDATE data_nas_initialization_roots SET mapping_path_digest=:digest,
+                latest_generation=latest_generation+1,row_version=row_version+1
+            WHERE project_id=:project AND row_version=:version
+            """, Map.of("digest", nextDigest, "project", root.projectId(), "version", root.rowVersion()));
+        if (changed != 1) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+        return root(root.handle(), true);
+    }
+
     String requireMapping(long project, long mapping) {
         var rows = jdbc.queryForList("""
             SELECT SHA2(nas_path,256) FROM data_asset_project_path_mappings

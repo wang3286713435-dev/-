@@ -349,7 +349,7 @@ class NasInitializationMysqlIntegrationTest {
         var locks = new AuthorizationMutationLockService(new JdbcAuthorizationMutationLockRepository(named));
         var roles = new SystemRoleApplicationService(new SystemRoleRepository(named), mock(UnifiedSessionRevocationService.class), locks);
         return new NasInitializationApplicationService(new NasInitializationRepository(named), roles, locks,
-            audit, new DataSourceTransactionManager(dataSource), enabled);
+            audit, new DataSourceTransactionManager(dataSource), new com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository(named), enabled);
     }
 
     private static Seed seed() {

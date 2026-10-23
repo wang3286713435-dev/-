@@ -5,6 +5,7 @@ import static com.zhuoyu.delivery.datasteward.nas.initialization.NasInitializati
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
+import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRoot;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase;
@@ -29,23 +30,26 @@ public class NasInitializationApplicationService {
     private final SystemRoleApplicationService roles;
     private final AuthorizationMutationLockService locks;
     private final AuditLogApplicationService audit;
+    private final AssetPathMappingRepository mappings;
     private final TransactionTemplate transaction;
     private final boolean enabled;
 
     public NasInitializationApplicationService(NasInitializationRepository repository, SystemRoleApplicationService roles,
         AuthorizationMutationLockService locks, AuditLogApplicationService audit, PlatformTransactionManager manager,
+        AssetPathMappingRepository mappings,
         @Value("${delivery.nas.initialization.enabled:false}") boolean enabled) {
         this.repository = repository;
         this.roles = roles;
         this.locks = locks;
         this.audit = audit;
+        this.mappings = mappings;
         this.enabled = enabled;
         this.transaction = new TransactionTemplate(manager);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         transaction.setTimeout(15);
     }
 
-    // Called only by the future server-owned discovery/preflight adapter, never with a client path.
+    // Server-owned discovery/preflight only; never accept a proof digest from a client.
     public NasInitializationRoot register(long actor, long project, long mapping, String identity, String rules) {
         requireText(identity, "[a-f0-9]{64}");
         requireText(rules, "[A-Za-z0-9._-]{1,64}");
@@ -74,6 +78,24 @@ public class NasInitializationApplicationService {
                     run.runHandle(), actor, Map.of("generation", run.generation(), "mode", mode));
             }
             return run;
+        });
+    }
+
+    NasInitializationRoot rebindVerified(long actor, String handle, long expectedVersion, String identity, String nextPath) {
+        return inTransaction(() -> {
+            var root = scope(actor, handle);
+            if (root.rowVersion() != expectedVersion) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+            if (!root.identity().equals(identity)) throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            String nextDigest = digest(nextPath);
+            if (root.mappingDigest().equals(nextDigest)) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+            if (!mappings.rebindExactNasRoot(root.mappingId(), root.projectId(), root.mappingDigest(), nextPath, actor)) {
+                throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            }
+            var rebound = repository.rebind(root, nextDigest, actor);
+            audit.record(root.projectId(), "data-steward", "nas.initialization.rebind", "NAS_INITIALIZATION_ROOT", handle, actor,
+                Map.of("previousPathDigest", root.mappingDigest(), "nextPathDigest", nextDigest,
+                    "previousGeneration", root.latestGeneration(), "fencedGeneration", rebound.latestGeneration()));
+            return rebound.view();
         });
     }
 
