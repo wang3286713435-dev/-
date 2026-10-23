@@ -1,0 +1,95 @@
+// Generated from the backend OpenAPI document. Do not edit by hand.
+
+export const NAS_INITIALIZATION_MODES = ['INITIALIZE', 'REBUILD', 'RECONCILE'] as const;
+export type NasInitializationMode = (typeof NAS_INITIALIZATION_MODES)[number];
+
+export const NAS_INITIALIZATION_STATUSES = ['QUEUED', 'RUNNING', 'PAUSED', 'CANCELLED', 'FAILED', 'COMPLETED'] as const;
+export type NasInitializationStatus = (typeof NAS_INITIALIZATION_STATUSES)[number];
+
+export const NAS_INITIALIZATION_PHASES = ['DISCOVER', 'INVENTORY', 'STABILIZE', 'RECONCILE', 'OBJECTIFY', 'VERIFY', 'SWITCH', 'HEALTHY'] as const;
+export type NasInitializationPhase = (typeof NAS_INITIALIZATION_PHASES)[number];
+
+export interface NasInitializationRoot {
+  projectHandle: string;
+  rowVersion: number;
+  latestGeneration: number;
+  publishedGeneration: number;
+  ruleVersion: string;
+}
+
+export interface NasInitializationProgress {
+  observed: number;
+  eligible: number;
+  objectified: number;
+  verified: number;
+  excluded: number;
+  waiting: number;
+  problem: number;
+  observedBytes: number;
+  verifiedBytes: number;
+}
+
+export interface NasInitializationRun {
+  projectHandle: string;
+  runHandle: string;
+  generation: number;
+  rowVersion: number;
+  mode: NasInitializationMode;
+  status: NasInitializationStatus;
+  phase: NasInitializationPhase;
+  progress: NasInitializationProgress;
+  updatedAt: string;
+  canCancel: boolean;
+  canResume: boolean;
+}
+
+export interface NasProjectCandidate {
+  candidateHandle: string;
+  name: string;
+  identityAvailable: boolean;
+}
+
+export interface NasProjectDiscovery {
+  scanHandle: string;
+  observedAt: string;
+  excludedEntries: number;
+  projects: NasProjectCandidate[];
+}
+
+export interface NasProjectPreflight {
+  candidateHandle: string;
+  name: string;
+  disposition: 'EXISTING_PROJECT' | 'NEW_PROJECT' | 'RENAME_REVIEW' | 'BLOCKED';
+  canInitialize: boolean;
+  projectHandle: string | null;
+  rootRowVersion: number | null;
+  reasonCode: string | null;
+  candidateRowVersion: number;
+  proofExpiresAt: string;
+  canCreateProject: boolean;
+  currentRun: NasInitializationRun | null;
+}
+
+export interface NasInitializationStartRequest {
+  expectedCandidateRowVersion: number;
+  expectedRootRowVersion: number;
+  mode: NasInitializationMode;
+  createProject: boolean;
+  projectManagerUserId?: number | null;
+}
+
+export interface NasInitializationResumeRequest {
+  candidateHandle: string;
+  expectedCandidateRowVersion: number;
+  expectedRowVersion: number;
+}
+
+export interface NasRootRebindRequest {
+  projectHandle: string;
+  expectedCandidateRowVersion: number;
+  expectedRootRowVersion: number;
+}
+
+export interface NasInitializationVersionRequest {
+  expectedRowVersion: number;
+}

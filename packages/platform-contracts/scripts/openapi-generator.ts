@@ -81,6 +81,27 @@ const MOBILE_FILE_ACCESS_OPERATION_GATES = [
   ]
 ] as const;
 
+const NAS_INITIALIZATION_OPERATION_GATES = [
+  ['/discoveries', 'post', 'discoverNasProjectRoots'],
+  ['/candidates/{candidateHandle}:preflight', 'post', 'preflightNasProject'],
+  ['/candidates/{candidateHandle}:initialize', 'post', 'initializeNasProject'],
+  ['/candidates/{candidateHandle}:rebind', 'post', 'rebindNasProjectRoot'],
+  ['/projects/{projectHandle}/runs/{runHandle}', 'get', 'readNasProjectInitialization'],
+  ['/projects/{projectHandle}/runs/{runHandle}:cancel', 'post', 'cancelNasProjectInitialization'],
+  ['/projects/{projectHandle}/runs/{runHandle}:resume', 'post', 'resumeNasProjectInitialization']
+] as const;
+
+const NAS_INITIALIZATION_SCHEMA_NAMES = [
+  'NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
+  'NasInitializationProgress', 'NasInitializationRun', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
+  'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest'
+] as const;
+
+const PRIVATE_NAS_FIELDS = new Set([
+  'sourcepath', 'naspath', 'mappingid', 'identitydigest', 'authorityidentitydigest', 'rootidentitydigest',
+  'leasetoken', 'leasetokendigest', 'objectkey', 'bucket', 'bucketname', 'storageuri', 'workerhandle'
+]);
+
 const COLLABORATION_FILE_MANAGER_M1_OPERATION_GATES = [
   ['/api/collaboration/projects/{projectId}/files-v2/directories', 'post', 'createCollaborationDirectory'],
   ['/api/collaboration/projects/{projectId}/files-v2/directories/{directoryId}/name', 'patch', 'renameCollaborationDirectory'],
@@ -585,6 +606,9 @@ const PROJECT_MEMBER_DIRECTORY_SCALAR_TYPES: Record<string, string> = {
 };
 
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
+  NasInitializationMode: 'NAS_INITIALIZATION_MODES',
+  NasInitializationStatus: 'NAS_INITIALIZATION_STATUSES',
+  NasInitializationPhase: 'NAS_INITIALIZATION_PHASES',
   CollaborationConversationType: 'COLLABORATION_CONVERSATION_TYPES',
   CollaborationMessageType: 'COLLABORATION_MESSAGE_TYPES',
   DirectConversationState: 'DIRECT_CONVERSATION_STATES',
@@ -670,6 +694,45 @@ export function renderUnifiedFileContracts(document: OpenApiDocument): string {
     '',
     ...sections
   ].join('\n').trimEnd() + '\n';
+}
+
+export function renderNasInitializationContracts(document: OpenApiDocument): string {
+  const schemas = document.components?.schemas ?? {};
+  const missing = NAS_INITIALIZATION_SCHEMA_NAMES.filter(name => !schemas[name]);
+  if (missing.length) throw new Error(`OpenAPI is missing NAS initialization schemas: ${missing.join(', ')}`);
+  const visit = (schema: OpenApiSchema, path: string): void => {
+    for (const [field, value] of Object.entries(schema.properties ?? {})) {
+      if (PRIVATE_NAS_FIELDS.has(field.toLowerCase())) throw new Error(`private NAS initialization field: ${path}.${field}`);
+      visit(value, `${path}.${field}`);
+    }
+    if (schema.items) visit(schema.items, `${path}[]`);
+    for (const variant of [...schema.allOf ?? [], ...schema.anyOf ?? [], ...schema.oneOf ?? []]) visit(variant, path);
+    if (schema.additionalProperties && typeof schema.additionalProperties === 'object') visit(schema.additionalProperties, path);
+    if (schema.$ref) {
+      const name = localSchemaReferenceName(schema.$ref);
+      if (!(NAS_INITIALIZATION_SCHEMA_NAMES as readonly string[]).includes(name)) {
+        throw new Error(`private NAS initialization field: unexpected schema reference ${name}`);
+      }
+    }
+  };
+  for (const name of NAS_INITIALIZATION_SCHEMA_NAMES) visit(schemas[name]!, name);
+  return ['// Generated from the backend OpenAPI document. Do not edit by hand.', '',
+    ...NAS_INITIALIZATION_SCHEMA_NAMES.map(name => renderNamedSchema(name, schemas[name]!))].join('\n').trimEnd() + '\n';
+}
+
+export function assertNasInitializationOperations(document: OpenApiDocument): void {
+  const base = '/api/data-steward/nas-initialization';
+  for (const [suffix, method, expected] of NAS_INITIALIZATION_OPERATION_GATES) {
+    if (document.paths?.[base + suffix]?.[method]?.operationId !== expected) {
+      throw new Error(`NAS initialization operation drift: ${method.toUpperCase()} ${base + suffix}`);
+    }
+  }
+  const operation = document.paths![base + '/candidates/{candidateHandle}:initialize']!.post!;
+  const parameters = operation.parameters?.map(parameter => resolveOpenApiParameter(document, parameter, new Set())) ?? [];
+  if (!parameters.some(parameter => parameter.in === 'header' && parameter.name?.toLowerCase() === 'idempotency-key'
+    && parameter.required && parameter.schema?.type === 'string')) {
+    throw new Error('NAS initialization requires Idempotency-Key');
+  }
 }
 
 export function renderResumableUploadContracts(document: OpenApiDocument): string {

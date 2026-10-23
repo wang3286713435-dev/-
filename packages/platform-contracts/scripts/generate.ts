@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
 import {
   assertCollaborationMessagingOperations,
@@ -11,12 +12,14 @@ import {
   assertResumableUploadOperations,
   assertFileDeliveryOperations,
   assertBimLwViewerOperations,
+  assertNasInitializationOperations,
   renderCollaborationContracts,
   renderProjectContractContracts,
   renderResumableUploadContracts,
   renderFileDeliveryContracts,
   renderBimLwViewerContracts,
   renderUnifiedFileContracts,
+  renderNasInitializationContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
 
@@ -26,6 +29,12 @@ if (!response.ok) {
   throw new Error(`OpenAPI request failed with HTTP ${response.status}`);
 }
 const document = await response.json() as OpenApiDocument;
+const { values } = parseArgs({ options: { 'nas-initialization-only': { type: 'boolean', default: false } } });
+if (values['nas-initialization-only']) {
+  assertNasInitializationOperations(document);
+  await writeFile(resolve('src/generated/nas-initialization-contracts.ts'), renderNasInitializationContracts(document), 'utf8');
+  process.exit(0);
+}
 assertMobileUnifiedFileAccessOperations(document);
 assertCollaborationFileManagerM1Operations(document);
 assertCollaborationFileManagerM2Operations(document);
@@ -35,13 +44,16 @@ assertProjectContractQueryOperations(document);
 assertResumableUploadOperations(document);
 assertFileDeliveryOperations(document);
 assertBimLwViewerOperations(document);
+assertNasInitializationOperations(document);
 const unifiedFileContracts = renderUnifiedFileContracts(document);
 const collaborationContracts = renderCollaborationContracts(document);
 const projectContractContracts = renderProjectContractContracts(document);
 const resumableUploadContracts = renderResumableUploadContracts(document);
 const fileDeliveryContracts = renderFileDeliveryContracts(document);
 const bimLwViewerContracts = renderBimLwViewerContracts(document);
+const nasInitializationContracts = renderNasInitializationContracts(document);
 await Promise.all([
+  writeFile(resolve('src/generated/nas-initialization-contracts.ts'), nasInitializationContracts, 'utf8'),
   writeFile(
     resolve('src/generated/unified-file-contracts.ts'),
     unifiedFileContracts,

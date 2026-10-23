@@ -1,5 +1,24 @@
 export const MOBILE_FILE_CONTENT_PATH_PREFIX = '/api/mobile/v1/file-content/' as const;
 
+export const NAS_INITIALIZATION_DISCOVERIES_PATH = '/api/data-steward/nas-initialization/discoveries' as const;
+export const NAS_INITIALIZATION_OPERATIONS = {
+  discover: 'discoverNasProjectRoots',
+  preflight: 'preflightNasProject',
+  initialize: 'initializeNasProject',
+  rebind: 'rebindNasProjectRoot',
+  read: 'readNasProjectInitialization',
+  cancel: 'cancelNasProjectInitialization',
+  resume: 'resumeNasProjectInitialization'
+} as const;
+
+export function nasInitializationCandidatePath(candidateHandle: string, action: 'preflight' | 'initialize' | 'rebind'): string {
+  return `/api/data-steward/nas-initialization/candidates/${segment(candidateHandle)}:${action}`;
+}
+
+export function nasInitializationRunPath(projectHandle: string, runHandle: string, action?: 'cancel' | 'resume'): string {
+  return `/api/data-steward/nas-initialization/projects/${segment(projectHandle)}/runs/${segment(runHandle)}${action ? `:${action}` : ''}`;
+}
+
 export const MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS = {
   currentPreview: 'createMobileCurrentFilePreviewTicket',
   currentDownload: 'createMobileCurrentFileDownloadTicket',
