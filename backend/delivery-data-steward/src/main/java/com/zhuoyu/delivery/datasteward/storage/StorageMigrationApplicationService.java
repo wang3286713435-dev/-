@@ -4641,13 +4641,14 @@ public class StorageMigrationApplicationService {
                            ELSE 5
                        END
                    ) AS priority_rank
-            FROM data_file_source_bindings binding FORCE INDEX (idx_file_source_binding_stability)
-            JOIN (
+            FROM (
                 SELECT DISTINCT project_id
                 FROM core_user_project_roles
                 WHERE user_id = :userId
                   AND deleted = 0
-            ) upr ON upr.project_id = binding.project_id
+            ) upr
+            JOIN data_file_source_bindings binding FORCE INDEX (idx_file_source_binding_stability)
+              ON binding.project_id = upr.project_id
             JOIN core_projects p ON p.id = binding.project_id AND p.deleted = 0
             JOIN data_file_resources f
               ON f.id = binding.file_id
@@ -4680,6 +4681,16 @@ public class StorageMigrationApplicationService {
               ON object_version.file_id = f.id
              AND object_version.active = 1
              AND object_version.deleted = 0
+            LEFT JOIN (
+                SELECT source_file_id AS file_id
+                FROM data_storage_reconciliation_items
+                WHERE deleted = 0 AND match_status = 'AMBIGUOUS'
+                UNION
+                SELECT candidate_file_id AS file_id
+                FROM data_storage_reconciliation_items
+                WHERE deleted = 0 AND match_status = 'AMBIGUOUS'
+                  AND candidate_file_id IS NOT NULL
+            ) ambiguous_file ON ambiguous_file.file_id = f.id
             WHERE binding.deleted = 0
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
@@ -4709,12 +4720,7 @@ public class StorageMigrationApplicationService {
                     AND (queue_item.item_status IN ('PENDING', 'RUNNING', 'RETRY_WAIT', 'FAILED')
                          OR queue_item.retry_disposition = 'GOVERNANCE_REQUIRED')
               )
-              AND NOT EXISTS (
-                  SELECT 1 FROM data_storage_reconciliation_items governance
-                  WHERE governance.deleted = 0
-                    AND governance.match_status = 'AMBIGUOUS'
-                    AND (governance.source_file_id = f.id OR governance.candidate_file_id = f.id)
-              )
+              AND ambiguous_file.file_id IS NULL
             GROUP BY f.project_id
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
@@ -4734,15 +4740,16 @@ public class StorageMigrationApplicationService {
         // Keep this preflight intentionally broad; the full query below remains the safety authority.
         Boolean present = jdbcTemplate.queryForObject("""
             SELECT EXISTS (
-                SELECT 1
-                FROM data_file_source_bindings binding
-                    FORCE INDEX (idx_file_source_binding_stability)
-                JOIN (
+                SELECT STRAIGHT_JOIN 1
+                FROM (
                     SELECT DISTINCT project_id
                     FROM core_user_project_roles
                     WHERE user_id = :userId
                       AND deleted = 0
-                ) upr ON upr.project_id = binding.project_id
+                ) upr
+                JOIN data_file_source_bindings binding
+                    FORCE INDEX (idx_file_source_binding_stability)
+                  ON binding.project_id = upr.project_id
                 JOIN core_projects project
                   ON project.id = binding.project_id
                  AND project.deleted = 0
