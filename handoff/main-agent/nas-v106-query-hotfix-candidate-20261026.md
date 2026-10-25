@@ -1,6 +1,6 @@
 # V106 Candidate Statistics Hotfix
 
-Status: BOTH_MYSQL_SCALE_PASS / LATEST_FULL_AND_RUNTIME_PENDING / NOT_RELEASED.
+Status: GO_FOR_V106_HOTFIX_RELEASE_REVIEW / NOT_RELEASED.
 
 ## Scope And Provenance
 
@@ -52,6 +52,22 @@ The product/source parent `a14c64ab607454c6b674e266f04ac81dd3262b3b` passed a co
 
 ## Release Boundary
 
-Scale, exact-source full clean package, immutable JAR, isolated actual Spring/runtime and unchanged formal fingerprint gates are still required. A clean source-baseline gate must be rerun after committing; the initial dirty-worktree result correctly refused acceptance and reported no missing/changed migration files.
+## Final Exact-Source And Runtime Gates
+
+Exact product/test source `b529ce9343e56b1466e3627bdc014bce5a4b9b5e` passed all ten modules in a new clean package: 3,423 tests, zero failures/errors, 163 conditional external-service skips, 679 fresh XML suites across eight tested modules. No XML from the prior selected SQL run was counted. Full log: `full-clean-package-reference-final.log`; XML aggregation/archive: `full-clean-package-b529ce9-test-summary.json` and `full-clean-package-b529ce9-reports.tar.gz`.
+
+Immutable JAR: `/Users/vc/.zhuoyu-delivery/acceptance/nas-v106-query-hotfix-20261026/nas-v106-query-b529ce9.jar`, mode 0400, SHA-256 `33821e8b9ad62c89e68a0fd3fae220638503886b875912606df0f146d2984477`. The rebuilt bytes match the parent JAR because later changes affect test/reference/runner evidence only. This does not replace the new exact-source full test requirement, which was separately completed.
+
+The private reusable runtime runner is `/Users/vc/.zhuoyu-delivery/acceptance/nas-v106-query-hotfix-20261026/check-v106-query-runtime.mjs`, SHA-256 `9fb23cd2419fe48c73b0c6f2055d8318e276e8847e0feae6a172fcc76f1b80b4`, mode 0600. It requires explicit JAR/source hashes, a clean checkout and free 18184, removes inherited application environment, uses its own pinned loopback MySQL and private credentials, and disables all storage/asset/BIM execution paths. The enabled Viewer/mobile surface is for contract inspection only, with a random disposable token key and invalid external origin.
+
+Actual runtime evidence: `runtime-b529ce9.log`, `runtime-b529ce9-evidence.tar.gz`, and `v106-query-runtime-874aa19e499f053c01ac/result.json`. Five groups pass: actual Spring startup/health/owned listener; fresh V1-to-V106 exact 103 migrations with failed=0; original Autopilot route in runtime OpenAPI; all six existing generated shared-contract families match runtime; anonymous Autopilot access remains 401. Canonical runtime OpenAPI SHA-256: `de790cacdca31604f64ebe5ebdea0e0c60cda0365c6c4ae75ae015aecefd23c7`.
+
+Cleanup confirms candidate stopped, 18184 released, owned container removed, private credentials removed and formal 8080 fingerprint unchanged. No formal database/storage write occurred. This is startup/contract/query compatibility acceptance, not a three-client full business E2E or proof of completed NAS synchronization.
+
+Clean source-baseline gate passes: 1,895 adopted source fingerprints, all 103 formal migration files unchanged, candidate maximum V106, no missing migration, historical Git ancestry still explicitly false. Reports: `source-baseline-v106-clean.json` and `source-baseline-v106-final.json`. The initial dirty-worktree result correctly refused acceptance and was retained separately.
+
+Formal read-only check during this batch: PID 17076, health UP, Flyway V106/failed=0; two original candidate-statistics queries were still executing, maximum observed age 1,005 seconds. The formal JAR remained SHA-256 `5da4d44f6758f458b05d0933044a20f568133a698cedadb6bafeb64cfc981b72`. A later physical-root check confirmed an actual SMB mount, readable authoritative root and 35 direct non-hidden directories with stable identity/listing during the check. Neither observation proves complete recursive NAS/MinIO alignment.
 
 No formal release, restart, migration, queue write or NAS/object-store mutation is authorized or performed by this candidate. Formal release requires its own successful compatibility/rollback review and user authorization. Keep the separate V137 initialization candidate and all AV/publication/continuous-sync blockers independent.
+
+The user has been asked asynchronously whether to authorize this independent no-migration V106 release. Until a response and complete formal preflight/backup/rollback checks, do not restart 8080 or change configuration. Continued development of the separate initialization branch is not blocked by that pending release decision.
