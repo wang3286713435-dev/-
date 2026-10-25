@@ -68,13 +68,13 @@ for version in 8.4 8.0.39; do
   port="$(docker port "${container}" 3306/tcp)"
   port="${port##*:}"
   [[ "${port}" =~ ^[0-9]+$ && "${port}" -ge 10240 && "${port}" != 18184 ]] || exit 1
-  url="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&rewriteBatchedStatements=true&connectTimeout=5000&socketTimeout=30000"
+  url="jdbc:mysql://127.0.0.1:${port}/mysql?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&rewriteBatchedStatements=true&connectTimeout=5000&socketTimeout=90000"
   (
     cd "${ROOT}/backend"
     NAS_CANDIDATE_MYSQL_URL="${url}" NAS_CANDIDATE_MYSQL_USER=root NAS_CANDIDATE_MYSQL_PASSWORD='' \
       NAS_CANDIDATE_SNAPSHOT="${SNAPSHOT}" NAS_CANDIDATE_SNAPSHOT_SHA256="${SNAPSHOT_SHA}" \
       NAS_CANDIDATE_EVIDENCE_DIR="${OUT}" \
-      ./mvnw -o -pl delivery-app -am -Dtest=StorageAutopilotCandidateQueryTest,NasCandidateQueryMysqlIntegrationTest \
+      ./mvnw -o -pl delivery-app -am -Dtest=StorageAutopilotCandidateQueryTest,NasCandidateQueryReferenceTest,NasCandidateQueryMysqlIntegrationTest \
       -Dsurefire.failIfNoSpecifiedTests=false test
   ) >"${OUT}/${version}-tests.log" 2>&1
   for target in delivery-data-steward/com.zhuoyu.delivery.datasteward.storage.StorageAutopilotCandidateQueryTest delivery-app/com.zhuoyu.delivery.app.NasCandidateQueryMysqlIntegrationTest; do
@@ -85,6 +85,10 @@ for version in 8.4 8.0.39; do
     cp "${report}" "${OUT}/${version}-${module}-tests.txt"
     cp "${ROOT}/backend/${module}/target/surefire-reports/TEST-${class}.xml" "${OUT}/${version}-${module}-tests.xml"
   done
+  reference_report="${ROOT}/backend/delivery-app/target/surefire-reports/com.zhuoyu.delivery.app.NasCandidateQueryReferenceTest.txt"
+  node -e 'const fs=require("node:fs");if(!/Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/.test(fs.readFileSync(process.argv[1],"utf8")))process.exit(1)' "${reference_report}"
+  cp "${reference_report}" "${OUT}/${version}-reference-tests.txt"
+  cp "${ROOT}/backend/delivery-app/target/surefire-reports/TEST-com.zhuoyu.delivery.app.NasCandidateQueryReferenceTest.xml" "${OUT}/${version}-reference-tests.xml"
   [[ "$(docker exec "${container}" mysql -uroot -N -e "SELECT COUNT(*) FROM information_schema.schemata WHERE LEFT(schema_name,4)='nas_'")" == 0 ]] || { printf 'Owned schema cleanup failed\n' >&2; exit 1; }
   remove_owned "${container}"
   printf 'PASS MySQL %s V106-only query equivalence; owned schema/container cleaned\n' "${version}"

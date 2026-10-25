@@ -285,7 +285,7 @@ class NasCandidateQueryMysqlIntegrationTest {
     private record Case(long id) {}
 
     // Evaluate only the old correlated OR independently; all other old SQL gates stay intact.
-    private static Reference reference(String oldSql, MapSqlParameterSource params) {
+    static String referenceSql(String oldSql) {
         int from = oldSql.indexOf("FROM data_file_source_bindings binding");
         String relation = oldSql.substring(from, oldSql.lastIndexOf("GROUP BY f.project_id"));
         int lastExclusion = relation.lastIndexOf("AND NOT EXISTS (");
@@ -295,8 +295,11 @@ class NasCandidateQueryMysqlIntegrationTest {
                 + "AND (governance.source_file_id = f.id OR governance.candidate_file_id = f.id) )");
         int caseStart = oldSql.indexOf("CASE");
         String priority = oldSql.substring(caseStart, oldSql.indexOf("END", caseStart) + 3);
-        var rows = fixture.named.queryForList("SELECT f.id, f.project_id, " + priority
-            + " AS priority_rank " + relation.substring(0, lastExclusion), params);
+        return "SELECT STRAIGHT_JOIN f.id, f.project_id, " + priority + " AS priority_rank " + relation.substring(0, lastExclusion);
+    }
+
+    private static Reference reference(String oldSql, MapSqlParameterSource params) {
+        var rows = fixture.named.queryForList(referenceSql(oldSql), params);
         var blocked = new HashSet<Long>();
         fixture.jdbc.query("""
             SELECT source_file_id,candidate_file_id FROM data_storage_reconciliation_items
