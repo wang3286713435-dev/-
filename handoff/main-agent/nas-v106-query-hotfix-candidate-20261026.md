@@ -71,3 +71,9 @@ Formal read-only check during this batch: PID 17076, health UP, Flyway V106/fail
 No formal release, restart, migration, queue write or NAS/object-store mutation is authorized or performed by this candidate. Formal release requires its own successful compatibility/rollback review and user authorization. Keep the separate V137 initialization candidate and all AV/publication/continuous-sync blockers independent.
 
 The user has been asked asynchronously whether to authorize this independent no-migration V106 release. Until a response and complete formal preflight/backup/rollback checks, do not restart 8080 or change configuration. Continued development of the separate initialization branch is not blocked by that pending release decision.
+
+## Formal Read-Only Contract Comparison
+
+At 09:20 CST on 2026-10-26, the live formal OpenAPI was fetched read-only and compared to the accepted candidate runtime. Both contain 549 paths. There are no formal-only paths, candidate-only paths, changed common paths, missing schemas or changed common schemas. The sole changed top-level key is `servers`; removing only that service-address field makes the entire canonical documents identical, SHA-256 `45a6dc4cc0fe88853386d8eaa63996198fea91f45a20dcdfe5f398e904629888`.
+
+Raw formal canonical OpenAPI SHA-256 is `dbe378eb123a8546a5aceee7762fb06d52d80f4fc882344a1e71a0d431ccb2ef`; candidate remains `de790cacdca31604f64ebe5ebdea0e0c60cda0365c6c4ae75ae015aecefd23c7`. Evidence under the same private root: `formal-openapi-readonly.json` and `formal-hotfix-openapi-readonly-comparison.json`. This adds contract-compatibility evidence only; it is not release authorization, formal backup/rollback completion or production query execution acceptance. No formal write was made and the runtime artifact/product source did not change.
