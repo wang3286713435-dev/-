@@ -186,6 +186,7 @@ public class CatalogApplicationService {
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("projectId", projectId);
+        List<String> mappingRoots = normalizedMappingRoots(projectId);
         String sql = """
             SELECT %s AS directory_path,
                    f.project_id,
@@ -214,7 +215,7 @@ public class CatalogApplicationService {
             Long pId = rs.getLong("project_id");
             String projectCode = rs.getString("project_code");
             String projectName = rs.getString("project_name");
-            String safePath = rawPath == null || rawPath.isBlank() ? "" : safeCatalogDirectoryPath(pId, projectCode, projectName, rawPath);
+            String safePath = rawPath == null || rawPath.isBlank() ? "" : safeCatalogDirectoryPath(projectCode, projectName, rawPath, mappingRoots);
             return new CatalogDirectoryResponse(
                 safePath,
                 pId,
@@ -1599,11 +1600,24 @@ public class CatalogApplicationService {
         if (directoryPath == null || directoryPath.isBlank()) {
             return "";
         }
-        String normalized = normalizeProviderPath(directoryPath);
-        if (isMappingRoot(projectId, normalized) || isProjectRootMarker(normalized, projectCode, projectName)) {
+        return safeCatalogDirectoryPath(projectCode, projectName, directoryPath,
+            normalizedMappingRoots(projectId));
+    }
+
+    private String safeCatalogDirectoryPath(
+        String projectCode,
+        String projectName,
+        String directoryPath,
+        List<String> mappingRoots
+    ) {
+        if (directoryPath == null || directoryPath.isBlank()) {
             return "";
         }
-        String mappedRelativePath = relativePathByMapping(projectId, normalized);
+        String normalized = normalizeProviderPath(directoryPath);
+        if (mappingRoots.contains(normalized) || isProjectRootMarker(normalized, projectCode, projectName)) {
+            return "";
+        }
+        String mappedRelativePath = relativePathByMapping(normalized, mappingRoots);
         if (!mappedRelativePath.isBlank()) {
             return mappedRelativePath;
         }
@@ -1646,12 +1660,24 @@ public class CatalogApplicationService {
         if (projectId == null || normalizedPath.isBlank()) {
             return "";
         }
+        return relativePathByMapping(normalizedPath, normalizedMappingRoots(projectId));
+    }
+
+    private List<String> normalizedMappingRoots(Long projectId) {
+        if (projectId == null) {
+            return List.of();
+        }
         return pathMappingRepository.list(projectId, true).stream()
             .map(PathMappingResponse::nasPath)
             .filter(Objects::nonNull)
             .map(this::normalizeProviderPath)
             .filter(root -> !root.isBlank())
             .sorted((left, right) -> Integer.compare(right.length(), left.length()))
+            .toList();
+    }
+
+    private String relativePathByMapping(String normalizedPath, List<String> mappingRoots) {
+        return mappingRoots.stream()
             .filter(root -> samePathOrChild(normalizedPath, root))
             .findFirst()
             .map(root -> trimLeadingSlash(normalizedPath.substring(Math.min(root.length(), normalizedPath.length()))))
@@ -1693,17 +1719,6 @@ public class CatalogApplicationService {
 
     private boolean samePathOrChild(String path, String root) {
         return path.equals(root) || path.startsWith(root + "/");
-    }
-
-    private boolean isMappingRoot(Long projectId, String normalizedPath) {
-        if (projectId == null || normalizedPath == null || normalizedPath.isBlank()) {
-            return false;
-        }
-        return pathMappingRepository.list(projectId, true).stream()
-            .map(PathMappingResponse::nasPath)
-            .filter(Objects::nonNull)
-            .map(this::normalizeProviderPath)
-            .anyMatch(root -> !root.isBlank() && normalizedPath.equals(root));
     }
 
     private boolean isProjectRootMarker(String normalizedPath, String projectCode, String projectName) {
