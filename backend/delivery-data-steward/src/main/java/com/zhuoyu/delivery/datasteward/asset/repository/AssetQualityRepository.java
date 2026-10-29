@@ -28,11 +28,13 @@ public class AssetQualityRepository {
     public long countFilesByCondition(Long userId, Long projectId, String assetSource, String condition) {
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
+            WHERE p.deleted = 0
+              AND EXISTS (
+                  SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+              )
               AND (
             """).append(condition).append("""
               )
@@ -48,14 +50,14 @@ public class AssetQualityRepository {
             FROM data_asset_scan_candidates c
             JOIN data_asset_scan_tasks t ON t.id = c.scan_task_id AND t.deleted = 0
             LEFT JOIN core_projects p ON p.id = c.matched_project_id AND p.deleted = 0
-            LEFT JOIN core_user_project_roles upr
-              ON upr.project_id = c.matched_project_id
-             AND upr.user_id = :userId
-             AND upr.deleted = 0
             WHERE c.deleted = 0
               AND c.review_status = 'PENDING'
               AND (
-                  (c.matched_project_id IS NOT NULL AND upr.id IS NOT NULL)
+                  (c.matched_project_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM core_user_project_roles upr
+                      WHERE upr.project_id = c.matched_project_id
+                        AND upr.user_id = :userId AND upr.deleted = 0
+                  ))
                   OR (c.matched_project_id IS NULL AND t.created_by = :userId)
               )
             """);
@@ -76,14 +78,14 @@ public class AssetQualityRepository {
             SELECT COUNT(1)
             FROM data_asset_scan_tasks t
             LEFT JOIN core_projects p ON p.id = t.project_id AND p.deleted = 0
-            LEFT JOIN core_user_project_roles upr
-              ON upr.project_id = t.project_id
-             AND upr.user_id = :userId
-             AND upr.deleted = 0
             WHERE t.deleted = 0
               AND t.status IN (:statuses)
               AND (
-                  (t.project_id IS NOT NULL AND upr.id IS NOT NULL)
+                  (t.project_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM core_user_project_roles upr
+                      WHERE upr.project_id = t.project_id
+                        AND upr.user_id = :userId AND upr.deleted = 0
+                  ))
                   OR (t.project_id IS NULL AND t.created_by = :userId)
               )
             """);
@@ -115,12 +117,12 @@ public class AssetQualityRepository {
             SELECT MAX(e.created_at)
             FROM data_asset_events e
             LEFT JOIN core_projects p ON p.id = e.project_id AND p.deleted = 0
-            LEFT JOIN core_user_project_roles upr
-              ON upr.project_id = e.project_id
-             AND upr.user_id = :userId
-             AND upr.deleted = 0
             WHERE (
-                (e.project_id IS NOT NULL AND upr.id IS NOT NULL)
+                (e.project_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM core_user_project_roles upr
+                    WHERE upr.project_id = e.project_id
+                      AND upr.user_id = :userId AND upr.deleted = 0
+                ))
                 OR (e.project_id IS NULL AND e.operator_id = :userId)
             )
             """);
@@ -141,12 +143,12 @@ public class AssetQualityRepository {
                    e.payload_json, e.trace_id, e.created_at
             FROM data_asset_events e
             LEFT JOIN core_projects p ON p.id = e.project_id AND p.deleted = 0
-            LEFT JOIN core_user_project_roles upr
-              ON upr.project_id = e.project_id
-             AND upr.user_id = :userId
-             AND upr.deleted = 0
             WHERE (
-                (e.project_id IS NOT NULL AND upr.id IS NOT NULL)
+                (e.project_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM core_user_project_roles upr
+                    WHERE upr.project_id = e.project_id
+                      AND upr.user_id = :userId AND upr.deleted = 0
+                ))
                 OR (e.project_id IS NULL AND e.operator_id = :userId)
             )
             """);
@@ -184,8 +186,7 @@ public class AssetQualityRepository {
                        + COALESCE(cq.pending_review_count, 0)
                        + COALESCE(sq.failed_scan_count, 0)
                    ) AS total_risk_count
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             LEFT JOIN (
                 SELECT project_id,
                        SUM(CASE WHEN checksum IS NULL OR checksum = '' THEN 1 ELSE 0 END) AS missing_checksum_count,
@@ -214,8 +215,10 @@ public class AssetQualityRepository {
                   AND project_id IS NOT NULL
                 GROUP BY project_id
             ) sq ON sq.project_id = p.id
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         appendProjectAndSource(sql, params, projectId, assetSource);
