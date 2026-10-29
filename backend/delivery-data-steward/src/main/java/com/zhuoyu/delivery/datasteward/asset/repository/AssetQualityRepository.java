@@ -46,20 +46,18 @@ public class AssetQualityRepository {
 
     public long countPendingReviewCandidates(Long userId, Long projectId, String assetSource) {
         StringBuilder sql = new StringBuilder("""
-            SELECT COUNT(1)
-            FROM data_asset_scan_candidates c
-            JOIN data_asset_scan_tasks t ON t.id = c.scan_task_id AND t.deleted = 0
+            SELECT COUNT(1) AS record_count
+            FROM (
+                SELECT DISTINCT project_id
+                FROM core_user_project_roles
+                WHERE user_id = :userId AND deleted = 0
+            ) access
+            STRAIGHT_JOIN data_asset_scan_candidates c FORCE INDEX (idx_asset_candidate_quality_project)
+                ON c.matched_project_id = access.project_id
+            STRAIGHT_JOIN data_asset_scan_tasks t ON t.id = c.scan_task_id AND t.deleted = 0
             LEFT JOIN core_projects p ON p.id = c.matched_project_id AND p.deleted = 0
             WHERE c.deleted = 0
               AND c.review_status = 'PENDING'
-              AND (
-                  (c.matched_project_id IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM core_user_project_roles upr
-                      WHERE upr.project_id = c.matched_project_id
-                        AND upr.user_id = :userId AND upr.deleted = 0
-                  ))
-                  OR (c.matched_project_id IS NULL AND t.created_by = :userId)
-              )
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         if (projectId != null) {
@@ -67,6 +65,20 @@ public class AssetQualityRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource, true);
+        if (projectId == null && blankToNull(assetSource) == null) {
+            return count("""
+                SELECT COALESCE(SUM(visible.record_count), 0)
+                FROM (
+                """ + sql + """
+                UNION ALL
+                SELECT COUNT(1) AS record_count
+                FROM data_asset_scan_candidates c FORCE INDEX (idx_asset_candidate_quality_project)
+                STRAIGHT_JOIN data_asset_scan_tasks t ON t.id = c.scan_task_id AND t.deleted = 0
+                WHERE c.deleted = 0 AND c.review_status = 'PENDING'
+                  AND c.matched_project_id IS NULL AND t.created_by = :userId
+                ) visible
+                """, params);
+        }
         return count(sql.toString(), params);
     }
 
@@ -164,6 +176,8 @@ public class AssetQualityRepository {
     }
 
     public List<AssetQualityProjectRisk> topRiskProjects(Long userId, Long projectId, String assetSource, int limit) {
+        String fileProjectFilter = projectId == null ? "" : " AND project_id = :projectId";
+        String candidateProjectFilter = projectId == null ? "" : " AND matched_project_id = :projectId";
         StringBuilder sql = new StringBuilder("""
             SELECT p.id AS project_id,
                    p.code AS project_code,
@@ -196,15 +210,16 @@ public class AssetQualityRepository {
                        SUM(CASE WHEN storage_uri IS NULL OR storage_uri = '' THEN 1 ELSE 0 END) AS missing_storage_path_count,
                        SUM(CASE WHEN COALESCE(size_bytes, 0) <= 0 THEN 1 ELSE 0 END) AS zero_size_file_count
                 FROM data_file_resources
-                WHERE deleted = 0
+                WHERE deleted = 0%s
                 GROUP BY project_id
             ) fq ON fq.project_id = p.id
             LEFT JOIN (
                 SELECT matched_project_id AS project_id, COUNT(1) AS pending_review_count
-                FROM data_asset_scan_candidates
+                FROM data_asset_scan_candidates FORCE INDEX (idx_asset_candidate_quality_project)
                 WHERE deleted = 0
                   AND review_status = 'PENDING'
                   AND matched_project_id IS NOT NULL
+                  %s
                 GROUP BY matched_project_id
             ) cq ON cq.project_id = p.id
             LEFT JOIN (
@@ -213,13 +228,14 @@ public class AssetQualityRepository {
                 WHERE deleted = 0
                   AND status = 'FAILED'
                   AND project_id IS NOT NULL
+                  %s
                 GROUP BY project_id
             ) sq ON sq.project_id = p.id
             WHERE p.deleted = 0 AND EXISTS (
                 SELECT 1 FROM core_user_project_roles upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
-            """);
+            """.formatted(fileProjectFilter, candidateProjectFilter, fileProjectFilter));
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         appendProjectAndSource(sql, params, projectId, assetSource);
         sql.append("""
