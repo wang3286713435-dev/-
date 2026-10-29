@@ -1,5 +1,9 @@
 # Existing Project Quality Query: V108 Work In Progress
 
+Historical development snapshot. V108 was subsequently formally released;
+see `existing-project-quality-v108-release-20261029.md` for current evidence
+and remaining blockers. Do not use this WIP's pre-release state as current.
+
 Status: TDD_AND_SCALE_PASS / FINAL_BUILD_AND_RUNTIME_GATES_PENDING / NOT_RELEASED.
 
 Base: V107 product d9ed605 plus release evidence 1338ce0. The protected shared
