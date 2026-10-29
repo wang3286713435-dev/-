@@ -22,6 +22,7 @@ const routerSource = readFileSync(
 test('wires DataHub file delivery to the frozen preparation and share routes', () => {
   assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/preparations/);
   assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/download-sessions/);
+  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/download-decisions/);
   assert.match(apiSource, /'Idempotency-Key': idempotencyKey/);
   assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/shares/);
   assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/shares\/\$\{encodeURIComponent\(shareId\)\}:revoke/);
@@ -29,11 +30,13 @@ test('wires DataHub file delivery to the frozen preparation and share routes', (
   assert.match(browserSource, /文件对象化后可生成高速分享/);
 });
 
-test('uses the trusted COS download session for a cache hit and keeps its retry key', () => {
-  assert.match(browserSource, /createFileDeliveryDownloadSession/);
+test('uses one server download decision and keeps its retry key', () => {
+  assert.match(browserSource, /decideCurrentFileDownload/);
   assert.match(browserSource, /fileDeliveryDownloadRetryKeys/);
-  assert.match(browserSource, /strategy\?\.cloudCacheHit/);
-  assert.match(browserSource, /accessUrl:\s*session\.downloadUrl/);
+  assert.match(browserSource, /accessUrl:\s*decision\.downloadUrl/);
+  assert.match(browserSource, /downloadMode:\s*decision\.mode/);
+  assert.match(browserSource, /function downloadActionLabel[\s\S]*?return '下载'/);
+  assert.doesNotMatch(browserSource, /strategy\?\.cloudCacheHit/);
   assert.match(browserSource, /fileDeliveryDownloadRetryKeys\.delete\(row\.fileId\)/);
 });
 

@@ -135,7 +135,7 @@ test('uses server capabilities for projected targets while keeping projected sou
 
 test('does not trust navigation-only directory rows as logical write evidence', () => {
   assert.ok(
-    /const nextDirectories = \(await fetchCatalogDirectories\(props\.projectId\)\)\.map\(\(directory\) => \(\{[\s\S]*?physicalDirectory: null[\s\S]*?\}\)\);/.test(componentSource),
+    /const nextDirectories = \(await fetchCatalogDirectories\(requestProjectId\)\)\.map\(\(directory\) => \(\{[\s\S]*?physicalDirectory: null[\s\S]*?\}\)\);/.test(componentSource),
     'the broad catalog directory list must be downgraded to unknown mode'
   );
   assert.ok(

@@ -2281,6 +2281,11 @@ watch(
 );
 
 onUnmounted(() => {
+  pageLoadRequestId += 1;
+  qualityFilesRequestId += 1;
+  previewRequestId += 1;
+  inspectorPreviewRequestId += 1;
+  checksumJobRequestId += 1;
   stopChecksumJobPolling();
   stopFileInspectorDrag();
   unbindFileInspectorOutsideClose();
@@ -2288,7 +2293,8 @@ onUnmounted(() => {
 });
 
 async function loadPage() {
-  if (!Number.isFinite(projectId.value)) return;
+  const requestProjectId = projectId.value;
+  if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0) return;
   const requestId = ++pageLoadRequestId;
   loading.value = true;
   try {
@@ -2300,16 +2306,16 @@ async function loadPage() {
     ] =
       await Promise.allSettled([
       fetchAssetProjects(),
-      fetchAssetStatistics(projectId.value),
-      fetchStorageObjectificationInventory(projectId.value),
-      fetchProjectBusinessProfile(projectId.value)
+      fetchAssetStatistics(requestProjectId),
+      fetchStorageObjectificationInventory(requestProjectId),
+      fetchProjectBusinessProfile(requestProjectId)
     ]);
-    if (requestId !== pageLoadRequestId) return;
+    if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
     if (projectsResult.status === 'rejected' || statisticsResult.status === 'rejected') {
       throw projectsResult.status === 'rejected' ? projectsResult.reason : statisticsResult.reason;
     }
     const projects = projectsResult.value;
-    project.value = projects.find((item) => item.projectId === projectId.value) ?? null;
+    project.value = projects.find((item) => item.projectId === requestProjectId) ?? null;
     statistics.value = statisticsResult.value;
     storageInventory.value = storageInventoryResult.status === 'fulfilled' ? storageInventoryResult.value : null;
     businessProfile.value = businessProfileResult.status === 'fulfilled' ? businessProfileResult.value : null;
@@ -2318,17 +2324,18 @@ async function loadPage() {
       activeTab.value = allowedTab;
       void router.replace({
         name: 'data-steward-asset-detail',
-        params: { projectId: projectId.value },
+        params: { projectId: requestProjectId },
         query: { ...route.query, tab: allowedTab }
       });
     }
-    void loadDeferredProjectData(requestId);
-    void loadSupplementalProjectData(requestId);
+    void loadDeferredProjectData(requestId, requestProjectId);
+    void loadSupplementalProjectData(requestId, requestProjectId);
     void loadChecksumJobs(false);
   } catch (error) {
+    if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
     ElMessage.error(error instanceof Error ? error.message : '项目资产加载失败');
   } finally {
-    if (requestId === pageLoadRequestId) {
+    if (requestId === pageLoadRequestId && requestProjectId === projectId.value) {
       loading.value = false;
     }
   }
@@ -2357,26 +2364,28 @@ async function toggleProjectFavorite() {
   }
 }
 
-async function loadSupplementalProjectData(requestId: number) {
+async function loadSupplementalProjectData(requestId: number, requestProjectId: number) {
+  if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   const [scansResult, mappingsResult, glandarModelsResult] = await Promise.allSettled([
     fetchAssetScanTasks(),
-    fetchAssetPathMappings(projectId.value),
-    fetchGlandarModelFiles(projectId.value)
+    fetchAssetPathMappings(requestProjectId),
+    fetchGlandarModelFiles(requestProjectId)
   ]);
-  if (requestId !== pageLoadRequestId) return;
+  if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   scanTasks.value = scansResult.status === 'fulfilled' ? scansResult.value : [];
   pathMappings.value = mappingsResult.status === 'fulfilled' ? mappingsResult.value : [];
   glandarModelFiles.value = glandarModelsResult.status === 'fulfilled' ? glandarModelsResult.value : [];
 }
 
-async function loadDeferredProjectData(requestId: number) {
+async function loadDeferredProjectData(requestId: number, requestProjectId: number) {
+  if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   const [qualityResult, disciplinesResult, recentFilesResult, initStatusResult] = await Promise.allSettled([
-    fetchAssetQualityOverview(projectId.value),
-    fetchAssetDisciplines(projectId.value),
-    fetchCatalogFiles({ projectId: projectId.value, page: 1, pageSize: 6 }),
-    fetchInitializationStatus(projectId.value)
+    fetchAssetQualityOverview(requestProjectId),
+    fetchAssetDisciplines(requestProjectId),
+    fetchCatalogFiles({ projectId: requestProjectId, page: 1, pageSize: 6 }),
+    fetchInitializationStatus(requestProjectId)
   ]);
-  if (requestId !== pageLoadRequestId) return;
+  if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   qualityOverview.value = qualityResult.status === 'fulfilled' ? qualityResult.value : null;
   disciplineOptions.value = disciplinesResult.status === 'fulfilled' ? disciplinesResult.value : [];
   recentFiles.value = recentFilesResult.status === 'fulfilled' ? recentFilesResult.value.rows : [];
@@ -2384,26 +2393,27 @@ async function loadDeferredProjectData(requestId: number) {
 }
 
 async function loadQualityFiles() {
-  if (!Number.isFinite(projectId.value) || activeFileSubtabKey.value !== 'quality') return;
+  const requestProjectId = projectId.value;
+  if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0 || activeFileSubtabKey.value !== 'quality') return;
   const requestId = ++qualityFilesRequestId;
   qualityFilesLoading.value = true;
   try {
     const result = await fetchCatalogFiles({
-      projectId: projectId.value,
+      projectId: requestProjectId,
       qualityIssue: activeQualityIssue.value,
       page: qualityFilesPage.page,
       pageSize: qualityFilesPage.pageSize
     });
-    if (requestId !== qualityFilesRequestId) return;
+    if (requestId !== qualityFilesRequestId || requestProjectId !== projectId.value) return;
     qualityFiles.value = result.rows;
     qualityFilesPage.total = result.total;
   } catch (error) {
-    if (requestId !== qualityFilesRequestId) return;
+    if (requestId !== qualityFilesRequestId || requestProjectId !== projectId.value) return;
     qualityFiles.value = [];
     qualityFilesPage.total = 0;
     ElMessage.error(error instanceof Error ? error.message : '质量异常文件加载失败');
   } finally {
-    if (requestId === qualityFilesRequestId) {
+    if (requestId === qualityFilesRequestId && requestProjectId === projectId.value) {
       qualityFilesLoading.value = false;
     }
   }
@@ -2415,6 +2425,11 @@ function handleQualityPageSizeChange() {
 }
 
 function resetProjectData() {
+  pageLoadRequestId += 1;
+  qualityFilesRequestId += 1;
+  previewRequestId += 1;
+  inspectorPreviewRequestId += 1;
+  checksumJobRequestId += 1;
   inspectorPreviewCache.clear();
   project.value = null;
   businessProfile.value = null;
@@ -2437,6 +2452,7 @@ function resetProjectData() {
   selectedChecksumJob.value = null;
   selectedChecksumJobFile.value = null;
   checksumJobs.value = [];
+  checksumJobsLoading.value = false;
   checksumJobFileMap.value = {};
   detailDrawerVisible.value = false;
   previewDialogVisible.value = false;
@@ -2824,22 +2840,27 @@ async function saveMetadata() {
 }
 
 async function loadChecksumJobs(showError = false) {
-  if (!Number.isFinite(projectId.value) || checksumJobsLoading.value) return;
+  const requestProjectId = projectId.value;
+  const requestId = pageLoadRequestId;
+  if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0 || checksumJobsLoading.value) return;
   checksumJobsLoading.value = true;
   try {
-    const jobs = await fetchAssetJobs({ projectId: projectId.value, jobType: 'CHECKSUM_CALC', limit: 8 });
+    const jobs = await fetchAssetJobs({ projectId: requestProjectId, jobType: 'CHECKSUM_CALC', limit: 8 });
+    if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
     checksumJobs.value = jobs;
-    await hydrateChecksumJobFiles(jobs);
+    await hydrateChecksumJobFiles(jobs, requestId, requestProjectId);
   } catch (error) {
-    if (showError) {
+    if (showError && requestId === pageLoadRequestId && requestProjectId === projectId.value) {
       ElMessage.error(error instanceof Error ? error.message : 'checksum 后台任务加载失败');
     }
   } finally {
-    checksumJobsLoading.value = false;
+    if (requestId === pageLoadRequestId && requestProjectId === projectId.value) {
+      checksumJobsLoading.value = false;
+    }
   }
 }
 
-async function hydrateChecksumJobFiles(jobs: AssetJob[]) {
+async function hydrateChecksumJobFiles(jobs: AssetJob[], requestId: number, requestProjectId: number) {
   const nextMap = { ...checksumJobFileMap.value };
   const targetIds = Array.from(new Set(
     jobs
@@ -2854,7 +2875,9 @@ async function hydrateChecksumJobFiles(jobs: AssetJob[]) {
       // 任务仍可展示，文件名拿不到时退回内部文件 ID。
     }
   }));
-  checksumJobFileMap.value = nextMap;
+  if (requestId === pageLoadRequestId && requestProjectId === projectId.value) {
+    checksumJobFileMap.value = nextMap;
+  }
 }
 
 function checksumJobFileName(job: AssetJob) {
@@ -3099,6 +3122,7 @@ function openBimModelFileLocation(item: BimModelRow) {
     tab: 'files',
     fileView: 'all',
     lastFileId: String(item.fileId),
+    lastFileProjectId: String(projectId.value),
     filePage: '1'
   };
   if (directoryPath) {

@@ -686,8 +686,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import {
   copyNasFile,
-  createAcceleratedDownloadTicket,
-  createFileDeliveryDownloadSession,
+  decideCurrentFileDownload,
   createFileAccessTicket,
   createNasDirectory,
   fetchCatalogDirectories,
@@ -777,7 +776,7 @@ const emit = defineEmits<{
 }>();
 
 const TREE_WIDTH_KEY = 'delivery.dataSteward.fileBrowser.treeWidth';
-const STATE_KEY_PREFIX = 'delivery.dataSteward.fileBrowser.state';
+const STATE_KEY_PREFIX = 'delivery.dataSteward.fileBrowser.state.v2';
 const DEFAULT_TREE_WIDTH = 320;
 const MIN_TREE_WIDTH = 240;
 const MIN_TABLE_WIDTH = 560;
@@ -802,7 +801,8 @@ const QUERY_KEYS = [
   'ownershipStatus',
   'filePage',
   'filePageSize',
-  'lastFileId'
+  'lastFileId',
+  'lastFileProjectId'
 ];
 
 const route = useRoute();
@@ -883,6 +883,7 @@ let tableLayoutFrame = 0;
 let directoryRequestId = 0;
 let fileRequestId = 0;
 let nasTrialRequestId = 0;
+let browserDisposed = false;
 let applyingSavedState = false;
 let stateReady = false;
 let uploadCoordinator: BrowserResumableUploadCoordinator | null = null;
@@ -942,6 +943,7 @@ const ownershipStatusOptions = [
 ];
 
 type FileBrowserState = {
+  projectId?: number;
   activeDir?: string;
   keyword?: string;
   searchCurrentFolderOnly?: boolean;
@@ -1022,6 +1024,7 @@ type DownloadAccessTicket = {
   readSource?: string;
   fallbackUsed?: boolean;
   userMessage?: string;
+  downloadMode?: 'DIRECT' | 'DIRECT_AND_WARMING' | 'CACHE_READY';
 };
 
 type BatchOperationRow = {
@@ -1374,6 +1377,11 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  browserDisposed = true;
+  stateReady = false;
+  directoryRequestId += 1;
+  fileRequestId += 1;
+  nasTrialRequestId += 1;
   stopTreeResize();
   window.removeEventListener('resize', handleWindowResize);
   window.removeEventListener('click', closeContextMenu);
@@ -1386,6 +1394,9 @@ onUnmounted(() => {
 function initializeBrowserState() {
   applyingSavedState = true;
   stateReady = false;
+  directoryRequestId += 1;
+  fileRequestId += 1;
+  nasTrialRequestId += 1;
   directories.value = [];
   files.value = [];
   directDirectories.value = [];
@@ -1393,7 +1404,7 @@ function initializeBrowserState() {
   pagination.total = 0;
 
   const state = readQueryState() ?? readStoredBrowserState() ?? {};
-  applyBrowserState(state, true);
+  applyBrowserState(state);
 
   applyingSavedState = false;
   stateReady = true;
@@ -1436,7 +1447,9 @@ function readQueryState(): FileBrowserState | null {
     ownershipStatus: queryString(route.query.ownershipStatus) ?? 'ALL',
     page: positiveNumber(queryString(route.query.filePage), 1),
     pageSize: normalizePageSize(positiveNumber(queryString(route.query.filePageSize), DEFAULT_PAGE_SIZE)),
-    lastFileId: positiveNumber(queryString(route.query.lastFileId), 0) || null
+    lastFileId: Number(queryString(route.query.lastFileProjectId)) === props.projectId
+      ? positiveNumber(queryString(route.query.lastFileId), 0) || null
+      : null
   };
 }
 
@@ -1445,14 +1458,15 @@ function readStoredBrowserState(): FileBrowserState | null {
     const raw = window.localStorage.getItem(projectStateKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw) as FileBrowserState;
-    return typeof parsed === 'object' && parsed !== null ? parsed : null;
+    return typeof parsed === 'object' && parsed !== null && parsed.projectId === props.projectId ? parsed : null;
   } catch {
     return null;
   }
 }
 
 function persistBrowserState(forceRouteSync = false) {
-  if (!Number.isFinite(props.projectId)) return;
+  if (browserDisposed || !Number.isSafeInteger(props.projectId) || props.projectId <= 0
+    || Number(route.params.projectId) !== props.projectId) return;
   const state = currentBrowserState();
   window.localStorage.setItem(projectStateKey(), JSON.stringify(state));
   if (props.active || forceRouteSync) {
@@ -1462,6 +1476,7 @@ function persistBrowserState(forceRouteSync = false) {
 
 function currentBrowserState(): FileBrowserState {
   return {
+    projectId: props.projectId,
     activeDir: activeDir.value,
     keyword: filters.keyword.trim(),
     searchCurrentFolderOnly: filters.searchCurrentFolderOnly,
@@ -1493,6 +1508,7 @@ function isCurrentBrowserStateEquivalent(state: FileBrowserState) {
 }
 
 function syncBrowserStateToRoute(state: FileBrowserState) {
+  if (!isCurrentProject(props.projectId) || state.projectId !== props.projectId) return;
   const nextQuery: Record<string, string> = {};
   for (const [key, value] of Object.entries(route.query)) {
     if (!QUERY_KEYS.includes(key) && typeof value === 'string') {
@@ -1511,6 +1527,7 @@ function syncBrowserStateToRoute(state: FileBrowserState) {
   assignQuery(nextQuery, 'filePage', state.page && state.page > 1 ? String(state.page) : '');
   assignQuery(nextQuery, 'filePageSize', state.pageSize && state.pageSize !== DEFAULT_PAGE_SIZE ? String(state.pageSize) : '');
   assignQuery(nextQuery, 'lastFileId', state.lastFileId ? String(state.lastFileId) : '');
+  assignQuery(nextQuery, 'lastFileProjectId', state.lastFileId ? String(props.projectId) : '');
 
   if (isSameQuery(nextQuery, route.query)) return;
   void router.replace({ path: route.path, query: nextQuery });
@@ -1759,27 +1776,33 @@ async function loadNasWriteTrialStatus() {
   }
 }
 
+function isCurrentProject(requestProjectId: number) {
+  return !browserDisposed && Number.isSafeInteger(requestProjectId) && requestProjectId > 0
+    && requestProjectId === props.projectId && Number(route.params.projectId) === requestProjectId;
+}
+
 async function loadDirectories() {
-  if (!Number.isFinite(props.projectId)) return;
+  const requestProjectId = props.projectId;
+  if (!isCurrentProject(requestProjectId)) return;
   const requestId = ++directoryRequestId;
   dirLoading.value = true;
   dirLoadFailed.value = false;
   try {
-    const nextDirectories = (await fetchCatalogDirectories(props.projectId)).map((directory) => ({
+    const nextDirectories = (await fetchCatalogDirectories(requestProjectId)).map((directory) => ({
       ...directory,
       physicalDirectory: null
     }));
-    if (requestId === directoryRequestId) {
+    if (requestId === directoryRequestId && isCurrentProject(requestProjectId)) {
       directories.value = mergeDirectories(directories.value, nextDirectories, activeDir.value);
       dirLoadFailed.value = false;
     }
   } catch (error) {
-    if (requestId === directoryRequestId) {
+    if (requestId === directoryRequestId && isCurrentProject(requestProjectId)) {
       dirLoadFailed.value = true;
       ElMessage.error('目录结构加载失败，请稍后重试；右侧文件列表仍可使用。');
     }
   } finally {
-    if (requestId === directoryRequestId) {
+    if (requestId === directoryRequestId && isCurrentProject(requestProjectId)) {
       dirLoading.value = false;
     }
   }
@@ -1866,13 +1889,16 @@ function invalidateDirectoryChildrenCache() {
 }
 
 async function prefetchDirectoryChildren(dirPath: string) {
-  if (!Number.isFinite(props.projectId)) return;
+  const requestProjectId = props.projectId;
+  const requestId = directoryRequestId;
+  if (!isCurrentProject(requestProjectId)) return;
   const params = getDirectoryChildrenQuery(dirPath, 1, pagination.pageSize);
   const cacheKey = getDirectoryChildrenCacheKey(params);
   if (getFreshDirectoryChildrenCache(cacheKey) || directoryChildrenPrefetching.has(cacheKey)) return;
   directoryChildrenPrefetching.add(cacheKey);
   try {
     const result = await fetchCatalogDirectoryChildren(params);
+    if (requestId !== directoryRequestId || !isCurrentProject(requestProjectId)) return;
     storeDirectoryChildrenCache(cacheKey, result);
     directories.value = mergeDirectories(directories.value, result.directories, dirPath);
   } catch {
@@ -1893,14 +1919,15 @@ async function prefetchLikelyDirectories() {
 }
 
 async function loadFiles() {
-  if (!Number.isFinite(props.projectId)) return;
+  const requestProjectId = props.projectId;
+  if (!isCurrentProject(requestProjectId)) return;
   const requestId = ++fileRequestId;
   let cacheHit = false;
   fileLoading.value = true;
   try {
     const keyword = filters.keyword.trim();
     const commonParams = {
-      projectId: props.projectId,
+      projectId: requestProjectId,
       keyword: keyword || undefined,
       fileKind: filters.fileKind === 'ALL' ? undefined : filters.fileKind,
       disciplineCode: filters.disciplineCode || undefined,
@@ -1917,7 +1944,7 @@ async function loadFiles() {
         directoryPath: filters.searchCurrentFolderOnly ? activeDir.value || undefined : undefined,
         directOnly: false
       });
-      if (requestId === fileRequestId) {
+      if (requestId === fileRequestId && isCurrentProject(requestProjectId)) {
         directDirectories.value = [];
         files.value = result.rows;
         pagination.page = result.page;
@@ -1935,17 +1962,17 @@ async function loadFiles() {
       fileLoading.value = false;
     }
     const result = await fetchCatalogDirectoryChildren(params);
-    if (requestId === fileRequestId) {
+    if (requestId === fileRequestId && isCurrentProject(requestProjectId)) {
       storeDirectoryChildrenCache(cacheKey, result);
       applyDirectoryChildrenResult(result);
       void prefetchLikelyDirectories();
     }
   } catch (error) {
-    if (requestId === fileRequestId && !cacheHit) {
+    if (requestId === fileRequestId && isCurrentProject(requestProjectId) && !cacheHit) {
       ElMessage.error(error instanceof Error ? error.message : '文件资产加载失败');
     }
   } finally {
-    if (requestId === fileRequestId) {
+    if (requestId === fileRequestId && isCurrentProject(requestProjectId)) {
       fileLoading.value = false;
     }
   }
@@ -1981,7 +2008,9 @@ async function ensureGlandarModelFilesLoaded() {
 }
 
 async function loadDirectoryChildrenForTree(dirPath: string) {
-  if (!Number.isFinite(props.projectId)) return;
+  const requestProjectId = props.projectId;
+  const requestId = directoryRequestId;
+  if (!isCurrentProject(requestProjectId)) return;
   const params = getDirectoryChildrenQuery(dirPath, 1, 1);
   const cacheKey = getDirectoryChildrenCacheKey(params);
   const cached = getFreshDirectoryChildrenCache(cacheKey);
@@ -1991,6 +2020,7 @@ async function loadDirectoryChildrenForTree(dirPath: string) {
   }
   try {
     const result = await fetchCatalogDirectoryChildren(params);
+    if (requestId !== directoryRequestId || !isCurrentProject(requestProjectId)) return;
     storeDirectoryChildrenCache(cacheKey, result);
     directories.value = mergeDirectories(directories.value, result.directories, dirPath);
   } catch {
@@ -2834,26 +2864,25 @@ async function createDownloadAccessTicket(row: CatalogFile) {
   if (row.fileId == null) {
     throw new Error('未登记文件需先扫描入库后才能创建下载入口。');
   }
-  const strategy = await loadDownloadStrategy(row);
-  if (strategy?.cloudCacheHit) {
-    const idempotencyKey = fileDeliveryDownloadRetryKeys.get(row.fileId) ?? createFileDeliveryDownloadIdempotencyKey();
-    fileDeliveryDownloadRetryKeys.set(row.fileId, idempotencyKey);
-    const session = await createFileDeliveryDownloadSession(props.projectId, row.fileId, idempotencyKey);
-    fileDeliveryDownloadRetryKeys.delete(row.fileId);
-    return {
-      accessUrl: session.downloadUrl,
-      expiresAt: session.expiresAt,
-      fileName: row.fileName,
-      cloudCacheHit: session.cacheHit,
-      readSource: 'COS_CACHE',
-      fallbackUsed: false,
-      userMessage: '高速下载已开始'
-    } satisfies DownloadAccessTicket;
-  }
-  if (strategy?.acceleratedDownloadCandidate) {
-    return createAcceleratedDownloadTicket(row.fileId);
-  }
-  return createFileAccessTicket(row.fileId, 'DOWNLOAD');
+  const idempotencyKey = fileDeliveryDownloadRetryKeys.get(row.fileId)
+    ?? createFileDeliveryDownloadIdempotencyKey();
+  fileDeliveryDownloadRetryKeys.set(row.fileId, idempotencyKey);
+  const decision = await decideCurrentFileDownload(
+    props.projectId,
+    row.fileId,
+    idempotencyKey
+  );
+  fileDeliveryDownloadRetryKeys.delete(row.fileId);
+  return {
+    accessUrl: decision.downloadUrl,
+    expiresAt: decision.expiresAt,
+    fileName: row.fileName,
+    cloudCacheHit: decision.mode === 'CACHE_READY',
+    readSource: decision.mode === 'CACHE_READY' ? 'COS_CACHE' : 'CONTROLLED_SOURCE',
+    fallbackUsed: false,
+    userMessage: decision.message,
+    downloadMode: decision.mode
+  } satisfies DownloadAccessTicket;
 }
 
 function createFileDeliveryDownloadIdempotencyKey() {
@@ -2902,7 +2931,7 @@ function isCloudCachedDownload(row: CatalogFile) {
 }
 
 function downloadActionLabel(row: CatalogFile) {
-  return isCloudCachedDownload(row) ? '高速下载' : '下载';
+  return '下载';
 }
 
 function fileAccessTicketMessage(

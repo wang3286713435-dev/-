@@ -1,6 +1,7 @@
 import { http } from '@/app/http';
 import { readSession } from '@/app/session';
 import type { ApiResponse } from '@/modules/core/api/types';
+import type { FileDeliveryUnifiedDownloadDecision } from '@zhuoyu/platform-contracts';
 
 const OBJECTIFICATION_READ_TIMEOUT_MS = 45_000;
 const OBJECTIFICATION_WRITE_TIMEOUT_MS = 120_000;
@@ -2760,6 +2761,19 @@ export async function createFileDeliveryDownloadSession(
 ) {
   const { data } = await http.post<ApiResponse<FileDeliveryAuthenticatedDownloadSession>>(
     `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/download-sessions`,
+    undefined,
+    { headers: { 'Idempotency-Key': idempotencyKey } }
+  );
+  return data.data;
+}
+
+export async function decideCurrentFileDownload(
+  projectId: number,
+  fileId: number,
+  idempotencyKey: string
+): Promise<FileDeliveryUnifiedDownloadDecision> {
+  const { data } = await http.post<ApiResponse<FileDeliveryUnifiedDownloadDecision>>(
+    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/download-decisions`,
     undefined,
     { headers: { 'Idempotency-Key': idempotencyKey } }
   );
