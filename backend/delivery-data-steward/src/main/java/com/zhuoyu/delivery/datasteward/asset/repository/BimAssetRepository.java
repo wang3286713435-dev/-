@@ -613,10 +613,12 @@ public class BimAssetRepository {
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'MODEL'
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
@@ -639,10 +641,12 @@ public class BimAssetRepository {
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         StringBuilder sql = new StringBuilder("""
             SELECT COALESCE(SUM(f.size_bytes), 0)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
@@ -667,10 +671,12 @@ public class BimAssetRepository {
             SELECT COALESCE(f.discipline, '未分类') AS discipline,
                    COUNT(1) AS file_count,
                    COALESCE(SUM(f.size_bytes), 0) AS total_size_bytes
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
@@ -704,10 +710,12 @@ public class BimAssetRepository {
                    p.name AS project_name,
                    COUNT(f.id) AS file_count,
                    COALESCE(SUM(f.size_bytes), 0) AS total_size_bytes
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND p.id = :projectId");
@@ -1115,10 +1123,12 @@ public class BimAssetRepository {
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
@@ -1141,10 +1151,12 @@ public class BimAssetRepository {
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'DRAWING'
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
@@ -1169,10 +1181,12 @@ public class BimAssetRepository {
             SELECT COALESCE(f.file_kind, 'OTHER') AS file_kind,
                    COUNT(1) AS file_count,
                    COALESCE(SUM(f.size_bytes), 0) AS total_size_bytes
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
+            FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            WHERE p.deleted = 0 AND EXISTS (
+                SELECT 1 FROM core_user_project_roles upr
+                WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            )
             """);
         if (projectId != null) {
             sql.append(" AND f.project_id = :projectId");
