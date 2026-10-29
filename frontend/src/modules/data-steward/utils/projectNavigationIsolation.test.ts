@@ -62,7 +62,7 @@ function pageHarness() {
   const context = vm.createContext(state);
   const api = vm.runInContext(compile(`
     let pageLoadRequestId = 0, qualityFilesRequestId = 0, previewRequestId = 0,
-      inspectorPreviewRequestId = 0, checksumJobRequestId = 0;
+      inspectorPreviewRequestId = 0, checksumJobRequestId = 0, checksumJobsRequestId = 0;
     ${functionSource(ast, 'loadPage')}
     ${lifecycleSource(ast, 'onUnmounted')}
     ({loadPage});
@@ -242,7 +242,7 @@ test('late checksum list responses cannot populate the next project', async () =
     fetchAssetJobs: () => response.promise, hydrateChecksumJobFiles: async () => {},
     ElMessage: { error: () => assert.fail('late error') }
   };
-  const api = vm.runInContext(compile(`let pageLoadRequestId = 1;
+  const api = vm.runInContext(compile(`let pageLoadRequestId = 1, checksumJobsRequestId = 0;
     ${functionSource(ast, 'loadChecksumJobs')} ({loadChecksumJobs});`), vm.createContext(state)) as {
       loadChecksumJobs: () => Promise<void>;
     };
@@ -303,4 +303,23 @@ test('route synchronization independently rejects state owned by another project
   api.syncBrowserStateToRoute({ projectId: 506, lastFileId: 4010 });
   assert.equal(navigations.length, 1);
   assert.equal((navigations[0] as { query: Record<string, string> }).query.lastFileProjectId, '506');
+});
+
+test('refreshing the same project does not strand the checksum-list loading state', async () => {
+  const ast = scriptAst('../pages/AssetProjectDetailPage.vue');
+  const response = deferred<unknown[]>();
+  const state = {
+    projectId: { value: 503 }, checksumJobsLoading: { value: false }, checksumJobs: { value: [] as unknown[] },
+    fetchAssetJobs: () => response.promise, hydrateChecksumJobFiles: async () => {}, ElMessage: { error: () => {} }
+  };
+  const api = vm.runInContext(compile(`let pageLoadRequestId = 1, checksumJobsRequestId = 0;
+    ${functionSource(ast, 'loadChecksumJobs')}
+    ({loadChecksumJobs, refreshPage: () => { pageLoadRequestId += 1; }});`), vm.createContext(state)) as {
+      loadChecksumJobs: () => Promise<void>; refreshPage: () => void;
+    };
+  const pending = api.loadChecksumJobs();
+  api.refreshPage();
+  response.resolve([]);
+  await pending;
+  assert.equal(state.checksumJobsLoading.value, false);
 });

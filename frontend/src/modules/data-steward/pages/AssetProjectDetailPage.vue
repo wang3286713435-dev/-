@@ -1470,6 +1470,7 @@ let pageLoadRequestId = 0;
 let previewRequestId = 0;
 let inspectorPreviewRequestId = 0;
 let checksumJobRequestId = 0;
+let checksumJobsRequestId = 0;
 let qualityFilesRequestId = 0;
 let checksumJobTimer: ReturnType<typeof window.setInterval> | null = null;
 const metadataForm = reactive({
@@ -2286,6 +2287,7 @@ onUnmounted(() => {
   previewRequestId += 1;
   inspectorPreviewRequestId += 1;
   checksumJobRequestId += 1;
+  checksumJobsRequestId += 1;
   stopChecksumJobPolling();
   stopFileInspectorDrag();
   unbindFileInspectorOutsideClose();
@@ -2430,6 +2432,7 @@ function resetProjectData() {
   previewRequestId += 1;
   inspectorPreviewRequestId += 1;
   checksumJobRequestId += 1;
+  checksumJobsRequestId += 1;
   inspectorPreviewCache.clear();
   project.value = null;
   businessProfile.value = null;
@@ -2841,20 +2844,20 @@ async function saveMetadata() {
 
 async function loadChecksumJobs(showError = false) {
   const requestProjectId = projectId.value;
-  const requestId = pageLoadRequestId;
   if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0 || checksumJobsLoading.value) return;
+  const requestId = ++checksumJobsRequestId;
   checksumJobsLoading.value = true;
   try {
     const jobs = await fetchAssetJobs({ projectId: requestProjectId, jobType: 'CHECKSUM_CALC', limit: 8 });
-    if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
+    if (requestId !== checksumJobsRequestId || requestProjectId !== projectId.value) return;
     checksumJobs.value = jobs;
     await hydrateChecksumJobFiles(jobs, requestId, requestProjectId);
   } catch (error) {
-    if (showError && requestId === pageLoadRequestId && requestProjectId === projectId.value) {
+    if (showError && requestId === checksumJobsRequestId && requestProjectId === projectId.value) {
       ElMessage.error(error instanceof Error ? error.message : 'checksum 后台任务加载失败');
     }
   } finally {
-    if (requestId === pageLoadRequestId && requestProjectId === projectId.value) {
+    if (requestId === checksumJobsRequestId && requestProjectId === projectId.value) {
       checksumJobsLoading.value = false;
     }
   }
@@ -2875,7 +2878,7 @@ async function hydrateChecksumJobFiles(jobs: AssetJob[], requestId: number, requ
       // 任务仍可展示，文件名拿不到时退回内部文件 ID。
     }
   }));
-  if (requestId === pageLoadRequestId && requestProjectId === projectId.value) {
+  if (requestId === checksumJobsRequestId && requestProjectId === projectId.value) {
     checksumJobFileMap.value = nextMap;
   }
 }
