@@ -125,25 +125,42 @@ public class AssetQualityRepository {
     }
 
     public Instant latestEventAt(Long userId, Long projectId, String assetSource) {
+        // Keep the full index prefix in ORDER BY so correlated project seeks avoid a filesort.
         StringBuilder sql = new StringBuilder("""
-            SELECT MAX(e.created_at)
-            FROM data_asset_events e
-            LEFT JOIN core_projects p ON p.id = e.project_id AND p.deleted = 0
-            WHERE (
-                (e.project_id IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM core_user_project_roles upr
-                    WHERE upr.project_id = e.project_id
-                      AND upr.user_id = :userId AND upr.deleted = 0
-                ))
-                OR (e.project_id IS NULL AND e.operator_id = :userId)
-            )
+            SELECT MAX(visible.created_at)
+            FROM (
+                SELECT (
+                    SELECT e.created_at
+                    FROM data_asset_events e FORCE INDEX (idx_asset_event_project_created_operator)
+                    WHERE e.project_id = visible_projects.project_id
+                    ORDER BY e.project_id DESC, e.created_at DESC LIMIT 1
+                ) AS created_at
+                FROM (
+                    SELECT DISTINCT upr.project_id
+                    FROM core_user_project_roles upr
+                    WHERE upr.user_id = :userId AND upr.deleted = 0
+                ) visible_projects
+                LEFT JOIN core_projects p ON p.id = visible_projects.project_id AND p.deleted = 0
+                WHERE 1 = 1
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         if (projectId != null) {
-            sql.append(" AND e.project_id = :projectId");
+            sql.append(" AND visible_projects.project_id = :projectId");
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource, true);
+        if (projectId == null && blankToNull(assetSource) == null) {
+            sql.append("""
+                UNION ALL
+                SELECT (
+                    SELECT e.created_at
+                    FROM data_asset_events e FORCE INDEX (idx_asset_event_project_created_operator)
+                    WHERE e.project_id IS NULL AND e.operator_id = :userId
+                    ORDER BY e.created_at DESC LIMIT 1
+                ) AS created_at
+                """);
+        }
+        sql.append(") visible");
         Timestamp ts = jdbcTemplate.queryForObject(sql.toString(), params, Timestamp.class);
         return ts == null ? null : ts.toInstant();
     }
