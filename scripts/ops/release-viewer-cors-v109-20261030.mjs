@@ -26,6 +26,8 @@ const cp = (file, args, options = {}) => execFileSync(file, args, {
   stdio: ['pipe', 'pipe', 'pipe'], ...options,
 });
 const sha = value => createHash('sha256').update(value).digest('hex');
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const hashFile = file => sha(fs.readFileSync(file));
 const save = (name, value) => fs.writeFileSync(`${ROOT}/evidence/${name}.json`,
   JSON.stringify(value, null, 2) + '\n', {mode: 0o600});
@@ -226,8 +228,6 @@ async function post() {
   for (let i = 0; i < 5; i++) await health();
   const api = await (await fetch('http://127.0.0.1:8080/v3/api-docs', {signal: AbortSignal.timeout(30000)})).json();
   delete api.servers;
-  const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
-    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
   const openApiCanonicalSha256 = sha(JSON.stringify(canonical(api)));
   assert.equal(openApiCanonicalSha256, load('isolated-cors').openApiCanonicalSha256);
   const report = {status: 'RELEASED_CORS_BACKEND_GATES_PASS', checkedAt: new Date().toISOString(),
@@ -236,13 +236,16 @@ async function post() {
     realBrowserAcceptance: 'COLLAB_OWNER_TO_VERIFY'};
   save('post-release', report);
   fs.writeFileSync(`${ROOT}/release-manifest.json`, JSON.stringify({...report,
-    source: before.source, productSource: '6a15660', backup: load('backup'),
+    source: cp('git', ['-C', REPO, 'rev-parse', 'HEAD']).trim(), preparedSource: before.source,
+    productSource: '6a15660', releaseScriptSha256: hashFile(`${ROOT}/scripts/release-ops.mjs`), backup: load('backup'),
     rollback: `${ROOT}/scripts/rollback.sh`}, null, 2) + '\n', {mode: 0o600});
   console.log('RELEASED_CORS_BACKEND_GATES_PASS');
 }
 async function release(approval) {
   assert.equal(approval, '--approved-cors-release');
   const before = load('before'); identity(OLD_LABEL, OLD_JAR, OLD_SHA); await health();
+  assert.equal(cp('git', ['-C', REPO, 'status', '--porcelain']).trim(), '');
+  assert.equal(cp('git', ['-C', REPO, 'diff', '--name-only', '6a15660', 'HEAD', '--', 'backend']).trim(), '');
   assert.equal(version(), '109:0:106'); assert.equal(history(), before.historySha256);
   assert.deepEqual(stable(), before.stable); assert.deepEqual(auxiliary(), before.auxiliary);
   assert.equal(hashFile(JAR), before.candidateSha256);
@@ -250,8 +253,20 @@ async function release(approval) {
   assert.equal(await streamHash(load('backup').path), load('backup').sha256);
   assert.equal(load('isolated-cors').status, 'PASS');
   assert.equal(load('isolated-cors').jarSha256, before.candidateSha256);
+  assert(load('isolated-cors').resourcesCleaned);
   assert.equal(load('full-tests').failures + load('full-tests').errors, 0);
   assert(load('full-tests').tests >= 3459);
+  assert.equal(load('artifact-comparison').candidateSha256, before.candidateSha256);
+  assert(load('artifact-comparison').allOtherEntriesIdentical);
+  const expected = plist(`${ROOT}/backup/previous.plist`);
+  expected.Label = LABEL;
+  expected.ProgramArguments[expected.ProgramArguments.indexOf('-jar') + 1] = JAR;
+  expected.ProgramArguments.push(...ORIGIN_ARGS);
+  expected.StandardOutPath = `${ROOT}/evidence/backend.stdout.log`;
+  expected.StandardErrorPath = `${ROOT}/evidence/backend.stderr.log`;
+  assert.equal(sha(JSON.stringify(canonical(plist(`${ROOT}/staged/candidate.plist`)))),
+    sha(JSON.stringify(canonical(expected))), 'Candidate launch configuration drift');
+  assert.equal(listeners(18184).length, 0, 'Isolated server must be released');
   assert.equal(hashFile(plistPath(OLD_LABEL)), before.oldPlistSha256);
   for (const config of before.configs) assert.equal(hashFile(config.path), config.sha256);
   try {
