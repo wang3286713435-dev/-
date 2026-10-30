@@ -87,6 +87,25 @@ reads pass, but these are not rendering proof. Root cause remains open; do not
 fix it by broadening CSP or changing existing READY objects without a separate
 diagnosis. `viewer-embed-security-triage.json` retains the main static-only check.
 
+### Later Shared Viewer Worker MIME Finding
+
+On 2026-10-30 the Collab owner reported that the same-origin Shared Viewer for
+existing project505/model74/file18497 remains at geometry loading. Main
+independently confirmed a public HEAD request to
+`https://collab.zhuoyusmart.top/assets/worker-Cq9BMH_c.mjs` returns HTTP200,
+`Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff`,
+and immutable cache headers. The owner reports this resource is used directly
+as a module Worker, not wrapped in a Blob. This is an actionable MIME defect,
+not proof that the previous cross-origin iframe blank has the same cause.
+
+The owner has requested human approval for a scoped static MIME correction;
+approval and browser rendering acceptance are not yet reported. Main performed
+only the public HEAD check and this documentation update. No Nginx/static,
+backend, database, gateway, certificate, Worker or READY object change occurred.
+After approval, require the actual module Worker response and real model
+rendering acceptance, including cached-resource behavior; do not weaken
+nosniff/CSP/CORS as a workaround or describe this finding as a completed fix.
+
 ## Rollback and Later Backend Releases
 
 Static-only rollback:
