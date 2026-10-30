@@ -301,3 +301,31 @@ An explicit user question has been submitted for the missing default-OFF,
 one-shot certificate rotation candidate: isolated development/validation only,
 no formal registration, restart or Worker activation. No implementation or
 formal change is claimed while that scope confirmation is pending.
+
+### Installed Materials Received
+
+The owner-supplied installed-verification file raw SHA-256 was independently
+matched to `6f741d51c7b56bf12aad0515e3d70fe910ba13983a91866d7d04162e5495f2e5`.
+All 38 file verification entries have expected=actual and Matches=true. This is
+38 report entries; it is not restated as a count of distinct release files.
+AgentBuildDigest matches the gateway pin, helper hashes match, IFC slots=1,
+RVT slots=0, concurrency=1 and service state=Stopped. Its Windows timestamp is
+still 2026-10-26, so it does not close the clock gate.
+
+Private main-side receipt: `windows-install-verification-receipt.json`.
+
+The later correct rootless image receipt is:
+
+`/Users/vc/.zhuoyu-delivery/acceptance/bim-worker-windows-recovery-20261030/public/rootless-image-verification.json`
+
+Raw SHA-256:
+`df81cbc33fa764a17b8c63810680f2636826120d213ae67d0b04cc0c45e37b57`.
+
+It reports ROOTLESS_DOCKER_UID1000 with expected=actual image
+`sha256:7cb82ec8c29936a0e061fcc451e032b779edd33f3724edeb7ca5865f40e3d622`,
+zero running containers and Worker Stopped. Main verified the receipt fields,
+not by logging into or altering Windows. The earlier rootful-socket negative
+was a wrong-endpoint probe, not evidence of a missing converter image. The
+owner reports its accidentally started rootful diagnostic daemon stopped,
+the rootful service remains masked and the intended rootless service was not
+modified. No model execution is accepted by these checks.
