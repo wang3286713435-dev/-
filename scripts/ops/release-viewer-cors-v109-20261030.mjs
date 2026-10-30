@@ -43,8 +43,8 @@ const flags = data => Object.fromEntries(Object.entries(data.EnvironmentVariable
 const stable = () => ({
   counts: sql("SELECT CONCAT_WS('/',(SELECT COUNT(*) FROM visualization_bim_lw_jobs),(SELECT COUNT(*) FROM visualization_bim_lw_attempts),(SELECT COUNT(*) FROM visualization_bim_lw_artifact_sets),(SELECT COUNT(*) FROM visualization_bim_lw_ready_pointers),(SELECT COUNT(*) FROM visualization_bim_worker_attempt_bindings WHERE state='ACTIVE'))"),
   nodes: sha(sql('SELECT * FROM visualization_bim_worker_nodes ORDER BY id')),
-  policies: sha(sql('SELECT * FROM visualization_bim_lw_global_automation_policy ORDER BY id')
-    + sql('SELECT * FROM visualization_bim_lw_project_automation_policies ORDER BY id')),
+  policies: sha(sql('SELECT * FROM visualization_bim_lw_global_automation_policy ORDER BY singleton_id')
+    + sql('SELECT * FROM visualization_bim_lw_project_automation_policies ORDER BY project_id')),
   ready: sha(sql('SELECT * FROM visualization_bim_lw_ready_pointers ORDER BY id')),
   jobs: sha(sql('SELECT * FROM visualization_bim_lw_jobs ORDER BY id')),
   attempts: sha(sql('SELECT * FROM visualization_bim_lw_attempts ORDER BY id')),
