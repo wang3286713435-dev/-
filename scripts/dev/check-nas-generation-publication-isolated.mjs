@@ -10,6 +10,8 @@ process.umask(0o077);
 const repo=path.resolve(import.meta.dirname,'../..');
 const [jar,expectedSha,scenario='positive']=process.argv.slice(2);
 assert(['positive','malware','scanner-unavailable','source-replaced-after-scan'].includes(scenario));
+const maintenance=process.argv[5]==='--maintenance';
+assert(!process.argv[5]||maintenance,'Unknown isolated publication option');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 assert(jar&&path.isAbsolute(jar)&&/^[0-9a-f]{64}$/.test(expectedSha||''));
 assert.equal(hash(fs.readFileSync(jar)),expectedSha);
@@ -126,6 +128,8 @@ try{
     'delivery.bim-lw.public-viewer.token-key':viewerKey,
     'delivery.collaboration.messaging.enabled':false,'delivery.visualization.blender.enabled':false,'delivery.remote-download.enabled':false,
     'delivery.feishu.bitable.enabled':false,'delivery.file-delivery.enabled':true,'delivery.file-delivery.worker-enabled':false,'delivery.file-delivery.cos.enabled':false,
+    ...(maintenance?{'delivery.file-maintenance.enabled':true,'delivery.file-maintenance.state-directory':`${priv}/maintenance`,
+      'delivery.file-maintenance.build-sha256':expectedSha}:{}),
   };
   fs.writeFileSync(`${priv}/candidate.properties`,Object.entries(config).map(([k,v])=>`${k}=${v}`).join('\n')+'\n',{mode:0o600});
   fs.writeFileSync(`${priv}/empty.env`,'',{mode:0o600});
@@ -154,6 +158,24 @@ try{
   bearer=(await request('/api/core/auth/login',{username:'generation-admin',password},null)).payload.data?.accessToken;
   employee=(await request('/api/core/auth/login',{username:'generation-reader',password},null)).payload.data?.accessToken;
   assert(bearer&&employee);
+  const maintenanceCommand=async()=>{
+    const status=await request('/api/data-steward/file-maintenance');assert.equal(status.status,200,status.text);
+    return {runId:status.payload.data.runId,buildSha256:status.payload.data.buildSha256,
+      expectedVersion:status.payload.data.work.rowVersion};
+  };
+  if(maintenance){
+    const status=await request('/api/data-steward/file-maintenance');
+    assert.equal(status.status,200,status.text);assert.equal(status.payload.data.work.mode,'QUIESCENT');
+    assert.equal((await request('/api/data-steward/file-maintenance',undefined,employee)).status,403);
+    const scansBefore=sql('SELECT COUNT(*) FROM data_asset_scan_tasks');
+    const denied=await request('/api/data-steward/assets/nas-scans',{rootCode:'ISOLATED_GENERATION',rootPath:sourceRoot,projectId:505,recursive:true});
+    assert.equal(denied.status,503,denied.text);assert.equal(denied.payload.code,'PLATFORM_FILE_MAINTENANCE');
+    assert.equal(sql('SELECT COUNT(*) FROM data_asset_scan_tasks'),scansBefore);
+    const opened=await request('/api/data-steward/file-maintenance:resume',await maintenanceCommand());
+    assert.equal(opened.status,200,opened.text);assert.equal(opened.payload.data.work.mode,'OPEN');
+    assert.equal(sql("SELECT COUNT(*) FROM core_audit_logs WHERE action_code='file.maintenance.intent'"),'1');
+    pass('controlled cold start rejects scans before rows or source reads; only audited SUPER_ADMIN resume opens work');
+  }
   const old=Buffer.from('%PDF-1.4\nIsolated historical generation\n%%EOF\n');
   const fresh=scenario==='malware'
     ? Buffer.from('%PDF-1.4\nX5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n%%EOF\n')
@@ -267,9 +289,25 @@ try{
   assert([403,404].includes(withdrawn.status));
   const revoked=await fetch(base+latestUrl,{signal:AbortSignal.timeout(15000)});assert([401,403,404].includes(revoked.status));
   pass('cross-project and revoked employee access fail closed including an existing ticket');
+  if(maintenance){
+    const drained=await request('/api/data-steward/file-maintenance:drain',await maintenanceCommand());
+    assert.equal(drained.status,200,drained.text);
+    await wait(async()=>{const s=await request('/api/data-steward/file-maintenance');
+      return s.payload.data?.work.mode==='QUIESCENT'&&s.payload.data.work.activeWork===0},'all admitted file work completed');
+    const before=sql('SELECT COUNT(*) FROM data_asset_scan_tasks');
+    const denied=await request('/api/data-steward/assets/nas-scans',{rootCode:'ISOLATED_GENERATION',rootPath:sourceRoot,projectId:505,recursive:true});
+    assert.equal(denied.status,503);assert.equal(sql('SELECT COUNT(*) FROM data_asset_scan_tasks'),before);
+    const command=await maintenanceCommand();
+    const stale=await request('/api/data-steward/file-maintenance:resume',{...command,buildSha256:'0'.repeat(64)});
+    assert.equal(stale.status,409,stale.text);
+    const reopened=await request('/api/data-steward/file-maintenance:resume',command);
+    assert.equal(reopened.status,200,reopened.text);assert.equal(reopened.payload.data.work.mode,'OPEN');
+    pass('real queue and publication drain to zero; stale build cannot resume; authenticated exact generation resumes');
+  }
   assert(bodyBytes<50000000);assert.deepEqual(await formal(),formalBefore);
   save('result',{status:'PASS',jarSha256:expectedSha,openApiSha256,harnessSha256,groups:results,scans,oldRevision:800001,newRevision:revision,bodyBytes,
-    formalBefore,formalAfter:await formal(),formalWrites:0,released:false,scope:'ISOLATED_FULL_PUBLICATION_AND_FIXED_READS'});
+    formalBefore,formalAfter:await formal(),formalWrites:0,released:false,maintenanceEnabled:maintenance,
+    scope:'ISOLATED_FULL_PUBLICATION_AND_FIXED_READS'});
   }
 }catch(error){save('failure',{message:secrets.reduce((s,k)=>s.replaceAll(k,'[REDACTED_SECRET]'),error.message),groups:results,released:false});console.error('ISOLATED_PUBLICATION_FAIL: '+error.message);process.exitCode=1}
 finally{
