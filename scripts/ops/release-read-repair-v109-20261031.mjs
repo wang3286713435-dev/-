@@ -75,6 +75,12 @@ export function renderStatic(original) {
 export function assertKnownSite(current) {
   assert([OLD_CONFIG, NEW_CONFIG].includes(current), 'Unowned or drifted DataHub site');
 }
+export function assertRollbackStable(actual, before) {
+  const {repairBindings: currentRepairs, ...currentBim} = actual;
+  const {repairBindings: originalRepairs, ...originalBim} = before;
+  assert.deepEqual(currentBim, originalBim, 'BIM runtime ledger drift');
+  return {before: originalRepairs, current: currentRepairs, domainRollbackPerformed: false};
+}
 function files(directory, prefix = '') {
   return fs.readdirSync(directory, {withFileTypes: true}).flatMap(entry => {
     if (entry.name.startsWith('._')) return [];
@@ -347,10 +353,12 @@ async function rollback(approval) {
     await drain(LABEL, JAR); cp('launchctl', ['disable', `${DOMAIN}/${LABEL}`]);
     restored = await start(OLD_LABEL, `${ROOT}/backup/previous.plist`, OLD_JAR, OLD_SHA);
   }
-  assert.equal(history(), before.historySha256); assert.deepEqual(stable(), before.stable);
+  assert.equal(history(), before.historySha256);
+  const repairBindings = assertRollbackStable(stable(), before.stable);
   assert.deepEqual(auxiliary(), before.auxiliary);
   save('rollback', {status: 'ROLLED_BACK', at: new Date().toISOString(), restored,
-    staticRestored: OLD_CONFIG, databaseRollback: false, successfulRepairDomainRollback: false});
+    staticRestored: OLD_CONFIG, databaseRollback: false, successfulRepairDomainRollback: false,
+    repairBindings});
   console.log('ROLLED_BACK_TO_CURRENT_CORS_BASE');
 }
 async function post() {
