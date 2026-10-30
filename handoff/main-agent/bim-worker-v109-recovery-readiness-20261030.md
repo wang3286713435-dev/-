@@ -4,6 +4,14 @@ Date: 2026-10-30, Asia/Shanghai.
 
 Decision: `NO_GO_WORKER / READ_ONLY_PREFLIGHT_COMPLETE / NOT_RELEASED`.
 
+Current human decision: `DEFER_CERTIFICATE_MAINTENANCE_TOOL` (2026-10-30).
+The user explicitly declined development of the proposed one-shot rotation tool.
+Section 5C is an unapproved historical proposal, not executable work. Do not
+substitute the unsafe legacy scripts or manual SQL. Certificate registration,
+gateway switching, node activation and Worker start remain unperformed by main.
+This does not pause unrelated approved DataHub work or roll back the already
+released static frontend improvements.
+
 Coordination scope confirmed after this audit: `HEALTH_CONNECTION_ONLY`.
 Restore device authentication and heartbeat only. Do not select a fifth model,
 recreate an existing READY task, enable submission/discovery, or create any new
@@ -189,7 +197,8 @@ registration succeed.
 
 ### C. Add the Missing Audited Rotation Maintenance Path
 
-This is a necessary narrow implementation proposal, not implemented here.
+This is an unimplemented proposal. The user explicitly deferred its development
+on 2026-10-30; the following design is retained for context, not authorization.
 
 1. Use existing certificate/node tables, no new Flyway expected. Add a default-
    OFF one-shot application service, not a public self-activation endpoint.
@@ -297,10 +306,13 @@ with a sanitized environment and passed. Its disposable RSA/keystore/fixture
 seed/cleanup checks are not new formal PKI, live MySQL rotation or Windows mTLS
 acceptance. Log: `provisioning-contract.log`; no server/container was started.
 
-An explicit user question has been submitted for the missing default-OFF,
-one-shot certificate rotation candidate: isolated development/validation only,
-no formal registration, restart or Worker activation. No implementation or
-formal change is claimed while that scope confirmation is pending.
+The user answered the default-OFF, one-shot certificate rotation proposal with
+"暂不开发维护工具". No tool development, formal certificate registration,
+service restart or Worker activation is authorized by that response. Main has
+informed the Windows/Collab owner and retains the existing fail-closed boundary.
+The Windows owner separately reports human authorization to restore W32Time
+and collect UTC-offset receipts only; that does not authorize certificate,
+gateway, node, Worker or conversion changes and is not a completed clock result.
 
 ### Installed Materials Received
 
