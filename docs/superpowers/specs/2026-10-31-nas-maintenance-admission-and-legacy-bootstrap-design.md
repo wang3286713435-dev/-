@@ -90,6 +90,9 @@ drain请求绑定目的、runId、当前build、范围和期限；resume/abort�
 | `storage-objectification-integrity:repair` | 探测/选择/启动并发修复之前 | 全部repair futures结束，不只等HTTP方法提交线程池 |
 | `AssetJobWorker` checksum | markRunning和首次正文读取之前 | 正文读取、checksum提交和审计结束 |
 | `enrichPendingChecksumBatch`及维护富化入口 | 候选选择和首次全文SHA之前 | 全文SHA及证据写入事务完成 |
+| ZIP/批量/目录复制的`FileTaskWorkerScheduler` | claim或维护恢复/过期/清理之前 | 全部工作、产物和cleanup资源关闭；不能以创建任务HTTP返回为结束 |
+| `FileDeliveryCacheWorker`云缓存 | `claimNext`及来源打开之前 | source stream、全部part futures、完成/失败/重试及发布结束 |
+| 文件任务cleanup、云缓存quota cleanup/分享deadline | 任何清理、状态推进或外部存储调用之前 | 本轮清理/状态事务及通知结束 |
 | 受控单文件修复、同步命令、上传完成/版本发布 | 任何正文/存储副作用前，不能只包Controller | 全部存储和当前版本事务结束 |
 | 正文预览/下载和异步HTTP资源 | 真正打开资源之前 | response/stream关闭或失败后的finally |
 | 低层NAS读取/镜像/发布公共端口 | 增量防漏检查及工作上下文验证 | 实际资源关闭/发布完成 |
@@ -194,14 +197,50 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
 排空处理。checksum job由RUNNING台账加L处理；事务内enrichment由WRITE锁的取得/
 持有证明处理。每条路径必须有独立红灯反例和绿灯证据，不能混为“队列空”。
 
-### 5.4 过渡顺序
+### 5.4 独立异步文件/云缓存Worker的额外门禁
+
+旧A还有两组在创建HTTP返回后继续执行的独立工作，不能由第5.2节代替：
+
+- `FileTaskWorkerScheduler`由`delivery.file-task.worker-enabled=true`加载，默认false；
+  `data_collaboration_file_tasks`的PENDING任务由其领取并做ZIP/批量/目录复制，
+  `runMaintenance`还会恢复lease、处理过期和cleanup。
+- `FileDeliveryCacheWorker`由`delivery.file-delivery.worker-enabled=true`加载，默认false；
+  `data_file_delivery_cache_attempts`及entries独立claim，HTTP返回
+  DIRECT_AND_WARMING之后仍可读取来源和并发上传COS part。同开关还加载quota cleanup；
+  share deadline scheduler另由`delivery.file-delivery.enabled`控制。
+
+期限/通知调度须单独分类：若证明仅做有事务保护的截止状态/通知，既不产生正文工作
+也不触发清理，就不把它冒充在途正文任务；若会释放引用并激发清理，则按对应清理链
+纳入。不能因调度器存在就无区别阻断全部平台元数据功能。
+
+**本设计不据默认值断言当前正式禁用，也不据代码存在断言正在执行。**
+当前旧版首桥L不包含这些表，不自动扩成六表/全库锁。正式首桥须逐组满足以下之一：
+
+1. 有与当前旧PID/JAR/启动参数、环境及完整受保护配置链绑定的解析后证据，证明相关
+   Worker/cleanup不加载；不是只看某一个文件写false、缺少环境变量或日志没有出现。
+   同时仍检查是否有遗留未完成工作，不能把禁用当作任务已成功。
+2. 若启用，I拒新后证明其所有生产者均被封闭，并在同一窗口自然完成全部在途工作。
+   任务、租约、multipart/futures及清理候选都核对；PENDING、过期可恢复、将来到期重试
+   和窗口内将变得可领取的工作均不能遗漏。不得只按`next_attempt_at<=NOW()`数一次。
+
+文件任务还要排除窗口内会到期/进入cleanup的产物和票据；云缓存还要证明无正在淘汰
+的claim、无可触发的配额清理，已封闭生产者后额度不会因新准备任务跨高水位。
+没有这组证明时，保持NO-GO，不延长业务期限、不取消任务、不清COS以腾出维护窗口。
+既有过期lease不能直接当成无活跃part；须核对所属执行器和最后工作完成收据。
+
+若启用Worker不能自然排空或无法证明没有独立生产者，此首桥不适用，需另提窄停止/
+排空能力交用户决定。不能临时依赖即将停止旧JVM的`@PreDestroy`去完成未验证的等待。
+新G必须直接覆盖这些Worker的外层tick/poll和子工作；旧版本不能假定已经有G。
+
+### 5.5 过渡顺序
 
 `备份/校验 -> 认证暂停Autopilot -> I拒新/HTTP自然排空 -> L/精确工作重验 -> 停旧 -> 新G=QUIESCENT -> 恢复入口 -> 认证恢复处理`
 
 1. 备份数据库、JAR、启动配置及所有要改的网关/anchor状态；备份hash在I/L之前完成。
    Autopilot按现有认证入口暂停，前后证明不会复活旧PAUSED任务；不直接UPDATE。
 2. 安装并验证I，等HTTP自然结束；重验接口清单、旧PID、包/配置、挂载和ClamAV。
-3. 取得L并检查无PENDING/RUNNING scan、活动asset job/queue和C3 writer。不能擅自清除
+3. 满足第5.4节的独立Worker禁用或实际排空证明，取得L并检查无PENDING/RUNNING scan、
+   活动asset job/queue和C3 writer。不能擅自清除
    七条历史RUNNING；必须从执行器/入口排空证明其无在途所有者，无法说明就拒绝。
 4. I、L、期限及旧PID仍准确时才停旧程序。再次要求旧PID消失、8080无旧listener。
 5. 旧程序完全退出后释放L；新组合JAR在文件G=QUIESCENT下启动，所以不需要让表锁
@@ -260,6 +299,11 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
    过期runId、操作人撤权、旧PID替换、原网关恢复失败都必须准确fail closed。
 7. 全后端/契约回归；C2扫描内容绑定反例保持通过；A10身份和历史记录不回退。
 8. 正式环境只读前后指纹、无正式任务/对象写；隔离资源和权限改动完整清理。
+9. ZIP/目录复制/批量创建HTTP已经结束，但独立Worker仍在正文/产物阶段时，不得切换。
+   云缓存返回DIRECT_AND_WARMING后延迟source stream/part future，也必须阻止QUIESCENT。
+10. Worker显式禁用、启用但自然空闲、活跃、延迟重试、过期可恢复lease、将到期cleanup、
+    未归属multipart各有反例；配置解析链不完整或producer覆盖不全时返回UNKNOWN/NO-GO。
+    没有通过增加L表数、取消业务或清理COS把红灯变绿。
 
 只有以上通过并经独立复核后，才重新生成唯一发布包、申请包含桥接维护权限的正式
 授权。先前对68f3或旧ops的回复不得挪用到新的组合候选。
