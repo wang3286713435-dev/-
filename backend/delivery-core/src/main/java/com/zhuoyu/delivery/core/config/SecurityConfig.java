@@ -46,6 +46,12 @@ public class SecurityConfig {
     @Value("${delivery.bim-lw.viewer.origin:https://viewer.zhuoyusmart.top}")
     private String configuredBimLwViewerOrigin = "https://viewer.zhuoyusmart.top";
 
+    @Value("${delivery.bim-lw.viewer.resource-allowed-origins:}")
+    private String configuredBimLwResourceAllowedOrigins = "";
+
+    @Value("${delivery.bim-lw.public-viewer.origin:}")
+    private String configuredBimLwPublicViewerOrigin = "";
+
     public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter,
                           ObjectMapper objectMapper) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
@@ -245,7 +251,10 @@ public class SecurityConfig {
         ));
         publicFileShare.setMaxAge(300L);
         CorsConfiguration viewer = new CorsConfiguration();
-        viewer.setAllowedOrigins(List.of(configuredBimLwViewerOrigin));
+        String resourceOrigins = configuredBimLwResourceAllowedOrigins.isBlank()
+            ? configuredBimLwViewerOrigin : configuredBimLwResourceAllowedOrigins;
+        viewer.setAllowedOrigins(java.util.Arrays.stream(resourceOrigins.split(",", -1))
+            .map(SecurityConfig::requireExactViewerOrigin).distinct().toList());
         viewer.setAllowedMethods(List.of("GET", "HEAD", "OPTIONS"));
         viewer.setAllowedHeaders(List.of("Accept", "Range", "X-Zhuoyu-BIM-Viewer-Session"));
         viewer.setExposedHeaders(List.of(
@@ -253,7 +262,9 @@ public class SecurityConfig {
         ));
         viewer.setMaxAge(300L);
         CorsConfiguration publicViewer = new CorsConfiguration();
-        publicViewer.setAllowedOrigins(List.of(configuredBimLwViewerOrigin));
+        publicViewer.setAllowedOrigins(List.of(requireExactViewerOrigin(
+            configuredBimLwPublicViewerOrigin.isBlank()
+                ? configuredBimLwViewerOrigin : configuredBimLwPublicViewerOrigin)));
         publicViewer.setAllowedMethods(List.of("GET", "HEAD", "POST", "OPTIONS"));
         publicViewer.setAllowedHeaders(List.of("Accept", "Content-Type", "Range"));
         publicViewer.setExposedHeaders(List.of(
@@ -279,6 +290,19 @@ public class SecurityConfig {
             "/api/mobile/v1/projects/*/bim-lw/viewer-session/**", viewer);
         source.registerCorsConfiguration("/**", configuration);
         return source;
+    }
+
+    private static String requireExactViewerOrigin(String value) {
+        String origin = value.trim();
+        java.net.URI uri = java.net.URI.create(origin);
+        if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+            || uri.getHost() == null || uri.getRawUserInfo() != null
+            || uri.getRawQuery() != null || uri.getRawFragment() != null
+            || (uri.getRawPath() != null && !uri.getRawPath().isEmpty())
+            || (uri.getPort() != -1 && (uri.getPort() < 1 || uri.getPort() > 65535))) {
+            throw new IllegalArgumentException("BIM-LW CORS requires exact HTTP(S) origins");
+        }
+        return origin;
     }
 
     private List<String> corsAllowedOriginPatterns() {
