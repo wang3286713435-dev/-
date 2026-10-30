@@ -1,11 +1,14 @@
 # DataHub Unified Workspace Readiness
 
-Status: READ_ONLY_DISCOVERY_COMPLETE / DESIGN_REVIEW_PENDING / NOT_RELEASED.
+Status: READ_ONLY_DISCOVERY_COMPLETE / PRODUCT_POSITIONING_CORRECTED / NOT_RELEASED.
 
 ## Scope and Runtime
 
-The user confirmed DataHub as the native unified project entry, not just a Collab
-redirect. Keep the independent Collab entry compatible. Defer miniapp UI changes.
+The user corrected the earlier native-workspace interpretation. DataHub is the
+company-level, permission-filtered project platform. Collab is the single-project
+work area for files, versions, conversations and other project operations. Do not
+duplicate these workspaces in DataHub. Reuse the backend and preserve the
+controlled project entry into Collab. Defer miniapp UI changes.
 Original project scope remains 503–508 and 511–520; do not admit the other 19 NAS
 roots or start BIM execution as a side effect.
 
@@ -46,9 +49,11 @@ create spaces, tickets, sessions, members or discussions. Use the transactional
 the authorized preparation workflow.
 
 DataHub currently exposes message inbox/unread aggregation and launch tickets.
-`CollaborationMessagingService` has context-based read/write application methods;
-use a live DataHub access adapter, not copied business tables or fabricated Collab
-tokens, to extend the native workspace.
+`CollaborationMessagingService` has context-based read/write application methods,
+but their existence is not a reason to build a second DataHub chat client. The
+previous proposal for native discussion/member facades and UI is withdrawn.
+Project visibility, project management and individual resource actions are
+separate authorization decisions. All surfaces must enforce them server-side.
 
 ## NAS and Object Boundaries
 
@@ -98,10 +103,14 @@ when checked; deleted file sizes are not claimed as measured free-space growth.
 
 ## Next Boundary
 
-Review `docs/superpowers/specs/2026-10-30-datahub-unified-project-workspace-design.md`.
-First increment: existing-project preparation and native discussion/member
-facades/UI. Preserve shared business ownership, original Collab compatibility,
-project-scoped authorization and current-release rollback.
+Read the corrected positioning document:
+`docs/superpowers/specs/2026-10-30-datahub-unified-project-workspace-design.md`.
+The first increment proposed in `ceb8462` for DataHub-native discussion/member
+facades/UI was not approved and must not be implemented. The user asked to first
+understand the two platforms' different roles, not to start a replacement UI.
+Next scope should prioritize existing-project readiness, per-employee project
+visibility/management and the correctly bound Collab project entry. Preserve
+shared business ownership, compatibility and current-release rollback.
 
 This receipt is not an implementation or release authorization for unrelated
 NAS/BIM/Collab candidates. No new product code, migration or formal deployment
