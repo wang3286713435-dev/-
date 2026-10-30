@@ -341,3 +341,29 @@ was a wrong-endpoint probe, not evidence of a missing converter image. The
 owner reports its accidentally started rootful diagnostic daemon stopped,
 the rootful service remains masked and the intended rootless service was not
 modified. No model execution is accepted by these checks.
+
+### Windows Automatic Time Sync Receipt
+
+The Windows owner completed its separately human-authorized W32Time operation.
+Main read the resulting receipt, not the Windows host directly:
+
+`/Users/vc/.zhuoyu-delivery/acceptance/bim-worker-windows-recovery-20261030/clock-recovery-receipt.json`
+
+SHA-256:
+`1140e8bb16d6d0277469a51bda1ba454a1bc8d43758b860ff9491be42de3ef02`.
+
+The receipt reports W32Time RUNNING/AUTO_START, Type=NTP, the existing
+`time.windows.com,0x9` peer, last successful sync 2026-10-30 13:53:07
+Asia/Shanghai, Leap=0, Stratum=5 and last error=0. Two consecutive five-sample
+sets at 13:53:27-13:53:35 and 13:54:12-13:54:21 report offsets from
++0.8945125 to +0.9051853 seconds. The date was already correct before this
+operation; do not attribute correction of the previously observed four-day
+offset to it. This is bounded synchronization evidence, not perpetual accuracy
+or acceptance of the full Worker authentication chain.
+
+Worker remains STOPPED and its reported configuration SHA-256 is unchanged.
+The receipt reports no certificate issuance/ledger write, gateway switch, node
+activation, model task or artifact write. Those are owner-reported invariants,
+not a new main-side live database audit. Expired CA/server/client/CRL material
+and the deferred certificate maintenance path remain blockers. No certificate,
+gateway or Worker action follows automatically from this receipt.
