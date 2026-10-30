@@ -77,6 +77,21 @@ class NasGenerationContentSafetyVerifierTest {
         verify(scanner).scan(any(),eq("current.pdf"),eq("application/pdf"),eq(Files.size(file)));
     }
 
+    @Test void retainedScannedDescriptorCannotBeReplacedBySameMetadataNasBytes() throws Exception {
+        byte[] scanned=Files.readAllBytes(file);
+        var mtime=Files.getLastModifiedTime(file);
+        try(var content=verifier().prepare(512,103588)) {
+            byte[] changed=scanned.clone();changed[changed.length-1]^=1;
+            Files.write(file,changed);Files.setLastModifiedTime(file,mtime);
+            assertThat(Files.size(file)).isEqualTo(scanned.length);
+            assertThatThrownBy(content::requireCurrentSource).hasMessageContaining("源内容安全校验未完成");
+            try(var input=content.openUploadStream()) {
+                assertThat(input.readAllBytes()).isEqualTo(scanned);
+            }
+            assertThatThrownBy(()->content.openUploadStream()).hasMessageContaining("源内容安全校验未完成");
+        }
+    }
+
     @Test void recoveryReaderSupportsMoreThanTheUnchangedTenMiBRepairLimit() throws Exception {
         byte[] bytes=new byte[11*1024*1024];
         System.arraycopy("AC1027".getBytes(java.nio.charset.StandardCharsets.US_ASCII),0,bytes,0,6);

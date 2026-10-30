@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -31,6 +32,38 @@ class StorageServiceProjectObjectReuseTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void recoveryDoesNotOverwriteOrDeleteAnExistingUnverifiedObject() throws Exception {
+        Path source=tempDir.resolve("current.bin");Files.writeString(source,"scanned isolated bytes");
+        long size=Files.size(source),mtime=Files.getLastModifiedTime(source).toMillis();
+        var properties=new StorageProperties();var config=new StorageProperties.ObjectStorageProvider();
+        config.setEnabled(true);config.setEndpoint("http://127.0.0.1:1");config.setAccessKey("isolated-test");
+        config.setSecretKey("isolated-test-secret");config.setDefaultBucket("isolated");properties.setMinio(config);
+        var jdbc=mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.query(anyString(),any(SqlParameterSource.class),any(RowMapper.class))).thenAnswer(call->{
+            String sql=call.getArgument(0);RowMapper<?> mapper=call.getArgument(2);
+            return sql.contains("FROM data_file_source_bindings binding")
+                ?List.of(mapper.mapRow(sourceBinding(source,mtime,size),0)):List.of();
+        });
+        var client=mock(MinioClient.class);when(client.bucketExists(any())).thenReturn(true);
+        var headers=new Headers.Builder().add("Content-Length",String.valueOf(size+1)).add("ETag","existing")
+            .add("Last-Modified","Sat, 25 Jul 2026 03:00:00 GMT").build();
+        when(client.statObject(any())).thenReturn(new StatObjectResponse(headers,"isolated",null,"existing"));
+        var service=new StorageService(properties,jdbc){
+            @Override MinioClient minioClient(StorageProperties.ObjectStorageProvider ignored){return client;}
+        };
+        var content=mock(com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.VerifiedContent.class);
+        var proof=new com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.Proof(
+            71,4,size,mtime,"a".repeat(64),java.time.Instant.now());
+        when(content.proof()).thenReturn(proof);when(content.contentType()).thenReturn("application/octet-stream");
+        when(content.openUploadStream()).thenAnswer(call->Files.newInputStream(source));
+        var file=mock(FileAssetResponse.class);when(file.fileId()).thenReturn(91L);when(file.projectId()).thenReturn(11L);
+        when(file.fileName()).thenReturn("current.bin");
+        assertThatThrownBy(()->service.mirrorNasFileToObject(file,"MINIO",content))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        verify(client,never()).putObject(any());verify(client,never()).removeObject(any());
+    }
 
     @Test
     void sameProjectFullShaObjectIsReusedWithoutUploadOrDelete() throws Exception {

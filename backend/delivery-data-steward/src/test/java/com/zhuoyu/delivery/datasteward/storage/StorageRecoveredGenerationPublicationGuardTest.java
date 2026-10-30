@@ -49,18 +49,21 @@ class StorageRecoveredGenerationPublicationGuardTest {
         when(storage.fileStorageStatus(file)).thenReturn(status);
         when(storage.sourceRequiresObjectification(103588L)).thenReturn(true);
         when(jdbc.queryForObject(any(String.class),any(MapSqlParameterSource.class),eq(Boolean.class))).thenReturn(true);
-        if(unavailable) when(safety.verify(512,103588)).thenThrow(new BusinessException(
+        if(unavailable) when(safety.prepare(512,103588)).thenThrow(new BusinessException(
             "STORAGE_CONTENT_SCANNER_UNAVAILABLE","Isolated scanner unavailable",HttpStatus.PRECONDITION_FAILED));
         else {
-            when(safety.verify(512,103588)).thenReturn(new NasGenerationContentSafetyVerifier.Proof(17,3,64,1000,"a".repeat(64),Instant.now()));
-            when(storage.mirrorNasFileToObject(file,"MINIO")).thenReturn(new StorageService.ObjectMirrorResult(
+            var content=mock(NasGenerationContentSafetyVerifier.VerifiedContent.class);
+            when(content.proof()).thenReturn(new NasGenerationContentSafetyVerifier.Proof(17,3,64,1000,"a".repeat(64),Instant.now()));
+            when(safety.prepare(512,103588)).thenReturn(content);
+            when(storage.mirrorNasFileToObject(file,"MINIO",content)).thenReturn(new StorageService.ObjectMirrorResult(
                 "MINIO","isolated","fixture","fixture","b".repeat(64),"application/octet-stream",64L,
                 "NAS","fixture","fixture",Instant.now(),17L,1000L,3L,null));
         }
         ReflectionTestUtils.invokeMethod(service,"processRow",1L,512L,71L,72L,103588L,"MINIO",104857600L);
-        verify(safety).verify(512,103588);
+        verify(safety).prepare(512,103588);
         verify(tx,never()).getTransaction(any());
         verify(projector,never()).project(any());
         if(unavailable)verify(storage,never()).mirrorNasFileToObject(any(),any());
+        if(unavailable)verify(storage,never()).mirrorNasFileToObject(any(),any(),any());
     }
 }

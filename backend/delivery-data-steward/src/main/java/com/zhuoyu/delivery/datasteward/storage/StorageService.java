@@ -748,6 +748,11 @@ public class StorageService implements ObjectificationReadPort {
     }
 
     public ObjectMirrorResult mirrorNasFileToObject(FileAssetResponse file, String targetProvider) {
+        return mirrorNasFileToObject(file,targetProvider,null);
+    }
+
+    public ObjectMirrorResult mirrorNasFileToObject(FileAssetResponse file, String targetProvider,
+        com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.VerifiedContent verified) {
         String providerCode = normalizeTargetProvider(targetProvider);
         ObjectStorageProvider provider = providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
@@ -757,14 +762,20 @@ public class StorageService implements ObjectificationReadPort {
         Path sourcePath = resolveNasPath(sourceReference);
         SourceFileSnapshot before = sourceFileSnapshot(sourcePath);
         assertSourceSnapshotMatches(binding, before);
-        String checksum = sha256File(sourcePath);
+        if(verified!=null){
+            verified.requireTarget(file.projectId(),file.fileId(),binding.id(),binding.rowVersion(),
+                binding.sizeBytes(),binding.sourceMtimeMillis());
+            verified.requireCurrentSource();
+        }
+        String checksum = verified==null?sha256File(sourcePath):verified.proof().checksum();
         assertSourceSnapshotUnchanged(sourcePath, before);
         Long sizeBytes = before.sizeBytes();
-        String contentType = detectNasContentType(sourcePath, file);
+        String contentType = verified==null?detectNasContentType(sourcePath, file):verified.contentType();
         ReusableProjectObject reusable = reusableProjectObject(
             file.projectId(), file.fileId(), provider, checksum, sizeBytes);
         if (reusable != null) {
             assertSourceSnapshotUnchanged(sourcePath, before);
+            if(verified!=null)verified.requireCurrentSource();
             return new ObjectMirrorResult(
                 providerCode,
                 reusable.bucket(),
@@ -794,6 +805,7 @@ public class StorageService implements ObjectificationReadPort {
                     provider.client(), bucket, objectKey);
                 assertSourceSnapshotUnchanged(sourcePath, before);
                 if (checksum.equalsIgnoreCase(existingChecksum)) {
+                    if(verified!=null)verified.requireCurrentSource();
                     return new ObjectMirrorResult(
                         providerCode,
                         bucket,
@@ -813,7 +825,11 @@ public class StorageService implements ObjectificationReadPort {
                     );
                 }
             }
-            try (InputStream inputStream = Files.newInputStream(sourcePath)) {
+            if(verified!=null && !existing.missing()) {
+                throw new BusinessException("STORAGE_MIGRATION_VERIFY_FAILED",
+                    "目标对象已存在但未通过校验，本次不会覆盖或删除。",HttpStatus.PRECONDITION_FAILED);
+            }
+            try (InputStream inputStream = verified==null?Files.newInputStream(sourcePath):verified.openUploadStream()) {
                 multipartUploadPolicy.upload(
                     provider.client(), bucket, objectKey, contentType, inputStream, sizeBytes);
             }
@@ -834,6 +850,7 @@ public class StorageService implements ObjectificationReadPort {
             }
             verifyMinimalRange(provider.client(), bucket, objectKey, stat.size());
             assertSourceSnapshotUnchanged(sourcePath, before);
+            if(verified!=null)verified.requireCurrentSource();
             Instant verifiedAt = Instant.now();
             return new ObjectMirrorResult(
                 providerCode,

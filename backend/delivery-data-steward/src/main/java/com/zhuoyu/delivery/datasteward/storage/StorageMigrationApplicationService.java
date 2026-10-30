@@ -6578,9 +6578,12 @@ public class StorageMigrationApplicationService {
                 auditMigrationFile(projectId, fileId, userId, "storage.migration.file.skipped", "ALREADY_STORED");
                 return;
             }
-            NasGenerationContentSafetyVerifier.Proof safety = verifyRecoveredGeneration(file, userId, batchId, rowId);
-            StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
-            if (safety != null) safety.requireSameMirror(mirror);
+            StorageService.ObjectMirrorResult mirror;
+            try (var safety = verifyRecoveredGeneration(file, userId, batchId, rowId)) {
+                mirror = safety==null?storageService.mirrorNasFileToObject(file,targetProvider)
+                    :storageService.mirrorNasFileToObject(file,targetProvider,safety);
+                if(safety!=null)safety.proof().requireSameMirror(mirror);
+            }
             Long objectId = publishMirroredObject(file, mirror, userId);
             boolean reused = mirror.reusedStorageObjectId() != null;
             String resultCode = reused ? "REUSED_PROJECT_OBJECT" : "MIRRORED";
@@ -6600,7 +6603,7 @@ public class StorageMigrationApplicationService {
         }
     }
 
-    private NasGenerationContentSafetyVerifier.Proof verifyRecoveredGeneration(
+    private NasGenerationContentSafetyVerifier.VerifiedContent verifyRecoveredGeneration(
         FileAssetResponse file, Long userId, Long batchId, Long rowId
     ) {
         Boolean failedHistory = jdbcTemplate.queryForObject("""
@@ -6610,13 +6613,19 @@ public class StorageMigrationApplicationService {
         if (!Boolean.TRUE.equals(failedHistory)) return null;
         if (generationContentSafety == null) throw new BusinessException("STORAGE_CONTENT_SCANNER_UNAVAILABLE",
             "源内容安全校验未就绪，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
-        var safety = generationContentSafety.verify(file.projectId(),file.fileId());
+        var content = generationContentSafety.prepare(file.projectId(),file.fileId());
+        var safety = content.proof();
+        try {
         auditLogApplicationService.record(file.projectId(),MODULE_CODE,"storage.objectification.content-safety.verified",
             "FILE",String.valueOf(file.fileId()),userId,Map.of("taskBatchId",batchId,"taskRowId",rowId,
                 "sourceBindingId",safety.sourceBindingId(),"sourceRowVersion",safety.sourceRowVersion(),
                 "sizeBytes",safety.sizeBytes(),"checksum",safety.checksum(),"scanner","CLAMAV",
                 "observedAt",safety.observedAt().toString()));
-        return safety;
+        return content;
+        } catch(RuntimeException failure) {
+            try {content.close();}catch(java.io.IOException closeFailure){failure.addSuppressed(closeFailure);}
+            throw failure;
+        }
     }
 
     private void logUnexpectedMigrationFailure(Long rowId, Long fileId, Exception exception) {

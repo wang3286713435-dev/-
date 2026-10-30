@@ -8,10 +8,14 @@ import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -51,6 +55,11 @@ public class NasGenerationContentSafetyVerifier {
     }
 
     public Proof verify(long projectId, long fileId) {
+        try (var content=prepare(projectId,fileId)) { return content.proof(); }
+        catch(IOException failure) { throw unavailable(); }
+    }
+
+    public VerifiedContent prepare(long projectId, long fileId) {
         require("CLAMAV".equalsIgnoreCase(scannerProperties.getScannerMode()), "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
         var rows=jdbc.queryForList("""
             SELECT source.id,source.row_version,source.source_locator,source.size_bytes,source.source_mtime_millis,
@@ -123,12 +132,84 @@ public class NasGenerationContentSafetyVerifier {
             var after=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
             require(before.fileKey().equals(after.fileKey()) && after.size()==size
                 && before.lastModifiedTime().equals(after.lastModifiedTime()),"STORAGE_CONTENT_SOURCE_CHANGED");
-            return new Proof(number(source,"id"),number(source,"row_version"),size,
+            var proof=new Proof(number(source,"id"),number(source,"row_version"),size,
                 before.lastModifiedTime().toMillis(),HexFormat.of().formatHex(digest.digest()),Instant.now());
+            FileChannel channel=FileChannel.open(replay,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS);
+            try {
+                require(proof.checksum().equals(hash(Channels.newInputStream(channel))),"STORAGE_CONTENT_SOURCE_CHANGED");
+                channel.position(0);
+                // Keep only the read-only descriptor; NAS replacement cannot replace this payload.
+                Files.delete(replay);
+                return new VerifiedContent(projectId,fileId,proof,contentType,channel,
+                    ()->requireCurrentSource(root,file,before,proof));
+            } catch(Exception failure) { channel.close();throw failure; }
             } finally { Files.deleteIfExists(replay); }
         } catch(BusinessException failure) { throw failure; }
-        catch(Exception failure) { throw new BusinessException("STORAGE_CONTENT_VERIFICATION_UNAVAILABLE",
-            "源内容安全校验未完成，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED); }
+        catch(Exception failure) { throw unavailable(); }
+    }
+
+    private void requireCurrentSource(Path root,Path file,BasicFileAttributes expected,Proof proof) {
+        try {
+            var store=Files.getFileStore(root);
+            SameContentReadRepairVerifier.requireTrustedMount(store.name(),store.type(),storeDigest,allowLocal);
+            requireIdentity(file,expected);
+            try(var input=reader.open(root,file,proof.sizeBytes(),proof.sourceMtimeMillis(),MAX_BYTES)) {
+                require(proof.checksum().equals(hash(input)),"STORAGE_CONTENT_SOURCE_CHANGED");
+            }
+            requireIdentity(file,expected);
+        } catch(BusinessException failure) { throw failure; }
+        catch(Exception failure) { throw unavailable(); }
+    }
+
+    private static void requireIdentity(Path file,BasicFileAttributes expected) throws IOException {
+        var current=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+        require(current.isRegularFile() && expected.fileKey().equals(current.fileKey())
+            && expected.size()==current.size() && expected.lastModifiedTime().equals(current.lastModifiedTime()),
+            "STORAGE_CONTENT_SOURCE_CHANGED");
+    }
+
+    private static String hash(InputStream input) throws Exception {
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        byte[] buffer=new byte[64*1024];int count;
+        while((count=input.read(buffer))!=-1)if(count>0)digest.update(buffer,0,count);
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static BusinessException unavailable() {
+        return new BusinessException("STORAGE_CONTENT_VERIFICATION_UNAVAILABLE",
+            "源内容安全校验未完成，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
+    }
+
+    public static final class VerifiedContent implements AutoCloseable {
+        private final long projectId;
+        private final long fileId;
+        private final Proof proof;
+        private final String contentType;
+        private final FileChannel channel;
+        private final Runnable sourceGuard;
+        private boolean opened;
+
+        private VerifiedContent(long projectId,long fileId,Proof proof,String contentType,
+            FileChannel channel,Runnable sourceGuard) {
+            this.projectId=projectId;this.fileId=fileId;this.proof=proof;this.contentType=contentType;
+            this.channel=channel;this.sourceGuard=sourceGuard;
+        }
+        public Proof proof(){return proof;}
+        public String contentType(){return contentType;}
+        public void requireTarget(long projectId,long fileId,long bindingId,long rowVersion,long size,long mtime) {
+            require(channel.isOpen() && this.projectId==projectId && this.fileId==fileId
+                && proof.sourceBindingId()==bindingId && proof.sourceRowVersion()==rowVersion
+                && proof.sizeBytes()==size && proof.sourceMtimeMillis()==mtime,"STORAGE_CONTENT_SOURCE_CHANGED");
+        }
+        public void requireCurrentSource(){require(channel.isOpen(),"STORAGE_CONTENT_SOURCE_CHANGED");sourceGuard.run();}
+        public synchronized InputStream openUploadStream() throws IOException {
+            require(channel.isOpen() && !opened,"STORAGE_CONTENT_SOURCE_CHANGED");
+            opened=true;channel.position(0);
+            return new FilterInputStream(Channels.newInputStream(channel)) {
+                @Override public void close() { /* The verified-content scope owns the descriptor. */ }
+            };
+        }
+        @Override public void close() throws IOException {channel.close();}
     }
 
     private static long number(Map<String,Object> row,String key){return ((Number)row.get(key)).longValue();}
