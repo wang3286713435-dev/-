@@ -9,7 +9,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 process.umask(0o077);
 const repo=path.resolve(import.meta.dirname,'../..');
 const [jar,expectedSha,scenario='positive']=process.argv.slice(2);
-assert(['positive','malware','scanner-unavailable'].includes(scenario));
+assert(['positive','malware','scanner-unavailable','source-replaced-after-scan'].includes(scenario));
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 assert(jar&&path.isAbsolute(jar)&&/^[0-9a-f]{64}$/.test(expectedSha||''));
 assert.equal(hash(fs.readFileSync(jar)),expectedSha);
@@ -20,6 +20,9 @@ const priv=`${root}/private`,sourceRoot=`${priv}/nas`,objects=`${priv}/objects`;
 for(const dir of [priv,sourceRoot,objects,`${root}/evidence`])fs.mkdirSync(dir,{recursive:true,mode:0o700});
 const cp=(bin,args,options={})=>execFileSync(bin,args,{encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,stdio:['pipe','pipe','pipe'],...options});
 const save=(name,value)=>fs.writeFileSync(`${root}/evidence/${name}.json`,JSON.stringify(value,null,2)+'\n',{mode:0o600});
+const harnessBytes=fs.readFileSync(import.meta.filename),harnessSha256=hash(harnessBytes);
+fs.writeFileSync(`${root}/evidence/executed-harness.mjs`,harnessBytes,{flag:'wx',mode:0o400});
+save('harness-identity',{sha256:harnessSha256,bytes:harnessBytes.length,capturedAt:new Date().toISOString(),scenario});
 const secrets=[];
 const secret=()=>{const s=randomBytes(24).toString('hex');secrets.push(s);return s};
 const password=secret(),dbPassword=secret(),access=secret(),minioSecret=secret();
@@ -27,7 +30,7 @@ const dbContainer=`${run}-mysql`,storeContainer=`${run}-minio`,avContainer=`${ru
 const containers=[];
 const db='generation_isolated',bucket='generation-isolated';
 const base='http://127.0.0.1:18184';
-let app,formalBefore,bearer,employee,openApiSha256;
+let app,scanGate,scanGateName,scanGateReleased=false,sourceReplacement,formalBefore,bearer,employee,openApiSha256;
 const results=[];
 const escaped=x=>x==null?'NULL':typeof x==='number'?String(x):"'"+String(x).replaceAll('\\','\\\\').replaceAll("'","''")+"'";
 const sql=text=>cp('docker',['exec','-i','-e','MYSQL_PWD',dbContainer,'mysql','-uroot','-N','--raw','--default-character-set=utf8mb4'],
@@ -52,6 +55,13 @@ async function request(route,body,token=bearer,headers={}){
   return {status:r.status,payload,text};
 }
 function pass(name){results.push({name,status:'PASS'});console.log(`PASS ${name}`)}
+async function releaseScanGate(){
+  if(!scanGate||scanGate.exitCode!==null||scanGateReleased)return;
+  scanGateReleased=true;
+  scanGate.stdin.end(`DO RELEASE_LOCK(${escaped(scanGateName)});\nquit;\n`);
+  await Promise.race([new Promise(resolve=>scanGate.once('exit',resolve)),sleep(5000)]);
+  if(scanGate.exitCode===null)scanGate.kill('SIGTERM');
+}
 function digestRows(){return hash(sql("SELECT * FROM data_object_migration_tasks WHERE file_id=800001 AND id IN(800001,800002) ORDER BY id;"))}
 async function scan(){
   const created=await request('/api/data-steward/assets/nas-scans',{rootCode:'ISOLATED_GENERATION',rootPath:sourceRoot,
@@ -172,6 +182,20 @@ try{
   assert.equal(status.payload.data.eligibleCandidateCount,1,'Old FAILED history must not hide the new stable generation');
   pass('two real isolated NAS scans produce one eligible generation despite preserved FAILED history');
   if(scenario==='scanner-unavailable')cp('docker',['stop',avContainer]);
+  if(scenario==='source-replaced-after-scan'){
+    scanGateName=`${run}-scan-gate`;
+    sql(`DELIMITER //\nCREATE TRIGGER fixture_scanned_content_gate BEFORE INSERT ON core_audit_logs FOR EACH ROW
+      BEGIN IF NEW.action_code='storage.objectification.content-safety.verified' THEN
+        SET @fixture_scan_gate=GET_LOCK(${escaped(scanGateName)},60);
+        DO RELEASE_LOCK(${escaped(scanGateName)});
+      END IF; END//\nDELIMITER ;`);
+    scanGate=spawn('docker',['exec','-i','-e','MYSQL_PWD',dbContainer,'mysql','--unbuffered','-uroot','-N',db],
+      {env:{...process.env,MYSQL_PWD:dbPassword},stdio:['pipe','pipe','pipe']});
+    let output='';scanGate.stdout.on('data',bytes=>{output+=bytes.toString()});
+    scanGate.stderr.on('data',()=>{});
+    scanGate.stdin.write(`SELECT GET_LOCK(${escaped(scanGateName)},5);\n`);
+    await wait(()=>output.trim()==='1','owned scan gate');
+  }
   const started=await request('/api/data-steward/storage-objectification-autopilot:start',{confirmed:true});assert.equal(started.status,200,started.text);
   const ticks=await Promise.all(Array.from({length:10},()=>request('/api/data-steward/storage-objectification-autopilot:tick',{confirmed:true})));
   assert(ticks.every(r=>r.status===200));
@@ -179,17 +203,44 @@ try{
   save('scheduled-status',scheduled.payload);
   assert.equal(sql('SELECT COUNT(*) FROM data_objectification_jobs WHERE deleted=0'),'1',
     `Expected one queued job: ${JSON.stringify(scheduled.payload)}`);
+  if(scenario==='source-replaced-after-scan'){
+    await wait(()=>sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB='generation_isolated' AND STATE='User lock'")==='1','completed-scan audit gate');
+    sourceReplacement={gateObservedAt:new Date().toISOString(),gateWaiterCount:1,
+      barrier:'BEFORE INSERT content-safety.verified after prepare returned',
+      verifiedAuditRowsBeforeRelease:Number(sql("SELECT COUNT(*) FROM core_audit_logs WHERE action_code='storage.objectification.content-safety.verified'"))};
+    const before=fs.statSync(file);const replacement=Buffer.from(fresh);replacement[20]^=1;
+    fs.writeFileSync(file+'.replacement',replacement,{mode:0o600});
+    fs.utimesSync(file+'.replacement',before.atimeMs/1000,before.mtimeMs/1000);
+    fs.renameSync(file+'.replacement',file);const after=fs.statSync(file);
+    assert.equal(after.size,before.size);assert.equal(Math.trunc(after.mtimeMs),Math.trunc(before.mtimeMs));assert.notEqual(after.ino,before.ino);
+    Object.assign(sourceReplacement,{replacedAt:new Date().toISOString(),sameSize:true,sameMtimeMillis:true,differentInode:true,
+      scannedChecksum:hash(fresh),replacementChecksum:hash(replacement),barrierReleasedAt:new Date().toISOString()});
+    save('source-replacement',sourceReplacement);
+    await releaseScanGate();
+  }
   if(scenario!=='positive'){
-    const expectedCode=scenario==='malware'?'STORAGE_CONTENT_SAFETY_REJECTED':'STORAGE_CONTENT_SCANNER_UNAVAILABLE';
+    const expectedCode=scenario==='malware'?'STORAGE_CONTENT_SAFETY_REJECTED':scenario==='scanner-unavailable'?'STORAGE_CONTENT_SCANNER_UNAVAILABLE':'STORAGE_CONTENT_SOURCE_CHANGED';
     await wait(()=>sql('SELECT COALESCE(failure_code,\'\') FROM data_objectification_job_items WHERE file_id=800001')===expectedCode,'content-safety rejection');
+    const observed=JSON.parse(sql("SELECT JSON_OBJECT('failureCode',failure_code,'itemStatus',item_status,'retryDisposition',retry_disposition) FROM data_objectification_job_items WHERE file_id=800001 ORDER BY id DESC LIMIT 1"));
+    assert.equal(observed.failureCode,expectedCode);
+    if(sourceReplacement){
+      const audit=JSON.parse(sql("SELECT JSON_OBJECT('action',action_code,'checksum',JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.checksum')),'observedAt',JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.observedAt')),'createdAt',created_at) FROM core_audit_logs WHERE action_code='storage.objectification.content-safety.verified' ORDER BY id DESC LIMIT 1"));
+      assert.equal(audit.checksum,hash(fresh));
+      assert(Date.parse(audit.observedAt)<=Date.parse(sourceReplacement.gateObservedAt));
+      Object.assign(sourceReplacement,{failureObservedAt:new Date().toISOString(),observedFailureCode:observed.failureCode,verifiedAudit:audit});
+      save('source-replacement',sourceReplacement);
+    }
     assert.equal(sql('SELECT current_revision_id FROM data_file_resources WHERE id=800001'),'800001');
     assert.equal(sql('SELECT COUNT(*) FROM data_file_revisions WHERE file_id=800001'),'1');
     assert.equal(sql('SELECT COUNT(*) FROM data_storage_objects'),'1');
     assert.equal(digestRows(),history);
     const objectCount=mc(['ls','--recursive','--json',`isolated/${bucket}`]).trim().split('\n').filter(Boolean).length;
+    save('rejection-state',{scenario,expectedCode,observed,harnessSha256,physicalObjectCount:objectCount,currentRevision:800001,revisionCount:1,storageObjectCount:1});
     assert.equal(objectCount,1);
+    await download(800001,namespace,old);
+    assert.equal(fs.readdirSync(`${priv}/scan-temp`).length,0,'No scan replay may remain after a rejected attempt');
     pass(`${scenario} blocks publication and object upload; old revision and migration history unchanged`);
-    save('result',{status:'PASS',scenario,jarSha256:expectedSha,openApiSha256,groups:results,formalBefore,formalAfter:await formal(),formalWrites:0,released:false});
+    save('result',{status:'PASS',scenario,jarSha256:expectedSha,openApiSha256,harnessSha256,groups:results,bodyBytes,formalBefore,formalAfter:await formal(),formalWrites:0,released:false});
   }else{
   await wait(()=>{
     const failure=sql("SELECT COALESCE(failure_code,'') FROM data_objectification_job_items WHERE file_id=800001 AND item_status='FAILED'");
@@ -217,11 +268,12 @@ try{
   const revoked=await fetch(base+latestUrl,{signal:AbortSignal.timeout(15000)});assert([401,403,404].includes(revoked.status));
   pass('cross-project and revoked employee access fail closed including an existing ticket');
   assert(bodyBytes<50000000);assert.deepEqual(await formal(),formalBefore);
-  save('result',{status:'PASS',jarSha256:expectedSha,openApiSha256,groups:results,scans,oldRevision:800001,newRevision:revision,bodyBytes,
+  save('result',{status:'PASS',jarSha256:expectedSha,openApiSha256,harnessSha256,groups:results,scans,oldRevision:800001,newRevision:revision,bodyBytes,
     formalBefore,formalAfter:await formal(),formalWrites:0,released:false,scope:'ISOLATED_FULL_PUBLICATION_AND_FIXED_READS'});
   }
 }catch(error){save('failure',{message:secrets.reduce((s,k)=>s.replaceAll(k,'[REDACTED_SECRET]'),error.message),groups:results,released:false});console.error('ISOLATED_PUBLICATION_FAIL: '+error.message);process.exitCode=1}
 finally{
+  await releaseScanGate();
   if(app&&app.exitCode===null){app.kill('SIGTERM');await Promise.race([new Promise(r=>app.once('exit',r)),sleep(15000)]);if(app.exitCode===null){app.kill('SIGKILL');await new Promise(r=>app.once('exit',r))}}
   let cleaned=true;
   for(const name of containers.reverse()){try{assert.equal(cp('docker',['inspect','--format','{{index .Config.Labels "com.zhuoyu.isolated-run"}}',name]).trim(),run);cp('docker',['rm','--force','--volumes',name])}catch{cleaned=false;process.exitCode=1}}
