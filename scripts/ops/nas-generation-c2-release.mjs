@@ -82,15 +82,26 @@ export async function runReleaseSequence(dependencies) {
   }
 }
 
-export async function runRollbackSequence(dependencies,receipt) {
+export function assertRollbackReceipt(dependencies,receipt) {
   assert(receipt&&['OLD_STOP_REQUESTED','CANDIDATE_START_REQUESTED',
     'CANDIDATE_VERIFIED','APPLICATION_ROLLED_BACK'].includes(receipt.stage),
   'No matching cutover stage: refusing standalone rollback');
   assert.deepEqual(receipt.candidate,dependencies.candidate,'Rollback candidate differs');
   assert.deepEqual(receipt.previous,dependencies.previous,'Rollback previous service differs');
+  const now=dependencies.now?.()??Date.now();
+  assert(/^[0-9a-f-]{36}$/i.test(receipt.runId??''),'Invalid cutover run identity');
+  assert(Number.isSafeInteger(receipt.openedAt)&&Number.isSafeInteger(receipt.expiresAt)
+    &&receipt.openedAt<=now&&receipt.expiresAt-receipt.openedAt===1800000,
+  'Invalid cutover receipt lifetime');
+  assert(now<receipt.expiresAt,'Cutover receipt expired: new operational rollback approval required');
+}
+
+export async function runRollbackSequence(dependencies,receipt) {
+  assertRollbackReceipt(dependencies,receipt);
   const barrier=await dependencies.acquireBarrier();
   const guard=async()=>{
     await barrier.assertHeld();
+    assertRollbackReceipt(dependencies,receipt);
     assertIdleWindow(await dependencies.windowState());
   };
   try {
@@ -322,9 +333,10 @@ async function post(m){
   save('post',{status:'APPLICATION_SWITCHED_PENDING_AUTHENTICATED_RESUME_AND_C3_ACCEPTANCE',current,state,healthMilliseconds:checks,
     openApiSha256:hash(text),autopilot:windowState().autopilot,formalC3Accepted:false,staticChanged:false});
 }
-function transitionDependencies(m){
+function transitionDependencies(m,existingReceipt){
   const pins=service=>({label:service.label,jar:service.jar,jarSha256:service.jarSha256});
   const candidate=pins(m.candidate),previous=pins(m.previous);
+  let context=existingReceipt;
   return{
     candidate,previous,
     validateBackup:async()=>{
@@ -339,9 +351,21 @@ function transitionDependencies(m){
         save('admission-barrier',{status:'RELEASED',at:new Date().toISOString(),connectionId:barrier.connectionId});
       }};
     },
-    windowState,
+    windowState:()=>{
+      if(context)assertRollbackReceipt({candidate,previous},context);
+      return windowState();
+    },
     verifyPrevious:()=>check(m,true),
-    recordStage:async stage=>save('release-stage',{stage,at:new Date().toISOString(),candidate,previous}),
+    recordStage:async stage=>{
+      if(!context){const openedAt=Date.now();context={runId:randomUUID(),openedAt,expiresAt:openedAt+1800000,candidate,previous};}
+      context={...context,stage,at:new Date().toISOString()};
+      const bytes=JSON.stringify(context,null,2)+'\n';
+      const unique=`${root}/evidence/transition-${context.runId}-${randomUUID()}-${stage}.json`;
+      fs.writeFileSync(unique,bytes,{flag:'wx',mode:0o600});
+      const temporary=`${root}/evidence/.release-stage-${randomUUID()}.json`;
+      fs.writeFileSync(temporary,bytes,{flag:'wx',mode:0o600});
+      fs.renameSync(temporary,`${root}/evidence/release-stage.json`);
+    },
     stopPrevious:guard=>drain(m.previous,guard,m.previous.pid),
     startCandidate:guard=>start(m.candidate,m.candidate.plist,guard),
     verifyCandidate:()=>post(m),
@@ -349,15 +373,25 @@ function transitionDependencies(m){
   };
 }
 async function main(){
-  process.umask(0o077);const mode=process.argv[2];assert(['check','backup','release','post','rollback'].includes(mode));
+  process.umask(0o077);const mode=process.argv[2];assert(['check','backup','release','post','rollback','close-cutover'].includes(mode));
   if(mode!=='check'){
     let approval;try{approval=read('approval');}catch{}assertApproval(approval);
-    if(['release','rollback'].includes(mode))assertCutoverApproval(approval);
+    if(['release','rollback','close-cutover'].includes(mode))assertCutoverApproval(approval);
   }
   const m=read('preparation-manifest');
   if(mode==='check')await check(m);
   else if(mode==='backup'){await check(m);await backup();}
-  else if(mode==='rollback')await runRollbackSequence(transitionDependencies(m),read('evidence/release-stage'));
+  else if(mode==='rollback'){
+    const receipt=read('evidence/release-stage');
+    await runRollbackSequence(transitionDependencies(m,receipt),receipt);
+  }
+  else if(mode==='close-cutover'){
+    const receipt=read('evidence/release-stage'),dependencies=transitionDependencies(m,receipt);
+    assertRollbackReceipt(dependencies,receipt);
+    assert.equal(receipt.stage,'CANDIDATE_VERIFIED','Only a verified cutover may be closed to normal operations');
+    identity(m.candidate);await health();configGate(m);assertApplicationRollback(stable(),m.baseline);
+    await dependencies.recordStage('CLOSED_TO_OPERATIONS');
+  }
   else if(mode==='post')await post(m);
   else{
     await check(m,true);

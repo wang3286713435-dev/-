@@ -100,9 +100,11 @@ test('rollback requires a matching side-effect stage and refuses active work und
   const calls=[];
   const candidate={jarSha256:'c2',label:'candidate'};
   const previous={jarSha256:'a',label:'previous'};
-  const receipt={stage:'CANDIDATE_VERIFIED',candidate,previous};
+  const now=1000000;
+  const receipt={stage:'CANDIDATE_VERIFIED',candidate,previous,
+    runId:'00000000-0000-4000-8000-000000000001',openedAt:now-1000,expiresAt:now-1000+1800000};
   const dependencies={
-    candidate,previous,
+    candidate,previous,now:()=>now,
     acquireBarrier:async()=>{calls.push('lock');return{
       assertHeld:async()=>calls.push('challenge'),close:async()=>calls.push('unlock'),
     };},
@@ -232,4 +234,28 @@ test('same-JAR old PID drift after hashing aborts before a cutover stage or roll
     verifyCandidate:async()=>{},rollback:async()=>calls.push('rollback'),
   }),/Old PID changed/);
   assert.deepEqual(calls,['hash','unlock']);
+});
+
+test('expired or operationally closed cutover receipts cannot authorize later rollback',async()=>{
+  const now=2000000,candidate={jarSha256:'c2'},previous={jarSha256:'a'};let acquired=0;
+  const dependencies={candidate,previous,now:()=>now,
+    acquireBarrier:async()=>{acquired++;throw new Error('must not acquire');}};
+  const receipt={candidate,previous,stage:'CANDIDATE_VERIFIED',
+    runId:'00000000-0000-4000-8000-000000000001',openedAt:now-1800001,expiresAt:now-1};
+  await assert.rejects(()=>operations.runRollbackSequence(dependencies,receipt),/Cutover receipt expired/);
+  await assert.rejects(()=>operations.runRollbackSequence(dependencies,{...receipt,stage:'CLOSED_TO_OPERATIONS',openedAt:now-1000,expiresAt:now+1799000}),/No matching cutover stage/);
+  assert.equal(acquired,0);
+});
+
+test('a rollback receipt expiring while acquiring admission cannot stop an application',async()=>{
+  let now=2000000;const calls=[],candidate={jarSha256:'c2'},previous={jarSha256:'a'};
+  const receipt={candidate,previous,stage:'CANDIDATE_VERIFIED',
+    runId:'00000000-0000-4000-8000-000000000001',openedAt:now-1000,expiresAt:now+1799000};
+  await assert.rejects(()=>operations.runRollbackSequence({
+    candidate,previous,now:()=>now,
+    acquireBarrier:async()=>{now=receipt.expiresAt+1;return{assertHeld:async()=>{},close:async()=>calls.push('unlock')};},
+    windowState:async()=>({scans:'',queue:'',pausedAutopilotJobs:0,cohortMigrations:0,autopilot:'PAUSED'}),
+    rollback:async()=>calls.push('stop-and-restore'),recordStage:async()=>{},
+  },receipt),/Cutover receipt expired/);
+  assert.deepEqual(calls,['unlock']);
 });
