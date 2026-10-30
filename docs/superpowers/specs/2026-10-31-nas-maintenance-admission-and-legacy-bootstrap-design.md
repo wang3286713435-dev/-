@@ -101,6 +101,12 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
 方法简单判断安全。固定MinIO读取可单独分类，但升级关闭HTTP前仍须等待已有响应完成。
 外部已签发COS直传不经过本JVM，不伪装成可由本计数终止。
 
+“元数据页面可保留只读”不等于打开页面零存储副作用：固定旧A的DataHub目录/搜索
+结果可条件预加载download-strategy，权限/生命周期通过后可能stat+GET1B，失败时还可能
+置repair；Collab列表是另一条metadata链，选文件则可能自动取缩略图。G必须在这些
+实际探测/开流/隐式repair前生效，页面自动请求也计数，不只管用户点击的下载按钮。
+维护期间拒绝这些请求不应阻塞纯目录SQL结果；DataHub须能显示受控维护状态。
+
 实现采用共享的显式工作许可/计数器，不用逐个业务模块各造一套锁。DRAINING和许可
 取得必须在同一同步边界内决定，防止“看见OPEN之后、实际入场之前”穿越。
 父任务向异步子线程交接时先登记子工作再释放父许可；不只依赖ThreadLocal，不能在
@@ -342,6 +348,18 @@ atomic move，再确认代次/owner关联；不支持原子替换或持久化保
 12. 原子替换state不替换owner.lock；第二进程、锁路径替换/权限变化、持久化失败、
     异常重启及状态旧代次均不能获得或恢复OPEN。确认锁之后、进程副作用之前的失锁
     交错亦必须拒绝继续；周期心跳不单独构成完整协调证明。
+13. 四类读取入口分别验证SOURCE_ACTIVE、SOURCE_MISSING_CONFIRMED、SOURCE_BLOCKED、
+    无权限及当前/指定历史版本：DataHub行download-decisions、Collab当前
+    delivery-download-sessions、Collab指定revision download-tickets、DataHub详情
+    access-tickets。分别记录源门禁、缓存准备、COS HEAD/session、对象开流及repair。
+    本维护批次不擅自统一其业务授权规则，不换入口绕门禁求成功；规则差异若需修复另行
+    明确范围。A10既有CURRENT/FIXED成功记录保留，不反推当时未捕获的具体分支。
+14. 浏览器目录/搜索预加载、缩略图、发票据时开流，与真实GET、Range、非法Range、
+    取消/中断、重试、预取均累计计量；区分应用输出与NAS/MinIO/COS实际读取。
+    存在性/元数据HEAD不代替应用GET的版本固定证明。若无法观测和硬限整个链路，就不
+    做受限正文验收，不能用旧大小、一次点击或客户端Content-Length保证不超预算。
+    治理P2的50,000,000B是单批候选验收预算，不是新增平台文件大小上限；不与C2三文件
+    的其他预算合并或自动扩大。
 
 只有以上通过并经独立复核后，才重新生成唯一发布包、申请包含桥接维护权限的正式
 授权。先前对68f3或旧ops的回复不得挪用到新的组合候选。
@@ -381,3 +399,13 @@ SHA `9f2e1dc5caad385b079862db53332441fa6faf3e1a48b7c5f11b6af548c1440b`。
 本次据此澄清稳定锁文件与原子状态文件分离，补旧TCP/H2/半关闭/backlog、异步扫描
 监听和条件性父中断的证明边界。原报告固定切片不改写；新文字亦不构成实施、环境或
 正式批准。下一步仍先由用户决定是否开发和隔离验证。
+
+读取入口的补充来源为固定A源码附录：
+
+`/Users/vc/.zhuoyu-delivery/acceptance/content-stability-20261030/isolation/application-read-path-boundary-addendum-20261031.md`
+
+MD SHA `864c2da0e702197e32e7ef5cd374715403281532fc7baf98b75284d872f40075`，
+JSON SHA `9ff25575f39b20183fab5a7aa0db1ef3b4486a90c6d4d47d8f1c6e2d4c7b76c7`。
+主线程已本地核SHA并读全文，未重新调用任何读取入口。附录不新增已证实P1，也不证明
+某次浏览器导航实际走过自动探测或repair分支。原浏览器记录只证0用户主动下载/预览/
+治理执行；自动探测字节/写入未知，不改写旧记录或虚构网络计量为0。
