@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.filedelivery;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryQuotaStore.EvictionClaim;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDtos;
 import java.time.Clock;
@@ -9,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
+@FileWork(FileWorkGate.Kind.CLEANUP)
 public class FileDeliveryQuotaService {
 
     private final FileDeliveryQuotaStore store;

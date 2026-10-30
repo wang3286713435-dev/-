@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.filetask;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.filetask.FileTaskCleanupPort.CleanupReason;
 import com.zhuoyu.delivery.datasteward.filetask.FileTaskStore.TaskItemSnapshot;
 import com.zhuoyu.delivery.datasteward.filetask.FileTaskStore.TaskLease;
@@ -33,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     havingValue = "true",
     matchIfMissing = false
 )
+@FileWork(FileWorkGate.Kind.FILE_TASK)
 public class FileTaskWorkerBoundary {
 
     private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(30);

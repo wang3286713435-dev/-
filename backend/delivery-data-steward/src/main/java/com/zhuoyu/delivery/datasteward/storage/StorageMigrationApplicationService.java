@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.AssetApplicationService;
@@ -110,7 +113,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@FileWork(FileWorkGate.Kind.OBJECTIFICATION)
 public class StorageMigrationApplicationService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FileWorkGate fileWorkGate = new FileWorkGate(FileWorkGate.Mode.OPEN);
 
     private static final Logger LOGGER =
         LoggerFactory.getLogger(StorageMigrationApplicationService.class);
@@ -2937,8 +2943,13 @@ public class StorageMigrationApplicationService {
             thread.setDaemon(true);
             return thread;
         });
+        var heartbeatPermit = fileWorkGate.enter(FileWorkGate.Kind.ASYNC);
         ScheduledFuture<?> heartbeat = heartbeatExecutor.scheduleAtFixedRate(
-            () -> renewQueueLease(job, item.itemId()),
+            () -> {
+                try (var binding = fileWorkGate.bind(heartbeatPermit)) {
+                    renewQueueLease(job, item.itemId());
+                }
+            },
             QUEUE_HEARTBEAT_SECONDS,
             QUEUE_HEARTBEAT_SECONDS,
             TimeUnit.SECONDS
@@ -2969,6 +2980,13 @@ public class StorageMigrationApplicationService {
         } finally {
             heartbeat.cancel(false);
             heartbeatExecutor.shutdownNow();
+            boolean interrupted = false;
+            while (!heartbeatExecutor.isTerminated()) {
+                try { heartbeatExecutor.awaitTermination(1, TimeUnit.SECONDS); }
+                catch (InterruptedException ignored) { interrupted = true; }
+            }
+            heartbeatPermit.close();
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -5838,7 +5856,8 @@ public class StorageMigrationApplicationService {
             return List.of();
         }
         int workers = Math.min(INTEGRITY_REPAIR_MAX_WORKERS, rows.size());
-        ExecutorService executor = Executors.newFixedThreadPool(workers);
+        ExecutorService executor = fileWorkGate.trackedExecutor(Executors.newFixedThreadPool(workers),
+            FileWorkGate.Kind.INTEGRITY_REPAIR);
         try {
             List<Future<IntegrityRepairResult>> futures = rows.stream()
                 .map(row -> executor.submit(() -> repairIntegrityRow(userId, projectId, targetProvider, config, row)))

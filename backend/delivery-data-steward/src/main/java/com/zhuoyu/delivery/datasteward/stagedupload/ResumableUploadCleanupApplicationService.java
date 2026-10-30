@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.stagedupload;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import java.time.Clock;
 import java.time.Instant;
@@ -8,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 /** Removes only unreferenced resumable-upload objects that were already claimed for cleanup. */
 @Service
+@FileWork(FileWorkGate.Kind.CLEANUP)
 public class ResumableUploadCleanupApplicationService {
 
     private static final int MAX_CLEANUP_BATCH_SIZE = 100;

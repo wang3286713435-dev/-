@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageHighConfidenceSourceGovernanceApplicationService;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,6 +20,7 @@ import org.springframework.stereotype.Component;
     havingValue = "true",
     matchIfMissing = true
 )
+@FileWork(FileWorkGate.Kind.AUTOPILOT)
 public class StorageObjectificationAutopilotScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(StorageObjectificationAutopilotScheduler.class);

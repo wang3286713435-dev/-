@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.filedelivery;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
 import java.time.Clock;
 import java.util.Map;
@@ -18,6 +21,7 @@ import org.springframework.stereotype.Component;
     havingValue = "true",
     matchIfMissing = false
 )
+@FileWork(FileWorkGate.Kind.CLEANUP)
 class FileSharePreparationDeadlineScheduler {
 
     private static final Logger log =

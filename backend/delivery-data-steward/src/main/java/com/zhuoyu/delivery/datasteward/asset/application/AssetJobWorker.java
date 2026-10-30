@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.JobResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetJobRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
@@ -37,6 +39,8 @@ public class AssetJobWorker {
     private final EventApplicationService eventService;
     private final StorageService storageService;
     private ScheduledExecutorService scheduler;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FileWorkGate fileWorkGate = new FileWorkGate(FileWorkGate.Mode.OPEN);
 
     public AssetJobWorker(AssetJobRepository jobRepository, BimAssetRepository bimAssetRepository,
                            EventApplicationService eventService, StorageService storageService) {
@@ -66,7 +70,7 @@ public class AssetJobWorker {
     }
 
     void pollAndExecute() {
-        try {
+        try (var work = fileWorkGate.open(FileWorkGate.Kind.ASSET_CHECKSUM)) {
             List<JobResponse> pendingJobs = jobRepository.findPending(5);
             for (JobResponse job : pendingJobs) {
                 try {

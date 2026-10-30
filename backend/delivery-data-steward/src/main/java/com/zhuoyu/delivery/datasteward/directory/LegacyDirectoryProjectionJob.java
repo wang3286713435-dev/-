@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.directory;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
@@ -7,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 @Component
+@FileWork(FileWorkGate.Kind.FILE_TASK)
 public class LegacyDirectoryProjectionJob {
 
     private final LegacyDirectoryProjectionRepository repository;

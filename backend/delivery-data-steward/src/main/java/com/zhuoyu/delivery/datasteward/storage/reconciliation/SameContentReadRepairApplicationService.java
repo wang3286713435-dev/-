@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage.reconciliation;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import static com.zhuoyu.delivery.datasteward.storage.reconciliation.SameContentReadRepairPolicy.number;
 import static com.zhuoyu.delivery.datasteward.storage.reconciliation.SameContentReadRepairPolicy.require;
 
@@ -26,6 +29,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@FileWork(FileWorkGate.Kind.INTEGRITY_REPAIR)
 public class SameContentReadRepairApplicationService {
 
     private static final String PREVIEW = "READ_REPAIR_PREVIEW";

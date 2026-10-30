@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.core.notification.application.NotificationApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
@@ -24,6 +27,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @Profile("!main-directory-v82-candidate")
+@FileWork(FileWorkGate.Kind.NAS_SCAN)
 public class AssetNasScanPatrolWorker {
 
     private static final Logger log = LoggerFactory.getLogger(AssetNasScanPatrolWorker.class);

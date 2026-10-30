@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.core.project.application.ProjectContextApplicationService;
@@ -92,6 +95,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
+@FileWork(FileWorkGate.Kind.NAS_SCAN)
 public class AssetApplicationService {
 
     private static final String SOURCE_STATE_GATE_VERSION = "M3Y1_F1";

@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.filedelivery;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.filedelivery.CloudCacheGateway.CloudObject;
 import com.zhuoyu.delivery.datasteward.filedelivery.CloudCacheGateway.UploadedPart;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryCacheStore.AttemptClaim;
@@ -64,6 +66,8 @@ public class FileDeliveryCacheWorker {
     private final String leaseOwner = "file-delivery-" + UUID.randomUUID();
     private ScheduledExecutorService scheduler;
     private volatile ExecutorService partExecutor;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FileWorkGate fileWorkGate = new FileWorkGate(FileWorkGate.Mode.OPEN);
     private volatile FileDeliveryBandwidthLimiter bandwidthLimiter;
     private volatile Semaphore transferSlots;
 
@@ -144,6 +148,12 @@ public class FileDeliveryCacheWorker {
     }
 
     boolean runOne(String workerId) {
+        try (var work = fileWorkGate.open(FileWorkGate.Kind.CLOUD_CACHE)) {
+            return runAdmitted(workerId);
+        }
+    }
+
+    private boolean runAdmitted(String workerId) {
         Instant now = clock.instant();
         Optional<AttemptClaim> available = store.claimNext(
             workerId,
@@ -444,12 +454,12 @@ public class FileDeliveryCacheWorker {
             if (partExecutor == null) {
                 properties.validateTransferLimits();
                 AtomicInteger partNumber = new AtomicInteger();
-                partExecutor = Executors.newFixedThreadPool(
+                partExecutor = fileWorkGate.trackedExecutor(Executors.newFixedThreadPool(
                     properties.getMaxConcurrentParts(),
                     task -> daemonThread(
                         task, "file-delivery-cache-part-" + partNumber.incrementAndGet()
                     )
-                );
+                ), FileWorkGate.Kind.STORE_WRITE);
             }
             return partExecutor;
         }

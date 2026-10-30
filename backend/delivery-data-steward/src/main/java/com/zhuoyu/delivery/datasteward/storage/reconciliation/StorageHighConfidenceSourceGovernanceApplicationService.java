@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage.reconciliation;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,6 +49,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@FileWork(FileWorkGate.Kind.SOURCE_ENRICHMENT)
 public class StorageHighConfidenceSourceGovernanceApplicationService {
 
     static final String RULE_VERSION = "M3Y5A2-D1-R1";

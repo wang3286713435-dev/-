@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
+import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileStorageStatusResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.StorageProviderHealthResponse;
@@ -77,6 +80,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
+@FileWork(FileWorkGate.Kind.SOURCE_IO)
 public class StorageService implements ObjectificationReadPort {
 
     private static final String EXACT_SOURCE_ETAG_PREFIX = "etag:";
