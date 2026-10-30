@@ -256,3 +256,48 @@ path, exact single-model target, new PKI and formal service switch remain open.
 No human password/private key is requested. The next inputs belong to the
 Windows-owner task (CSR/installed public manifest/exact approved target). This
 handoff alone does not authorize or perform a formal change.
+
+## 7. Health-Only Coordination Update
+
+The Windows owner explicitly confirmed no new conversion target in this window.
+All conversion portions of section 5 remain future gates. Only authentication
+and heartbeat recovery are being prepared; general submission/discovery stay
+OFF and all existing READY tasks stay unchanged.
+
+The received public CSR is:
+
+`/Users/vc/.zhuoyu-delivery/acceptance/bim-worker-windows-recovery-20261030/public/node2.csr`
+
+SHA-256:
+`75be84c59b6b4aa09dfb36bcab98bd7da69659cf44064e96567636ff356a1bed`.
+
+Main independently verified the raw file digest, CSR signature, exact existing
+node subject, RSA3072 and requested CA:FALSE/ClientAuth. Public-key PEM SHA-256
+is `2ab563fd1b5dff4bb6464022073027737d81272a5e8add8d984b57f4bbe1ff2b`.
+Main received no private key and issued/registered no new certificate.
+`csr-validation.json` is retained in the private readiness evidence directory.
+Windows reports a fresh nonexportable machine key; installation-time challenge
+signature and real mTLS proof are still required, not claimed by CSR inspection.
+
+The Windows owner also reports AgentBuildDigest matching the gateway's full
+`6529c338...2152a` pin. Actual EXE hash and installed public manifest verification
+are separate checks, not equivalent to the configured agent digest. The owner
+is checking the dedicated WSL Docker daemon/image/helper without starting the
+Worker or model containers. Converter readiness is not yet accepted.
+
+A new hard blocker is reported Windows UTC being approximately four days behind
+the current Mac/clock time (2026-10-26 versus 2026-10-30). Windows time-service
+diagnosis/restoration belongs to its owner. Do not backdate certificate windows,
+increase allowed clock skew, disable validity/replay checks or start the Worker
+to hide the discrepancy. Require synchronized UTC and repeated bounded offset
+evidence before formal gateway/certificate activation.
+
+The existing local `check-bim-worker-gateway-provisioning-contract.sh` was run
+with a sanitized environment and passed. Its disposable RSA/keystore/fixture
+seed/cleanup checks are not new formal PKI, live MySQL rotation or Windows mTLS
+acceptance. Log: `provisioning-contract.log`; no server/container was started.
+
+An explicit user question has been submitted for the missing default-OFF,
+one-shot certificate rotation candidate: isolated development/validation only,
+no formal registration, restart or Worker activation. No implementation or
+formal change is claimed while that scope confirmation is pending.
