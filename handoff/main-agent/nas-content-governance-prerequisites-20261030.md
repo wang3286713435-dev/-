@@ -110,7 +110,7 @@ mapping does not establish that the old physical object is readable.
 - [x] Read the main repair request and mutation safety audit.
 - [x] Record final objective and A-before-B priority without expanding scope.
 - [x] A backend candidate: real-byte proof, durable plan/CAS, audit, restore.
-- [ ] A SUPER_ADMIN normal-UI entry, separately approved at 23:43 CST.
+- [x] A SUPER_ADMIN normal-UI entry, separately approved on 2026-10-30.
 - [ ] B: exact preview/execute wrapper plus existing restore closure.
 - [x] Isolated MySQL/MinIO/HTTP negative, concurrency and rollback tests.
 - [ ] Inspect periodic scan/discovery/objectification/read-validation chain.
@@ -176,9 +176,46 @@ a pinned descriptor with O_NOFOLLOW. No request-selected command is executed.
 The helper and Python executable require explicit immutable paths and hashes;
 production NAS also requires an exact configured filesystem identity digest.
 
-Still pending: the approved normal-login administrator UI, controlled release
-preflight/release and actual single-item governance acceptance. B is not
-implemented and is HOLD; C/D remain independently gated.
+The later operator UI and logical-quarantine guard supersede the above JAR
+fingerprint. Final product is `57073f5fdbe6ee1f46d80ef3de6d0459c87387df`,
+after design `ddb18cc` and backend `04b7295`. Final JAR SHA-256 is
+`b350cc3422a399f6fdee8c51c0d933165dc9e77838517a1dee379669aa873b70`.
+The repeated final clean package remains 3,501/0 failures/0 errors/187 existing
+conditional skips; 42 focused Java tests and three helper tests pass.
+
+Final combination evidence is
+`/Users/vc/.zhuoyu-delivery/acceptance/read-repair-1793377057876-2c61d0/evidence`:
+16 parent groups PASS/0 FAIL (15 API/runtime groups plus one browser aggregate),
+and 10 browser groups PASS with zero page runtime exceptions. Logical
+quarantine is refused even when a legacy process status still says PROCESSED.
+DataHub tests 147/147, typecheck and production build pass. Normal administrator
+login, real commit followed by a deliberately dropped response, same-command
+retry, target locking, different-receipt recovery, stale recovery result
+removal, matching-current receipt recovery, reload recovery, ordinary-account
+denial, desktop and 390px no-overflow/unobstructed action checks all passed.
+The injected transport failure is expected test evidence, not a claim of zero
+network failures throughout fault injection.
+
+Runtime OpenAPI SHA-256:
+`64d029fdbc7b681532355f481063041829b09eead047da8c5e8783a9635bfa2c`.
+DataHub dist tree SHA-256 (sorted relative path + TAB + file SHA-256 + LF):
+`3ab90ad5b48a8bd8fff272401287a4b525eedca500947560673a466c03f7dffa`.
+The final package still changes/removes zero released classes, adds only 20
+maintenance classes, and keeps all 106 SQL resources byte-identical.
+All isolated containers, credentials, fixtures and ports 18184/15175 were
+cleaned. Formal PID 2228/command hash/health stayed unchanged; the released
+Viewer Origin preflight was independently rechecked as HTTP 200.
+
+The same secure helper also performed a read-only real-SMB check of file
+13198: 1,183,617 B, SHA-256
+`8ecd0c159fa8489cfdfdb3eb85959507f03a47b1df1b2f2073dbe518b0f3d3a3`,
+equal to the frozen full-byte proof. This is not a maintenance preview or an
+execution receipt. It must not replace fresh execution-time checks.
+
+Still pending: controlled formal release preparation/authorization and actual
+single-item governance acceptance. The UI is not deployed. B is HOLD; C/D
+remain independently gated. See the exact release preparation document
+`handoff/main-agent/nas-read-repair-a-release-preparation-20261031.md`.
 
 ### Continuous sync defects and expansion queue
 
@@ -193,6 +230,9 @@ implemented and is HOLD; C/D remain independently gated.
 - Add safe business-format coverage and explicit temporary/system exclusions.
 - Only after A/B and sync-root fixes, prepare reversible exact mappings and
   enrollment for the 19 root directories. Do not infer identities by names.
+- Prefixes 118, 95 and 99 repeat among those directories. A prefix is not a
+  project identity or a safe merge/deduplication key. Preserve exact path and
+  project ownership, including subcontract/reference folders awaiting review.
 - ZIP 138617 metadata suggests 853.407 MiB expanded content, exceeding current
   aggregate scan coverage. Metadata inspection is not an archive safety pass.
 
@@ -213,6 +253,11 @@ PARTIAL and should be diagnosed with the failing frame's actual resource and
 bootstrap evidence, not by assuming a cache cause or changing CORS again.
 No backend, gateway, certificate or static configuration was changed for this
 read-only follow-up.
+
+Additional queued preview observations are separate from A: files 103181,
+103424 and 109810 download successfully but their detail MIME/preview
+availability differs from revision/object metadata. Do not fix inline safety
+types from filename extensions. These remain unverified preview issues.
 
 ## Evidence inputs
 
