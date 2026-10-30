@@ -28,7 +28,8 @@ class SameContentReadRepairRepositoryTest {
         var sql = ArgumentCaptor.forClass(String.class);
         var params = ArgumentCaptor.forClass(MapSqlParameterSource.class);
         verify(jdbc).queryForList(sql.capture(), params.capture());
-        assertThat(sql.getValue()).contains("f.project_id=:projectId", "f.id=:fileId", "target.id=:targetId", "FOR UPDATE");
+        assertThat(sql.getValue()).contains("f.project_id=:projectId", "f.id=:fileId", "target.id=:targetId", "FOR UPDATE",
+            "f.logical_quarantine_record_id IS NULL");
         assertThat(params.getValue().getValue("projectId")).isEqualTo(505L);
         assertThat(params.getValue().getValue("targetId")).isEqualTo(701L);
         assertThat(result).containsEntry("file_id", "100").containsEntry("revision_id", "41");

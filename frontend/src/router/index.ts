@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { createRouter, createWebHistory } from 'vue-router';
 
 import { useAuthStore } from '@/stores/auth';
+import { canUseReadRepair } from '@/modules/data-steward/utils/fileReadRepairWorkflow';
 
 const loadAppLayout = () => import('@/modules/core/layout/AppLayout.vue');
 const loadAssetCatalogPage = () => import('@/modules/data-steward/pages/AssetCatalogPage.vue');
@@ -102,6 +103,12 @@ const router = createRouter({
           name: 'admin-employees',
           component: () => import('@/modules/core/pages/AdminEmployeesPage.vue'),
           meta: { requiresAuth: true, adminOnly: true }
+        },
+        {
+          path: 'admin/file-read-repairs',
+          name: 'admin-file-read-repairs',
+          component: () => import('@/modules/data-steward/pages/SingleFileReadRepairPage.vue'),
+          meta: { requiresAuth: true, superAdminOnly: true }
         },
         {
           path: 'master-data/sections',
@@ -433,6 +440,10 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.adminOnly && !hasEmployeeManagementPermission()) {
+    return { name: 'data-steward-catalog' };
+  }
+
+  if (to.meta.superAdminOnly && !canUseReadRepair(authStore.currentUser?.systemRoleCodes)) {
     return { name: 'data-steward-catalog' };
   }
 

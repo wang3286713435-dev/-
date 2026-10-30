@@ -549,7 +549,13 @@ const primaryMenus = computed(() => {
           label: '非标准资料治理',
           path: '/data-steward/nonstandard-directories',
           icon: 'FolderOpened'
-        }
+        },
+        ...((authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN') ? [{
+          key: 'single-file-read-repair',
+          label: '单文件读取修复',
+          path: '/admin/file-read-repairs',
+          icon: 'Connection'
+        }] : [])
       ]
     },
     {
@@ -767,6 +773,7 @@ const shellTitle = computed(() => {
     'data-steward-catalog': '项目管理',
     'data-steward-file-service': '对象存储',
     'data-steward-storage-diagnostics': '对象存储诊断',
+    'admin-file-read-repairs': '单文件读取修复',
     'data-steward-nonstandard-directories': '非标准资料治理',
     'bim-collaboration': 'BIM协同管理',
     'admin-employees': '员工权限管理',

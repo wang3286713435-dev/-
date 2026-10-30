@@ -10,6 +10,8 @@ process.umask(0o077);
 const repo = path.resolve(import.meta.dirname, '../..');
 const jar = process.argv[2];
 const expectedSha = process.argv[3];
+const browserCheck = process.argv[4] === '--browser-check';
+assert(!process.argv[4] || browserCheck, 'Unknown isolated option');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 assert(jar && path.isAbsolute(jar) && /^[0-9a-f]{64}$/.test(expectedSha || ''), 'Absolute JAR and SHA required');
 assert.equal(hash(fs.readFileSync(jar)), expectedSha);
@@ -25,6 +27,7 @@ const command = (file, args, options = {}) => execFileSync(file, args,
 const containers = [];
 const secrets = [];
 let app;
+let frontend;
 let before;
 const results = [];
 const secret = () => { const value = randomBytes(24).toString('hex'); secrets.push(value); return value; };
@@ -78,6 +81,16 @@ async function clamPing(targetPort) {
     socket.on('connect', () => socket.write(Buffer.from('zPING\0')));
     socket.on('data', data => finish(data.toString().startsWith('PONG')));
     socket.on('close', () => finish(false));
+  });
+}
+async function freeLocalPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(error => error ? reject(error) : resolve(address.port));
+    });
   });
 }
 const mc = args => command('docker', ['run', '--rm', '--pull=never', '--network', `container:${minioContainer}`,
@@ -197,7 +210,8 @@ try {
   await waitFor(async () => (await fetch(`http://127.0.0.1:${port(minioContainer, '9000/tcp')}/minio/health/ready`)).ok, 'MinIO');
   mc(['mb', `isolated/${bucket}`]);
   fs.writeFileSync(`${privateRoot}/clamd.conf`, 'Foreground yes\nTCPSocket 3310\nTCPAddr 0.0.0.0\nDatabaseDirectory /var/lib/clamav\nTemporaryDirectory /tmp\nStreamMaxLength 100M\nMaxScanSize 400M\nMaxFileSize 100M\nReadTimeout 60\n', {mode: 0o600});
-  ownContainer(avContainer, ['--publish', '127.0.0.1::3310', '--mount',
+  const clamPort = await freeLocalPort();
+  ownContainer(avContainer, ['--publish', `127.0.0.1:${clamPort}:3310`, '--mount',
     'type=volume,src=zhuoyu-datahub-clamav-db,dst=/var/lib/clamav,readonly', '--mount',
     `type=bind,src=${privateRoot}/clamd.conf,dst=/etc/clamd-isolated.conf,readonly`, '--entrypoint', '/usr/sbin/clamd',
     'sha256:a73435b0fa51886e9e6dd1881656023ba9dce756e055f23981270badbb8ca3d7', '--config-file=/etc/clamd-isolated.conf']);
@@ -209,6 +223,7 @@ try {
   secrets.push(isolatedViewerKey);
   const configuration = {
     'server.port': 18184, 'server.address': '127.0.0.1',
+    'delivery.cors.allowed-origins': 'http://127.0.0.1:15175',
     'spring.datasource.url': `jdbc:mysql://127.0.0.1:${port(dbContainer, '3306/tcp')}/${db}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8`,
     'spring.datasource.username': 'root', 'spring.datasource.password': rootPassword,
     'spring.flyway.enabled': true, 'spring.flyway.baseline-on-migrate': false,
@@ -387,6 +402,15 @@ try {
     assert.equal(denied.status, 403); assert.equal(bindingState(revoked), revokedBefore);
   } finally { sql("UPDATE core_user_system_roles SET deleted=0 WHERE user_id=1 AND system_role_id=(SELECT id FROM core_system_roles WHERE code='SUPER_ADMIN');"); }
   pass('maintenance role revocation after preview is rechecked at execution');
+  const quarantined = await fixture(11);
+  sql(`UPDATE data_file_resources SET logical_quarantine_record_id=1 WHERE id=${quarantined.id};`);
+  const quarantinedBefore = writeSetFingerprint(quarantined);
+  const quarantinedPreview = await request(api + ':preview', {requestId: randomUUID(), fileId: quarantined.id,
+    targetObjectVersionId: quarantined.newObject});
+  assert.equal(quarantinedPreview.status, 409);
+  assert.equal(quarantinedPreview.payload.code, 'READ_REPAIR_IDENTITY_NOT_FOUND_OR_AMBIGUOUS');
+  assert.deepEqual(writeSetFingerprint(quarantined), quarantinedBefore);
+  pass('logical quarantine rejects maintenance even if legacy process status still says PROCESSED');
   const virus = await fixture(5, Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'));
   const virusBefore = bindingState(virus);
   const unsafe = await request(api + ':preview', {requestId: randomUUID(), fileId: virus.id, targetObjectVersionId: virus.newObject});
@@ -421,6 +445,39 @@ try {
     env: {...environment, PLATFORM_OPENAPI_URL: base + '/v3/api-docs'}, timeout: 120000});
   fs.writeFileSync(`${root}/evidence/generated-contract-check.log`, contractCheck, {mode: 0o600});
   pass('generated shared contracts match candidate runtime OpenAPI');
+  if (browserCheck) {
+    assert.equal(listeners(15175), '', '15175 is owned by another task');
+    command('docker', ['start', avContainer]);
+    await waitFor(() => clamPing(port(avContainer, '3310/tcp')), 'isolated ClamAV restart');
+    assert.equal(port(avContainer, '3310/tcp'), configuration['delivery.mobile.upload.clamav.port'],
+      'ClamAV restart changed the ephemeral port; candidate must not use a stale endpoint');
+    const files = [await fixture(8), await fixture(9)];
+    const other = await fixture(10);
+    const otherPreview = await request(api + ':preview', {requestId: randomUUID(), fileId: other.id,
+      targetObjectVersionId: other.newObject});
+    assert.equal(otherPreview.status, 200, otherPreview.text);
+    const otherCommand = {requestId: randomUUID(), previewRequestId: otherPreview.payload.data.requestId,
+      previewHash: otherPreview.payload.data.previewHash, confirmed: true};
+    assert.equal((await request(api + ':execute', otherCommand)).status, 200);
+    const uiInventory = objectInventory();
+    const frontendLog = fs.openSync(`${root}/evidence/frontend.log`, 'wx', 0o600);
+    frontend = spawn('corepack', ['pnpm', 'dev', '--host', '127.0.0.1'], {cwd: `${repo}/frontend`,
+      env: {...environment, VITE_API_PROXY_TARGET: base, VITE_FRONTEND_PORT: '15175'},
+      stdio: ['ignore', frontendLog, frontendLog], detached: true});
+    await waitFor(async () => (await fetch('http://127.0.0.1:15175/login')).ok, 'isolated frontend');
+    const browserFixture = `${privateRoot}/browser-fixture.json`;
+    fs.writeFileSync(browserFixture, JSON.stringify({baseUrl: 'http://127.0.0.1:15175',
+      adminUsername: 'isolated-admin', readerUsername: 'isolated-reader', password, projectId: 505,
+      files: files.map(file => ({id: file.id, oldObject: file.oldObject, newObject: file.newObject})),
+      otherRecovery: {fileId: other.id, executionRequestId: otherCommand.requestId},
+      evidence: `${root}/evidence`}), {mode: 0o600});
+    const browserOutput = command(process.execPath, [`${repo}/scripts/dev/check-same-content-read-repair-browser.mjs`, browserFixture],
+      {timeout: 300000});
+    fs.writeFileSync(`${root}/evidence/browser.log`, browserOutput, {mode: 0o600});
+    for (const file of [...files, other]) assert.equal(bindingState(file).split(':')[5], String(file.oldObject));
+    assert.deepEqual(objectInventory(), uiInventory);
+    pass('normal-login administrator browser preview/execute/rollback/recovery and employee denial');
+  }
   save('result', {status: 'PASS', failures: 0, groups: results.length, results, jarSha256: expectedSha,
     openApiSha256: hash(JSON.stringify(apiDocument)), formalContentWrites: 0, released: false,
     note: 'Separate ClamAV process uses the existing vendor signature volume read-only; no production scan command or business store was changed.'});
@@ -430,6 +487,11 @@ try {
   save('failure', {message, groupsPassed: results.length, released: false});
   console.error(message); process.exitCode = 1;
 } finally {
+  if (frontend && frontend.exitCode === null) {
+    process.kill(-frontend.pid, 'SIGTERM');
+    await waitFor(() => listeners(15175) === '', 'isolated frontend exit', 15)
+      .catch(() => process.kill(-frontend.pid, 'SIGKILL'));
+  }
   if (app && app.exitCode === null) {
     app.kill('SIGTERM');
     await waitFor(() => app.exitCode !== null, 'candidate exit', 35).catch(() => app.kill('SIGKILL'));
@@ -441,6 +503,7 @@ try {
   const after = await formal().catch(() => null);
   if (before) assert.deepEqual(after, before, 'Formal runtime changed during isolation');
   if (app) assert.equal(listeners(18184), '', '18184 was not released');
+  if (frontend) assert.equal(listeners(15175), '', '15175 was not released');
   fs.rmSync(privateRoot, {recursive: true, force: true});
   save('cleanup', {ownedContainersRemoved: true, credentialsAndFixturesRemoved: true, candidatePortReleased: true,
     formalBefore: before, formalAfter: after, formalContentWrites: 0, released: false});

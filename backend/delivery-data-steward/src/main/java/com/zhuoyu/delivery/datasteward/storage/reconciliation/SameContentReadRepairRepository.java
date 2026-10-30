@@ -74,6 +74,7 @@ class SameContentReadRepairRepository {
               AND mapping.project_id=f.project_id AND mapping.enabled=1 AND mapping.deleted=0
               AND mapping.provider_code='NAS'
             WHERE f.project_id=:projectId AND f.id=:fileId AND f.deleted=0 AND f.delete_token=0
+              AND f.logical_quarantine_record_id IS NULL
             """ + (lock ? " FOR UPDATE" : ""), new MapSqlParameterSource()
             .addValue("projectId", projectId).addValue("fileId", fileId).addValue("targetId", targetId));
         require(rows.size() == 1, "READ_REPAIR_IDENTITY_NOT_FOUND_OR_AMBIGUOUS");
