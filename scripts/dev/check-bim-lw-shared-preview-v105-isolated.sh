@@ -280,7 +280,7 @@ else
     >"${RUNTIME_DIR}/candidate.log" 2>&1 &
   APP_PID=$!
 fi
-for _ in $(seq 1 240); do
+for _ in $(seq 1 "${CANDIDATE_STARTUP_ATTEMPTS:-240}"); do
   curl -fsS --max-time 3 "${BASE_URL}/actuator/health" \
     >"${RUNTIME_DIR}/health.json" 2>/dev/null && break
   kill -0 "${APP_PID}" 2>/dev/null || {

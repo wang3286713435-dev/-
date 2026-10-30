@@ -173,7 +173,7 @@ async function start(label, file, jar, digest) {
   copy(file, plistPath(label));
   cp('launchctl', ['enable', `${DOMAIN}/${label}`]);
   cp('launchctl', ['bootstrap', DOMAIN, plistPath(label)]);
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 600; i++) {
     try { const current = identity(label, jar, digest); await health(); return current; } catch {}
     await sleep(1000);
   }
@@ -219,13 +219,25 @@ async function post() {
       method: 'OPTIONS', headers: {Origin: origin, 'Access-Control-Request-Method': 'POST',
         'Access-Control-Request-Headers': 'Content-Type'}, signal: AbortSignal.timeout(15000)});
     assert.equal(response.status, origin === COLLAB ? 200 : 403);
+    assert.equal(response.headers.get('access-control-allow-origin'), origin === COLLAB ? COLLAB : null);
     assert.equal(response.headers.get('access-control-allow-credentials'), origin === COLLAB ? 'true' : null);
     matrix.push({publicViewer: true, origin, status: response.status});
   }
   for (let i = 0; i < 5; i++) await health();
-  save('post-release', {status: 'RELEASED_CORS_BACKEND_GATES_PASS', checkedAt: new Date().toISOString(),
+  const api = await (await fetch('http://127.0.0.1:8080/v3/api-docs', {signal: AbortSignal.timeout(30000)})).json();
+  delete api.servers;
+  const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+  const openApiCanonicalSha256 = sha(JSON.stringify(canonical(api)));
+  assert.equal(openApiCanonicalSha256, load('isolated-cors').openApiCanonicalSha256);
+  const report = {status: 'RELEASED_CORS_BACKEND_GATES_PASS', checkedAt: new Date().toISOString(),
     current, flyway: version(), stable: stable(), matrix, auxiliary: auxiliary(), flags: before.flags,
-    newJobs: 0, modelObjectWrites: 0, staticPublished: false, realBrowserAcceptance: 'COLLAB_OWNER_TO_VERIFY'});
+    openApiCanonicalSha256, newJobs: 0, modelObjectWrites: 0, staticPublished: false,
+    realBrowserAcceptance: 'COLLAB_OWNER_TO_VERIFY'};
+  save('post-release', report);
+  fs.writeFileSync(`${ROOT}/release-manifest.json`, JSON.stringify({...report,
+    source: before.source, productSource: '6a15660', backup: load('backup'),
+    rollback: `${ROOT}/scripts/rollback.sh`}, null, 2) + '\n', {mode: 0o600});
   console.log('RELEASED_CORS_BACKEND_GATES_PASS');
 }
 async function release(approval) {
