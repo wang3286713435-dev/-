@@ -4,6 +4,15 @@ Date: 2026-10-30, Asia/Shanghai.
 
 Decision: `NO_GO_WORKER / READ_ONLY_PREFLIGHT_COMPLETE / NOT_RELEASED`.
 
+Coordination scope confirmed after this audit: `HEALTH_CONNECTION_ONLY`.
+Restore device authentication and heartbeat only. Do not select a fifth model,
+recreate an existing READY task, enable submission/discovery, or create any new
+job/attempt/artifact/READY. Conversion steps below are future gates, not part of
+the current connection-recovery window. The Windows owner is preparing public
+CSR and actual installed-build evidence; its private key stays on Windows and
+the service remains Stopped. The main user explicitly authorized direct
+technical coordination with Collab; no password or private key is requested.
+
 This is a recovery plan and bounded evidence, not a claim that certificates,
 gateway service or Windows execution have been restored. No formal database
 write, configuration update, service switch, certificate issuance, Windows
@@ -104,6 +113,20 @@ rows and can create an ACTIVE node. It is not an approved production rotation
 mechanism. No application-level audited certificate rotation service was found
 in the inspected current source. The existing audited node activation service
 can be reused only AFTER a valid certificate has been registered.
+
+A subsequent bounded release-script inspection found the historical
+`bim-lw-ctower-pilot-20260828-043717/scripts/rotate-node-certificate.sh`.
+It is not safe to execute unchanged: it does not pin the expected node handle,
+node/certificate row versions or previous fingerprint, uses a NULL accountable
+operator, has no durable idempotency key, and commits before the shell checks
+the retired/inserted/audited counts. Its historical eligibility checks are not
+the new exact-fenced application maintenance gate required by section 5C.
+
+The adjacent `generate-empty-crl.sh` truncates the CA index and resets serial/CRL
+counters. Never run it on an existing CA state directory. It would discard
+issuance/revocation history. A new, separately owned CA can initialize its empty
+database once; subsequent CRL refresh must preserve that database and counters.
+Neither historical script was executed or modified during this inspection.
 
 The historical release `activate-node2.sh` also must not run unchanged: it pins
 old node row versions, old JAR/labels and 4/7/3/3 counts, not today's 4/11/4/4.
