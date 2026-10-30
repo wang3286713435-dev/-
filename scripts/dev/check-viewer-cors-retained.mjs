@@ -60,6 +60,8 @@ const sql = text => execFileSync('docker', ['exec', '-i', '-e', 'MYSQL_PWD', con
   env: {...process.env, MYSQL_PWD: properties['spring.datasource.password']}, input: text,
   encoding: 'utf8', timeout: 30000,
 }).trim();
+const migration = sql("SELECT CONCAT_WS(':',MAX(CAST(version AS UNSIGNED)),SUM(success=0),COUNT(*)) FROM flyway_schema_history;");
+assert.equal(migration, '109:0:106'); passed('fresh MySQL 8.4 reaches V109 without failed migrations');
 const session = fs.readFileSync(`${root}/runtime/datahub-session.handle`, 'utf8').trim();
 const path = '/api/data-steward/projects/505/bim-lw/viewer-session/artifacts';
 const headers = {Origin: viewer, 'X-Zhuoyu-BIM-Viewer-Session': session};
@@ -91,6 +93,6 @@ for (const host of [base, 'http://127.0.0.1:8080']) {
 }
 assert.equal(hashes[0], hashes[1]); passed('runtime OpenAPI unchanged');
 const report = {status: 'PASS', tests: results.length, failures: 0, results,
-  openApiCanonicalSha256: hashes[0], formalWrites: 0, tokenValuesRecorded: false};
+  migration, openApiCanonicalSha256: hashes[0], formalWrites: 0, tokenValuesRecorded: false};
 fs.writeFileSync(`${root}/evidence/cors-matrix.json`, JSON.stringify(report, null, 2) + '\n', {mode: 0o600});
 console.log(`PASS=${results.length} FAIL=0`);
