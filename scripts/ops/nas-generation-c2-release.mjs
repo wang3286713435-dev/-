@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {createGzip,createGunzip} from 'node:zlib';
 import {pipeline} from 'node:stream/promises';
@@ -23,6 +23,13 @@ export function assertApproval(value) {
   assert.equal(value.cosBytes,0);
 }
 
+export function assertCutoverApproval(value) {
+  assert.equal(value?.admissionControl,'TASK_TABLE_READ_LOCK_V1',
+    'Explicit task-admission barrier approval is required');
+  assert.equal(value?.processActions,'C2_RELEASE_AND_APPLICATION_ROLLBACK',
+    'Explicit C2 process transition and rollback approval is required');
+}
+
 export function assertKnownCommand(command,jar) {
   const args=command.trim().split(/\s+/);const index=args.indexOf('-jar');
   assert(index>=0&&args[index+1]===jar,'Unknown process: refusing to accept or stop it');
@@ -32,6 +39,159 @@ export function assertApplicationRollback(current,before) {
   assert.equal(current.historySha256,before.historySha256);
   for(const key of ['nodeState','bimControlSha256','auxiliarySha256'])
     if(before[key]!==undefined)assert.equal(current[key],before[key]);
+}
+
+export function assertIdleWindow(window) {
+  assert.equal(window.scans,'','Wait for NAS scan to end naturally');
+  assert.equal(window.queue,'','Active objectification must finish');
+  assert.equal(window.pausedAutopilotJobs,0,'Do not revive historical paused jobs');
+  assert.equal(window.cohortMigrations,0,'C3 has an inflight writer');
+  assert.equal(window.autopilot,'PAUSED','Use the existing authenticated pause action before switching');
+}
+
+export async function runReleaseSequence(dependencies) {
+  await dependencies.validateBackup();
+  const barrier=await dependencies.acquireBarrier();
+  const guard=async()=>{
+    await barrier.assertHeld();
+    assertIdleWindow(await dependencies.windowState());
+  };
+  let stopRequested=false;
+  try {
+    await guard();
+    await dependencies.verifyPrevious();
+    await dependencies.recordStage('OLD_STOP_REQUESTED');
+    await guard();
+    stopRequested=true;
+    await dependencies.stopPrevious(guard);
+    await dependencies.recordStage('CANDIDATE_START_REQUESTED');
+    await guard();
+    await dependencies.startCandidate(guard);
+    await guard();
+    await dependencies.verifyCandidate();
+    await dependencies.recordStage('CANDIDATE_VERIFIED');
+  } catch(error) {
+    if(stopRequested){
+      await guard();
+      await dependencies.rollback(guard);
+      await dependencies.recordStage('APPLICATION_ROLLED_BACK');
+    }
+    throw error;
+  } finally {
+    await barrier.close();
+  }
+}
+
+export async function runRollbackSequence(dependencies,receipt) {
+  assert(receipt&&['OLD_STOP_REQUESTED','CANDIDATE_START_REQUESTED',
+    'CANDIDATE_VERIFIED','APPLICATION_ROLLED_BACK'].includes(receipt.stage),
+  'No matching cutover stage: refusing standalone rollback');
+  assert.deepEqual(receipt.candidate,dependencies.candidate,'Rollback candidate differs');
+  assert.deepEqual(receipt.previous,dependencies.previous,'Rollback previous service differs');
+  const barrier=await dependencies.acquireBarrier();
+  const guard=async()=>{
+    await barrier.assertHeld();
+    assertIdleWindow(await dependencies.windowState());
+  };
+  try {
+    await guard();
+    await dependencies.rollback(guard);
+    await dependencies.recordStage('APPLICATION_ROLLED_BACK');
+  } finally {
+    await barrier.close();
+  }
+}
+
+export function admissionOwnershipQuery(connectionId) {
+  assert(Number.isSafeInteger(connectionId)&&connectionId>0);
+  return `SELECT COUNT(DISTINCT locks.OBJECT_NAME)
+    FROM performance_schema.metadata_locks locks
+    JOIN performance_schema.threads owner ON owner.THREAD_ID=locks.OWNER_THREAD_ID
+    WHERE owner.PROCESSLIST_ID=${connectionId}
+      AND locks.OBJECT_TYPE='TABLE' AND locks.OBJECT_SCHEMA='delivery_platform'
+      AND locks.OBJECT_NAME IN('data_asset_scan_tasks','data_objectification_jobs','data_object_migration_tasks')
+      AND locks.LOCK_TYPE='SHARED_READ_ONLY' AND locks.LOCK_DURATION='EXPLICIT'
+      AND locks.LOCK_STATUS='GRANTED';`;
+}
+
+export async function acquireAdmissionBarrier({spawnProcess=spawn,
+  verifyOwnership=async id=>sql(admissionOwnershipQuery(id))==='3',
+  keepAliveMs=5000,timeoutMs=15000}={}) {
+  const child=spawnProcess('docker',['exec','-i','delivery-mysql','sh','-c',
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --skip-reconnect --unbuffered --batch --raw --skip-column-names -uroot delivery_platform'],
+  {stdio:['pipe','pipe','pipe']});
+  const pending=new Map();
+  let buffer='',held=false,closed=false,failure,heartbeat;
+  const fail=error=>{
+    failure??=error;
+    held=false;
+    clearInterval(heartbeat);
+    for(const [marker,entry]of pending){clearTimeout(entry.timer);entry.reject(failure);pending.delete(marker);}
+  };
+  child.once('error',fail);
+  child.stdin.on('error',fail);
+  const exited=new Promise(resolve=>child.once('exit',(code,signal)=>{
+    if(!closed)fail(new Error(`Admission barrier connection exited (${code??signal})`));
+    resolve();
+  }));
+  child.stderr.on('data',()=>{});
+  child.stdout.on('data',bytes=>{
+    buffer+=bytes.toString();
+    let end;
+    while((end=buffer.indexOf('\n'))>=0){
+      const line=buffer.slice(0,end).trim();buffer=buffer.slice(end+1);
+      const [marker,value]=line.split('\t');const entry=pending.get(marker);
+      if(entry){clearTimeout(entry.timer);pending.delete(marker);entry.resolve(value);}
+    }
+    if(buffer.length>8192)fail(new Error('Admission barrier protocol response exceeded limit'));
+  });
+  const request=(sql,marker)=>new Promise((resolve,reject)=>{
+    if(failure||closed){reject(failure??new Error('Admission barrier is not held'));return;}
+    const timer=setTimeout(()=>fail(new Error('Admission barrier challenge timed out')),timeoutMs);
+    pending.set(marker,{resolve,reject,timer});
+    child.stdin.write(sql+'\n');
+  });
+  const challenge=async()=>{
+    assert(held&&!closed&&!failure,'Admission barrier is not held');
+    const marker='C2_CHECK_'+randomUUID().replaceAll('-','');
+    await request(`SELECT '${marker}';`,marker);
+    assert(held&&!closed&&!failure,'Admission barrier is not held');
+    assert(await verifyOwnership(connectionId),'Task admission locks are not owned');
+  };
+  const acquired='C2_LOCK_'+randomUUID().replaceAll('-','');
+  let connectionId;
+  try{
+    connectionId=Number(await request(
+      'SET SESSION lock_wait_timeout=5; SET SESSION innodb_lock_wait_timeout=5; SET SESSION wait_timeout=120; SET autocommit=0; '
+      +'LOCK TABLES delivery_platform.data_asset_scan_tasks READ, '
+      +'delivery_platform.data_objectification_jobs READ, '
+      +'delivery_platform.data_object_migration_tasks READ; '
+      +`SELECT '${acquired}', CONNECTION_ID();`,acquired));
+    assert(Number.isSafeInteger(connectionId)&&connectionId>0,'Invalid admission barrier connection');
+    held=true;
+    assert(await verifyOwnership(connectionId),'Task admission locks are not owned');
+    heartbeat=setInterval(()=>challenge().catch(fail),keepAliveMs);
+    heartbeat.unref();
+  }catch(error){closed=true;child.stdin.destroy();child.kill();throw error;}
+  return{
+    connectionId,
+    assertHeld:challenge,
+    close:async()=>{
+      if(closed)return;
+      clearInterval(heartbeat);
+      try{
+        if(held&&!failure){
+          const released='C2_UNLOCK_'+randomUUID().replaceAll('-','');
+          await request(`COMMIT; UNLOCK TABLES; SELECT '${released}';`,released);
+        }
+      }finally{
+        held=false;closed=true;child.stdin.end();
+        const deadline=setTimeout(()=>child.kill(),2000);
+        await exited;clearTimeout(deadline);
+      }
+      if(failure)throw failure;
+    },
+  };
 }
 
 const cp=(bin,args,options={})=>execFileSync(bin,args,{encoding:'utf8',timeout:30000,stdio:['pipe','pipe','pipe'],...options});
@@ -92,7 +252,7 @@ async function clamPing(){await new Promise((resolve,reject)=>{
   socket.once('data',bytes=>{socket.destroy();bytes.toString().startsWith('PONG')?resolve():reject(new Error('ClamAV not ready'));});
 });}
 function windowState(){return{
-  scans:sql("SELECT id FROM data_asset_scan_tasks WHERE deleted=0 AND status='RUNNING' LIMIT 1;"),
+  scans:sql("SELECT id FROM data_asset_scan_tasks WHERE deleted=0 AND status IN('PENDING','RUNNING') LIMIT 1;"),
   queue:sql("SELECT id FROM data_objectification_jobs WHERE deleted=0 AND job_status IN('QUEUED','RUNNING','PAUSING') LIMIT 1;"),
   pausedAutopilotJobs:Number(sql("SELECT COUNT(*) FROM data_objectification_jobs WHERE deleted=0 AND autopilot_managed=1 AND job_status='PAUSED';")),
   cohortMigrations:Number(sql("SELECT COUNT(*) FROM data_object_migration_tasks WHERE deleted=0 AND project_id=512 AND file_id IN(103588,103589,103590) AND migration_status IN('PENDING','RUNNING');")),
@@ -103,7 +263,7 @@ async function check(m,strict=false){
   assert.equal(hashFile(m.previous.livePlist),m.previous.plistSha256);
   assert.equal(hashFile(m.candidate.jar),m.candidate.jarSha256);configGate(m);trustedMount(m);await clamPing();
   const window=windowState();
-  if(strict){assert.equal(window.scans,'','Wait for NAS scan to end naturally');assert.equal(window.queue,'','Active objectification must finish');assert.equal(window.pausedAutopilotJobs,0,'Do not revive historical paused jobs');assert.equal(window.cohortMigrations,0,'C3 has an inflight writer');assert.equal(window.autopilot,'PAUSED','Use the existing authenticated pause action before switching');}
+  if(strict)assertIdleWindow(window);
   save('preflight',{status:strict?'PASS_AUTHORIZED_IDLE_WINDOW':'PREPARED_NO_SWITCH',at:new Date().toISOString(),current,state,window,approvalPresent:fs.existsSync(`${root}/approval.json`),formalWrites:0});
   return window;
 }
@@ -119,23 +279,29 @@ async function backup(){
   assert(tail.toString().includes('-- Dump completed on '));
   save('database-backup',{status:'COMPLETE_GZIP_VERIFIED',path:output,bytes:fs.statSync(output).size,sha256:await streamHash(output),fullRestoreRehearsal:false});
 }
-async function drain(service){
+async function drain(service,guard,expectedPid){
   const pid=managed(service.label);if(pid)assertKnownCommand(command(pid),service.jar);
+  await guard();
+  if(expectedPid!==undefined)assert.equal(pid,expectedPid,'Old PID changed');
+  assert.equal(managed(service.label),pid,'Managed PID changed before stop');
   try{cp('launchctl',['bootout',`${domain()}/${service.label}`]);}catch(error){if(loaded(service.label))throw error;}
   for(let n=0;n<180;n++){
     let reachable=true;if((!pid||!alive(pid))&&listeners().length===0){try{await health(2000);}catch{reachable=false;}}
     if(drained(pid?alive(pid):false,listeners(),reachable))return;await sleep(1000);
   }throw new Error('PID/listener/health did not drain; refusing bootstrap');
 }
-async function start(service,sourcePlist){
+async function start(service,sourcePlist,guard){
+  await guard();
   assert.equal(listeners().length,0);assert(!loaded(service.label));
   const live=`/Users/vc/Library/LaunchAgents/${service.label}.plist`;
   if(fs.existsSync(live))assert.equal(hashFile(live),hashFile(sourcePlist));else{fs.copyFileSync(sourcePlist,live,fs.constants.COPYFILE_EXCL);fs.chmodSync(live,0o600);}
-  cp('launchctl',['enable',`${domain()}/${service.label}`]);cp('launchctl',['bootstrap',domain(),live]);
+  await guard();cp('launchctl',['enable',`${domain()}/${service.label}`]);
+  await guard();cp('launchctl',['bootstrap',domain(),live]);
   for(let n=0;n<300;n++){try{const value=identity(service);await health();return value;}catch{}await sleep(1000);}
   throw new Error('Managed PID/listener/JAR/health not consistent');
 }
-async function rollback(m){
+async function rollback(m,guard){
+  await guard();
   configGate(m);assert.equal(hashFile(m.previous.backupPlist),m.previous.plistSha256);
   if(!loaded(m.candidate.label)&&managed(m.previous.label)){
     const restored=identity(m.previous);await health();assertApplicationRollback(stable(),m.baseline);
@@ -143,8 +309,8 @@ async function rollback(m){
     save('rollback',{status:'APPLICATION_ALREADY_RESTORED',restored,databaseRollback:false,domainRollback:false,autopilot,authenticatedResumeRequired:autopilot!=='RUNNING'});return;
   }
   for(const pid of listeners())assertKnownCommand(command(pid),m.candidate.jar);
-  await drain(m.candidate);cp('launchctl',['disable',`${domain()}/${m.candidate.label}`]);
-  const restored=await start(m.previous,m.previous.backupPlist);assertApplicationRollback(stable(),m.baseline);
+  await drain(m.candidate,guard);await guard();cp('launchctl',['disable',`${domain()}/${m.candidate.label}`]);
+  const restored=await start(m.previous,m.previous.backupPlist,guard);assertApplicationRollback(stable(),m.baseline);
   save('rollback',{status:'APPLICATION_ROLLED_BACK',at:new Date().toISOString(),restored,databaseRollback:false,domainRollback:false,
     autopilot:windowState().autopilot,authenticatedResumeRequired:windowState().autopilot!=='RUNNING'});
 }
@@ -156,20 +322,46 @@ async function post(m){
   save('post',{status:'APPLICATION_SWITCHED_PENDING_AUTHENTICATED_RESUME_AND_C3_ACCEPTANCE',current,state,healthMilliseconds:checks,
     openApiSha256:hash(text),autopilot:windowState().autopilot,formalC3Accepted:false,staticChanged:false});
 }
+function transitionDependencies(m){
+  const pins=service=>({label:service.label,jar:service.jar,jarSha256:service.jarSha256});
+  const candidate=pins(m.candidate),previous=pins(m.previous);
+  return{
+    candidate,previous,
+    validateBackup:async()=>{
+      const db=read('evidence/database-backup');assert.equal(db.status,'COMPLETE_GZIP_VERIFIED');
+      assert.equal(await streamHash(db.path),db.sha256);
+    },
+    acquireBarrier:async()=>{
+      const barrier=await acquireAdmissionBarrier();
+      save('admission-barrier',{status:'HELD',at:new Date().toISOString(),connectionId:barrier.connectionId});
+      return{...barrier,close:async()=>{
+        await barrier.close();
+        save('admission-barrier',{status:'RELEASED',at:new Date().toISOString(),connectionId:barrier.connectionId});
+      }};
+    },
+    windowState,
+    verifyPrevious:()=>check(m,true),
+    recordStage:async stage=>save('release-stage',{stage,at:new Date().toISOString(),candidate,previous}),
+    stopPrevious:guard=>drain(m.previous,guard,m.previous.pid),
+    startCandidate:guard=>start(m.candidate,m.candidate.plist,guard),
+    verifyCandidate:()=>post(m),
+    rollback:guard=>rollback(m,guard),
+  };
+}
 async function main(){
   process.umask(0o077);const mode=process.argv[2];assert(['check','backup','release','post','rollback'].includes(mode));
   if(mode!=='check'){
     let approval;try{approval=read('approval');}catch{}assertApproval(approval);
+    if(['release','rollback'].includes(mode))assertCutoverApproval(approval);
   }
   const m=read('preparation-manifest');
   if(mode==='check')await check(m);
   else if(mode==='backup'){await check(m);await backup();}
-  else if(mode==='rollback')await rollback(m);
+  else if(mode==='rollback')await runRollbackSequence(transitionDependencies(m),read('evidence/release-stage'));
   else if(mode==='post')await post(m);
   else{
-    await check(m,true);const db=read('evidence/database-backup');assert.equal(db.status,'COMPLETE_GZIP_VERIFIED');assert.equal(await streamHash(db.path),db.sha256);
-    try{await drain(m.previous);await start(m.candidate,m.candidate.plist);await post(m);}
-    catch(error){await rollback(m);throw error;}
+    await check(m,true);
+    await runReleaseSequence(transitionDependencies(m));
   }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(fs.realpathSync(process.argv[1])).href)
