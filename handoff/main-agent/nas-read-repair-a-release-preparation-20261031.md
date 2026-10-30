@@ -121,10 +121,24 @@ Recheck the interpreter/helper/share fingerprints at actual release time.
 
 Governance owns the actual content acceptance, first file 13198, then only
 the other nine frozen mappings after full/read/Range acceptance. Use new
-previews and exact IDs, not old snapshots as execution CAS. Budget: two full
-object reads per file for preview/execute plus one canary full download and
-small subsequent ranges stays under the agreed 48 MiB batch cap; do not run
-production concurrency loops or repeatedly download all ten files.
+previews and exact IDs, not old snapshots as execution CAS. The subsequently
+prepared normal-UI protocol uses current and fixed-version complete downloads.
+Together with preview/execute this is 4S known HTTP body bytes and 6S NAS
+reads per file, a logical 10S flow, not a physical network measurement. Use
+the governance plan's three batches (approximately 4.73/33.36/43.03 MB known
+HTTP body bytes), each strictly below 50,000,000 B; account for unknown
+delivery-chain transfers separately. Do not run production concurrency loops
+or repeatedly download all ten files in one batch.
+
+The current normal employee UI has no explicit Range probe action. Formal
+Range acceptance must remain NOT_TESTED until a legitimate bounded-byte
+application/managed-credential path is provided; do not extract browser
+Bearer/cookies or use console fetch as a substitute. The candidate's isolated
+ordinary-employee fixed-revision full/Range checks are not formal Range proof.
+The governance owner may proceed one by one after the approved canary's two
+full downloads, exact hashes and post-state guards, while retaining this
+separate final-acceptance gap. See
+`/Users/vc/.zhuoyu-delivery/acceptance/content-stability-20261030/isolation/a-live-ui-acceptance-plan-20261031.json`.
 
 Rollback is a separate domain action within 24 hours and only under unchanged
 post-state CAS. It restores the old mapping, not old readability or revoked
