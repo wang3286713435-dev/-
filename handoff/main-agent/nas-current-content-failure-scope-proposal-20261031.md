@@ -1,7 +1,9 @@
 # C content generation recovery: source review and proposed boundary
 
-Status: **SOURCE_REVIEW_COMPLETE / DESIGN_CONFIRMATION_PENDING / NOT_RELEASED**.
-This is not product implementation or isolated acceptance evidence.
+Status: **NARROW_IMPLEMENTATION_IN_PROGRESS / NOT_RELEASED**.
+The human subsequently directed main not to remain overly conservative and
+to complete availability repairs promptly. Main is proceeding with the
+recommended narrow rule rather than requesting the same scope again.
 
 Base: `51cc0ab53251a9d46a3b092f7af263a36edfaaab`, the completed A release
 archive. Work stays on the separate branch
@@ -84,9 +86,12 @@ migration and queue decision, with a conservative legacy compatibility path.
 It provides clearer future provenance but has a larger schema/ownership and
 upgrade surface. Neither alternative authorizes a formal migration or release.
 
-The human has been asked once to confirm narrow isolation versus planning
-the full generation ledger. Another agent's request is not a substitute for
-that design confirmation. No product patch is claimed while it is pending.
+No full generation-ledger redesign is included. Legacy failures with missing
+path digests can be resolved at file-history level only by a later verified
+publication of that same file/project/provider, uniquely bound to current
+READY with matching source objectified metadata. This does not fabricate an
+exact snapshot of the original failed attempt. Known mismatching historical
+paths/providers and unknown completion order remain blocked.
 
 ## Security prerequisite discovered during source review
 

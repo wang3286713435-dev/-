@@ -71,6 +71,23 @@ class StorageAutopilotCandidateQueryTest {
             .contains("binding.stable_observation_count >= 2");
     }
 
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void statsAndExecutableRowsUseTheSameVerifiedPublicationScopeForHistoricalFailures() {
+        for (String method : List.of("autopilotCandidateStats", "autopilotCandidateRows")) {
+            var jdbc = mock(NamedParameterJdbcTemplate.class);
+            when(jdbc.queryForObject(any(String.class), any(MapSqlParameterSource.class), eq(Boolean.class))).thenReturn(true);
+            when(jdbc.query(any(String.class), any(MapSqlParameterSource.class), any(RowMapper.class))).thenReturn(List.of());
+            if (method.endsWith("Stats")) ReflectionTestUtils.invokeMethod(service(jdbc), method, 11L);
+            else ReflectionTestUtils.invokeMethod(service(jdbc), method, 11L, 512L, 10);
+            var query = ArgumentCaptor.forClass(String.class);
+            verify(jdbc).query(query.capture(), any(MapSqlParameterSource.class), any(RowMapper.class));
+            assertThat(query.getValue()).contains("verified_success", "published_revision", "published_binding")
+                .contains("f.logical_quarantine_record_id IS NULL")
+                .doesNotContain("COALESCE(migration.pending_or_failed, 0)");
+        }
+    }
+
     private static StorageMigrationApplicationService service(NamedParameterJdbcTemplate jdbc) {
         return new StorageMigrationApplicationService(jdbc, mock(AssetApplicationService.class),
             mock(StorageService.class), mock(AuditLogApplicationService.class), mock(PlatformTransactionManager.class),

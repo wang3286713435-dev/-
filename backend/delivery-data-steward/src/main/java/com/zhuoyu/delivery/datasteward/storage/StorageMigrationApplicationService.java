@@ -4692,6 +4692,7 @@ public class StorageMigrationApplicationService {
                   AND candidate_file_id IS NOT NULL
             ) ambiguous_file ON ambiguous_file.file_id = f.id
             WHERE binding.deleted = 0
+              AND f.logical_quarantine_record_id IS NULL
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND binding.source_state = 'SOURCE_ACTIVE'
@@ -4706,11 +4707,7 @@ public class StorageMigrationApplicationService {
                   OR object_version.storage_state = 'OBJECT_REPAIR_REQUIRED'
               )
               AND COALESCE(binding.size_bytes, 0) BETWEEN 0 AND :maxFileSizeBytes
-              AND NOT EXISTS (
-                  SELECT 1 FROM data_object_migration_tasks migration
-                  WHERE migration.file_id = f.id AND migration.deleted = 0
-                    AND migration.migration_status IN ('PENDING', 'RUNNING', 'FAILED')
-              )
+              AND %s
               AND NOT EXISTS (
                   SELECT 1
                   FROM data_objectification_job_items queue_item
@@ -4722,7 +4719,7 @@ public class StorageMigrationApplicationService {
               )
               AND ambiguous_file.file_id IS NULL
             GROUP BY f.project_id
-            """, new MapSqlParameterSource()
+            """.formatted(StorageAutopilotMigrationScope.unblockedSql()), new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("maxFileSizeBytes", QUEUE_MAX_FILE_SIZE_BYTES),
             (rs, rowNum) -> Map.entry(
@@ -4924,8 +4921,7 @@ public class StorageMigrationApplicationService {
                    CASE WHEN COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
                           AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
                         THEN 1 ELSE 0 END AS project_active,
-                   CASE WHEN object_version.file_id IS NULL
-                          AND COALESCE(migration.pending_or_failed, 0) = 0 THEN 1 ELSE 0 END AS nas_only,
+                   CASE WHEN object_version.file_id IS NULL THEN 1 ELSE 0 END AS nas_only,
                    CASE WHEN object_version.file_id IS NOT NULL THEN 1 ELSE 0 END AS active_object_version,
                    CASE
                        WHEN binding.content_state = 'CONTENT_CHANGE_READY'
@@ -4939,8 +4935,7 @@ public class StorageMigrationApplicationService {
                          )
                        THEN 1 ELSE 0
                    END AS source_refresh_allowed,
-                   CASE WHEN COALESCE(failure_pool.blocked, 0) = 1
-                          OR COALESCE(migration.failed, 0) = 1 THEN 1 ELSE 0 END AS terminal_governance_failure,
+                   CASE WHEN COALESCE(failure_pool.blocked, 0) = 1 THEN 1 ELSE 0 END AS terminal_governance_failure,
                    COALESCE(ambiguity.ambiguous, 0) AS ambiguous_governance_item,
                    CASE WHEN observation.readable = 1 AND observation.stable = 1
                           AND observation.observed_size_bytes = binding.size_bytes
@@ -4959,8 +4954,8 @@ public class StorageMigrationApplicationService {
              AND mapping.deleted = 0
              AND mapping.enabled = 1
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
-            JOIN core_user_project_roles upr
-              ON upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
+            JOIN (SELECT DISTINCT project_id FROM core_user_project_roles
+                  WHERE user_id = :userId AND deleted = 0) upr ON upr.project_id = p.id
             JOIN data_objectification_scan_observations observation
               ON observation.file_id = f.id
              AND observation.project_id = f.project_id
@@ -4978,12 +4973,6 @@ public class StorageMigrationApplicationService {
                 SELECT DISTINCT file_id FROM data_file_object_versions
                 WHERE active = 1 AND deleted = 0 AND storage_state = 'OBJECT_STORED'
             ) object_version ON object_version.file_id = f.id
-            LEFT JOIN (
-                SELECT file_id,
-                       MAX(CASE WHEN migration_status IN ('PENDING', 'RUNNING', 'FAILED') THEN 1 ELSE 0 END) AS pending_or_failed,
-                       MAX(CASE WHEN migration_status = 'FAILED' THEN 1 ELSE 0 END) AS failed
-                FROM data_object_migration_tasks WHERE deleted = 0 GROUP BY file_id
-            ) migration ON migration.file_id = f.id
             LEFT JOIN (
                 SELECT item.file_id, 1 AS blocked
                 FROM data_objectification_job_items item
@@ -5007,6 +4996,9 @@ public class StorageMigrationApplicationService {
             ) ambiguity ON ambiguity.governed_file_id = f.id
             WHERE f.project_id = :projectId
               AND f.deleted = 0
+              AND f.logical_quarantine_record_id IS NULL
+              AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
+              AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND binding.source_state = 'SOURCE_ACTIVE'
               AND binding.authority_mode = 'NAS_SOURCE'
               AND binding.source_provider = 'NAS'
@@ -5026,7 +5018,7 @@ public class StorageMigrationApplicationService {
                   object_version.file_id IS NULL
                   OR binding.content_state = 'CONTENT_CHANGE_READY'
               )
-              AND COALESCE(migration.pending_or_failed, 0) = 0
+              AND %s
               AND COALESCE(failure_pool.blocked, 0) = 0
               AND COALESCE(ambiguity.ambiguous, 0) = 0
               AND observation.readable = 1 AND observation.stable = 1
@@ -5054,7 +5046,7 @@ public class StorageMigrationApplicationService {
                 f.updated_at DESC,
                 f.id
             LIMIT :limit
-            """, new MapSqlParameterSource()
+            """.formatted(StorageAutopilotMigrationScope.unblockedSql()), new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("projectId", projectId)
             .addValue("maxFileSizeBytes", QUEUE_MAX_FILE_SIZE_BYTES)
