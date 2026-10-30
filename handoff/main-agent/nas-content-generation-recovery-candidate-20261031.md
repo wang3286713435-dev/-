@@ -119,6 +119,24 @@ separate two-MySQL-version SQL matrix.
 
 ## Formal release prerequisites, not yet executed
 
+Preliminary read-only impact checks at 02:45-02:47 found only the three known
+project512 files with both CONTENT_CHANGE_READY and FAILED history; all are
+below100MiB. The exact new executable query currently returns zero because
+the observation points to RUNNING scan9625: completeMappingScan=0 and
+sourceStateGateApplied=0. The three migrationUnblocked values are1 and queue
+blocked values0, so the repaired history predicate works while the complete
+scan gate still correctly holds. Scan9625 started02:34:55, had scanned10052
+entries by02:47:25, had0 failures and an update one second before the check;
+it was progressing, not demonstrated stuck. No source bytes were read.
+
+Evidence files under the main acceptance evidence directory:
+`formal-candidate-impact-readonly.json`, `formal-c-three-gates-readonly.json`,
+`formal-c-active-scan-readonly.json`. One initial ad-hoc read-only SQL
+extraction had a JavaScript replacement-string escaping error and was
+rejected during SQL parsing; the corrected literal substitution produced
+the recorded result. This was not an application SQL failure or a write.
+Repeat the impact/CAS checks before actual release/processing.
+
 1. Recheck current PID/JAR/config/Flyway, NAS mount, ClamAV, and active queue
    without regressing the formally accepted A10 repairs. Do not rerun A's
    immediate-release binding baseline: legitimate governance repairs have
