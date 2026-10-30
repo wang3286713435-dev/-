@@ -165,7 +165,8 @@ async function prepare() {
   assert.equal(cp('git', ['-C', REPO, 'status', '--porcelain']).trim(), '');
   assert(!fs.existsSync(ROOT), 'Fresh release directory required');
   const current = identity(OLD_LABEL, OLD_JAR, OLD_SHA); await health();
-  assert.equal(version(), '109:0:106'); idle(); trustedNas();
+  assert.equal(version(), '109:0:106'); trustedNas();
+  assert.equal(sql('SELECT autopilot_status FROM data_objectification_autopilot WHERE id=1'), 'RUNNING');
   assert.equal(stable().counts, '4/11/4/4/0');
   assert.equal(sql('SELECT status FROM visualization_bim_worker_nodes WHERE id=2'), 'PAUSED');
   const original = plist(plistPath(OLD_LABEL));
