@@ -84,7 +84,7 @@ drain请求绑定目的、runId、当前build、范围和期限；resume/abort�
 
 | 入口 | 许可必须取得的位置 | 许可持有到何时 |
 | --- | --- | --- |
-| 手工/巡检NAS扫描 | 创建PENDING任务、markRunning和首次NAS访问之前 | 递归扫描及同步完成监听、校验和富化结束 |
+| 手工/巡检NAS扫描 | 创建PENDING任务、markRunning和首次NAS访问之前 | 递归扫描、同步/异步完成监听及校验和富化实际结束 |
 | objectification queue | 领取/推进工作和正文访问之前 | 子任务扫描、镜像、发布与审计结束 |
 | Autopilot scheduler | tick最外层，覆盖sweep/reclassification/enrichment/governance/migration | 本次tick及其受托异步子工作结束 |
 | `storage-objectification-integrity:repair` | 探测/选择/启动并发修复之前 | 全部repair futures结束，不只等HTTP方法提交线程池 |
@@ -111,6 +111,8 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
 事务方法不能在方法finally里过早释放许可：若外层Spring事务尚未完成，必须等
 `afterCompletion`或等价实际事务终结点。流式响应/异步Servlet也必须等真实资源关闭，
 不是Controller返回即结束；完成事件派生的子工作要先登记后结束父工作。
+`StorageRelocationAmbiguityScanListener`这类TaskExecutor监听亦须在提交前登记并传递
+许可；不能把发布完成事件或HTTP返回当作监听已完成。
 
 “自然结束”指已处理中的请求、已领取工作和已打开的资源，不强迫空闲的分片上传会话
 在窗口内完成。未开始的块请求可收到503后续传，既有会话和排队记录不改成失败。
@@ -132,6 +134,26 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
   原进程，不能凭TTL结束自动开放。
 - 如果实现阶段证明无法用现有审计与本机控制日志安全满足幂等/恢复，停在候选设计复核，
   由main重新裁决下一迁移号；本文件不预占V110，也不偷偷改V109。
+
+控制目录中的锁对象与状态对象必须分开：
+
+```text
+maintenance/                 # 本机私密0700目录，非NAS/共享目录
+  owner.lock                 # 0600固定inode；持有期不替换、删除或重建
+  state.json                 # 0600；同文件系统原子替换
+  journal/                   # 0700；追加阶段快照，不覆盖旧收据
+```
+
+应用先安全打开`owner.lock`并持有FileChannel/FileLock，再读取/更改`state.json`。
+`owner.lock`从不作为原子rename的目标；新进程不能通过替换锁文件获得另一把“有效锁”。
+父目录、锁文件身份或权限变化、路径变成symlink、锁无效均关闭新准入并进入恢复状态。
+第二进程拿不到原稳定锁时不得启动文件Worker或根据state内容宣称自己是owner。
+
+状态写入只用同目录唯一临时文件，完整写入、验证并按本机已验证方式持久化后执行
+atomic move，再确认代次/owner关联；不支持原子替换或持久化保证时不降级为原地截断。
+状态文件可以变化，锁文件的句柄/inode必须持续不变。锁释放只发生在owner正常退出/
+受控交接，不能为“清理临时文件”删除`owner.lock`。隔离需验证替换state后第二进程
+仍拿不到锁，以及异常重启、状态回退和控制文件替换均不能打开准入。
 
 新程序显式配置 `server.shutdown=graceful` 和有界关闭等待，作为第二道HTTP保护，
 但不能用它代替后台许可计数。
@@ -165,12 +187,22 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
 
 ### 5.2 已在途HTTP自然结束
 
+- I区分`CONNECTION_ADMISSION_REDIRECTED`和`REQUESTS_CLOSED_AND_DRAINED`两阶段：
+  前者仅证明新建TCP被重定向；旧keepalive/H2连接仍可能发新请求，不能提前说全部
+  新HTTP已经503。只有下面网络与服务器工作条件均满足，才能进入后一阶段。
 - 记录原Nginx worker、旧应用PID和其已接受8080连接；待旧worker与非探针旧连接
   自然结束，探针最后一次只读health完成后自身也关闭。
 - 无法分类的长连接也保持待排空，不按“看起来是聊天/空闲”擅自排除。
   超时要求用户退出相应页面或取消本次窗口，不发送RST、不强杀连接/线程。
 - Thread.print、日志、连接数只作相互佐证；真正拒新由I完成，不能用一次线程样本
   代替I。每类公网/内网/本机入口都需实测新请求被维护响应器拒绝，未知入口仍为UNKNOWN。
+- 不能只数ESTABLISHED或只冻结安装I瞬间的已accept列表：I前PF state、半握手、
+  listen backlog稍后accept、CLOSE_WAIT/半关闭及反代取消都要纳入。无旧连接是必要
+  网络条件，不是服务器处理/repair子工作已终结的充分证明。
+- 完整性repair的普通ExecutionException会继续等待其他future，现有行为应保留。
+  父InterruptedException/不响应中断的子工作属于单独故障注入用例；未证明普通客户端
+  断开会中断父线程，也未证明现网存在孤儿上传。若旧版仍有处理或子工作，桥继续等待；
+  若无法取得其结束证明，就拒绝停旧，不能用shutdownNow名称代替await/终态证据。
 
 ### 5.3 旧程序后台正文屏障 L
 
@@ -304,6 +336,12 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
 10. Worker显式禁用、启用但自然空闲、活跃、延迟重试、过期可恢复lease、将到期cleanup、
     未归属multipart各有反例；配置解析链不完整或producer覆盖不全时返回UNKNOWN/NO-GO。
     没有通过增加L表数、取消业务或清理COS把红灯变绿。
+11. I前已有keepalive/H2在I后继续发请求、旧PF state/握手/backlog稍后accept、半关闭和
+    客户端取消分别实测；不把新TCP503等同旧连接不能再送请求。客户端断开与人工父线程
+    interrupt分开测试，未完成子工作必须阻止停旧，不能把故障注入写成已发生事故。
+12. 原子替换state不替换owner.lock；第二进程、锁路径替换/权限变化、持久化失败、
+    异常重启及状态旧代次均不能获得或恢复OPEN。确认锁之后、进程副作用之前的失锁
+    交错亦必须拒绝继续；周期心跳不单独构成完整协调证明。
 
 只有以上通过并经独立复核后，才重新生成唯一发布包、申请包含桥接维护权限的正式
 授权。先前对68f3或旧ops的回复不得挪用到新的组合候选。
@@ -329,3 +367,17 @@ HTTP过滤器只能提供一致503，不能替代服务/Worker层准入。GET也
   锁会话、事务与隐式相关锁必须按实际版本演练，不能沿用三表READ的结果推断混合L。
 
 上述为设计依据。当前没有进行桥接实验、正式锁、网关更改、服务重启或正文修复。
+
+## 11. 独审与修订状态
+
+对7365691及7413ee2增量的独立设计报告为：
+
+`/Users/vc/.zhuoyu-delivery/acceptance/content-stability-20261030/isolation/maintenance-admission-legacy-bootstrap-design-review-20261031.md`
+
+SHA `9f2e1dc5caad385b079862db53332441fa6faf3e1a48b7c5f11b6af548c1440b`。
+其结论是DESIGN_GATES_UPDATED / IMPLEMENTATION_AND_ISOLATION_PENDING / NO_FORMAL_GO，
+不是产品或旧版桥验收通过；未确认新的现网P0/P1事故。
+
+本次据此澄清稳定锁文件与原子状态文件分离，补旧TCP/H2/半关闭/backlog、异步扫描
+监听和条件性父中断的证明边界。原报告固定切片不改写；新文字亦不构成实施、环境或
+正式批准。下一步仍先由用户决定是否开发和隔离验证。
