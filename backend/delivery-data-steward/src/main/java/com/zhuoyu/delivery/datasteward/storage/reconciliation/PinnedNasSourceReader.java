@@ -40,10 +40,15 @@ class PinnedNasSourceReader {
     }
 
     InputStream open(Path root, Path file, long size, long mtimeMillis) throws IOException {
+        return open(root, file, size, mtimeMillis, SameContentReadRepairPolicy.MAX_BYTES);
+    }
+
+    InputStream open(Path root, Path file, long size, long mtimeMillis, long maxBytes) throws IOException {
         Path helper = verifiedCode(helperPath, helperSha, false);
         Path python = verifiedCode(pythonPath, pythonSha, true);
         require(file.startsWith(root) && !file.equals(root) && size > 0
-            && size <= SameContentReadRepairPolicy.MAX_BYTES, "READ_REPAIR_SOURCE_OUTSIDE_MAPPING");
+            && maxBytes > 0 && maxBytes <= 100L * 1024 * 1024 && size <= maxBytes,
+            "READ_REPAIR_SOURCE_OUTSIDE_MAPPING");
         var request = new LinkedHashMap<String, Object>();
         request.put("root", root.toString());
         request.put("path", file.toString());

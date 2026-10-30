@@ -9,6 +9,15 @@ import org.junit.jupiter.api.Test;
 
 class StorageObjectificationQueuePolicyTest {
 
+    @Test
+    void recoveredContentSafetyHasStableRetryAndQuarantineSemantics() {
+        var policy=new StorageObjectificationQueuePolicy();
+        assertThat(policy.classify("STORAGE_CONTENT_SCANNER_UNAVAILABLE").retryDisposition()).isEqualTo("AUTO_RETRY");
+        assertThat(policy.classify("STORAGE_CONTENT_SOURCE_CHANGED").retryDisposition()).isEqualTo("WAIT_SOURCE_STABILITY");
+        assertThat(policy.classify("STORAGE_CONTENT_SAFETY_REJECTED").retryDisposition()).isEqualTo("GOVERNANCE_REQUIRED");
+        assertThat(policy.classify("STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED").retryDisposition()).isEqualTo("GOVERNANCE_REQUIRED");
+    }
+
     private final StorageObjectificationQueuePolicy policy = new StorageObjectificationQueuePolicy();
 
     @Test

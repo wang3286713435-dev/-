@@ -96,6 +96,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -196,6 +198,12 @@ public class StorageMigrationApplicationService {
     private final Map<Long, Instant> pausedLongRuns = new ConcurrentHashMap<>();
     private volatile Instant objectificationRunPausedAt;
     private volatile ObjectificationInfrastructureSnapshot cachedInfrastructureSnapshot;
+    private NasGenerationContentSafetyVerifier generationContentSafety;
+
+    @Autowired(required = false)
+    void configureGenerationContentSafety(NasGenerationContentSafetyVerifier verifier) {
+        this.generationContentSafety = verifier;
+    }
 
     @Value("${delivery.storage.objectification.minimum-free-bytes:107374182400}")
     private long minimumObjectificationFreeBytes;
@@ -6570,7 +6578,9 @@ public class StorageMigrationApplicationService {
                 auditMigrationFile(projectId, fileId, userId, "storage.migration.file.skipped", "ALREADY_STORED");
                 return;
             }
+            NasGenerationContentSafetyVerifier.Proof safety = verifyRecoveredGeneration(file, userId, batchId, rowId);
             StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
+            if (safety != null) safety.requireSameMirror(mirror);
             Long objectId = publishMirroredObject(file, mirror, userId);
             boolean reused = mirror.reusedStorageObjectId() != null;
             String resultCode = reused ? "REUSED_PROJECT_OBJECT" : "MIRRORED";
@@ -6588,6 +6598,25 @@ public class StorageMigrationApplicationService {
             markRowFailed(rowId, "STORAGE_MIGRATION_FAILED", "对象存储镜像迁移失败。");
             auditMigrationFile(projectId, fileId, userId, "storage.migration.file.failed", "STORAGE_MIGRATION_FAILED");
         }
+    }
+
+    private NasGenerationContentSafetyVerifier.Proof verifyRecoveredGeneration(
+        FileAssetResponse file, Long userId, Long batchId, Long rowId
+    ) {
+        Boolean failedHistory = jdbcTemplate.queryForObject("""
+            SELECT EXISTS (SELECT 1 FROM data_object_migration_tasks
+              WHERE project_id=:projectId AND file_id=:fileId AND deleted=0 AND migration_status='FAILED')
+            """,new MapSqlParameterSource("projectId",file.projectId()).addValue("fileId",file.fileId()),Boolean.class);
+        if (!Boolean.TRUE.equals(failedHistory)) return null;
+        if (generationContentSafety == null) throw new BusinessException("STORAGE_CONTENT_SCANNER_UNAVAILABLE",
+            "源内容安全校验未就绪，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
+        var safety = generationContentSafety.verify(file.projectId(),file.fileId());
+        auditLogApplicationService.record(file.projectId(),MODULE_CODE,"storage.objectification.content-safety.verified",
+            "FILE",String.valueOf(file.fileId()),userId,Map.of("taskBatchId",batchId,"taskRowId",rowId,
+                "sourceBindingId",safety.sourceBindingId(),"sourceRowVersion",safety.sourceRowVersion(),
+                "sizeBytes",safety.sizeBytes(),"checksum",safety.checksum(),"scanner","CLAMAV",
+                "observedAt",safety.observedAt().toString()));
+        return safety;
     }
 
     private void logUnexpectedMigrationFailure(Long rowId, Long fileId, Exception exception) {

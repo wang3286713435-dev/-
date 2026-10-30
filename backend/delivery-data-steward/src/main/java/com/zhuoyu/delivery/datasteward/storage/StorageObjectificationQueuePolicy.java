@@ -16,8 +16,11 @@ final class StorageObjectificationQueuePolicy {
             case "STORAGE_MIGRATION_VERIFY_FAILED", "STORAGE_MIGRATION_CHECKSUM_FAILED",
                  "OBJECT_UPLOAD_VERIFY_FAILED" ->
                 new FailureDecision("INTEGRITY_CHECK", "AUTO_RETRY");
+            case "STORAGE_CONTENT_SCANNER_UNAVAILABLE", "STORAGE_CONTENT_VERIFICATION_UNAVAILABLE" ->
+                new FailureDecision("CONTENT_SCANNER_TEMPORARY", "AUTO_RETRY");
             case "STORAGE_SOURCE_SNAPSHOT_CHANGED", "STORAGE_SOURCE_NOT_STABLE",
-                 "STORAGE_SOURCE_NOT_READY" ->
+                 "STORAGE_SOURCE_NOT_READY", "STORAGE_CONTENT_SOURCE_CHANGED",
+                 "STORAGE_CONTENT_SOURCE_NOT_READY" ->
                 new FailureDecision("SOURCE_CHANGED", "WAIT_SOURCE_STABILITY");
             case "ASSET_FILE_NOT_READABLE", "SOURCE_MISSING", "SOURCE_UNREADABLE" ->
                 new FailureDecision("SOURCE_UNREADABLE", "GOVERNANCE_REQUIRED");
@@ -30,8 +33,10 @@ final class StorageObjectificationQueuePolicy {
                 new FailureDecision("PERMISSION_DENIED", "GOVERNANCE_REQUIRED");
             case "STORAGE_MIGRATION_TARGET_PROVIDER_INVALID", "STORAGE_SOURCE_UNSUPPORTED" ->
                 new FailureDecision("UNSUPPORTED_SOURCE", "GOVERNANCE_REQUIRED");
-            case "STORAGE_MIGRATION_FILE_TOO_LARGE" ->
+            case "STORAGE_MIGRATION_FILE_TOO_LARGE", "STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED" ->
                 new FailureDecision("SAFETY_LIMIT", "GOVERNANCE_REQUIRED");
+            case "STORAGE_CONTENT_SAFETY_REJECTED", "STORAGE_CONTENT_SCAN_INCOMPLETE" ->
+                new FailureDecision("CONTENT_SAFETY", "GOVERNANCE_REQUIRED");
             case "STORAGE_MIGRATION_FILE_NOT_ACTIVE", "SOURCE_MISSING_CONFIRMED",
                  "SOURCE_RETIRED", "LEDGER_GOVERNANCE_REQUIRED" ->
                 new FailureDecision("LEDGER_GOVERNANCE", "GOVERNANCE_REQUIRED");
