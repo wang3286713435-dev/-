@@ -130,7 +130,7 @@ SHA-256:
 `391a39081ff46d856cd11ab262e0a089f96228f541762a27b9917c699673181e`.
 Verdict: PASS_STATIC_SCOPED_CHANGE, no new confirmed P0/P1. That review did
 not execute tests or accept the final JAR/four-chain runtime evidence; the
-latter independent review is separate and still pending here.
+latter independent review is separate, as recorded below.
 
 Inherited transport limits remain explicit: Java sends the body before
 reading the reply. Early limit/RST can therefore become generic unavailable,
@@ -138,3 +138,23 @@ which retains the existing finite AUTO_RETRY policy. Read SO_TIMEOUT does
 not establish a write deadline. Existing fake-server tests reply only after
 the terminator, so they do not cover early RST. No claim that every limit is
 precisely classified or that writes are bounded follows from this candidate.
+
+## Independent Saved-Artifact Review
+
+The final artifact/evidence report was read in full and its SHA verified:
+`/Users/vc/.zhuoyu-delivery/acceptance/content-stability-20261030/isolation/scanner-classification-final-artifact-independent-review-20261031.md`
+SHA-256:
+`386fe10e59acf8927d948f9aed03b02d36610c432769fe15059fbb89780decd8`.
+Verdict: PASS_SAVED_SCANNER_CLASSIFICATION_EVIDENCE_WITH_LIMITS, no newly
+confirmed P0/P1. The reviewer independently hashed the 91,832,300-byte new
+JAR once, checked 70 evidence members/3,161,775 bytes, and compared all six
+full and six Range actual/expected pairs (414 client response body bytes).
+The 48 related tests are included in, not additional to, the 3,557 total.
+
+This is saved-artifact verification, not another test run or formal GO.
+It retains the first mutable-target prehash/spawn gap, absence of a separate
+outer-exit receipt and daemon-configuration dump for these four runs,
+PROJECT_ADMIN fixture scope, post-work drain scope and inherited transport
+limitations. No evidence requires repeating the completed chains merely to
+erase these qualified limits. NOT_RELEASED, legacy I/L NO_FORMAL_GO and
+whole-project NOT_ACCEPTED remain unchanged.
