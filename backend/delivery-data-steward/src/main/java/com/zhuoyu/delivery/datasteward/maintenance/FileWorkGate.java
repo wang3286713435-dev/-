@@ -65,7 +65,8 @@ public final class FileWorkGate {
     }
 
     public synchronized Binding bind(Permit permit) {
-        if (!verifyOwner() || permit == null || permit.owner() != this || permit.closeRequested
+        if (!verifyOwner() || mode == Mode.RECOVERY_REQUIRED
+            || permit == null || permit.owner() != this || permit.closeRequested
             || !active.containsKey(permit.id)) {
             throw unavailable();
         }

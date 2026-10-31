@@ -27,6 +27,7 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
     public record State(long epoch, String runId, String ownerIdentity, FileWorkGate.Mode mode) { }
 
     private static final int MAX_STATE_BYTES = 16 * 1024;
+    private static final int MAX_JOURNAL_RECORDS = 10_000;
     private final Path directory;
     private final Path lockPath;
     private final Path statePath;
@@ -90,6 +91,7 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
             try {
                 requirePrivateFile(statePath);
             } catch (NoSuchFileException missing) {
+                validateJournal(Optional.empty());
                 return Optional.empty();
             }
             if (Files.size(statePath) > MAX_STATE_BYTES) throw invalid();
@@ -97,6 +99,7 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
                 .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .readValue(Files.readAllBytes(statePath));
             validate(state);
+            validateJournal(Optional.of(state));
             return Optional.of(state);
         } catch (IOException failure) {
             throw new IllegalStateException("Maintenance control state is unreadable", failure);
@@ -173,6 +176,40 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
 
     private record StateIdentity(Object fileKey, long size, String sha256) { }
 
+    private void validateJournal(Optional<State> current) throws IOException {
+        java.util.Map<Long, State> receipts = new java.util.HashMap<>();
+        try (var entries = Files.newDirectoryStream(journal)) {
+            for (Path entry : entries) {
+                if (receipts.size() >= MAX_JOURNAL_RECORDS) throw invalid();
+                String name = entry.getFileName().toString();
+                if (!name.matches("[0-9]{20}-[0-9a-f]{64}\\.json")) throw invalid();
+                requirePrivateFile(entry);
+                if (Files.size(entry) > MAX_STATE_BYTES) throw invalid();
+                byte[] bytes = Files.readAllBytes(entry);
+                State receipt = mapper.readerFor(State.class)
+                    .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(bytes);
+                validate(receipt);
+                String expectedName;
+                try {
+                    expectedName = String.format(java.util.Locale.ROOT, "%020d-%s.json", receipt.epoch(),
+                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+                } catch (java.security.NoSuchAlgorithmException unavailable) {
+                    throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+                }
+                if (!expectedName.equals(name) || receipts.put(receipt.epoch(), receipt) != null) throw invalid();
+            }
+        }
+        if (current.isEmpty()) {
+            if (!receipts.isEmpty()) throw invalid();
+            return;
+        }
+        State state = current.get();
+        if (state.epoch() != receipts.size() || !state.equals(receipts.get(state.epoch()))) throw invalid();
+        for (long epoch = 1; epoch <= state.epoch(); epoch++) {
+            if (!receipts.containsKey(epoch)) throw invalid();
+        }
+    }
+
     private Optional<StateIdentity> stateIdentity() throws IOException {
         try { requirePrivateFile(statePath); }
         catch (NoSuchFileException missing) { return Optional.empty(); }
@@ -187,7 +224,8 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
     }
 
     private static void validate(State state) {
-        if (state == null || state.epoch() <= 0 || state.mode() == null || state.ownerIdentity() == null
+        if (state == null || state.epoch() <= 0 || state.epoch() > MAX_JOURNAL_RECORDS
+            || state.mode() == null || state.ownerIdentity() == null
             || state.ownerIdentity().isBlank() || state.ownerIdentity().length() > 128
             || !UUID.fromString(state.runId()).toString().equals(state.runId())) throw invalid();
     }

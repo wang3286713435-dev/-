@@ -185,4 +185,16 @@ class FileWorkGateTest {
         assertThatThrownBy(stream::close).isInstanceOf(java.io.IOException.class);
         assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
     }
+
+    @Test
+    void aPersistenceFailureCannotLetPreviouslyQueuedWorkBegin() {
+        var gate = new FileWorkGate(FileWorkGate.Mode.OPEN, 0L,
+            state -> { throw new IllegalStateException("isolated persistence failure"); }, () -> { });
+        var queued = gate.enter(FileWorkGate.Kind.ASYNC);
+        gate.drain();
+        try {
+            assertThatThrownBy(() -> gate.bind(queued)).isInstanceOf(BusinessException.class);
+        } finally { queued.close(); }
+        assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+    }
 }
