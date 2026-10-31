@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.datasteward.fieldupload.FieldContentSafetyScanner;
 import com.zhuoyu.delivery.datasteward.fieldupload.FieldUploadScannerProperties;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -117,6 +118,19 @@ class NasGenerationContentSafetyVerifierTest {
             return FieldContentSafetyScanner.ScanResult.rejected("MALWARE","fixture rejection");
         }).when(scanner).scan(any(),any(),any(),any());
         assertThatThrownBy(()->verifier().verify(512,103588)).hasMessageContaining("源内容安全校验未完成");
+    }
+
+    @Test void engineCapacityFailurePreservesItsCodeAndDeletesTheUnpublishableReplay() throws Exception {
+        Path scanTemp=root.resolve("scan-temp");properties.setTemporaryDirectory(scanTemp);
+        doAnswer(invocation->{
+            ((java.io.InputStream)invocation.getArgument(0)).transferTo(OutputStream.nullOutputStream());
+            return FieldContentSafetyScanner.ScanResult.coverageExceeded();
+        }).when(scanner).scan(any(),any(),any(),any());
+        assertThatThrownBy(()->verifier().prepare(512,103588))
+            .isInstanceOfSatisfying(BusinessException.class, failure->
+                assertThat(failure.getCode()).isEqualTo("STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED"));
+        try(var files=Files.list(scanTemp)) {assertThat(files.toList()).isEmpty();}
+        assertThat(Files.readString(file)).isEqualTo("AC1027 isolated current generation");
     }
 
     @Test void wrongScannerModeDoesNotReadTheSource() throws Exception {

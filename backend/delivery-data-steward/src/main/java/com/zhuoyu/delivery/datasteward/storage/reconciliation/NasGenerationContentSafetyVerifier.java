@@ -125,6 +125,8 @@ public class NasGenerationContentSafetyVerifier {
                     int read=in.read(bytes,offset,length);if(read>0)scanned[0]+=read;return read;
                 }
             }) { result=scanner.scan(input,file.getFileName().toString(),contentType,size); }
+            require(result==null || !FieldContentSafetyScanner.ScanResult.COVERAGE_EXCEEDED_CODE.equals(result.code()),
+                "STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
             require(result!=null && result.decision()!=FieldContentSafetyScanner.Decision.UNAVAILABLE,
                 "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
             require(result.decision()==FieldContentSafetyScanner.Decision.SAFE,"STORAGE_CONTENT_SAFETY_REJECTED");

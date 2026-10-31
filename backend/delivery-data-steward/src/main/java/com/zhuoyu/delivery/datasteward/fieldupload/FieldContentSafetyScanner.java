@@ -15,6 +15,16 @@ public interface FieldContentSafetyScanner {
 
     record ScanResult(Decision decision, String code, String message) {
 
+        public static final String COVERAGE_EXCEEDED_CODE = "FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED";
+
+        public static ScanResult coverageExceeded() {
+            return new ScanResult(
+                Decision.UNAVAILABLE,
+                COVERAGE_EXCEEDED_CODE,
+                "文件超出当前安全检查能力，暂不可发布，请联系管理员"
+            );
+        }
+
         public static ScanResult safe() {
             return new ScanResult(Decision.SAFE, null, "文件内容检查通过");
         }

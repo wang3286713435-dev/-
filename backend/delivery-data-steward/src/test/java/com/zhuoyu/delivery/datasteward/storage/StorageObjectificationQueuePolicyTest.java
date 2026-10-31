@@ -16,6 +16,9 @@ class StorageObjectificationQueuePolicyTest {
         assertThat(policy.classify("STORAGE_CONTENT_SOURCE_CHANGED").retryDisposition()).isEqualTo("WAIT_SOURCE_STABILITY");
         assertThat(policy.classify("STORAGE_CONTENT_SAFETY_REJECTED").retryDisposition()).isEqualTo("GOVERNANCE_REQUIRED");
         assertThat(policy.classify("STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED").retryDisposition()).isEqualTo("GOVERNANCE_REQUIRED");
+        var coverage=policy.classify("STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+        assertThat(coverage.failureCategory()).isEqualTo("SAFETY_LIMIT");
+        assertThat(policy.canManuallyRetry(coverage.retryDisposition())).isFalse();
     }
 
     private final StorageObjectificationQueuePolicy policy = new StorageObjectificationQueuePolicy();

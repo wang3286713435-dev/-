@@ -69,6 +69,10 @@ public final class ClamAvFieldContentSafetyScanner implements FieldContentSafety
                 return scannerUnavailable("恶意内容检查服务返回不完整，上传已安全中止");
             }
             String normalized = response.value().trim().toUpperCase(Locale.ROOT);
+            if (normalized.matches("^STREAM: HEURISTICS\\.LIMITS\\.EXCEEDED(?:\\.[A-Z0-9_]+)* FOUND$")
+                || normalized.matches("^INSTREAM SIZE LIMIT EXCEEDED\\.? ERROR$")) {
+                return ScanResult.coverageExceeded();
+            }
             if (normalized.matches("^STREAM: .+ FOUND$")) {
                 return ScanResult.rejected(
                     "FIELD_UPLOAD_MALWARE_DETECTED",

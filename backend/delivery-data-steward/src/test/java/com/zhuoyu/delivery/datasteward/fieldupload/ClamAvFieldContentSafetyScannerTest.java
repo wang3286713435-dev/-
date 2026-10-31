@@ -11,6 +11,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ClamAvFieldContentSafetyScannerTest {
 
@@ -53,6 +55,35 @@ class ClamAvFieldContentSafetyScannerTest {
             server.await();
             assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.REJECTED);
             assertThat(result.code()).isEqualTo("FIELD_UPLOAD_MALWARE_DETECTED");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MaxFileSize", "MaxScanSize", "MaxRecursion", "MaxFiles"})
+    void reportsEngineCoverageLimitWithoutCallingTheFileMalicious(String limit) throws Exception {
+        byte[] payload = "isolated-limit-fixture".getBytes(StandardCharsets.US_ASCII);
+        try (FakeClamAvServer server = new FakeClamAvServer(
+            "stream: Heuristics.Limits.Exceeded." + limit + " FOUND\0", 0)) {
+            var scanner = new ClamAvFieldContentSafetyScanner("127.0.0.1", server.port(), 500, 500);
+            var result = scanner.scan(new ByteArrayInputStream(payload), "file.bin",
+                "application/octet-stream", (long) payload.length);
+            server.await();
+            assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.UNAVAILABLE);
+            assertThat(result.code()).isEqualTo("FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED");
+            assertThat(result.message()).doesNotContain("MaxFileSize", "Heuristics", "病毒");
+        }
+    }
+
+    @Test
+    void reportsACompleteStreamLimitReplyAsCoverageExceeded() throws Exception {
+        byte[] payload = "isolated-limit-fixture".getBytes(StandardCharsets.US_ASCII);
+        try (FakeClamAvServer server = new FakeClamAvServer("INSTREAM size limit exceeded. ERROR\0", 0)) {
+            var scanner = new ClamAvFieldContentSafetyScanner("127.0.0.1", server.port(), 500, 500);
+            var result = scanner.scan(new ByteArrayInputStream(payload), "file.bin",
+                "application/octet-stream", (long) payload.length);
+            server.await();
+            assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.UNAVAILABLE);
+            assertThat(result.code()).isEqualTo("FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED");
         }
     }
 
