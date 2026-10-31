@@ -41,4 +41,47 @@ class FileMaintenanceControlServiceTest {
             assertThat(runtime.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
         }
     }
+
+    @Test
+    void anAuthorizedDrainStillClosesAdmissionWhenTheAuditIntentFails() {
+        try (var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), "c".repeat(64))) {
+            runtime.gate().resume(runtime.gate().snapshot().rowVersion());
+            var audit = mock(AuditLogApplicationService.class);
+            var transactions = mock(PlatformTransactionManager.class);
+            when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+            var service = new FileMaintenanceControlService(runtime, mock(SystemRoleApplicationService.class),
+                mock(AuthorizationMutationLockService.class), audit, transactions);
+            doThrow(new IllegalStateException("isolated audit failure")).when(audit).record(isNull(),
+                eq("data-steward"), eq("file.maintenance.intent"), eq("FILE_MAINTENANCE"),
+                eq(runtime.runId()), anyLong(), any());
+            var command = new FileMaintenanceControlService.Command(runtime.runId(), runtime.buildSha256(),
+                runtime.gate().snapshot().rowVersion());
+
+            assertThatThrownBy(() -> service.drain(1L, command)).isInstanceOf(RuntimeException.class);
+            assertThat(runtime.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
+        }
+    }
+
+    @Test
+    void aDrainCommitFailureStillWaitsForExistingWorkAndRejectsNewWork() {
+        try (var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), "d".repeat(64))) {
+            runtime.gate().resume(runtime.gate().snapshot().rowVersion());
+            var existing = runtime.gate().enter(FileWorkGate.Kind.NAS_SCAN);
+            var transactions = mock(PlatformTransactionManager.class);
+            when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+            doThrow(new IllegalStateException("isolated commit failure")).when(transactions).commit(any());
+            var service = new FileMaintenanceControlService(runtime, mock(SystemRoleApplicationService.class),
+                mock(AuthorizationMutationLockService.class), mock(AuditLogApplicationService.class), transactions);
+            var command = new FileMaintenanceControlService.Command(runtime.runId(), runtime.buildSha256(),
+                runtime.gate().snapshot().rowVersion());
+            try {
+                assertThatThrownBy(() -> service.drain(1L, command)).isInstanceOf(RuntimeException.class);
+                assertThat(runtime.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.DRAINING);
+                assertThat(runtime.gate().snapshot().activeWork()).isEqualTo(1);
+                assertThatThrownBy(() -> runtime.gate().enter(FileWorkGate.Kind.HTTP_CONTENT))
+                    .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+            } finally { existing.close(); }
+            assertThat(runtime.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
+        }
+    }
 }

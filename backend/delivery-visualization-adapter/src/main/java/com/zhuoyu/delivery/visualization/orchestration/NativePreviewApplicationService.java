@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.visualization.orchestration;
 
+import com.zhuoyu.delivery.datasteward.storage.ResourceHandoff;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
@@ -326,13 +328,15 @@ public class NativePreviewApplicationService {
             ticketRecord.userId(), ticketRecord.fileId());
         StorageService.StoredResource stored = storageService.openStoredObject(
             artifact.storageObjectId(), artifact.contentType());
-        repository.markTicketUsed(ticketRecord.id());
-        auditLogApplicationService.record(ticketRecord.projectId(), MODULE_CODE,
-            "visualization.artifact.open", "PREVIEW_ARTIFACT", String.valueOf(artifact.id()),
-            ticketRecord.userId(), Map.of("fileId", artifact.fileId(), "ticketId", ticketRecord.id()));
-        return new ArtifactContent(
-            stored.resource(), artifact.contentType(), stored.contentLength(), artifactFileName(file.fileName(), artifact),
-            ticketRecord.traceId());
+        return ResourceHandoff.complete(stored.resource(), () -> {
+            repository.markTicketUsed(ticketRecord.id());
+            auditLogApplicationService.record(ticketRecord.projectId(), MODULE_CODE,
+                "visualization.artifact.open", "PREVIEW_ARTIFACT", String.valueOf(artifact.id()),
+                ticketRecord.userId(), Map.of("fileId", artifact.fileId(), "ticketId", ticketRecord.id()));
+            return new ArtifactContent(
+                stored.resource(), artifact.contentType(), stored.contentLength(), artifactFileName(file.fileName(), artifact),
+                ticketRecord.traceId());
+        });
     }
 
     private void validateGlbHeader(StorageService.StoredResource stored) {

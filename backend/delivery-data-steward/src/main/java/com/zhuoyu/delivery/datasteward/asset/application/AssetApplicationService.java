@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.asset.application;
 
 import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
 import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+import com.zhuoyu.delivery.datasteward.storage.ResourceHandoff;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
@@ -1695,24 +1696,26 @@ public class AssetApplicationService {
             recordFileAccessAudit(file, "asset.file.access.failed", row.userId(), exception.getCode());
             throw exception;
         }
-        fileAccessTicketRepository.markUsed(row.id());
-        String actionCode = accessOpenActionCode(row.action(), row.downloadMode());
-        recordFileAccessAudit(file, actionCode, row.userId(), "ticket=" + row.id(), storedResource);
-        return new FileAccessResource(
-            storedResource.resource(),
-            storedResource.contentType(),
-            "PREVIEW".equalsIgnoreCase(row.action()) ? "inline" : "attachment",
-            file.fileName(),
-            storedResource.contentLength(),
-            row.traceId(),
-            row.downloadMode(),
-            storedResource.storageStatus(),
-            storedResource.readSource(),
-            storedResource.fallbackUsed(),
-            storedResource.fallbackReason(),
-            storedResource.storageHealth(),
-            storedResource.objectReadable()
-        );
+        return ResourceHandoff.complete(storedResource.resource(), () -> {
+            fileAccessTicketRepository.markUsed(row.id());
+            String actionCode = accessOpenActionCode(row.action(), row.downloadMode());
+            recordFileAccessAudit(file, actionCode, row.userId(), "ticket=" + row.id(), storedResource);
+            return new FileAccessResource(
+                storedResource.resource(),
+                storedResource.contentType(),
+                "PREVIEW".equalsIgnoreCase(row.action()) ? "inline" : "attachment",
+                file.fileName(),
+                storedResource.contentLength(),
+                row.traceId(),
+                row.downloadMode(),
+                storedResource.storageStatus(),
+                storedResource.readSource(),
+                storedResource.fallbackUsed(),
+                storedResource.fallbackReason(),
+                storedResource.storageHealth(),
+                storedResource.objectReadable()
+            );
+        });
     }
 
     private PreparedAccessRead prepareAccessRead(FileAssetResponse file, String action) {

@@ -20,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Profile("!bim-worker-gateway")
 @ConditionalOnProperty(name = "delivery.file-maintenance.enabled", havingValue = "true")
 public class FileMaintenanceControlService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileMaintenanceControlService.class);
     public record Command(@NotBlank String runId, @NotBlank String buildSha256, @Positive long expectedVersion) { }
     public record Status(String runId, String buildSha256, FileWorkGate.Snapshot work) { }
     private final FileMaintenanceRuntime runtime;
@@ -41,13 +42,39 @@ public class FileMaintenanceControlService {
 
     public Status status(long actorId) { roles.requireSuperAdmin(actorId); return current(); }
 
-    public synchronized Status drain(long actorId, Command command) { return change(actorId, command, false); }
-    public synchronized Status resume(long actorId, Command command) { return change(actorId, command, true); }
-
-    private Status change(long actorId, Command command, boolean resume) {
+    public synchronized Status drain(long actorId, Command command) {
         roles.requireSuperAdmin(actorId);
         requireCurrent(command);
-        String action = resume ? "RESUME" : "DRAIN";
+        boolean[] changed = {false};
+        try {
+            transaction.executeWithoutResult(status -> {
+                authorization.lockSuperAdminMutex();
+                authorization.lockUsersForSuperAdminMutation(List.of(actorId));
+                roles.requireSuperAdmin(actorId);
+                requireCurrent(command);
+                var result = runtime.gate().drain();
+                changed[0] = true;
+                // Closing is safe before audit; opening below requires a committed intent first.
+                audit.record(null, "data-steward", "file.maintenance.intent", "FILE_MAINTENANCE",
+                    runtime.runId(), actorId, Map.of("action", "DRAIN", "expectedVersion", command.expectedVersion(),
+                        "buildSha256", runtime.buildSha256()));
+                audit.record(null, "data-steward", "file.maintenance.result", "FILE_MAINTENANCE",
+                    runtime.runId(), actorId, Map.of("action", "DRAIN", "mode", result.mode().name(),
+                        "rowVersion", result.rowVersion()));
+            });
+        } catch (RuntimeException failure) {
+            if (!changed[0]) throw failure;
+            logAuditFailure(actorId, "DRAIN");
+            throw auditUnavailable();
+        }
+        return current();
+    }
+    public synchronized Status resume(long actorId, Command command) { return resumeAuthorized(actorId, command); }
+
+    private Status resumeAuthorized(long actorId, Command command) {
+        roles.requireSuperAdmin(actorId);
+        requireCurrent(command);
+        String action = "RESUME";
         transaction.executeWithoutResult(status -> {
             authorization.lockSuperAdminMutex();
             authorization.lockUsersForSuperAdminMutation(List.of(actorId));
@@ -64,8 +91,7 @@ public class FileMaintenanceControlService {
                 authorization.lockUsersForSuperAdminMutation(List.of(actorId));
                 roles.requireSuperAdmin(actorId);
                 requireCurrent(command);
-                FileWorkGate.Snapshot result = resume
-                    ? runtime.gate().resume(command.expectedVersion()) : runtime.gate().drain();
+                FileWorkGate.Snapshot result = runtime.gate().resume(command.expectedVersion());
                 changed[0] = true;
                 audit.record(null, "data-steward", "file.maintenance.result", "FILE_MAINTENANCE",
                     runtime.runId(), actorId,
@@ -74,8 +100,8 @@ public class FileMaintenanceControlService {
         } catch (RuntimeException failure) {
             if (!changed[0]) throw failure;
             runtime.gate().drain();
-            throw new BusinessException("FILE_MAINTENANCE_AUDIT_UNAVAILABLE",
-                "维护审计暂不可用，文件处理保持关闭，请联系管理员。", HttpStatus.SERVICE_UNAVAILABLE);
+            logAuditFailure(actorId, action);
+            throw auditUnavailable();
         }
         return current();
     }
@@ -90,4 +116,15 @@ public class FileMaintenanceControlService {
     }
 
     private Status current() { return new Status(runtime.runId(), runtime.buildSha256(), runtime.gate().snapshot()); }
+
+    private static BusinessException auditUnavailable() {
+        return new BusinessException("FILE_MAINTENANCE_AUDIT_UNAVAILABLE",
+            "维护审计暂不可用，文件处理保持关闭，请联系管理员。", HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    private void logAuditFailure(long actorId, String action) {
+        var state = runtime.gate().snapshot();
+        log.error("File maintenance audit unavailable action={} actor={} run={} version={} mode={}",
+            action, actorId, runtime.runId(), state.rowVersion(), state.mode());
+    }
 }

@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.integration.collaboration;
 
+import com.zhuoyu.delivery.datasteward.storage.ResourceHandoff;
+
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileAccessTargetGateway;
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileCommandGateway;
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileQueryGateway;
@@ -862,15 +864,17 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
             grant.storageObjectId(), "application/zip", grant.sizeBytes(), grant.checksum(),
             range.offset(), range.length()
         );
-        if (content.totalLength() != grant.sizeBytes()
-            || content.offset() != range.offset()
-            || content.contentLength() != range.length()) {
-            throw resourceNotFound();
-        }
-        return new UnifiedFileCommandGateway.ZipContent(
-            content.resource(), "application/zip", content.totalLength(),
-            content.offset(), content.contentLength()
-        );
+        return ResourceHandoff.complete(content.resource(), () -> {
+            if (content.totalLength() != grant.sizeBytes()
+                || content.offset() != range.offset()
+                || content.contentLength() != range.length()) {
+                throw resourceNotFound();
+            }
+            return new UnifiedFileCommandGateway.ZipContent(
+                content.resource(), "application/zip", content.totalLength(),
+                content.offset(), content.contentLength()
+            );
+        });
     }
 
     private void validateZipTaskSources(Long projectId, UUID taskUuid) {

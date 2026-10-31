@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.visualization.bimlw.preview;
 
+import com.zhuoyu.delivery.datasteward.storage.ResourceHandoff;
+
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -399,13 +401,15 @@ public class BimLwPreviewShareService {
             artifact.storageObjectId(), artifact.contentType(), artifact.sizeBytes(),
             artifact.checksum(), range.offset(), range.length()
         );
-        auditRead(access, "bim_lw.preview.public.resource.read", Map.of(
-            "artifactCode", artifact.artifactCode().name(),
-            "partial", rangeHeader != null && !rangeHeader.isBlank()
-        ));
-        return new BimLwV2ViewerAccessService.AuthorizedArtifact(
-            resource, rangeHeader != null && !rangeHeader.isBlank()
-        );
+        return ResourceHandoff.complete(resource.resource(), () -> {
+            auditRead(access, "bim_lw.preview.public.resource.read", Map.of(
+                "artifactCode", artifact.artifactCode().name(),
+                "partial", rangeHeader != null && !rangeHeader.isBlank()
+            ));
+            return new BimLwV2ViewerAccessService.AuthorizedArtifact(
+                resource, rangeHeader != null && !rangeHeader.isBlank()
+            );
+        });
     }
 
     @Transactional
