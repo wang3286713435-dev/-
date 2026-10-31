@@ -54,8 +54,13 @@ Build/repackage logs are retained in the same acceptance directory.
 
 ## Real Isolated Publication Tests
 
-Each run used the frozen candidate, `--maintenance`, fresh MySQL 8.4, owned
-MinIO, real owned ClamAV and candidate HTTP 18184. Each fresh database
+Each run preflight-checked the same candidate content SHA-256 and used
+`--maintenance`, fresh MySQL 8.4, owned MinIO, real owned ClamAV and candidate
+HTTP 18184. The first file-limit run launched the checked JAR from
+`backend/delivery-app/target/delivery-app-1.0.0-SNAPSHOT.jar`; the remaining
+three launched the 0400 frozen artifact path above. This is identical
+preflight-checked content, not four launches from one immutable path.
+Each fresh database
 asserted Flyway `109:0:106` (maximum/failed/history rows). No new migration.
 
 |Scenario|Run directory under acceptance|PASS groups|
@@ -116,3 +121,20 @@ file/embedded/archive coverage, a validated capacity profile, ordinary mirror
 path scan unification, and the real-content repair/acceptance batches.
 The observed 101 MiB custom tail-canary evidence must not be described as
 complete arbitrary-format or multi-gigabyte malware coverage.
+
+## Independent Static Review
+
+The fixed `dca8692` static review was read in full and its SHA verified:
+`/Users/vc/.zhuoyu-delivery/acceptance/content-stability-20261030/isolation/scanner-limit-classification-dca8692-independent-review-20261031.md`
+SHA-256:
+`391a39081ff46d856cd11ab262e0a089f96228f541762a27b9917c699673181e`.
+Verdict: PASS_STATIC_SCOPED_CHANGE, no new confirmed P0/P1. That review did
+not execute tests or accept the final JAR/four-chain runtime evidence; the
+latter independent review is separate and still pending here.
+
+Inherited transport limits remain explicit: Java sends the body before
+reading the reply. Early limit/RST can therefore become generic unavailable,
+which retains the existing finite AUTO_RETRY policy. Read SO_TIMEOUT does
+not establish a write deadline. Existing fake-server tests reply only after
+the terminator, so they do not cover early RST. No claim that every limit is
+precisely classified or that writes are bounded follows from this candidate.
