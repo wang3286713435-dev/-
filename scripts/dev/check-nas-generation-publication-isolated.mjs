@@ -166,6 +166,7 @@ try{
   if(maintenance){
     const status=await request('/api/data-steward/file-maintenance');
     assert.equal(status.status,200,status.text);assert.equal(status.payload.data.work.mode,'QUIESCENT');
+    const currentUser=await request('/api/core/users/me');assert.equal(currentUser.status,200,currentUser.text);
     assert.equal((await request('/api/data-steward/file-maintenance',undefined,employee)).status,403);
     const scansBefore=sql('SELECT COUNT(*) FROM data_asset_scan_tasks');
     const denied=await request('/api/data-steward/assets/nas-scans',{rootCode:'ISOLATED_GENERATION',rootPath:sourceRoot,projectId:505,recursive:true});
