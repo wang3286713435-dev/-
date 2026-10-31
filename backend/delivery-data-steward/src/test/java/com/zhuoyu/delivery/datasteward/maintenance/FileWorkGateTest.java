@@ -171,4 +171,18 @@ class FileWorkGateTest {
             .submit(() -> { })).isInstanceOf(java.util.concurrent.RejectedExecutionException.class);
         assertThat(gate.drain().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
     }
+
+    @Test
+    void aFailedStreamCloseCannotBeReportedAsSuccessfullyQuiescent() throws Exception {
+        var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
+        var stream = gate.openStream(() -> new java.io.ByteArrayInputStream(new byte[]{1}) {
+            @Override public void close() throws java.io.IOException {
+                throw new java.io.IOException("isolated close failure");
+            }
+        });
+        gate.drain();
+
+        assertThatThrownBy(stream::close).isInstanceOf(java.io.IOException.class);
+        assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+    }
 }

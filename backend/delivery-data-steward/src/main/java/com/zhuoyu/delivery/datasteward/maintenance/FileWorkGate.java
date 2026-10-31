@@ -94,15 +94,21 @@ public final class FileWorkGate {
         Permit permit = enter(Kind.SOURCE_IO);
         try (Binding ignored = bind(permit)) {
             java.io.InputStream stream = opener.open();
-            return new java.io.FilterInputStream(stream) {
+            java.io.InputStream tracked = new java.io.FilterInputStream(stream) {
                 private final java.util.concurrent.atomic.AtomicBoolean closed =
                     new java.util.concurrent.atomic.AtomicBoolean();
                 @Override public void close() throws java.io.IOException {
                     if (closed.compareAndSet(false, true)) {
-                        try { super.close(); } finally { permit.close(); }
+                        try { super.close(); }
+                        catch (java.io.IOException | RuntimeException | Error failure) {
+                            synchronized (FileWorkGate.this) { recover(); }
+                            throw failure;
+                        } finally { permit.close(); }
                     }
                 }
             };
+            synchronized (this) { permit.rollbackResource = tracked; }
+            return tracked;
         } catch (Exception | Error failure) { permit.close(); throw failure; }
     }
 
@@ -296,6 +302,7 @@ public final class FileWorkGate {
         private final long id;
         private boolean closeRequested;
         private int transactionHolds;
+        private java.io.InputStream rollbackResource;
 
         private Permit(long id) {
             this.id = id;
@@ -353,10 +360,27 @@ public final class FileWorkGate {
 
         @Override
         public void afterCompletion(int status) {
+            List<java.io.InputStream> abandoned = new ArrayList<>();
             synchronized (FileWorkGate.this) {
                 if (completed) return;
                 completed = true;
+                if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                    for (Permit permit : participants) {
+                        if (!permit.closeRequested && permit.rollbackResource != null) {
+                            abandoned.add(permit.rollbackResource);
+                        }
+                    }
+                    if (status == TransactionSynchronization.STATUS_UNKNOWN) recover();
+                }
+            }
+            // I/O must not run under the admission monitor: close callbacks can wait on other work.
+            for (java.io.InputStream stream : abandoned) {
+                try { stream.close(); }
+                catch (Exception failure) { synchronized (FileWorkGate.this) { recover(); } }
+            }
+            synchronized (FileWorkGate.this) {
                 for (Permit permit : participants) {
+                    permit.rollbackResource = null;
                     permit.transactionHolds--;
                     if (permit.closeRequested && permit.transactionHolds == 0) {
                         release(permit.id);
