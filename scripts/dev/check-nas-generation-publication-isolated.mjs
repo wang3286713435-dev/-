@@ -5,6 +5,7 @@ import net from 'node:net';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {assertPartialRead} from './nas-small-read-assertions.mjs';
 
 process.umask(0o077);
 const repo=path.resolve(import.meta.dirname,'../..');
@@ -23,8 +24,11 @@ for(const dir of [priv,sourceRoot,objects,`${root}/evidence`])fs.mkdirSync(dir,{
 const cp=(bin,args,options={})=>execFileSync(bin,args,{encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,stdio:['pipe','pipe','pipe'],...options});
 const save=(name,value)=>fs.writeFileSync(`${root}/evidence/${name}.json`,JSON.stringify(value,null,2)+'\n',{mode:0o600});
 const harnessBytes=fs.readFileSync(import.meta.filename),harnessSha256=hash(harnessBytes);
+const assertionBytes=fs.readFileSync(new URL('./nas-small-read-assertions.mjs',import.meta.url));
+const assertionModuleSha256=hash(assertionBytes);
 fs.writeFileSync(`${root}/evidence/executed-harness.mjs`,harnessBytes,{flag:'wx',mode:0o400});
-save('harness-identity',{sha256:harnessSha256,bytes:harnessBytes.length,capturedAt:new Date().toISOString(),scenario});
+fs.writeFileSync(`${root}/evidence/nas-small-read-assertions.mjs`,assertionBytes,{flag:'wx',mode:0o400});
+save('harness-identity',{sha256:harnessSha256,assertionModuleSha256,bytes:harnessBytes.length,capturedAt:new Date().toISOString(),scenario});
 const secrets=[];
 const secret=()=>{const s=randomBytes(24).toString('hex');secrets.push(s);return s};
 const password=secret(),dbPassword=secret(),access=secret(),minioSecret=secret();
@@ -50,6 +54,7 @@ const mc=args=>cp('docker',['run','--rm','--pull=never','--network',`container:$
   '--mount',`type=bind,src=${objects},dst=/fixtures,readonly`,'--entrypoint','mc','minio/mc:RELEASE.2025-04-16T18-13-26Z',...args],
   {env:{...process.env,MC_HOST_isolated:`http://${access}:${minioSecret}@127.0.0.1:9000`}});
 let bodyBytes=0;
+const readEvidence=[];
 async function request(route,body,token=bearer,headers={}){
   const r=await fetch(base+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{ }),...headers},
     body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(90000)});
@@ -75,13 +80,33 @@ async function scan(){
 }
 async function download(revision,namespace,expected){
   const handle='lrh_'+hash(`${namespace}:R:${revision}`);
-  const decision=await request(`/api/data-steward/file-delivery/projects/505/files/800001/revisions/${handle}/download-decisions`,{},employee,{'Idempotency-Key':randomUUID()});
+  return downloadFrom(`/api/data-steward/file-delivery/projects/505/files/800001/revisions/${handle}/download-decisions`,
+    `fixed-${revision}`,expected);
+}
+async function downloadFrom(route,label,expected){
+  assert(/^(fixed-[0-9]+|current)$/.test(label));
+  const decision=await request(route,{},employee,{'Idempotency-Key':randomUUID()});
   assert.equal(decision.status,200,decision.text);
   const url=decision.payload.data.downloadUrl;assert(url.startsWith('/api/'));
-  const response=await fetch(base+url,{signal:AbortSignal.timeout(15000)});assert.equal(response.status,200);
-  const bytes=Buffer.from(await response.arrayBuffer());bodyBytes+=bytes.length;assert.equal(hash(bytes),hash(expected));
-  const range=await fetch(base+url,{headers:{Range:'bytes=0-7'},signal:AbortSignal.timeout(15000)});
-  assert.equal(range.status,206);assert.equal((await range.arrayBuffer()).byteLength,8);bodyBytes+=8;
+  const response=await fetch(base+url,{signal:AbortSignal.timeout(15000)});
+  const bytes=Buffer.from(await response.arrayBuffer());bodyBytes+=bytes.length;
+  const offset=17,length=16;assert(expected.length>=offset+length);
+  const range=await fetch(base+url,{headers:{Range:`bytes=${offset}-${offset+length-1}`},signal:AbortSignal.timeout(15000)});
+  const partial=Buffer.from(await range.arrayBuffer());bodyBytes+=partial.length;
+  for(const [suffix,content] of [['expected',expected],['actual',bytes],
+    ['range-expected',expected.subarray(offset,offset+length)],['range-actual',partial]]){
+    fs.writeFileSync(`${root}/evidence/read-${label}-${suffix}.bin`,content,{flag:'wx',mode:0o600});
+  }
+  const headers=r=>Object.fromEntries(['content-type','content-length','content-range','accept-ranges','cache-control']
+    .map(name=>[name,r.headers.get(name)]));
+  const evidence={label,decisionRoute:route,downloadUrlSha256:hash(url),
+    full:{status:response.status,headers:headers(response),bytes:bytes.length,sha256:hash(bytes),expectedSha256:hash(expected)},
+    range:{status:range.status,headers:headers(range),offset,length,bytes:partial.length,
+      sha256:hash(partial),expectedSha256:hash(expected.subarray(offset,offset+length))}};
+  save(`read-${label}`,evidence);readEvidence.push(evidence);
+  assert.equal(response.status,200);assert.equal(response.headers.get('content-length'),String(expected.length));
+  assert.deepEqual(bytes,expected);
+  assertPartialRead(range.status,range.headers,partial,expected,offset,length);
   return url;
 }
 try{
@@ -140,6 +165,7 @@ try{
   await wait(async()=>{if(app.exitCode!==null)throw Object.assign(Error('Candidate stopped before health'),{fatal:true});return(await fetch(base+'/actuator/health',{signal:AbortSignal.timeout(3000)})).ok},'candidate');
   assert.equal(sql("SELECT CONCAT_WS(':',MAX(CAST(version AS UNSIGNED)),SUM(success=0),COUNT(*)) FROM flyway_schema_history"),'109:0:106');
   const api=await(await fetch(base+'/v3/api-docs',{signal:AbortSignal.timeout(30000)})).json();openApiSha256=hash(JSON.stringify(api));
+  fs.writeFileSync(`${root}/evidence/runtime-openapi.json`,JSON.stringify(api),{flag:'wx',mode:0o600});
   fs.writeFileSync(`${root}/evidence/generated-contract-check.log`,cp('pnpm',['--dir','packages/platform-contracts','check:generated'],
     {cwd:repo,env:{...process.env,PLATFORM_OPENAPI_URL:base+'/v3/api-docs'}}),{mode:0o600});
   const bcrypt=cp('htpasswd',['-inBC','10','fixture'],{input:password+'\n'}).trim().split(':').slice(1).join(':');
@@ -278,7 +304,12 @@ try{
   assert.equal(sql("SELECT COUNT(*) FROM core_audit_logs WHERE project_id=505 AND target_id='800001' AND action_code='storage.objectification.content-safety.verified'"),'1');
   pass('one real ClamAV-verified queue publication under ten concurrent ticks; historical failures retained');
   await download(800001,namespace,old);const latestUrl=await download(revision,namespace,fresh);
-  pass('ordinary employee old V1 and new current revision return separate exact bytes and Range 206');
+  pass('fixed V1 and fixed new revision return exact full bytes and exact Range slice/Content-Range');
+  assert.equal(Number(sql('SELECT current_revision_id FROM data_file_resources WHERE id=800001')),revision);
+  await downloadFrom('/api/data-steward/file-delivery/projects/505/files/800001/download-decisions','current',fresh);
+  save('current-pointer',{fileId:800001,currentRevision:revision,expectedChecksum:hash(fresh),
+    oldRevision:800001,oldChecksum:hash(old)});
+  pass('separate current-version entry returns the current pointer bytes, not the historical fixed revision');
   await scan();await scan();await request('/api/data-steward/storage-objectification-autopilot:tick',{confirmed:true});
   assert.equal(sql('SELECT COUNT(*) FROM data_objectification_jobs WHERE deleted=0'),'1');
   assert.equal(sql('SELECT COUNT(*) FROM data_file_revisions WHERE file_id=800001'),'2');assert.equal(digestRows(),history);
@@ -307,6 +338,7 @@ try{
   }
   assert(bodyBytes<50000000);assert.deepEqual(await formal(),formalBefore);
   save('result',{status:'PASS',jarSha256:expectedSha,openApiSha256,harnessSha256,groups:results,scans,oldRevision:800001,newRevision:revision,bodyBytes,
+    assertionModuleSha256,readEvidence,
     formalBefore,formalAfter:await formal(),formalWrites:0,released:false,maintenanceEnabled:maintenance,
     scope:'ISOLATED_FULL_PUBLICATION_AND_FIXED_READS'});
   }
