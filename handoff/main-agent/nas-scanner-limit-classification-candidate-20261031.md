@@ -1,0 +1,118 @@
+# Scanner Capacity Classification Candidate
+
+Status: ISOLATION_PASS / NOT_RELEASED.
+
+Owned branch: `codex/nas-scanner-limit-classification-20261031`.
+No shared dirty main edits, formal switch, schema change or size-cap increase.
+
+## Exact Sequence
+
+1. `16da2ce38ef461f304243c786f70ea515eb4fd65`: isolated scanner boundary
+   experiment, protocol tests and retained failed-hypothesis evidence.
+2. `dca8692e519cbf5000c9695fd5a9fe133dd400d2`: capacity classification,
+   existing NAS coverage-code mapping, TDD and narrow design.
+3. `08dfc7bf9c856763be1747b8e0edbcdab9787bbb`: real scanner file/transport
+   limit scenarios added to the owned publication harness.
+
+Only three production files changed: ClamAvFieldContentSafetyScanner,
+FieldContentSafetyScanner and NasGenerationContentSafetyVerifier.
+The queue policy itself is unchanged; its existing capacity disposition was
+verified. No OpenAPI shape, generated DTO or consumer backport is required.
+
+## Behaviour
+
+Complete protocol replies `stream: Heuristics.Limits.Exceeded.* FOUND` and
+`INSTREAM size limit exceeded. ERROR` now fail closed with UNAVAILABLE and
+`FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED`, instead of falsely reporting malware
+or silently losing the capacity reason. The public message contains neither
+engine internals nor paths. Genuine malware remains REJECTED.
+
+NAS generation verification maps this to the existing
+`STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED`. Queue classification remains
+SAFETY_LIMIT/GOVERNANCE_REQUIRED; blind automatic/manual queue retry is not
+enabled. Source bytes, identities, prior successful versions and objects are
+not modified by a rejected verification. Replay files are deleted on failure.
+Unreceived or incomplete responses, timeouts and socket failures remain
+generic scanner-unavailable, because their precise cause is not established.
+
+## Build and Tests
+
+Product commit `dca8692` built with `backend/./mvnw clean package`:
+10 reactor modules SUCCESS; 3,557 tests, failures 0, errors 0, skipped 190.
+The six focused scanner/verifier/queue/upload suites account for 48 tests,
+all zero failures/errors. Three new behaviours were observed red then green:
+engine limit falsely labelled malware; transport limit reason lost; NAS
+capacity reason lost. The 6 Node protocol/Range assertion tests also passed.
+
+Frozen candidate:
+`/Users/vc/.zhuoyu-delivery/acceptance/nas-scanner-classification-20261031/delivery-app-dca8692.jar`
+SHA-256:
+`adab8e0883143989f650a22301216260c503fc7c2bfe26827d9085f1d4c422bf`.
+Mode 0400. Clean-tree `-DskipTests package` at `08dfc7b` reproduced that exact
+hash; the latter command is not a second full test run.
+Build/repackage logs are retained in the same acceptance directory.
+
+## Real Isolated Publication Tests
+
+Each run used the frozen candidate, `--maintenance`, fresh MySQL 8.4, owned
+MinIO, real owned ClamAV and candidate HTTP 18184. Each fresh database
+asserted Flyway `109:0:106` (maximum/failed/history rows). No new migration.
+
+|Scenario|Run directory under acceptance|PASS groups|
+|---|---|---|
+|Scanner file limit|nas-publication-1793409794373-0bb53d|3|
+|Scanner transport limit|nas-publication-1793409850929-a71fb2|3|
+|Normal publication/current/fixed reads|nas-publication-1793409921053-120f55|8|
+|Malware rejection|nas-publication-1793409977925-975ca4|3|
+
+The two capacity runs deliberately set one owned scanner limit to **32
+bytes**, not 32 MiB. Their tiny 67-byte synthetic PDF fixtures exercised the
+real production Java scanner/NAS/queue path without expensive source reads.
+Both emitted the coverage code and GOVERNANCE_REQUIRED, retained one old
+revision and one physical object, preserved historical migration rows,
+returned exact old bytes and Range slice, and left no scan replay behind.
+The malware run still emitted STORAGE_CONTENT_SAFETY_REJECTED.
+
+The positive run proved one new immutable revision under ten concurrent
+ticks, repeat idempotency, separate current and two fixed-version complete
+reads, actual bytes 17--32/Content-Range, cross-project/revoked-ticket refusal,
+and authenticated maintenance cold start/drain/resume.
+Synthetic PDFs are byte-level fixtures, not real engineering-preview proof.
+The employee fixture is PROJECT_ADMIN, not a minimum-role acceptance claim.
+This is not an in-flight business-stream drain or whole-NAS test.
+
+All 17 assertion groups passed. Four runtime OpenAPI documents (parsed and
+JSON-serialized snapshots, not raw HTTP transport) had SHA-256
+`e6017d8453c55edac333adcab0b71ece2b3dc5cd7e659ae11468802f4d671e5d`.
+All four generated-contract drift checks passed. Harness SHA-256:
+`2d0b430252bef8c304210b2bf004ff67b20973b5d4f802a4c1474ec90a8b6224`.
+
+Aggregate evidence:
+`/Users/vc/.zhuoyu-delivery/acceptance/nas-scanner-classification-20261031/isolation-summary.json`
+SHA-256:
+`da47b51fb82111a81a1e46a5177d6d42061c7fb50b9275c8c08db9d9fe673003`.
+It binds all retained result/cleanup/body/log/script member hashes. Run
+evidence, artifact and logs are frozen 0400. All four process exits were 0
+as observed by the execution tool; no separate outer-exit receipt is claimed.
+
+## Formal and Remaining Gates
+
+All four before/after formal fingerprints retained PID 72572, health UP,
+command SHA-256
+`783638c9c7e0af386ecb7699e858f1f75738a4742fab8c39d3a79697a9357341`.
+All owned containers/private fixtures were removed; 18184 is released.
+No formal SCAN/INSTREAM, business-table write, NAS/MinIO/COS body operation,
+Worker activation or model action was performed. Background formal activity
+was not globally frozen and is not claimed globally unchanged.
+
+The sealed G artifact `2bc93a32...` remains unchanged. Do not replace its
+manifest/JAR authorization with this newer `adab8e08...` artifact.
+First legacy I/L bridge remains unimplemented/unvalidated and this candidate
+is not a formal GO. No formal capacity settings or old governance rows have
+been repaired by these local changes.
+
+Still separate work: all-format discovery, zero-byte semantics, full large
+file/embedded/archive coverage, a validated capacity profile, ordinary mirror
+path scan unification, and the real-content repair/acceptance batches.
+The observed 101 MiB custom tail-canary evidence must not be described as
+complete arbitrary-format or multi-gigabyte malware coverage.
