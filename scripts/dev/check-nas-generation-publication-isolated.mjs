@@ -10,7 +10,8 @@ import {assertPartialRead} from './nas-small-read-assertions.mjs';
 process.umask(0o077);
 const repo=path.resolve(import.meta.dirname,'../..');
 const [jar,expectedSha,scenario='positive']=process.argv.slice(2);
-assert(['positive','malware','scanner-unavailable','source-replaced-after-scan'].includes(scenario));
+assert(['positive','malware','scanner-unavailable','source-replaced-after-scan',
+  'scanner-file-limit','scanner-stream-limit'].includes(scenario));
 const maintenance=process.argv[5]==='--maintenance';
 assert(!process.argv[5]||maintenance,'Unknown isolated publication option');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -121,7 +122,10 @@ try{
   own(storeContainer,['--env','MINIO_ROOT_USER','--env','MINIO_ROOT_PASSWORD','--publish',`${lanIp}::9000`,'minio/minio:RELEASE.2025-04-22T22-12-26Z','server','/data']);
   await wait(async()=>(await fetch(`http://${lanIp}:${port(storeContainer,'9000/tcp')}/minio/health/ready`)).ok,'owned MinIO');
   mc(['mb',`isolated/${bucket}`]);
-  fs.writeFileSync(`${priv}/clamd.conf`,'Foreground yes\nTCPSocket 3310\nTCPAddr 0.0.0.0\nDatabaseDirectory /var/lib/clamav\nTemporaryDirectory /tmp\nStreamMaxLength 100M\nMaxScanSize 400M\nMaxFileSize 100M\nReadTimeout 60\n',{mode:0o600});
+  const streamMax=scenario==='scanner-stream-limit'?'32':'100M';
+  const fileMax=scenario==='scanner-file-limit'?'32':'100M';
+  fs.writeFileSync(`${priv}/clamd.conf`,
+    `Foreground yes\nTCPSocket 3310\nTCPAddr 0.0.0.0\nDatabaseDirectory /var/lib/clamav\nTemporaryDirectory /tmp\nStreamMaxLength ${streamMax}\nMaxScanSize 400M\nMaxFileSize ${fileMax}\nAlertExceedsMax yes\nReadTimeout 60\n`,{mode:0o600});
   const avPort=await freePort();
   own(avContainer,['--publish',`127.0.0.1:${avPort}:3310`,'--mount','type=volume,src=zhuoyu-datahub-clamav-db,dst=/var/lib/clamav,readonly',
     '--mount',`type=bind,src=${priv}/clamd.conf,dst=/etc/clamd-isolated.conf,readonly`,'--entrypoint','/usr/sbin/clamd',
@@ -268,10 +272,13 @@ try{
     await releaseScanGate();
   }
   if(scenario!=='positive'){
-    const expectedCode=scenario==='malware'?'STORAGE_CONTENT_SAFETY_REJECTED':scenario==='scanner-unavailable'?'STORAGE_CONTENT_SCANNER_UNAVAILABLE':'STORAGE_CONTENT_SOURCE_CHANGED';
+    const coverageLimited=['scanner-file-limit','scanner-stream-limit'].includes(scenario);
+    const expectedCode=coverageLimited?'STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED':
+      scenario==='malware'?'STORAGE_CONTENT_SAFETY_REJECTED':scenario==='scanner-unavailable'?'STORAGE_CONTENT_SCANNER_UNAVAILABLE':'STORAGE_CONTENT_SOURCE_CHANGED';
     await wait(()=>sql('SELECT COALESCE(failure_code,\'\') FROM data_objectification_job_items WHERE file_id=800001')===expectedCode,'content-safety rejection');
     const observed=JSON.parse(sql("SELECT JSON_OBJECT('failureCode',failure_code,'itemStatus',item_status,'retryDisposition',retry_disposition) FROM data_objectification_job_items WHERE file_id=800001 ORDER BY id DESC LIMIT 1"));
     assert.equal(observed.failureCode,expectedCode);
+    if(coverageLimited)assert.equal(observed.retryDisposition,'GOVERNANCE_REQUIRED');
     if(sourceReplacement){
       const audit=JSON.parse(sql("SELECT JSON_OBJECT('action',action_code,'checksum',JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.checksum')),'observedAt',JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.observedAt')),'createdAt',created_at) FROM core_audit_logs WHERE action_code='storage.objectification.content-safety.verified' ORDER BY id DESC LIMIT 1"));
       assert.equal(audit.checksum,hash(fresh));
