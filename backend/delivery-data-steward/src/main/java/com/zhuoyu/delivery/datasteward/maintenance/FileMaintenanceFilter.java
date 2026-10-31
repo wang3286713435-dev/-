@@ -36,7 +36,8 @@ public class FileMaintenanceFilter extends OncePerRequestFilter {
 
     @Override protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        return !path.startsWith("/api/") || EXEMPT.contains(path);
+        return !path.startsWith("/api/") || EXEMPT.contains(path)
+            || ("GET".equals(request.getMethod()) && "/api/core/users/me".equals(path));
     }
 
     @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,

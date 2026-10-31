@@ -11,6 +11,22 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 class FileMaintenanceFilterTest {
     @Test
+    void theCurrentUserBootstrapRemainsAvailableWithoutOpeningProfileWrites() throws Exception {
+        var gate = new FileWorkGate(FileWorkGate.Mode.QUIESCENT);
+        var filter = new FileMaintenanceFilter(gate, new ObjectMapper().findAndRegisterModules());
+        var calls = new AtomicInteger();
+        var response = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("GET", "/api/core/users/me"), response,
+            (incoming, outgoing) -> calls.incrementAndGet());
+        assertThat(calls.get()).isEqualTo(1);
+        var write = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("PATCH", "/api/core/users/me"), write,
+            (incoming, outgoing) -> calls.incrementAndGet());
+        assertThat(write.getStatus()).isEqualTo(503);
+        assertThat(calls.get()).isEqualTo(1);
+    }
+
+    @Test
     void aServletTimeoutIsNotMistakenForACompletedBody() throws Exception {
         var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
         var filter = new FileMaintenanceFilter(gate, new ObjectMapper().findAndRegisterModules());
