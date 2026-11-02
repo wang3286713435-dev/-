@@ -27,8 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.InOrder;
@@ -54,54 +52,6 @@ class ProjectTeamReconciliationServiceTest {
 
     @Mock
     private ProjectSessionInvalidationService sessionInvalidationService;
-
-    @Test
-    void repairsTheExistingProvenAutomaticObserverWithoutGrantingAdministratorAndInvalidatesOldSessions() {
-        long project=503,user=19,memberId=61,initializer=7;
-        var member=ProjectMembership.activeInternal(memberId,project,user,initializer);
-        var observer=ProjectRole.system(48L,project,SystemRoleCode.OBSERVER);
-        var participant=ProjectRole.system(43L,project,SystemRoleCode.PARTICIPANT);
-        when(projectSpaceRepository.findByProjectIdForUpdate(project)).thenReturn(Optional.of(activeSpace(project,initializer)));
-        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(project,List.of(user)))
-            .thenReturn(List.of(new CoreProjectMemberRole(user,"PARTICIPANT")));
-        when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(project,user)).thenReturn(Optional.of(member));
-        when(projectRoleRepository.findActiveForMemberForUpdate(project,memberId)).thenReturn(List.of(observer));
-        when(projectAuditService.provesUntouchedAutomaticObserver(project,memberId,List.of("PARTICIPANT"))).thenReturn(true);
-        when(projectRoleRepository.requireByCode(project,"PARTICIPANT")).thenReturn(participant);
-        when(projectMembershipRepository.incrementAuthVersion(project,memberId)).thenReturn(true);
-
-        var result=service().reconcileMember(project,user);
-
-        assertThat(result.outcome().name()).isEqualTo("DEFAULT_ROLE_ALIGNED");
-        assertThat(result.authorizationChanged()).isTrue();
-        verify(projectRoleRepository).replaceAssignments(project,memberId,List.of(participant.id()),initializer);
-        verify(projectMembershipRepository).incrementAuthVersion(project,memberId);
-        verify(sessionInvalidationService).invalidateMember(project,memberId);
-        verify(projectAuditService).record(project,null,MEMBER_ROLES_REPLACE,PROJECT_MEMBER,memberId,
-            new ChangeDetails(Map.of("roles",List.of("OBSERVER")),Map.of("roles",List.of("PARTICIPANT")),
-                "CANONICAL_CORE_ROLE_REALIGNED","SYSTEM_RECONCILIATION"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings={"EXPLICIT_VERSION","CUSTOM_ROLE","MULTIPLE_ROLES","NO_PROOF"})
-    void preservesExplicitOrUnprovenExistingMemberAssignments(String kind) {
-        long project=503,user=19,memberId=61,initializer=7;
-        var member=new ProjectMembership(memberId,project,user,null,ProjectMembership.MemberType.INTERNAL,
-            ProjectMembership.Status.ACTIVE,"EXPLICIT_VERSION".equals(kind)?2:1,initializer,null);
-        var observer=ProjectRole.system(48L,project,SystemRoleCode.OBSERVER);
-        if("CUSTOM_ROLE".equals(kind)) observer=new ProjectRole(48L,project,"OBSERVER","custom",null,
-            ProjectRole.Type.CUSTOM,ProjectRole.Status.ACTIVE);
-        var roles="MULTIPLE_ROLES".equals(kind)
-            ?List.of(observer,ProjectRole.system(43L,project,SystemRoleCode.PARTICIPANT)):List.of(observer);
-        when(projectSpaceRepository.findByProjectIdForUpdate(project)).thenReturn(Optional.of(activeSpace(project,initializer)));
-        when(coreProjectMembershipSource.lockActiveProjectMembersInOrder(project,List.of(user)))
-            .thenReturn(List.of(new CoreProjectMemberRole(user,"PARTICIPANT")));
-        when(projectMembershipRepository.findInternalByProjectAndUserForUpdate(project,user)).thenReturn(Optional.of(member));
-        when(projectRoleRepository.findActiveForMemberForUpdate(project,memberId)).thenReturn(roles);
-        assertThat(service().reconcileMember(project,user).outcome()).isEqualTo(ProjectTeamReconciliationService.Outcome.UNCHANGED);
-        verify(projectMembershipRepository,never()).incrementAuthVersion(project,memberId);
-        verify(sessionInvalidationService,never()).invalidateMember(project,memberId);
-    }
 
     @Test
     void createsUnknownCoreRoleAsObserverWithInitializerAttributionAndSystemAudit() {

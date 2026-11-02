@@ -1,5 +1,22 @@
 # Canonical Project Member Role Compatibility
 
+## Revocation and Safe Replacement
+
+The automatic fallback repair described below was withdrawn after independent
+review found P1: the old management endpoint silently no-ops when an owner saves
+the same OBSERVER role, without changing authVersion or recording an audit. The
+historical proof therefore cannot distinguish an explicit restriction from an
+untouched automatic fallback. `f25fa77` and its JAR are REVOKED_P1 / NOT_RELEASED.
+Its automatic repair code and associated tests have been removed from the next
+candidate. The text below is retained as historical evidence, not approval.
+
+The replacement retains only `0eaa939`'s canonical mapper. Existing assignments
+are never automatically upgraded. Acceptance must demonstrate a fresh ordinary
+canonical member's correct default, then use the existing project-owner role
+API to explicitly confirm PARTICIPANT for the same isolated historical member,
+including session invalidation/audit. That explicit action is not represented
+as an automatic backfill. No maintenance route or new role inference is added.
+
 Candidate only. No migration, formal restart, permission seed or business SQL.
 
 ## Actual Failure

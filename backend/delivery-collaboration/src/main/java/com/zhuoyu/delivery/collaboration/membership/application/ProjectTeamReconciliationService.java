@@ -156,13 +156,6 @@ public class ProjectTeamReconciliationService {
             if (!mapping.projectAdmin() && hasOwner) {
                 return removeProjectOwner(space, member, roles, mapping);
             }
-            if(member.memberType()==ProjectMembership.MemberType.INTERNAL && member.authVersion()==1
-                && mapping.defaultRole()!=SystemRoleCode.OBSERVER && mapping.unknownRoleCodes().isEmpty()
-                && roles.size()==1 && roles.getFirst().type()==ProjectRole.Type.SYSTEM
-                && SystemRoleCode.OBSERVER.code().equals(roles.getFirst().code())
-                && projectAuditService.provesUntouchedAutomaticObserver(projectId,member.id(),coreRoleCodes)) {
-                return alignProvenAutomaticFallback(space,member,mapping);
-            }
             return new MemberReconciliationResult(member.id(), Outcome.UNCHANGED, false);
         }
 
@@ -198,18 +191,6 @@ public class ProjectTeamReconciliationService {
         );
         recordUnknownRoleFallback(projectId, created.id(), coreRoleCodes, mapping);
         return new MemberReconciliationResult(created.id(), Outcome.CREATED, false);
-    }
-
-    private MemberReconciliationResult alignProvenAutomaticFallback(ProjectSpace space,ProjectMembership member,
-        CoreProjectRoleMapper.Mapping mapping) {
-        var role=projectRoleRepository.requireByCode(space.projectId(),mapping.defaultRole().code());
-        projectRoleRepository.replaceAssignments(space.projectId(),member.id(),List.of(role.id()),space.initializedBy());
-        requireAuthorizationIncrement(space.projectId(),member.id());
-        sessionInvalidationService.invalidateMember(space.projectId(),member.id());
-        projectAuditService.record(space.projectId(),null,MEMBER_ROLES_REPLACE,PROJECT_MEMBER,member.id(),
-            new ChangeDetails(Map.of("roles",List.of("OBSERVER")),Map.of("roles",List.of(role.code())),
-                "CANONICAL_CORE_ROLE_REALIGNED",SYSTEM_SOURCE));
-        return new MemberReconciliationResult(member.id(),Outcome.DEFAULT_ROLE_ALIGNED,true);
     }
 
     private static Map<Long, List<String>> groupCoreRoles(List<CoreProjectMemberRole> sourceRoles) {
@@ -419,7 +400,6 @@ public class ProjectTeamReconciliationService {
         CREATED,
         UNCHANGED,
         OWNER_ALIGNED,
-        DEFAULT_ROLE_ALIGNED,
         DISABLED,
         RESTORED,
         ABSENT
