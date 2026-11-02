@@ -638,16 +638,16 @@ class NasCopyCleanupReferenceInspectorTest {
             if (schema != null) admin.execute("DROP DATABASE `" + schema + "`");
         }
 
-        @Test void realCurrentCatalogIsTheExactTwentyTwoPlusOwnItemButMissingRealV114Retains() {
+        @Test void realUnionCatalogIncludesTheActualContentEvidenceForeignKey() {
             var actual = sql.queryForList("""
                 SELECT CONCAT(TABLE_NAME,' ',COLUMN_NAME,' ',CONSTRAINT_NAME)
                 FROM information_schema.KEY_COLUMN_USAGE
                 WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_SCHEMA=DATABASE()
                   AND REFERENCED_TABLE_NAME='data_storage_objects'
                 """, String.class);
-            var expected = catalog().stream().filter(row -> !row.get("table_name").equals("data_file_content_evidence"))
+            var expected = catalog().stream()
                 .map(row -> row.get("table_name") + " " + row.get("column_name") + " " + row.get("constraint_name")).toList();
-            assertThat(actual).containsExactlyInAnyOrderElementsOf(expected).hasSize(23);
+            assertThat(actual).containsExactlyInAnyOrderElementsOf(expected).hasSize(24);
             var raw = sql.queryForList("""
                 SELECT CONCAT(c.TABLE_NAME,'.',c.COLUMN_NAME)
                 FROM information_schema.COLUMNS c
@@ -662,13 +662,28 @@ class NasCopyCleanupReferenceInspectorTest {
             assertThat(raw).containsExactlyInAnyOrderElementsOf(rawColumns().stream()
                 .map(row -> row.get("table_name") + "." + row.get("column_name")).toList());
             assertThat(sql.queryForObject("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()"
-                + " AND TABLE_NAME='data_file_content_evidence'", Long.class)).isZero();
+                + " AND TABLE_NAME='data_file_content_evidence'", Long.class)).isEqualTo(1);
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
             var result = transaction.execute(status -> new NasCopyCleanupReferenceInspector(
                 new NamedParameterJdbcTemplate(source), Clock.fixed(NOW, ZoneOffset.UTC))
                 .inspect(7, 9, target(), NOW.minusSeconds(60), null, null));
-            assertThat(result.reasonCode()).isEqualTo("NAS_COPY_REFERENCE_CATALOG_CHANGED");
+            assertThat(result.reasonCode()).isEqualTo("NAS_COPY_TARGET_CHANGED");
+        }
+
+        @Test void aMissingRealEvidenceConstraintStillRetainsBeforeAnyTargetRead() {
+            sql.execute("ALTER TABLE data_file_content_evidence DROP FOREIGN KEY fk_content_evidence_object");
+            try {
+                var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
+                transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+                var result = transaction.execute(status -> new NasCopyCleanupReferenceInspector(
+                    new NamedParameterJdbcTemplate(source), Clock.fixed(NOW, ZoneOffset.UTC))
+                    .inspect(7, 9, target(), NOW.minusSeconds(60), null, null));
+                assertThat(result.reasonCode()).isEqualTo("NAS_COPY_REFERENCE_CATALOG_CHANGED");
+            } finally {
+                sql.execute("ALTER TABLE data_file_content_evidence ADD CONSTRAINT fk_content_evidence_object "
+                    + "FOREIGN KEY(storage_object_id) REFERENCES data_storage_objects(id)");
+            }
         }
     }
 

@@ -49,8 +49,11 @@ class NasCopyCleanupMysqlIntegrationTest {
     void cleanupMigrationAppendsOnlyPrivateControlTablesAndPreservesPriorHistory() {
         var before = jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
         var users = jdbc.queryForList("SELECT * FROM core_users ORDER BY id");
-        // This slice lacks the separately owned large-file V114; full fresh acceptance follows its merge.
-        assertThat(migrate("115")).isEqualTo(1);
+        // The union must execute the real V114 before V115, without out-of-order or ignored migrations.
+        assertThat(migrate("115")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE version IS NOT NULL", Long.class)).isEqualTo(112);
+        assertThat(jdbc.queryForObject("SELECT MAX(CAST(version AS UNSIGNED)) FROM flyway_schema_history", Integer.class)).isEqualTo(115);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success=0", Long.class)).isZero();
         assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=113 ORDER BY installed_rank"))
             .isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM core_users ORDER BY id")).isEqualTo(users);
@@ -84,7 +87,7 @@ class NasCopyCleanupMysqlIntegrationTest {
               AND TABLE_NAME<>'data_nas_copy_cleanup_items'
             ORDER BY TABLE_NAME,COLUMN_NAME
             """);
-        assertThat(references).hasSize(22);
+        assertThat(references).hasSize(23);
         for (var reference : references) {
             String table = reference.get("TABLE_NAME").toString();
             String column = reference.get("COLUMN_NAME").toString();

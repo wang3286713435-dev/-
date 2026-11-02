@@ -1,6 +1,4 @@
--- Unreleased V115 candidate; large-file V114 is integrated separately before full fresh acceptance.
--- Pending integration: W3 owns data_file_content_evidence.storage_object_id in the real V114.
--- Main must add both evidence reference guards here and rerun the complete catalog before freezing V115.
+-- Unreleased V115 candidate following the real V114 content-evidence migration.
 -- Default-off maintenance metadata. No source, business version or artifact is removed here.
 CREATE TABLE data_nas_copy_cleanup_plans (
     plan_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
@@ -119,6 +117,14 @@ CREATE TABLE data_nas_copy_key_fences (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DELIMITER $$
+CREATE TRIGGER tr_ncc_content_evidence_bi BEFORE INSERT ON data_file_content_evidence FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_content_evidence_bu BEFORE UPDATE ON data_file_content_evidence FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
 CREATE TRIGGER tr_ncc_receipt_bu BEFORE UPDATE ON data_nas_copy_cleanup_items FOR EACH ROW
 BEGIN
     IF OLD.status='ABSENT_CONFIRMED' THEN

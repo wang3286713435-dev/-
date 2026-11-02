@@ -32,7 +32,7 @@ class FileContentEvidenceMysqlIntegrationTest {
         admin.execute("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         source = new DriverManagerDataSource(url.replace("/mysql", "/" + schema), "root", "");
         jdbc = new JdbcTemplate(source);
-        Flyway.configure().dataSource(source).locations("classpath:db/migration").target("113").load().migrate();
+        migration("113").migrate();
     }
 
     @AfterAll static void cleanup() {
@@ -41,9 +41,22 @@ class FileContentEvidenceMysqlIntegrationTest {
 
     @Test @Order(1) void v114AddsAnEmptyVersionedEvidenceLedgerWithoutRewritingHistory() {
         var before = jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
-        assertThat(Flyway.configure().dataSource(source).locations("classpath:db/migration").target("114").load().migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(migration("114").migrate().migrationsExecuted).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=113 ORDER BY installed_rank")).isEqualTo(before);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_file_content_evidence", Integer.class)).isZero();
+    }
+
+    @Test @Order(2) void cleanupGuardsPreserveTheRealEvidenceMigrationAndOrdinaryPublication() {
+        var before = jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
+        assertThat(migration("115").migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history "
+            + "WHERE CAST(version AS UNSIGNED)<=114 ORDER BY installed_rank")).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success=0", Long.class)).isZero();
+    }
+
+    private static Flyway migration(String target) {
+        return Flyway.configure().dataSource(source).locations(
+            System.getProperty("nas.copy.test.migration-location", "classpath:db/migration")).target(target).load();
     }
 
     @Test void publishedNotScannedEvidenceIsExactAndIdempotent() {
@@ -264,15 +277,15 @@ class FileContentEvidenceMysqlIntegrationTest {
         jdbc.update("INSERT INTO data_asset_project_path_mappings(id,project_id,nas_path) VALUES (?,?,?)", id, id, "/isolated/evidence/" + id);
         jdbc.update("""
             INSERT INTO data_file_resources(id,project_id,asset_uuid,original_name,file_kind,size_bytes,checksum,storage_uri,storage_provider)
-            VALUES (?,?,UUID(),'evidence.ifc','MODEL',64,?,'isolated://metadata','NAS')
-            """, id, id, "a".repeat(64));
+            VALUES (?,?,UUID(),'evidence.ifc','MODEL',64,?,?,'NAS')
+            """, id, id, "a".repeat(64), "nas:///isolated/evidence/" + id + "/evidence.ifc");
         jdbc.update("""
             INSERT INTO data_file_source_bindings(id,file_id,asset_uuid,project_id,mapping_id,source_locator,source_path_digest,
               size_bytes,source_mtime_millis,checksum,content_state,stable_observation_count,objectified_size_bytes,
               objectified_source_mtime_millis,objectified_checksum,row_version)
-            SELECT id,id,asset_uuid,project_id,?,'/isolated/evidence/file',?,64,1000,?,'IN_SYNC',2,64,1000,?,3
+            SELECT id,id,asset_uuid,project_id,?,?,?,64,1000,?,'IN_SYNC',2,64,1000,?,3
             FROM data_file_resources WHERE id=?
-            """, id, "b".repeat(64), "a".repeat(64), "a".repeat(64), id);
+            """, id, "/isolated/evidence/" + id + "/evidence.ifc", "b".repeat(64), "a".repeat(64), "a".repeat(64), id);
         jdbc.update("INSERT INTO data_storage_objects(id,provider,bucket,object_key,checksum,size_bytes,source_provider,last_verified_at) VALUES (?,'MINIO','isolated',?,?,64,'NAS',CURRENT_TIMESTAMP)",
             id, "evidence/" + id, "a".repeat(64));
         jdbc.update("INSERT INTO data_file_object_versions(id,file_id,storage_object_id,active,checksum,size_bytes,last_verified_at) VALUES (?,?,?,1,?,64,CURRENT_TIMESTAMP)", id, id, id, "a".repeat(64));
