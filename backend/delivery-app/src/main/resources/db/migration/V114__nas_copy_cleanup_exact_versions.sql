@@ -1,0 +1,356 @@
+-- Default-off maintenance metadata. No source, business version or artifact is removed here.
+CREATE TABLE data_nas_copy_cleanup_plans (
+    plan_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+    project_id BIGINT NOT NULL,
+    requested_by BIGINT NOT NULL,
+    idempotency_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    manifest_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    cutoff_at TIMESTAMP(6) NOT NULL,
+    expires_at TIMESTAMP(6) NOT NULL,
+    max_delete_bytes BIGINT UNSIGNED NOT NULL,
+    status VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'DRAFT',
+    row_version BIGINT UNSIGNED NOT NULL DEFAULT 1,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uk_nas_copy_plan_request (project_id,requested_by,idempotency_digest),
+    CONSTRAINT fk_nas_copy_plan_project FOREIGN KEY (project_id) REFERENCES core_projects(id),
+    CONSTRAINT fk_nas_copy_plan_actor FOREIGN KEY (requested_by) REFERENCES core_users(id),
+    CONSTRAINT ck_nas_copy_plan_bytes CHECK (max_delete_bytes>0),
+    CONSTRAINT ck_nas_copy_plan_status CHECK (status IN ('DRAFT','RUNNING','PAUSING','PAUSED','COMPLETED','COMPLETED_WITH_ISSUES'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE data_nas_copy_cleanup_items (
+    item_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+    plan_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    item_sequence INT UNSIGNED NOT NULL,
+    storage_object_id BIGINT NOT NULL,
+    file_id BIGINT NULL,
+    source_binding_id BIGINT NULL,
+    source_row_version BIGINT UNSIGNED NULL,
+    source_mtime_millis BIGINT NULL,
+    source_uri_digest VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    source_path_digest VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    source_observed_at TIMESTAMP(6) NULL,
+    provider VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    bucket VARCHAR(255) COLLATE utf8mb4_bin NULL,
+    object_key VARCHAR(1024) COLLATE utf8mb4_bin NULL,
+    physical_version VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    etag VARCHAR(255) COLLATE utf8mb4_bin NULL,
+    checksum CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    size_bytes BIGINT UNSIGNED NULL,
+    object_created_at TIMESTAMP(6) NULL,
+    object_updated_at TIMESTAMP(6) NULL,
+    key_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    physical_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    provider_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    snapshot_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    reason_code VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    row_version BIGINT UNSIGNED NOT NULL DEFAULT 1,
+    lease_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    lease_token_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    lease_expires_at TIMESTAMP(6) NULL,
+    intent_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    delete_submitted TINYINT NOT NULL DEFAULT 0,
+    delete_acknowledged TINYINT NOT NULL DEFAULT 0,
+    absence_confirmed_at TIMESTAMP(6) NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uk_nas_copy_item_sequence (plan_handle,item_sequence),
+    KEY idx_nas_copy_item_work (plan_handle,status,item_sequence),
+    KEY idx_nas_copy_item_object (storage_object_id,status),
+    KEY idx_nas_copy_item_key (key_digest,status),
+    KEY idx_nas_copy_item_physical (physical_digest,status),
+    CONSTRAINT fk_nas_copy_item_plan FOREIGN KEY (plan_handle) REFERENCES data_nas_copy_cleanup_plans(plan_handle),
+    CONSTRAINT fk_nas_copy_item_object FOREIGN KEY (storage_object_id) REFERENCES data_storage_objects(id),
+    CONSTRAINT fk_nas_copy_item_file FOREIGN KEY (file_id) REFERENCES data_file_resources(id),
+    CONSTRAINT fk_nas_copy_item_source FOREIGN KEY (source_binding_id) REFERENCES data_file_source_bindings(id),
+    CONSTRAINT ck_nas_copy_item_status CHECK (status IN ('READY','RETAINED','DELETE_REQUESTED','OUTCOME_UNKNOWN','ABSENT_CONFIRMED','FAILED')),
+    CONSTRAINT ck_nas_copy_item_lease CHECK ((lease_token_digest IS NULL)=(lease_expires_at IS NULL)),
+    CONSTRAINT ck_nas_copy_item_intent CHECK (status NOT IN ('DELETE_REQUESTED','OUTCOME_UNKNOWN','ABSENT_CONFIRMED') OR intent_digest IS NOT NULL),
+    CONSTRAINT ck_nas_copy_item_absence CHECK (status<>'ABSENT_CONFIRMED' OR absence_confirmed_at IS NOT NULL)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE data_nas_copy_cleanup_commands (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    plan_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    requested_by BIGINT NOT NULL,
+    idempotency_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    operation VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'RECEIVED',
+    safe_receipt_json JSON NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    completed_at TIMESTAMP(6) NULL,
+    UNIQUE KEY uk_nas_copy_command_request (plan_handle,requested_by,idempotency_digest),
+    CONSTRAINT fk_nas_copy_command_plan FOREIGN KEY (plan_handle) REFERENCES data_nas_copy_cleanup_plans(plan_handle),
+    CONSTRAINT fk_nas_copy_command_actor FOREIGN KEY (requested_by) REFERENCES core_users(id),
+    CONSTRAINT ck_nas_copy_command_operation CHECK (operation IN ('EXECUTE','PAUSE','RETRY')),
+    CONSTRAINT ck_nas_copy_command_status CHECK (status IN ('RECEIVED','RUNNING','COMPLETED','FAILED'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE data_nas_copy_key_fences (
+    key_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+    provider VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    bucket VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+    object_key TEXT COLLATE utf8mb4_bin NOT NULL,
+    state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'OPEN',
+    owner_item_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    row_version BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    CONSTRAINT fk_nas_copy_fence_item FOREIGN KEY (owner_item_handle) REFERENCES data_nas_copy_cleanup_items(item_handle),
+    CONSTRAINT ck_nas_copy_fence_state CHECK (state IN ('OPEN','FENCED')),
+    CONSTRAINT ck_nas_copy_fence_owner CHECK ((state='OPEN')=(owner_item_handle IS NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DELIMITER $$
+CREATE PROCEDURE nas_copy_assert_key(IN p_provider VARCHAR(32), IN p_bucket VARCHAR(255), IN p_key TEXT)
+guard_key: BEGIN
+    DECLARE v_digest CHAR(64);
+    DECLARE v_provider VARCHAR(32);
+    DECLARE v_bucket VARCHAR(255);
+    DECLARE v_key TEXT;
+    DECLARE v_state VARCHAR(16);
+    IF p_provider IS NULL OR UPPER(TRIM(p_provider)) NOT IN ('MINIO','S3_COMPATIBLE') THEN
+        LEAVE guard_key;
+    END IF;
+    IF p_bucket IS NULL OR p_bucket='' OR OCTET_LENGTH(p_bucket)<>CHAR_LENGTH(p_bucket)
+        OR p_bucket NOT REGEXP '^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$'
+        OR p_key IS NULL OR p_key='' OR OCTET_LENGTH(p_key)>1024 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+    SET v_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(p_bucket),':',p_bucket,
+        '|',OCTET_LENGTH(p_key),':',p_key),256);
+    INSERT INTO data_nas_copy_key_fences(key_digest,provider,bucket,object_key)
+        VALUES (v_digest,'MINIO',p_bucket,p_key)
+        ON DUPLICATE KEY UPDATE key_digest=key_digest;
+    SELECT provider,bucket,object_key,state INTO v_provider,v_bucket,v_key,v_state
+        FROM data_nas_copy_key_fences WHERE key_digest=v_digest FOR UPDATE;
+    IF NOT (CAST(v_provider AS BINARY)<=>CAST('MINIO' AS BINARY))
+        OR NOT (CAST(v_bucket AS BINARY)<=>CAST(p_bucket AS BINARY))
+        OR NOT (CAST(v_key AS BINARY)<=>CAST(p_key AS BINARY)) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_KEY_IDENTITY_CHANGED';
+    END IF;
+    IF v_state<>'OPEN' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_KEY_FENCED';
+    END IF;
+END$$
+
+CREATE PROCEDURE nas_copy_assert_object(IN p_object BIGINT)
+guard_object: BEGIN
+    DECLARE v_provider VARCHAR(32);
+    DECLARE v_bucket VARCHAR(255);
+    DECLARE v_key TEXT;
+    DECLARE v_current_provider VARCHAR(32);
+    DECLARE v_current_bucket VARCHAR(255);
+    DECLARE v_current_key TEXT;
+    DECLARE v_retired CHAR(40) DEFAULT NULL;
+    DECLARE v_missing BOOLEAN DEFAULT FALSE;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_missing=TRUE;
+    IF p_object IS NULL THEN LEAVE guard_object; END IF;
+    SELECT provider,bucket,object_key INTO v_provider,v_bucket,v_key
+        FROM data_storage_objects WHERE id=p_object;
+    IF v_missing THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_REQUIRED';
+    END IF;
+    CALL nas_copy_assert_key(v_provider,v_bucket,v_key);
+    SELECT provider,bucket,object_key INTO v_current_provider,v_current_bucket,v_current_key
+        FROM data_storage_objects WHERE id=p_object FOR SHARE;
+    IF NOT (CAST(v_provider AS BINARY)<=>CAST(v_current_provider AS BINARY))
+        OR NOT (CAST(v_bucket AS BINARY)<=>CAST(v_current_bucket AS BINARY))
+        OR NOT (CAST(v_key AS BINARY)<=>CAST(v_current_key AS BINARY)) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_CHANGED';
+    END IF;
+    SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
+        WHERE storage_object_id=p_object AND status='ABSENT_CONFIRMED' LIMIT 1 FOR SHARE;
+    IF v_retired IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_RETIRED';
+    END IF;
+END$$
+
+CREATE TRIGGER tr_ncc_fov_bi BEFORE INSERT ON data_file_object_versions FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_fov_bu BEFORE UPDATE ON data_file_object_versions FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_01_bi BEFORE INSERT ON collab_model_upload_sessions FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.staging_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_01_bu BEFORE UPDATE ON collab_model_upload_sessions FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.staging_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_02_bi BEFORE INSERT ON data_collaboration_file_task_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_02_bu BEFORE UPDATE ON data_collaboration_file_task_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_03_bi BEFORE INSERT ON data_collaboration_file_task_items FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.result_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_03_bu BEFORE UPDATE ON data_collaboration_file_task_items FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.result_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_04_bi BEFORE INSERT ON data_collaboration_file_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.result_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_04_bu BEFORE UPDATE ON data_collaboration_file_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.result_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_05_bi BEFORE INSERT ON data_file_derivatives FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_05_bu BEFORE UPDATE ON data_file_derivatives FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_06_bi BEFORE INSERT ON data_file_thumbnail_access_tickets FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.thumbnail_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_06_bu BEFORE UPDATE ON data_file_thumbnail_access_tickets FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.thumbnail_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_07_bi BEFORE INSERT ON data_file_thumbnail_bindings FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.thumbnail_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_07_bu BEFORE UPDATE ON data_file_thumbnail_bindings FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.thumbnail_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_08_bi BEFORE INSERT ON data_file_upload_cleanup_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_08_bu BEFORE UPDATE ON data_file_upload_cleanup_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_09_bi BEFORE INSERT ON data_file_upload_entries FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.staging_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_09_bu BEFORE UPDATE ON data_file_upload_entries FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.staging_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_10_bi BEFORE INSERT ON data_file_upload_parts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_10_bu BEFORE UPDATE ON data_file_upload_parts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_11_bi BEFORE INSERT ON data_object_migration_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.target_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_11_bu BEFORE UPDATE ON data_object_migration_tasks FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.target_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_12_bi BEFORE INSERT ON data_objectification_job_items FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_12_bu BEFORE UPDATE ON data_objectification_job_items FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_13_bi BEFORE INSERT ON data_preview_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_13_bu BEFORE UPDATE ON data_preview_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_14_bi BEFORE INSERT ON data_project_storage_workspaces FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.marker_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_14_bu BEFORE UPDATE ON data_project_storage_workspaces FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.marker_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_15_bi BEFORE INSERT ON mobile_employee_avatars FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_15_bu BEFORE UPDATE ON mobile_employee_avatars FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_16_bi BEFORE INSERT ON visualization_bim_lw_artifact_sets FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.manifest_storage_object_id);
+    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_16_bu BEFORE UPDATE ON visualization_bim_lw_artifact_sets FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.manifest_storage_object_id);
+    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_17_bi BEFORE INSERT ON visualization_bim_lw_artifact_slots FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_17_bu BEFORE UPDATE ON visualization_bim_lw_artifact_slots FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_18_bi BEFORE INSERT ON visualization_bim_lw_jobs FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_18_bu BEFORE UPDATE ON visualization_bim_lw_jobs FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_19_bi BEFORE INSERT ON visualization_conversion_attempts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.output_glb_object_id);
+    CALL nas_copy_assert_object(NEW.thumbnail_object_id);
+END$$
+CREATE TRIGGER tr_ncc_object_19_bu BEFORE UPDATE ON visualization_conversion_attempts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_object(NEW.output_glb_object_id);
+    CALL nas_copy_assert_object(NEW.thumbnail_object_id);
+END$$
+CREATE TRIGGER tr_ncc_store_bi BEFORE INSERT ON data_storage_objects FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+END$$
+CREATE TRIGGER tr_ncc_store_bu BEFORE UPDATE ON data_storage_objects FOR EACH ROW
+BEGIN
+    DECLARE v_old_digest CHAR(64);
+    DECLARE v_new_digest CHAR(64);
+    SET v_old_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(OLD.bucket),':',OLD.bucket,
+        '|',OCTET_LENGTH(OLD.object_key),':',OLD.object_key),256);
+    SET v_new_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(NEW.bucket),':',NEW.bucket,
+        '|',OCTET_LENGTH(NEW.object_key),':',NEW.object_key),256);
+    IF CAST(v_old_digest AS BINARY)<=CAST(v_new_digest AS BINARY) THEN
+        CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
+        CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+    ELSE
+        CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+        CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
+    END IF;
+END$$
+DELIMITER ;
