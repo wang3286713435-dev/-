@@ -84,11 +84,14 @@ public class NasSourceStateRepository {
             """, new MapSqlParameterSource("scanTaskId", scanTaskId));
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public int recordSuccessfulMappingScan(
         PathMappingResponse mapping,
         Instant seenCutoff,
         Long operatorId
     ) {
+        new com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence(jdbcTemplate)
+            .requireLegacyAdmission(mapping.projectId());
         int updated = jdbcTemplate.update("""
             UPDATE data_file_source_bindings
             SET source_state = CASE

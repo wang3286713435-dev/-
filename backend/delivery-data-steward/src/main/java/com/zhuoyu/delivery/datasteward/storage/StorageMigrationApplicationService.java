@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage;
 
 import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
 import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+import com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence;
 
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
@@ -188,6 +189,7 @@ public class StorageMigrationApplicationService {
     private static final long AUTOPILOT_RECENT_WINDOW_SECONDS = 3600L;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final NasLegacyExecutionFence executionFence;
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final AuditLogApplicationService auditLogApplicationService;
@@ -227,6 +229,7 @@ public class StorageMigrationApplicationService {
         ObjectifiedFileRevisionProjector revisionProjector
     ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.executionFence = new NasLegacyExecutionFence(jdbcTemplate);
         this.assetApplicationService = assetApplicationService;
         this.storageService = storageService;
         this.auditLogApplicationService = auditLogApplicationService;
@@ -270,6 +273,7 @@ public class StorageMigrationApplicationService {
                 org.springframework.transaction.support.TransactionSynchronizationManager.getCurrentTransactionIsolationLevel()))
             throw new BusinessException("NAS_INTAKE_TRANSACTION_REQUIRED","初始化发布事务无效",HttpStatus.CONFLICT);
         ensureProjectAccess(prepared.actor,prepared.file.projectId());
+        executionFence.requireLegacyDrained(prepared.file.projectId());
         publishMirroredObject(prepared.file,prepared.mirror,prepared.actor);
         int changed=jdbcTemplate.update("""
             UPDATE data_file_resources file JOIN data_file_revisions revision
@@ -305,21 +309,42 @@ public class StorageMigrationApplicationService {
         int maxFiles,
         long maxFileSizeBytes
     ) {
+        return createTask(userId, projectId, request, maxFiles, maxFileSizeBytes, null);
+    }
+
+    private StorageMigrationTaskDetailResponse createTask(Long userId, Long projectId,
+        StorageMigrationTaskCreateRequest request, int maxFiles, long maxFileSizeBytes, LegacyQueueClaim queueClaim) {
         ensureProjectAccess(userId, projectId);
         String targetProvider = normalizeTargetProvider(request == null ? null : request.targetProvider());
         List<Long> fileIds = normalizeFileIds(request == null ? null : request.fileIds(), maxFiles);
-        Long batchId = insertBatch(projectId, targetProvider, fileIds.size(), userId);
-        auditLogApplicationService.record(projectId, MODULE_CODE, "storage.migration.create",
-            "STORAGE_MIGRATION_TASK", String.valueOf(batchId), userId,
-            Map.of("taskId", batchId, "fileCount", fileIds.size(), "targetProvider", targetProvider));
-
-        for (Long fileId : fileIds) {
-            Long rowId = insertRow(batchId, projectId, fileId, targetProvider, userId);
-            processRow(userId, projectId, batchId, rowId, fileId, targetProvider, maxFileSizeBytes);
+        var admitted = admitLegacyBatch(userId, projectId, targetProvider, fileIds, queueClaim);
+        Long batchId = admitted.batchId();
+        for (var row : admitted.rows().entrySet()) {
+            processRow(userId, projectId, batchId, row.getValue(), row.getKey(), targetProvider, maxFileSizeBytes, queueClaim);
         }
         finalizeBatch(batchId, projectId, userId);
         return getTask(userId, batchId);
     }
+
+    private LegacyBatch admitLegacyBatch(Long userId, Long projectId, String targetProvider,
+        List<Long> fileIds, LegacyQueueClaim queueClaim) {
+        return transactionTemplate.execute(ignored -> {
+            var fence = executionFence;
+            if (queueClaim == null) fence.requireLegacyAdmission(projectId);
+            else fence.requireQueueContinuation(projectId, queueClaim.job(), queueClaim.item(), queueClaim.owner());
+            ensureProjectAccess(userId, projectId);
+            Long batch = insertBatch(projectId, targetProvider, fileIds.size(), userId);
+            Map<Long, Long> rows = new LinkedHashMap<>();
+            for (Long file : fileIds) rows.put(file, insertRow(batch, projectId, file, targetProvider, userId));
+            auditLogApplicationService.record(projectId, MODULE_CODE, "storage.migration.create",
+                "STORAGE_MIGRATION_TASK", String.valueOf(batch), userId,
+                Map.of("taskId", batch, "fileCount", fileIds.size(), "targetProvider", targetProvider));
+            return new LegacyBatch(batch, rows);
+        });
+    }
+
+    private record LegacyBatch(Long batchId, Map<Long, Long> rows) { }
+    private record LegacyQueueClaim(long job, long item, String owner) { }
 
     public List<StorageMigrationTaskListItemResponse> listTasks(Long userId, Long projectId) {
         ensureProjectAccess(userId, projectId);
@@ -1951,7 +1976,6 @@ public class StorageMigrationApplicationService {
                 "当前没有符合队列条件的可对象化文件。", HttpStatus.PRECONDITION_FAILED);
         }
         Long jobId = insertQueueJob(userId, config, selection);
-        insertQueueItems(jobId, selection);
         refreshQueueJobProgress(jobId, null);
         auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.job.create",
             "OBJECTIFICATION_JOB", String.valueOf(jobId), userId,
@@ -2754,6 +2778,20 @@ public class StorageMigrationApplicationService {
         ObjectificationRunSelection selection,
         QueueChainMetadata chain
     ) {
+        return transactionTemplate.execute(ignored -> {
+            var fence = executionFence;
+            for (Long project : selection.projects().stream().map(ObjectificationRunProjectSelection::projectId).distinct().sorted().toList()) {
+                fence.requireLegacyAdmission(project);
+                ensureProjectAccess(userId, project);
+            }
+            Long job = insertQueueJobLocked(userId, config, selection, chain);
+            insertQueueItems(job, selection);
+            return job;
+        });
+    }
+
+    private Long insertQueueJobLocked(Long userId, ObjectificationQueueConfig config,
+        ObjectificationRunSelection selection, QueueChainMetadata chain) {
         String code = QUEUE_CODE + "-" + Instant.now().toEpochMilli();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update("""
@@ -2849,7 +2887,12 @@ public class StorageMigrationApplicationService {
     }
 
     private QueueJobWorkRow leaseNextQueueJob(String workerLeaseOwner) {
-        String safeLeaseOwner = hasText(workerLeaseOwner) ? truncate(workerLeaseOwner, 120) : "queue-worker";
+        return transactionTemplate.execute(ignored -> leaseNextQueueJobLocked(workerLeaseOwner));
+    }
+
+    private QueueJobWorkRow leaseNextQueueJobLocked(String workerLeaseOwner) {
+        String safeLeaseOwner = (hasText(workerLeaseOwner) ? truncate(workerLeaseOwner, 80) : "queue-worker")
+            + "-" + UUID.randomUUID();
         List<QueueJobWorkRow> rows = jdbcTemplate.query("""
             SELECT id, job_code, job_name, job_status, target_provider,
                    max_files_per_tick, max_bytes_per_tick, max_file_size_bytes,
@@ -2865,6 +2908,7 @@ public class StorageMigrationApplicationService {
                   WHERE pending_item.job_id = data_objectification_jobs.id
                     AND pending_item.deleted = 0
                     AND pending_item.item_status = 'PENDING'
+                    AND %s
               )
               AND NOT EXISTS (
                   SELECT 1
@@ -2875,7 +2919,7 @@ public class StorageMigrationApplicationService {
               )
             ORDER BY created_at, id
             LIMIT 1
-            """, new MapSqlParameterSource(), (rs, rowNum) -> new QueueJobWorkRow(
+            """.formatted(NasLegacyExecutionFence.legacyAllowedSql("pending_item.project_id")), new MapSqlParameterSource(), (rs, rowNum) -> new QueueJobWorkRow(
             rs.getLong("id"),
             rs.getString("job_code"),
             rs.getString("job_name"),
@@ -2892,6 +2936,20 @@ public class StorageMigrationApplicationService {
             return null;
         }
         QueueJobWorkRow row = rows.getFirst();
+        var fence = executionFence;
+        var projects = jdbcTemplate.queryForList("""
+            SELECT DISTINCT project_id FROM data_objectification_job_items
+            WHERE job_id=:job AND deleted=0 ORDER BY project_id
+            """, Map.of("job", row.jobId()), Long.class);
+        for (Long project : projects) fence.lockProject(project);
+        var pendingProjects = jdbcTemplate.queryForList("""
+            SELECT project_id FROM data_objectification_job_items
+            WHERE job_id=:job AND deleted=0 AND item_status='PENDING' ORDER BY project_id FOR SHARE
+            """, Map.of("job", row.jobId()), Long.class).stream().distinct().sorted().toList();
+        if (!projects.containsAll(pendingProjects)) return null;
+        boolean allowed = false;
+        for (Long project : pendingProjects) allowed |= fence.legacyAdmissionAllowed(project);
+        if (!allowed) return null;
         int updated = jdbcTemplate.update("""
             UPDATE data_objectification_jobs j
             SET j.job_status = 'RUNNING',
@@ -2946,9 +3004,10 @@ public class StorageMigrationApplicationService {
               AND deleted = 0
               AND item_status = 'PENDING'
               AND COALESCE(size_bytes, 0) <= :maxFileSize
+              AND %s
             ORDER BY id
             LIMIT :limit
-            """, new MapSqlParameterSource()
+            """.formatted(NasLegacyExecutionFence.legacyAllowedSql("data_objectification_job_items.project_id")), new MapSqlParameterSource()
             .addValue("jobId", job.jobId())
             .addValue("maxFileSize", job.maxFileSizeBytes())
             .addValue("limit", Math.max(job.maxFilesPerTick() * 3, job.maxFilesPerTick())), (rs, rowNum) -> new QueueItemWorkRow(
@@ -2979,7 +3038,10 @@ public class StorageMigrationApplicationService {
     }
 
     private void processQueueItem(QueueJobWorkRow job, QueueItemWorkRow item) {
-        int marked = jdbcTemplate.update("""
+        int marked = transactionTemplate.execute(ignored -> {
+            var fence = executionFence;
+            if (!fence.legacyAdmissionAllowed(item.projectId())) return 0;
+            return jdbcTemplate.update("""
             UPDATE data_objectification_job_items
             SET item_status = 'RUNNING',
                 started_at = COALESCE(started_at, CURRENT_TIMESTAMP),
@@ -2987,9 +3049,15 @@ public class StorageMigrationApplicationService {
                 next_retry_at = NULL,
                 last_heartbeat_at = CURRENT_TIMESTAMP
             WHERE id = :itemId
+              AND job_id = :jobId
               AND item_status = 'PENDING'
               AND deleted = 0
-            """, new MapSqlParameterSource("itemId", item.itemId()));
+              AND EXISTS (SELECT 1 FROM data_objectification_jobs job WHERE job.id=:jobId
+                AND job.deleted=0 AND job.job_status='RUNNING' AND job.worker_lease_owner=:owner
+                AND job.worker_lease_until>=CURRENT_TIMESTAMP)
+            """, new MapSqlParameterSource("itemId", item.itemId()).addValue("jobId", job.jobId())
+                .addValue("owner", job.workerLeaseOwner()));
+        });
         if (marked <= 0) {
             return;
         }
@@ -3016,22 +3084,23 @@ public class StorageMigrationApplicationService {
                 item.projectId(),
                 new StorageMigrationTaskCreateRequest(List.of(item.fileId()), job.targetProvider()),
                 1,
-                job.maxFileSizeBytes()
+                job.maxFileSizeBytes(),
+                new LegacyQueueClaim(job.jobId(), item.itemId(), job.workerLeaseOwner())
             );
             StorageMigrationTaskRowResponse row = detail.rows().isEmpty() ? null : detail.rows().getFirst();
             if (detail.successCount() != null && detail.successCount() > 0) {
-                markQueueItemDone(item.itemId(), "OBJECT_STORED", detail.taskId(), null);
+                markQueueItemDone(job, item.itemId(), "OBJECT_STORED", detail.taskId(), null);
             } else if (detail.skippedCount() != null && detail.skippedCount() > 0) {
-                markQueueItemDone(item.itemId(), "SKIPPED", detail.taskId(),
+                markQueueItemDone(job, item.itemId(), "SKIPPED", detail.taskId(),
                     row == null ? "ALREADY_STORED:文件已对象化，队列跳过。" : row.resultCode() + ":" + row.message());
             } else {
                 String failureCode = row == null ? "STORAGE_MIGRATION_FAILED" : row.resultCode();
-                handleQueueItemFailure(item, detail.taskId(), failureCode);
+                handleQueueItemFailure(job, item, detail.taskId(), failureCode);
             }
         } catch (BusinessException exception) {
-            handleQueueItemFailure(item, null, exception.getCode());
+            handleQueueItemFailure(job, item, null, exception.getCode());
         } catch (Exception exception) {
-            handleQueueItemFailure(item, null, "QUEUE_ITEM_FAILED");
+            handleQueueItemFailure(job, item, null, "QUEUE_ITEM_FAILED");
         } finally {
             heartbeat.cancel(false);
             heartbeatExecutor.shutdownNow();
@@ -3120,7 +3189,7 @@ public class StorageMigrationApplicationService {
 
     private void renewQueueLease(QueueJobWorkRow job, Long itemId) {
         Instant now = Instant.now();
-        jdbcTemplate.update("""
+        int renewed = jdbcTemplate.update("""
             UPDATE data_objectification_jobs
             SET worker_lease_until = :leaseUntil,
                 worker_heartbeat_at = :heartbeatAt
@@ -3128,23 +3197,30 @@ public class StorageMigrationApplicationService {
               AND deleted = 0
               AND job_status = 'RUNNING'
               AND worker_lease_owner = :leaseOwner
+              AND worker_lease_until >= CURRENT_TIMESTAMP
             """, new MapSqlParameterSource()
             .addValue("jobId", job.jobId())
             .addValue("leaseOwner", job.workerLeaseOwner())
             .addValue("leaseUntil", Timestamp.from(now.plusSeconds(QUEUE_LEASE_SECONDS)))
             .addValue("heartbeatAt", Timestamp.from(now)));
+        if (renewed != 1) return;
         jdbcTemplate.update("""
             UPDATE data_objectification_job_items
             SET last_heartbeat_at = :heartbeatAt
             WHERE id = :itemId
               AND deleted = 0
               AND item_status = 'RUNNING'
+              AND job_id = :jobId
+              AND EXISTS (SELECT 1 FROM data_objectification_jobs job WHERE job.id=:jobId AND job.deleted=0
+                AND job.job_status='RUNNING' AND job.worker_lease_owner=:leaseOwner
+                AND job.worker_lease_until>=CURRENT_TIMESTAMP)
             """, new MapSqlParameterSource()
             .addValue("itemId", itemId)
+            .addValue("jobId", job.jobId()).addValue("leaseOwner", job.workerLeaseOwner())
             .addValue("heartbeatAt", Timestamp.from(now)));
     }
 
-    private void handleQueueItemFailure(QueueItemWorkRow item, Long taskId, String rawFailureCode) {
+    private void handleQueueItemFailure(QueueJobWorkRow job, QueueItemWorkRow item, Long taskId, String rawFailureCode) {
         String failureCode = normalizeQueueFailureCode(rawFailureCode);
         StorageObjectificationQueuePolicy.FailureDecision decision = queuePolicy.classify(failureCode);
         Instant failedAt = Instant.now();
@@ -3174,8 +3250,13 @@ public class StorageMigrationApplicationService {
                 completed_at = :completedAt
             WHERE id = :itemId
               AND deleted = 0
+              AND item_status = 'RUNNING' AND job_id=:jobId
+              AND EXISTS (SELECT 1 FROM data_objectification_jobs job WHERE job.id=:jobId AND job.deleted=0
+                AND job.job_status='RUNNING' AND job.worker_lease_owner=:leaseOwner
+                AND job.worker_lease_until>=CURRENT_TIMESTAMP)
             """, new MapSqlParameterSource()
             .addValue("itemId", item.itemId())
+            .addValue("jobId", job.jobId()).addValue("leaseOwner", job.workerLeaseOwner())
             .addValue("status", status)
             .addValue("taskId", taskId)
             .addValue("failureReason", queueFailureMessage(decision.failureCategory(), retryDisposition))
@@ -3188,7 +3269,7 @@ public class StorageMigrationApplicationService {
             .addValue("completedAt", nextRetryAt == null ? Timestamp.from(failedAt) : null));
     }
 
-    private void markQueueItemDone(Long itemId, String status, Long taskId, String reason) {
+    private void markQueueItemDone(QueueJobWorkRow job, Long itemId, String status, Long taskId, String reason) {
         Long objectId = null;
         if ("OBJECT_STORED".equals(status) || "SKIPPED".equals(status)) {
             objectId = activeObjectIdForQueueItem(itemId);
@@ -3206,8 +3287,13 @@ public class StorageMigrationApplicationService {
                 last_heartbeat_at = CURRENT_TIMESTAMP,
                 completed_at = CURRENT_TIMESTAMP
             WHERE id = :itemId
+              AND deleted=0 AND item_status='RUNNING' AND job_id=:jobId
+              AND EXISTS (SELECT 1 FROM data_objectification_jobs job WHERE job.id=:jobId AND job.deleted=0
+                AND job.job_status='RUNNING' AND job.worker_lease_owner=:leaseOwner
+                AND job.worker_lease_until>=CURRENT_TIMESTAMP)
             """, new MapSqlParameterSource()
             .addValue("itemId", itemId)
+            .addValue("jobId", job.jobId()).addValue("leaseOwner", job.workerLeaseOwner())
             .addValue("status", status)
             .addValue("taskId", taskId)
             .addValue("objectId", objectId)
@@ -3505,7 +3591,6 @@ public class StorageMigrationApplicationService {
                     source.consecutiveFailedBatches()
                 )
             );
-            insertQueueItems(nextJobId, selection);
             auditLogApplicationService.record(null, MODULE_CODE, "storage.objectification.queue.project-continuation",
                 "PROJECT", String.valueOf(projectIds.getFirst()), source.userId(),
                 Map.of("previousJobId", jobId, "nextJobId", nextJobId, "fileCount", selection.selectedFileCount()));
@@ -4526,7 +4611,6 @@ public class StorageMigrationApplicationService {
                 return;
             }
             Long jobId = insertQueueJob(state.operatorUserId(), config, selection);
-            insertQueueItems(jobId, selection);
             refreshQueueJobProgress(jobId, null);
             jdbcTemplate.update("""
                 UPDATE data_objectification_autopilot
@@ -5951,7 +6035,12 @@ public class StorageMigrationApplicationService {
         IntegrityRepairConfig config,
         ActiveObjectRow row
     ) {
+        LegacyBatch admitted = null;
+        Long taskRow = null;
         try {
+            admitted = admitLegacyBatch(userId, projectId, targetProvider, List.of(row.fileId()), null);
+            taskRow = admitted.rows().get(row.fileId());
+            markRowRunning(taskRow);
             FileAssetResponse file = assetApplicationService.getFileById(userId, row.fileId());
             if (!Objects.equals(projectId, file.projectId())) {
                 throw new BusinessException("STORAGE_INTEGRITY_FILE_PROJECT_MISMATCH",
@@ -5971,18 +6060,23 @@ public class StorageMigrationApplicationService {
                 }
                 safety.requireCurrentSource();
             }
-            publishMirroredObject(file,mirror,userId);
+            Long object = publishLegacyMirroredObject(file, mirror, userId, taskRow, null);
+            markRowCompleted(taskRow, object, mirror, "REPAIRED", "Object integrity repaired");
             auditMigrationFile(projectId, row.fileId(), userId, "storage.integrity.repair.completed", "REPAIRED");
             return new IntegrityRepairResult(true,
                 toIntegrityIssue(row, "REPAIRED", "对象实体已重新复制到当前 NAS 侧 MinIO。", true));
         } catch (BusinessException exception) {
+            if (taskRow != null) markRowFailed(taskRow, exception.getCode(), safeFailureMessage(exception));
             String message = safeFailureMessage(exception);
             auditMigrationFile(projectId, row.fileId(), userId, "storage.integrity.repair.failed", exception.getCode());
             return new IntegrityRepairResult(false, toIntegrityIssue(row, exception.getCode(), message, false));
         } catch (Exception exception) {
+            if (taskRow != null) markRowFailed(taskRow, "STORAGE_INTEGRITY_REPAIR_FAILED", "Object integrity repair failed");
             String message = "对象实体修复失败。";
             auditMigrationFile(projectId, row.fileId(), userId, "storage.integrity.repair.failed", "STORAGE_INTEGRITY_REPAIR_FAILED");
             return new IntegrityRepairResult(false, toIntegrityIssue(row, "STORAGE_INTEGRITY_REPAIR_FAILED", message, false));
+        } finally {
+            if (admitted != null) finalizeBatch(admitted.batchId(), projectId, userId);
         }
     }
 
@@ -6611,7 +6705,8 @@ public class StorageMigrationApplicationService {
         Long rowId,
         Long fileId,
         String targetProvider,
-        long maxFileSizeBytes
+        long maxFileSizeBytes,
+        LegacyQueueClaim queueClaim
     ) {
         markRowRunning(rowId);
         try {
@@ -6635,7 +6730,7 @@ public class StorageMigrationApplicationService {
                 safety.proof().requireSameMirror(mirror);
                 safety.requireCurrentSource();
             }
-            Long objectId=publishMirroredObject(file,mirror,userId);
+            Long objectId=publishLegacyMirroredObject(file,mirror,userId,rowId,queueClaim);
             boolean reused = mirror.reusedStorageObjectId() != null;
             String resultCode = reused ? "REUSED_PROJECT_OBJECT" : "MIRRORED";
             String resultMessage = reused
@@ -6827,6 +6922,16 @@ public class StorageMigrationApplicationService {
                 HttpStatus.CONFLICT);
         }
         return rows.getFirst();
+    }
+
+    private Long publishLegacyMirroredObject(FileAssetResponse file, StorageService.ObjectMirrorResult mirror,
+        Long userId, long row, LegacyQueueClaim queueClaim) {
+        return transactionTemplate.execute(ignored -> {
+            var fence = executionFence;
+            fence.requireTaskPublication(file.projectId(), row);
+            if (queueClaim != null) fence.requireQueueContinuation(file.projectId(), queueClaim.job(), queueClaim.item(), queueClaim.owner());
+            return publishMirroredObject(file, mirror, userId);
+        });
     }
 
     private Long publishMirroredObject(

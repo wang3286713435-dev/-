@@ -62,6 +62,8 @@ class DynamicNasSourceBindingServiceSafetyTest {
 
         DynamicNasSourceBindingService service =
             new DynamicNasSourceBindingService(jdbcTemplate);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionFence",
+            mock(com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.class));
         PathMappingResponse mapping = new PathMappingResponse(
             21L, 11L, "P-11", "Project 11", "NAS", tempDir.toString(),
             "PREFIX", true, 0, null, Instant.now());
@@ -125,6 +127,8 @@ class DynamicNasSourceBindingServiceSafetyTest {
         when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
         DynamicNasSourceBindingService service =
             new DynamicNasSourceBindingService(jdbcTemplate);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionFence",
+            mock(com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.class));
         PathMappingResponse mapping = new PathMappingResponse(
             21L, 11L, "P-11", "Project 11", "NAS", tempDir.toString(),
             "PREFIX", true, 0, null, Instant.now());
@@ -171,6 +175,8 @@ class DynamicNasSourceBindingServiceSafetyTest {
         when(jdbcTemplate.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
         DynamicNasSourceBindingService service =
             new DynamicNasSourceBindingService(jdbcTemplate);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionFence",
+            mock(com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.class));
         PathMappingResponse mapping = new PathMappingResponse(
             21L, 11L, "P-11", "Project 11", "NAS", tempDir.toString(),
             "PREFIX", true, 0, null, Instant.now());

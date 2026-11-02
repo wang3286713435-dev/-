@@ -1069,9 +1069,14 @@ public class AssetApplicationService {
         }
         boolean completeMappingScan = isCompleteMappingScan(task, mappings, counters);
         if (completeMappingScan) {
-            counters.missingStateUpdates = nasSourceStateRepository.recordSuccessfulMappingScan(
-                mappings.getFirst(), seenCutoff, userId);
-            counters.sourceStateGateApplied = true;
+            try {
+                counters.missingStateUpdates = nasSourceStateRepository.recordSuccessfulMappingScan(
+                    mappings.getFirst(), seenCutoff, userId);
+                counters.sourceStateGateApplied = true;
+            } catch (BusinessException fenced) {
+                if (!"NAS_INITIALIZATION_PROJECT_BUSY".equals(fenced.getCode())) throw fenced;
+                completeMappingScan = false;
+            }
         }
         String reportJson = buildScanReportJson(task, counters);
         scanTaskRepository.markCompleted(task.id(), counters.totalScanned, counters.autoIngested,
@@ -1185,6 +1190,9 @@ public class AssetApplicationService {
             throw new BusinessException("ASSET_CANDIDATE_NO_PROJECT", "候选记录未归属项目，无法入库", HttpStatus.BAD_REQUEST);
         }
         requireProjectAccess(userId, candidate.matchedProjectId());
+        new com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence(
+            new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbcTemplate))
+            .requireLegacyAdmission(candidate.matchedProjectId());
         Long fileId = bimAssetRepository.insertFileAsset(
             candidate.matchedProjectId(), candidate.fileName(),
             candidate.detectedFileKind(), candidate.sizeBytes(),
@@ -2882,6 +2890,25 @@ public class AssetApplicationService {
     private void processScanFile(ScanTaskResponse task, File file, List<PathMappingResponse> mappings,
                                   Long userId, java.util.Set<Long> allowedIds, ScanCounters counters,
                                   StringBuilder failureMsgs) {
+        var mapping = mappings.stream().filter(m -> m.projectId() != null && allowedIds.contains(m.projectId())
+            && isPathInsideMapping(file.getAbsolutePath(), m.nasPath()))
+            .max(Comparator.comparingInt(m -> m.nasPath().length())).orElse(null);
+        if (mapping == null) {
+            processAdmittedScanFile(task, file, mappings, userId, allowedIds, counters, failureMsgs);
+            return;
+        }
+        try {
+            dynamicNasSourceBindingService.withLegacyScan(mapping.projectId(),
+                () -> processAdmittedScanFile(task, file, mappings, userId, allowedIds, counters, failureMsgs));
+        } catch (BusinessException fenced) {
+            if (!"NAS_INITIALIZATION_PROJECT_BUSY".equals(fenced.getCode())) throw fenced;
+            counters.intakeFenced = true;
+        }
+    }
+
+    private void processAdmittedScanFile(ScanTaskResponse task, File file, List<PathMappingResponse> mappings,
+                                  Long userId, java.util.Set<Long> allowedIds, ScanCounters counters,
+                                  StringBuilder failureMsgs) {
         counters.totalScanned++;
         counters.lastScannedPath = file.getAbsolutePath();
         String name = file.getName();
@@ -3105,7 +3132,7 @@ public class AssetApplicationService {
         List<PathMappingResponse> mappings,
         ScanCounters counters
     ) {
-        if (mappings.size() != 1 || counters.canceled || counters.failedCount > 0
+        if (mappings.size() != 1 || counters.canceled || counters.intakeFenced || counters.failedCount > 0
             || counters.skippedDirectories > 0 || !Boolean.TRUE.equals(task.recursive())
             || Boolean.TRUE.equals(task.skipLowValueDirectories())) {
             return false;
@@ -3141,6 +3168,7 @@ public class AssetApplicationService {
     // ===== helpers =====
 
     private static final class ScanCounters {
+        private boolean intakeFenced;
         private int totalScanned;
         private int autoIngested;
         private int pendingReview;

@@ -39,6 +39,11 @@ class StorageMigrationStaleQueueRecoveryTest {
             mock(ObjectifiedFileRevisionProjector.class)
         );
         when(jdbcTemplate.update(any(String.class), any(MapSqlParameterSource.class))).thenReturn(1);
+        var fence = mock(com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.class);
+        when(fence.legacyAdmissionAllowed(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
+        ReflectionTestUtils.setField(service, "executionFence", fence);
+        when(jdbcTemplate.queryForList(any(String.class), any(java.util.Map.class), org.mockito.ArgumentMatchers.eq(Long.class)))
+            .thenReturn(List.of(11L));
     }
 
     @Test

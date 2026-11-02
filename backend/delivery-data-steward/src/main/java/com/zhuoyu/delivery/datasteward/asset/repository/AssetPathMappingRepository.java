@@ -180,6 +180,8 @@ public class AssetPathMappingRepository {
               AND UPPER(p.name) NOT LIKE '%样例%'
               AND UPPER(p.name) NOT LIKE '%模板%'
               AND UPPER(p.name) NOT LIKE '%测试%'
+              AND NOT EXISTS (SELECT 1 FROM data_nas_initialization_runs intake_owner
+                  WHERE intake_owner.active_project_id=m.project_id)
               AND NOT EXISTS (
                   SELECT 1
                   FROM data_asset_scan_tasks recent_scan
@@ -230,6 +232,8 @@ public class AssetPathMappingRepository {
               AND UPPER(p.name) NOT LIKE '%样例%'
               AND UPPER(p.name) NOT LIKE '%模板%'
               AND UPPER(p.name) NOT LIKE '%测试%'
+              AND NOT EXISTS (SELECT 1 FROM data_nas_initialization_runs intake_owner
+                  WHERE intake_owner.active_project_id=m.project_id)
               AND EXISTS (
                   SELECT 1
                   FROM data_file_source_bindings binding

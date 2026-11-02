@@ -61,6 +61,7 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
     private static final int MAINTENANCE_HASH_LIMIT = 256;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence executionFence;
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
@@ -101,6 +102,7 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
         String autoApplyProjectIds
     ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.executionFence = new com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence(jdbcTemplate);
         this.auditLogApplicationService = auditLogApplicationService;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
@@ -2405,6 +2407,11 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
     }
 
     private GovernanceItem requireItem(Long itemId) {
+        var projects = jdbcTemplate.queryForList("SELECT project_id FROM data_file_source_governance_items WHERE id=:itemId AND deleted=0",
+            Map.of("itemId", itemId), Long.class);
+        if (projects.size() != 1) throw new BusinessException("FILE_SOURCE_GOVERNANCE_ITEM_NOT_FOUND",
+            "Governance item not found or changed", HttpStatus.NOT_FOUND);
+        executionFence.requireLegacyAdmission(projects.getFirst());
         List<GovernanceItem> rows = jdbcTemplate.query("""
             SELECT id, project_id, mapping_id, binding_id, observed_path_digest,
                    candidate_identity_hash, evidence_kind,
@@ -2442,7 +2449,7 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
                 rs.getInt("stable_observation_count"),
                 rs.getObject("latest_scan_task_id", Long.class),
                 rs.getLong("row_version")));
-        if (rows.isEmpty()) {
+        if (rows.isEmpty() || !Objects.equals(rows.getFirst().projectId(), projects.getFirst())) {
             throw new BusinessException("FILE_SOURCE_GOVERNANCE_ITEM_NOT_FOUND",
                 "治理项不存在或已处理。", HttpStatus.NOT_FOUND);
         }
@@ -2993,6 +3000,11 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
     }
 
     private RetiredLedgerExecution requireRetiredLedgerExecution(Long executionId) {
+        var projects = jdbcTemplate.queryForList("SELECT project_id FROM data_file_source_governance_executions WHERE id=:executionId",
+            Map.of("executionId", executionId), Long.class);
+        if (projects.size() != 1) throw new BusinessException("FILE_SOURCE_GOVERNANCE_RECOVERY_NOT_FOUND",
+            "Governance recovery not found or changed", HttpStatus.NOT_FOUND);
+        executionFence.requireLegacyAdmission(projects.getFirst());
         List<RetiredLedgerExecution> rows = jdbcTemplate.query("""
             SELECT execution.id, execution.governance_item_id,
                    execution.project_id, execution.executed_at,
@@ -3041,7 +3053,7 @@ public class StorageHighConfidenceSourceGovernanceApplicationService {
                     ? null : rs.getTimestamp("executed_at").toInstant(),
                 rs.getLong("execution_row_version"),
                 rs.getLong("item_row_version")));
-        if (rows.isEmpty()) {
+        if (rows.isEmpty() || !Objects.equals(rows.getFirst().projectId(), projects.getFirst())) {
             throw new BusinessException(
                 "FILE_SOURCE_GOVERNANCE_RECOVERY_NOT_FOUND",
                 "恢复记录不存在、已恢复或状态已变化。",
