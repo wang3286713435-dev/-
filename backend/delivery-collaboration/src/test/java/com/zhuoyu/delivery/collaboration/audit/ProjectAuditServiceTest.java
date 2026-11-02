@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.shared.trace.TraceIdHolder;
@@ -19,6 +20,46 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 class ProjectAuditServiceTest {
+
+    @Test
+    void aBoundedLatestSystemFallbackProvesTheSameCanonicalRoleInput() {
+        var repository=mock(ProjectAuditRepository.class);
+        var service=new ProjectAuditService(repository);
+        when(repository.listBefore(503L,Long.MAX_VALUE,256)).thenReturn(List.of(
+            new ProjectAuditRepository.ProjectAuditRow(10L,503L,null,"collaboration.team.member-roles.replace",
+                "PROJECT_MEMBER","61",null,
+                """
+                {"before":{"coreRoleCodes":["PARTICIPANT"]},"after":{"mappedRole":"OBSERVER","unknownRoleCodes":["PARTICIPANT"]},
+                "reason":"UNKNOWN_CORE_ROLE","source":"SYSTEM_RECONCILIATION"}
+                """,java.time.Instant.parse("2026-11-02T00:00:00Z"))));
+        assertThat(service.provesUntouchedAutomaticObserver(503L,61L,List.of("PARTICIPANT"))).isTrue();
+        assertThat(service.provesUntouchedAutomaticObserver(503L,61L,List.of("DELIVERY_MEMBER"))).isFalse();
+    }
+
+    @Test
+    void explicitChangesMissingOrAmbiguousProvenanceNeverPermitAutomaticRoleReplacement() throws Exception {
+        var repository=mock(ProjectAuditRepository.class);
+        var service=new ProjectAuditService(repository);
+        var details=Map.of("before",Map.of("coreRoleCodes",List.of("PARTICIPANT")),
+            "after",Map.of("mappedRole","OBSERVER","unknownRoleCodes",List.of("PARTICIPANT")),
+            "reason","UNKNOWN_CORE_ROLE","source","SYSTEM_RECONCILIATION");
+        var json=new ObjectMapper().writeValueAsString(details);
+        var stamp=java.time.Instant.parse("2026-11-02T00:00:00Z");
+        var automatic=new ProjectAuditRepository.ProjectAuditRow(10L,503L,null,
+            "collaboration.team.member-roles.replace","PROJECT_MEMBER","61",null,json,stamp);
+        var human=new ProjectAuditRepository.ProjectAuditRow(11L,503L,7L,
+            "collaboration.team.member-roles.replace","PROJECT_MEMBER","61",null,json,stamp);
+        var wrongProject=new ProjectAuditRepository.ProjectAuditRow(10L,504L,null,
+            "collaboration.team.member-roles.replace","PROJECT_MEMBER","61",null,json,stamp);
+        var malformed=new ProjectAuditRepository.ProjectAuditRow(10L,503L,null,
+            "collaboration.team.member-roles.replace","PROJECT_MEMBER","61",null,"not-json",stamp);
+        for(List<ProjectAuditRepository.ProjectAuditRow> history:List.of(List.of(human),List.of(human,automatic),
+            List.of(wrongProject),List.of(malformed),List.<ProjectAuditRepository.ProjectAuditRow>of(),
+            java.util.Collections.nCopies(257,automatic))) {
+            when(repository.listBefore(503L,Long.MAX_VALUE,256)).thenReturn(history);
+            assertThat(service.provesUntouchedAutomaticObserver(503L,61L,List.of("PARTICIPANT"))).isFalse();
+        }
+    }
 
     @Test
     void opaqueAuditUsesTheRequestTraceAndOpaqueTargetMainColumns() {

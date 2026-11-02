@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -24,6 +25,35 @@ public class ProjectAuditService {
 
     public ProjectAuditService(ProjectAuditRepository repository) {
         this.repository = repository;
+    }
+
+    /** Missing/old/ambiguous provenance never authorizes replacing an existing member's roles. */
+    public boolean provesUntouchedAutomaticObserver(Long projectId,Long memberId,List<String> coreRoleCodes) {
+        if(projectId==null || projectId<=0 || memberId==null || memberId<=0 || coreRoleCodes==null || coreRoleCodes.isEmpty())return false;
+        var current=new java.util.LinkedHashSet<>(coreRoleCodes);
+        if(current.stream().anyMatch(role->role==null || role.isBlank() || !role.equals(role.trim())))return false;
+        var rows=repository.listBefore(projectId,Long.MAX_VALUE,256);
+        if(rows==null || rows.size()>256)return false;
+        for(var row:rows) {
+            if(!projectId.equals(row.projectId()))return false;
+            if(!"PROJECT_MEMBER".equals(row.targetType()) || !memberId.toString().equals(row.targetId()))continue;
+            if(row.actorUserId()!=null || !Action.MEMBER_ROLES_REPLACE.code.equals(row.actionCode())
+                || row.detailsJson()==null || row.detailsJson().length()>16384)return false;
+            try {
+                var details=AUDIT_JSON.readTree(row.detailsJson());
+                if(!"UNKNOWN_CORE_ROLE".equals(details.path("reason").asText())
+                    || !"SYSTEM_RECONCILIATION".equals(details.path("source").asText())
+                    || !"OBSERVER".equals(details.path("after").path("mappedRole").asText()))return false;
+                var original=details.path("before").path("coreRoleCodes");
+                var unknown=details.path("after").path("unknownRoleCodes");
+                if(!original.isArray() || !unknown.isArray() || unknown.isEmpty())return false;
+                var recorded=new java.util.LinkedHashSet<String>();
+                for(var role:original) {if(!role.isTextual())return false;recorded.add(role.textValue());}
+                for(var role:unknown)if(!role.isTextual() || !recorded.contains(role.textValue()))return false;
+                return current.equals(recorded);
+            } catch(JsonProcessingException malformed) {return false;}
+        }
+        return false;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
