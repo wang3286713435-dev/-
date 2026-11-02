@@ -24,7 +24,7 @@
             <h3>{{ state.preflight.name }}</h3>
             <el-tag effect="plain">{{ state.run && state.preflight.disposition === 'NEW_PROJECT' ? '已创建项目' : dispositionText(state.preflight.disposition) }}</el-tag>
           </header>
-          <p v-if="state.preflight.reasonCode" class="nas-initialization__reason">{{ nasPreflightReason(state.preflight.reasonCode) }}</p>
+          <p v-if="preflightReason" class="nas-initialization__reason">{{ preflightReason }}</p>
           <dl class="nas-initialization__facts">
             <div v-if="!state.run"><dt>预检有效至</dt><dd>{{ dateText(state.preflight.proofExpiresAt) }}</dd></div>
             <div><dt>来源状态</dt><dd>{{ state.run || state.preflight.projectHandle ? '已关联平台项目' : '待创建平台项目' }}</dd></div>
@@ -113,7 +113,8 @@ import { fetchEmployees } from '@/modules/core/api/employees';
 import type { EmployeeSummary } from '@/modules/core/api/types';
 import * as api from '@/modules/data-steward/api/nasInitialization';
 import { createNasInitializationPanel } from '@/modules/data-steward/utils/nasInitializationPanel';
-import { nasPreflightReason, nasByteCount } from '@/modules/data-steward/utils/nasInitializationPresentation';
+import { nasByteCount } from '@/modules/data-steward/utils/nasInitializationPresentation';
+import { nasInitializationPanelReason } from '@/modules/data-steward/utils/nasInitializationPanelView';
 import { createNasInitializationHistory } from '@/modules/data-steward/utils/nasInitializationHistory';
 
 const panel = createNasInitializationPanel({ discover: api.discoverNasProjects, preflight: api.preflightNasProject,
@@ -121,6 +122,7 @@ const panel = createNasInitializationPanel({ discover: api.discoverNasProjects, 
   resume: api.resumeNasInitializationRun, rebind: api.rebindNasProject, pause: api.pauseNasInitializationRun,
   retryFailed: api.retryFailedNasInitializationRun, key: () => `nas-${crypto.randomUUID()}`, now: () => Date.now() });
 const { state } = panel;
+const preflightReason = computed(() => nasInitializationPanelReason(state));
 const router = useRouter();
 const projectNavigationPath = computed(() => {
   const path = state.run?.projectNavigationPath;
