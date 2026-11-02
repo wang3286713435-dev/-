@@ -23,7 +23,7 @@
       <div class="project-ingestion-progress__measure">
         <div class="project-ingestion-progress__measure-heading">
           <span>文件可用进度</span>
-          <strong>{{ percentLabel(view.files.percentage) }}</strong>
+          <strong>{{ view.files.percentageLabel }}</strong>
         </div>
         <div
           class="project-ingestion-progress__track"

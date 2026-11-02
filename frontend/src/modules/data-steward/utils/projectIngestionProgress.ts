@@ -37,6 +37,7 @@ export function buildProjectIngestionProgress(
   const empty = known && snapshot.totalFiles === 0 && snapshot.totalBytes === 0
     && snapshot.discoveredFiles === 0 && snapshot.excludedFiles === 0;
   const stale = options.stale === true || Boolean(options.loadError);
+  const filePercentage = known ? percentage(snapshot.verifiedFiles, snapshot.totalFiles) : null;
   return {
     valid,
     completed,
@@ -49,7 +50,10 @@ export function buildProjectIngestionProgress(
     tone: (!valid ? 'danger' : stale || snapshot.failedFiles > 0 ? 'warning'
       : completed ? 'success' : 'info') as 'danger' | 'warning' | 'success' | 'info',
     files: {
-      percentage: known ? percentage(snapshot.verifiedFiles, snapshot.totalFiles) : null,
+      percentage: filePercentage,
+      percentageLabel: !valid ? '进度待核对' : known && snapshot.totalFiles === 0 ? '本轮无文件'
+        : filePercentage === null ? '总量待确认'
+          : `${filePercentage.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`,
       description: !valid ? '文件进度待核对' : known
         ? `已验证可用 ${formatCount(snapshot.verifiedFiles)} / ${formatCount(snapshot.totalFiles!)} 个文件`
         : `已验证可用 ${formatCount(snapshot.verifiedFiles)} 个文件，总量待确认`

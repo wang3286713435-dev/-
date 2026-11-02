@@ -19,6 +19,7 @@ test('discovery with an unknown denominator never presents a percentage or compl
   const view = buildProjectIngestionProgress(snapshot());
   assert.equal(view.valid, true);
   assert.equal(view.files.percentage, null);
+  assert.equal(view.files.percentageLabel, '总量待确认');
   assert.equal(view.bytes.percentage, null);
   assert.equal(view.completed, false);
   assert.equal(view.discoveryText, '正在发现文件，已发现 12 个');
@@ -32,6 +33,7 @@ test('known totals use only verified files and bytes, keeping failed items in th
     waitingFiles: 2, failedFiles: 2
   }));
   assert.equal(view.files.percentage, 60);
+  assert.equal(view.files.percentageLabel, '60%');
   assert.equal(view.bytes.percentage, 25);
   assert.equal(view.completed, false);
 });
@@ -64,6 +66,7 @@ test('invalid counters are rejected rather than clamped into apparent completion
     assert.equal(view.valid, false, JSON.stringify(patch));
     assert.equal(view.completed, false);
     assert.equal(view.files.percentage, null);
+    assert.equal(view.files.percentageLabel, '进度待核对');
     assert.equal(view.bytes.percentage, null);
   }
 });
@@ -77,15 +80,35 @@ test('empty directories and zero-byte files have distinct truthful progress', ()
   const emptyView = buildProjectIngestionProgress(empty);
   assert.equal(emptyView.completed, true);
   assert.equal(emptyView.empty, true);
+  assert.equal(emptyView.files.percentageLabel, '本轮无文件');
+  assert.equal(emptyView.files.percentage, null);
   assert.equal(emptyView.discoveryText, '扫描完成，目录为空');
   const zeroByteView = buildProjectIngestionProgress({
     ...empty, state: 'RUNNING', discoveredFiles: 2, totalFiles: 2, verifiedFiles: 1
   });
   assert.equal(zeroByteView.empty, false);
   assert.equal(zeroByteView.files.percentage, 50);
+  assert.equal(zeroByteView.files.percentageLabel, '50%');
   assert.equal(zeroByteView.bytes.percentage, null);
   assert.equal(zeroByteView.bytes.description, '本轮文件均为 0 B，以文件数核对进度');
   assert.equal(zeroByteView.completed, false);
+});
+
+test('an inventory containing only an empty child directory is known zero only after discovery completes', () => {
+  const emptyChild = snapshot({
+    state: 'COMPLETED', discoveryComplete: true, discoveredFiles: 1,
+    totalFiles: 0, verifiedFiles: 0, discoveredBytes: 0,
+    totalBytes: 0, verifiedBytes: 0, waitingFiles: 0, excludedFiles: 0
+  });
+  const view = buildProjectIngestionProgress(emptyChild);
+  assert.equal(view.valid, true);
+  assert.equal(view.completed, true);
+  assert.equal(view.files.percentageLabel, '本轮无文件');
+  assert.equal(view.files.percentage, null);
+  const pending = buildProjectIngestionProgress({ ...emptyChild, discoveryComplete: false });
+  assert.equal(pending.files.percentageLabel, '总量待确认');
+  assert.equal(pending.files.percentage, null);
+  assert.equal(pending.completed, false);
 });
 
 test('stale snapshots retain measured counts but clearly label the information as not current', () => {
@@ -94,10 +117,29 @@ test('stale snapshots retain measured counts but clearly label the information a
     totalBytes: 8192, verifiedBytes: 4096, waitingFiles: 9
   }), { stale: true, loadError: '连接暂时中断' });
   assert.equal(view.files.percentage, 25);
+  assert.equal(view.files.percentageLabel, '25%');
   assert.equal(view.bytes.percentage, 50);
   assert.equal(view.stale, true);
   assert.equal(view.notice, '状态尚未更新，以下为最近一次已确认的进度。连接暂时中断');
   assert.equal(view.tone, 'warning');
+});
+
+test('a stale known-zero result retains its measured label together with the explicit stale warning', () => {
+  const empty = snapshot({
+    state: 'COMPLETED', discoveryComplete: true, discoveredFiles: 0,
+    totalFiles: 0, verifiedFiles: 0, discoveredBytes: 0,
+    totalBytes: 0, verifiedBytes: 0, waitingFiles: 0, excludedFiles: 0
+  });
+  const view = buildProjectIngestionProgress(empty, { stale: true, loadError: '连接暂时中断' });
+  assert.equal(view.files.percentageLabel, '本轮无文件');
+  assert.equal(view.files.percentage, null);
+  assert.equal(view.stale, true);
+  assert.equal(view.tone, 'warning');
+  assert.equal(view.notice, '状态尚未更新，以下为最近一次已确认的进度。连接暂时中断');
+  const invalid = buildProjectIngestionProgress({ ...empty, totalBytes: 1 }, { stale: true });
+  assert.equal(invalid.valid, false);
+  assert.equal(invalid.files.percentageLabel, '进度待核对');
+  assert.equal(invalid.files.percentage, null);
 });
 
 test('state labels distinguish pausing, paused, dependency blocks and incomplete completion claims', () => {
@@ -130,6 +172,7 @@ test('excluded-only inventory is disclosed instead of labelled as an empty folde
     totalBytes: 0, verifiedBytes: 0, waitingFiles: 0, excludedFiles: 2
   }));
   assert.equal(view.empty, false);
+  assert.equal(view.files.percentageLabel, '本轮无文件');
   assert.equal(view.discoveryText, '扫描完成，本轮没有待接入文件；已按规则排除 2 个');
 });
 
@@ -140,6 +183,7 @@ test('display descriptions preserve distinct file and byte measurements without 
     discoveredBytes: 2048, totalBytes: 2048, verifiedBytes: 1024
   }));
   assert.equal(view.files.percentage, 99.9);
+  assert.equal(view.files.percentageLabel, '99.9%');
   assert.equal(view.files.description, '已验证可用 9,999 / 10,000 个文件');
   assert.equal(view.bytes.percentage, 50);
   assert.equal(view.bytes.description, '已验证 1 KiB / 2 KiB');
