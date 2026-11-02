@@ -153,6 +153,49 @@ class NasCopyCleanupMinioAdapterTest {
         });
     }
 
+    @Test void finalAdmissionCannotLeaveSqlTransactionOpenAcrossDelete() throws Exception {
+        var t=target(bytes);present(t,bytes);
+        var dataSource=new org.springframework.jdbc.datasource.DriverManagerDataSource("jdbc:h2:mem:cleanup-sdk-final-tx","sa","");
+        var manager=new org.springframework.jdbc.datasource.DataSourceTransactionManager(dataSource);
+        var transaction=new java.util.concurrent.atomic.AtomicReference<org.springframework.transaction.TransactionStatus>();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        var permit=permit(t,()-> {
+            if(calls.incrementAndGet()==2)
+                transaction.set(manager.getTransaction(new org.springframework.transaction.support.DefaultTransactionDefinition()));
+        });
+        try {
+            assertThatThrownBy(()->adapter.deleteExact(t,permit))
+                .hasFieldOrPropertyWithValue("code","NAS_COPY_IO_TRANSACTION_FORBIDDEN")
+                .hasCause(null).hasMessageNotContaining(t.objectKey()).hasMessageNotContaining(t.versionId());
+            assertThat(calls.get()).isEqualTo(2);
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            assertThatThrownBy(()->adapter.deleteExact(t,permit)).hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_PERMIT_USED");
+            verify(client,never()).removeObject(any());
+        } finally {
+            if(transaction.get()!=null) manager.rollback(transaction.get());
+        }
+        assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+    }
+
+    @Test void knownAdmissionRejectionCodeIsPreservedButMessageAndCauseAreRedacted() throws Exception {
+        var t=target(bytes);present(t,bytes);
+        for(int stage:List.of(1,2)) {
+            var calls=new java.util.concurrent.atomic.AtomicInteger();
+            var permit=permit(t,()-> {
+                if(calls.incrementAndGet()==stage) {
+                    var failure=new com.zhuoyu.delivery.shared.exception.BusinessException(
+                        "NAS_COPY_DELETE_ADMISSION_REJECTED","private/key version-one",org.springframework.http.HttpStatus.CONFLICT);
+                    failure.initCause(new IllegalStateException("private-cause"));
+                    throw failure;
+                }
+            });
+            assertThatThrownBy(()->adapter.deleteExact(t,permit))
+                .hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_ADMISSION_REJECTED")
+                .hasMessageNotContaining("private/key").hasCause(null);
+        }
+        verify(client,never()).removeObject(any());
+    }
+
     @Test void slowContinuousBodyHasAbsoluteShaDeadlineAndClosesStream() throws Exception {
         var t=target(bytes); present(t,bytes);
         props.setIoTimeoutMs(80);

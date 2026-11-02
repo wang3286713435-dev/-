@@ -71,6 +71,9 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
             // The final live admission consumes the permit even when the subsequent reply is lost.
             permit.begin(target);
             unchanged(digest);
+            // Live admission is application-owned and can change thread transaction state.
+            if (TransactionSynchronizationManager.isActualTransactionActive())
+                throw failure("NAS_COPY_IO_TRANSACTION_FORBIDDEN");
             try { client.removeObject(args); }
             catch (Exception uncertain) { throw failure("NAS_COPY_DELETE_OUTCOME_UNKNOWN"); }
         } catch (BusinessException rejected) { throw sanitized(rejected); }
@@ -214,6 +217,7 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
         "NAS_COPY_BUCKET_VERSIONING_REQUIRED",
         "NAS_COPY_CLEANUP_DISABLED",
         "NAS_COPY_CONFIGURATION_INVALID",
+        "NAS_COPY_DELETE_ADMISSION_REJECTED",
         "NAS_COPY_DELETE_OUTCOME_UNKNOWN",
         "NAS_COPY_DELETE_PERMIT_INVALID",
         "NAS_COPY_DELETE_PERMIT_USED",
