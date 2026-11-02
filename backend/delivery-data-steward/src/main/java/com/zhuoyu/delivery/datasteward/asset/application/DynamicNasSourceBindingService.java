@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.asset.application;
 
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
+import com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -29,10 +30,18 @@ public class DynamicNasSourceBindingService {
     private static final String GOVERNANCE_RULE_VERSION = "M3Y5A2-D1-R1";
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final NasLegacyExecutionFence executionFence;
     private final DynamicNasSourceBindingPolicy policy = new DynamicNasSourceBindingPolicy();
 
     public DynamicNasSourceBindingService(NamedParameterJdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+        this.executionFence = new NasLegacyExecutionFence(jdbcTemplate);
+    }
+
+    @Transactional
+    public void withLegacyScan(long project, Runnable operation) {
+        executionFence.requireLegacyAdmission(project);
+        operation.run();
     }
 
     /** Internal bridge from a completed, pinned two-pass inventory. No content/safety claim is made here. */
@@ -86,6 +95,7 @@ public class DynamicNasSourceBindingService {
         if (mapping == null || mapping.id() == null || mapping.projectId() == null) {
             return Observation.newSource(null, null, null, null, 0);
         }
+        executionFence.requireLegacyAdmission(mapping.projectId());
         Path normalizedPath = sourcePath.toAbsolutePath().normalize();
         String sourceLocator = normalizedPath.toString();
         String pathDigest = sha256Text(sourceLocator);
@@ -146,6 +156,7 @@ public class DynamicNasSourceBindingService {
         Observation observed,
         Long operatorId
     ) {
+        executionFence.requireLegacyAdmission(mapping.projectId());
         String sourceLocator = sourcePath.toAbsolutePath().normalize().toString();
         String pathDigest = observed.pathDigest() == null
             ? sha256Text(sourceLocator) : observed.pathDigest();
@@ -188,6 +199,7 @@ public class DynamicNasSourceBindingService {
         if (mapping == null || mapping.id() == null || mapping.projectId() == null) {
             return null;
         }
+        executionFence.requireLegacyAdmission(mapping.projectId());
         BindingRow binding = findExact(
             mapping.projectId(), mapping.id(),
             sha256Text(sourcePath.toAbsolutePath().normalize().toString()));

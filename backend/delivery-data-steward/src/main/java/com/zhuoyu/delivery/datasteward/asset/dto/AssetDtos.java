@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.datasteward.asset.dto;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ContentSafety;
 import com.zhuoyu.delivery.shared.api.PageResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -745,8 +746,23 @@ public final class AssetDtos {
         String confidentialityLevel,
         Instant lastSeenAt,
         String lifecycleStatus,
-        String indexEligibility
+        String indexEligibility,
+        ContentSafety contentSafety
     ) {
+        public FileAssetResponse {
+            if (contentSafety == null) contentSafety = ContentSafety.unknown();
+        }
+        public FileAssetResponse(Long fileId, String assetUuid, Long projectId, String projectCode, String projectName,
+            String fileName, String fileExt, String fileKind, String discipline, String versionNo, Long sizeBytes,
+            String checksum, String storageProvider, String storagePath, String logicalPath, String sourceType,
+            String processStatus, String reviewStatus, String confidenceLevel, Instant createdAt, Instant updatedAt,
+            List<String> permissionTags, String projectScope, String confidentialityLevel, Instant lastSeenAt,
+            String lifecycleStatus, String indexEligibility) {
+            this(fileId, assetUuid, projectId, projectCode, projectName, fileName, fileExt, fileKind, discipline,
+                versionNo, sizeBytes, checksum, storageProvider, storagePath, logicalPath, sourceType, processStatus,
+                reviewStatus, confidenceLevel, createdAt, updatedAt, permissionTags, projectScope, confidentialityLevel,
+                lastSeenAt, lifecycleStatus, indexEligibility, null);
+        }
     }
 
     public record FileAssetMetadataUpdateRequest(
@@ -1308,8 +1324,29 @@ public final class AssetDtos {
         String ownershipSource,
         Boolean registered,
         String registrationStatus,
-        FileCapabilityResponse capabilities
+        FileCapabilityResponse capabilities,
+        ContentSafety contentSafety
     ) {
+        public CatalogFileResponse {
+            if (contentSafety == null) contentSafety = ContentSafety.unknown();
+            capabilities = contentCapabilities(capabilities, contentSafety);
+        }
+        public CatalogFileResponse(Long fileId, String assetUuid, Long projectId, String projectCode, String projectName,
+            String fileName, String fileExt, String fileKind, String disciplineCode, String disciplineName,
+            String version, Long sizeBytes, String checksum, String status, String confidenceLevel, String storageProvider,
+            String storageState, String accessSource, String logicalPath, Boolean storagePathVisible,
+            String storagePathVisibilityReason, List<String> qualityFlags, Instant lastVerifiedAt, Instant updatedAt,
+            Boolean agentReadable, String agentReadReason, List<String> agentContractView, String ownershipStatus,
+            String ownershipType, String ownershipNodeKey, String ownershipNodeLabel, String ownershipNodePath,
+            String ownershipConfidence, String ownershipSource, Boolean registered, String registrationStatus,
+            FileCapabilityResponse capabilities) {
+            this(fileId, assetUuid, projectId, projectCode, projectName, fileName, fileExt, fileKind, disciplineCode,
+                disciplineName, version, sizeBytes, checksum, status, confidenceLevel, storageProvider, storageState,
+                accessSource, logicalPath, storagePathVisible, storagePathVisibilityReason, qualityFlags, lastVerifiedAt,
+                updatedAt, agentReadable, agentReadReason, agentContractView, ownershipStatus, ownershipType,
+                ownershipNodeKey, ownershipNodeLabel, ownershipNodePath, ownershipConfidence, ownershipSource,
+                registered, registrationStatus, capabilities, null);
+        }
     }
 
     public record FileCapabilityResponse(
@@ -1357,8 +1394,35 @@ public final class AssetDtos {
         String ownershipSource,
         Boolean registered,
         String registrationStatus,
-        FileCapabilityResponse capabilities
+        FileCapabilityResponse capabilities,
+        ContentSafety contentSafety
     ) {
+        public CatalogFileDetailResponse {
+            if (contentSafety == null) contentSafety = ContentSafety.unknown();
+            capabilities = contentCapabilities(capabilities, contentSafety);
+        }
+        public CatalogFileDetailResponse(Long fileId, String assetUuid, Long projectId, String projectCode, String projectName,
+            String fileName, String fileExt, String fileKind, String disciplineCode, String disciplineName,
+            String version, Long sizeBytes, String checksum, String status, String confidenceLevel, String storageProvider,
+            String storageState, String accessSource, String logicalPath, String storagePath, Boolean storagePathVisible,
+            String storagePathVisibilityReason, List<String> qualityFlags, Instant lastVerifiedAt, Instant updatedAt,
+            Boolean agentReadable, String agentReadReason, List<String> agentContractView, String ownershipStatus,
+            String ownershipType, String ownershipNodeKey, String ownershipNodeLabel, String ownershipNodePath,
+            String ownershipConfidence, String ownershipSource, Boolean registered, String registrationStatus,
+            FileCapabilityResponse capabilities) {
+            this(fileId, assetUuid, projectId, projectCode, projectName, fileName, fileExt, fileKind, disciplineCode,
+                disciplineName, version, sizeBytes, checksum, status, confidenceLevel, storageProvider, storageState,
+                accessSource, logicalPath, storagePath, storagePathVisible, storagePathVisibilityReason, qualityFlags,
+                lastVerifiedAt, updatedAt, agentReadable, agentReadReason, agentContractView, ownershipStatus, ownershipType,
+                ownershipNodeKey, ownershipNodeLabel, ownershipNodePath, ownershipConfidence, ownershipSource,
+                registered, registrationStatus, capabilities, null);
+        }
+    }
+
+    private static FileCapabilityResponse contentCapabilities(FileCapabilityResponse capabilities, ContentSafety safety) {
+        if (capabilities == null || capabilities.allowedActions() == null || !safety.blocksSharing()) return capabilities;
+        return new FileCapabilityResponse(capabilities.allowedActions().stream().filter(action -> action != FileAction.SHARE)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet()), capabilities.disabledReason());
     }
 
     public record CatalogSearchRequest(

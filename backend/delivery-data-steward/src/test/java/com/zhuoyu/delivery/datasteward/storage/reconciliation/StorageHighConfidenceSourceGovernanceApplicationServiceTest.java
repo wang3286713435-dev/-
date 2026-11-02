@@ -117,6 +117,9 @@ class StorageHighConfidenceSourceGovernanceApplicationServiceTest {
             1024L,
             2048L,
             "");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "executionFence",
+            mock(com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.class));
+        when(jdbcTemplate.queryForList(anyString(), any(Map.class), eq(Long.class))).thenReturn(List.of(PROJECT_ID));
     }
 
     @Test

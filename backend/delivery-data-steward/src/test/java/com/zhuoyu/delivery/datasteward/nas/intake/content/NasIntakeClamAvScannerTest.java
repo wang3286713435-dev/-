@@ -22,6 +22,20 @@ import org.junit.jupiter.params.provider.ValueSource;
 class NasIntakeClamAvScannerTest {
     private static final String VERSION = "ClamAV 1.5.3/28172/Mon Nov  2 06:24:10 2026";
 
+    @ParameterizedTest
+    @ValueSource(strings={"stream: OK\0","stream: Eicar-Test-Signature FOUND\0"})
+    void anUnqualifiedBestEffortAttemptStillDetectsMalwareButCannotReturnSafe(String reply) throws Exception {
+        try(Daemon daemon=new Daemon(VERSION,reply,false)) {
+            var properties=qualified(daemon.port());properties.setQualified(false);
+            var scanner=new NasIntakeClamAvScanner(properties);
+            var result=scanner.scanBestEffort(new ByteArrayInputStream(new byte[]{1}),"file","application/octet-stream",1L);
+            assertThat(scanner.qualifiedMaxBytes()).isZero();
+            assertThat(result.decision()).isEqualTo(reply.contains("FOUND")
+                ?FieldContentSafetyScanner.Decision.REJECTED:FieldContentSafetyScanner.Decision.UNAVAILABLE);
+            daemon.await();assertThat(daemon.received.get()).isEqualTo(1);
+        }
+    }
+
     @Test
     void defaultOrIncompleteQualificationDoesNotReadContentOrConnect() throws Exception {
         NasIntakeScannerProperties properties = new NasIntakeScannerProperties();

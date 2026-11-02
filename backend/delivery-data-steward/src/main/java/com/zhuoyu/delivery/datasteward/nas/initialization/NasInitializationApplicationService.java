@@ -213,6 +213,7 @@ public class NasInitializationApplicationService {
 
     private void authorize(long actor, long project) {
         locks.lockSuperAdminMutex();
+        repository.lockProject(project);
         locks.lockProjectsForSuperAdminMutation(List.of(project));
         locks.lockUsersForSuperAdminMutation(List.of(actor));
         roles.requireSuperAdmin(actor);

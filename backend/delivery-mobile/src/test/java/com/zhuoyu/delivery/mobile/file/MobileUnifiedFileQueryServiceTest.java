@@ -90,6 +90,8 @@ class MobileUnifiedFileQueryServiceTest {
 
         assertThat(entries).isSameAs(directoryPage);
         assertThat(search).isSameAs(searchPage);
+        assertThat(entries.items().getFirst().access().contentSafety().scanState()).isEqualTo(UnifiedFileDtos.ScanState.NOT_SCANNED);
+        assertThat(search.items().getFirst().access().allowedActions()).contains(FileAction.PREVIEW,FileAction.DOWNLOAD).doesNotContain(FileAction.SHARE);
         assertThat(search.nextCursor()).isEqualTo("opaque_cursor_3");
     }
 
@@ -126,6 +128,7 @@ class MobileUnifiedFileQueryServiceTest {
         when(gateway.detail(503L, "lfh_file_opaque")).thenReturn(detail);
 
         assertThat(service.detail(current, 503L, "lfh_file_opaque")).isSameAs(detail);
+        assertThat(detail.access().contentSafety().scanState()).isEqualTo(UnifiedFileDtos.ScanState.NOT_SCANNED);
 
         when(gateway.detail(503L, "lfh_file_opaque"))
             .thenReturn(detail("504", "lfh_file_opaque"));
@@ -233,7 +236,10 @@ class MobileUnifiedFileQueryServiceTest {
                 "FILE",
                 "ACTIVE",
                 "OBJECT_STORED",
-                Set.of(FileAction.VIEW)
+                com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason.AVAILABLE,
+                Set.of(FileAction.VIEW,FileAction.PREVIEW,FileAction.DOWNLOAD,FileAction.SHARE),
+                1L,
+                new UnifiedFileDtos.ContentSafety(UnifiedFileDtos.IntegrityState.VERIFIED,UnifiedFileDtos.ScanState.NOT_SCANNED,null)
             ),
             "施工图.pdf",
             "pdf",

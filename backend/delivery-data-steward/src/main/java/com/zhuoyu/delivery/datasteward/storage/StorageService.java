@@ -802,7 +802,9 @@ public class StorageService implements ObjectificationReadPort {
                 "缺少源内容安全证明，本次不会建立对象镜像。", HttpStatus.PRECONDITION_FAILED);
         }
         String providerCode = normalizeTargetProvider(targetProvider);
-        ObjectStorageProvider provider = providerFor(providerCode);
+        ObjectStorageProvider provider = verified.projectIntake() && "NOT_SCANNED".equals(verified.scanState())
+            ? providerFor(providerCode,nasIntakeRemoteCallTimeout(verified.proof().sizeBytes()))
+            : providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
         NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId(),verified.allowsInSync());
         StorageReference sourceReference = new StorageReference(
@@ -4993,6 +4995,10 @@ public class StorageService implements ObjectificationReadPort {
     }
 
     private ObjectStorageProvider providerFor(String providerCode) {
+        return providerFor(providerCode,null);
+    }
+
+    private ObjectStorageProvider providerFor(String providerCode,Duration callTimeout) {
         StorageProperties.ObjectStorageProvider config = switch (providerCode) {
             case "MINIO" -> storageProperties.getMinio();
             case "S3_COMPATIBLE" -> storageProperties.getS3Compatible();
@@ -5003,7 +5009,7 @@ public class StorageService implements ObjectificationReadPort {
             throw new BusinessException("STORAGE_PROVIDER_UNAVAILABLE",
                 "对象存储提供方未配置或未启用", HttpStatus.PRECONDITION_FAILED);
         }
-        return new ObjectStorageProvider(providerCode, minioClient(config));
+        return new ObjectStorageProvider(providerCode,callTimeout==null?minioClient(config):minioClient(config,callTimeout));
     }
 
     private String defaultBucket(String providerCode) {
@@ -5056,6 +5062,12 @@ public class StorageService implements ObjectificationReadPort {
 
     MinioClient minioClient(StorageProperties.ObjectStorageProvider config) {
         return minioClient(config, BIM_ARTIFACT_REMOTE_CALL_TIMEOUT);
+    }
+
+    static Duration nasIntakeRemoteCallTimeout(long sizeBytes) {
+        if(sizeBytes<0)throw new IllegalArgumentException("Invalid NAS intake size");
+        long seconds=60+sizeBytes/(1024*1024)+(sizeBytes%(1024*1024)==0?0:1);
+        return Duration.ofSeconds(Math.max(15*60,Math.min(6*60*60,seconds)));
     }
 
     MinioClient minioClient(StorageProperties.ObjectStorageProvider config, Duration callTimeout) {

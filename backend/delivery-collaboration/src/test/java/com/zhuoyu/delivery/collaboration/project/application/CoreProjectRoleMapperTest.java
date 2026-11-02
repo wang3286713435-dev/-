@@ -11,6 +11,30 @@ class CoreProjectRoleMapperTest {
     private final CoreProjectRoleMapper mapper = new CoreProjectRoleMapper();
 
     @Test
+    void canonicalParticipantRetainsTheOrdinaryProjectMemberRoleWithoutAdministratorPrivileges() {
+        var mapped=mapper.map(List.of("PARTICIPANT"));
+        assertThat(mapped.defaultRole()).isEqualTo(SystemRoleCode.PARTICIPANT);
+        assertThat(mapped.projectAdmin()).isFalse();
+        assertThat(mapped.unknownRoleCodes()).isEmpty();
+    }
+
+    @Test
+    void canonicalTemplatesMapByTheirActualMeaningAndKeepObserverRestricted() {
+        var owner=mapper.map(List.of("PROJECT_OWNER","BIM_LEAD","PARTICIPANT"));
+        var bim=mapper.map(List.of("DELIVERY_MEMBER","BIM_LEAD","OBSERVER"));
+        var delivery=mapper.map(List.of("DELIVERY_MEMBER"));
+        var observer=mapper.map(List.of("OBSERVER"));
+        assertThat(owner.defaultRole()).isEqualTo(SystemRoleCode.PROJECT_OWNER);
+        assertThat(owner.projectAdmin()).isTrue();assertThat(owner.unknownRoleCodes()).isEmpty();
+        assertThat(bim.defaultRole()).isEqualTo(SystemRoleCode.BIM_LEAD);
+        assertThat(bim.projectAdmin()).isFalse();assertThat(bim.unknownRoleCodes()).isEmpty();
+        assertThat(delivery.defaultRole()).isEqualTo(SystemRoleCode.PARTICIPANT);
+        assertThat(delivery.projectAdmin()).isFalse();assertThat(delivery.unknownRoleCodes()).isEmpty();
+        assertThat(observer.defaultRole()).isEqualTo(SystemRoleCode.OBSERVER);
+        assertThat(observer.projectAdmin()).isFalse();assertThat(observer.unknownRoleCodes()).isEmpty();
+    }
+
+    @Test
     void mapsKnownRolesByPriorityAndFallsUnknownRolesBackToObserver() {
         var owner = mapper.map(List.of(
             "PROJECT_VIEWER",

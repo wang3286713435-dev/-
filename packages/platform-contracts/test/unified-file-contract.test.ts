@@ -635,6 +635,7 @@ test('generates the TypeScript contract from OpenAPI components', () => {
             'allowedActions'
           ],
           properties: {
+            contentSafety: { allOf: [{ $ref: '#/components/schemas/UnifiedFileContentSafety' }], nullable: true },
             projectId: { type: 'string' },
             identity: { $ref: '#/components/schemas/UnifiedFileResourceIdentity' },
             resourceType: { type: 'string', enum: ['DIRECTORY', 'FILE'] },
@@ -645,6 +646,14 @@ test('generates the TypeScript contract from OpenAPI components', () => {
               type: 'array',
               items: { $ref: '#/components/schemas/FileAction' }
             }
+          }
+        },
+        UnifiedFileContentSafety: {
+          type: 'object', required: ['integrityState', 'scanState', 'scannedAt'],
+          properties: {
+            integrityState: { type: 'string', enum: ['VERIFIED', 'UNKNOWN'] },
+            scanState: { type: 'string', enum: ['SAFE', 'NOT_SCANNED', 'REJECTED', 'UNKNOWN'] },
+            scannedAt: nullableString
           }
         },
         FileSearchScope: {
@@ -851,6 +860,8 @@ test('generates the TypeScript contract from OpenAPI components', () => {
   const generated = renderUnifiedFileContracts(document);
   assert.match(generated, /directoryId: string \| null;/);
   assert.match(generated, /allowedActions: FileAction\[\];/);
+  assert.match(generated, /export interface UnifiedFileContentSafety/);
+  assert.match(generated, /contentSafety\?: UnifiedFileContentSafety \| null;/);
   assert.match(generated, /identityMode: FileDirectoryIdentityMode;/);
   assert.match(generated, /currentDirectoryAccess: UnifiedFileResourceAccess;/);
   assert.match(generated, /items: UnifiedFileBrowserEntry\[\];/);

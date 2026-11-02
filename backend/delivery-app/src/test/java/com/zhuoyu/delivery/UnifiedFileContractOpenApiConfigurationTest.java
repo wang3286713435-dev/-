@@ -106,7 +106,17 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "allowedActions",
             "rowVersion"
         );
+        assertThat(access.getRequired()).doesNotContain("contentSafety");
         assertThat(access.getProperties().get("rowVersion").getFormat()).isEqualTo("int64");
+        assertThat(access.getProperties().get("contentSafety").getAllOf()).isNotNull();
+        assertThat(access.getProperties().get("contentSafety").getAllOf()).hasSize(1);
+        assertThat(((Schema<?>)access.getProperties().get("contentSafety").getAllOf().getFirst()).get$ref())
+            .isEqualTo("#/components/schemas/UnifiedFileContentSafety");
+        assertThat(access.getProperties().get("contentSafety").getNullable()).isTrue();
+        Schema<?> contentSafety=components.getSchemas().get("UnifiedFileContentSafety");
+        assertThat(contentSafety.getProperties().get("integrityState").getEnum()).containsExactly("VERIFIED","UNKNOWN");
+        assertThat(contentSafety.getProperties().get("scanState").getEnum()).containsExactly("SAFE","NOT_SCANNED","REJECTED","UNKNOWN");
+        assertThat(contentSafety.getProperties().get("scannedAt").getNullable()).isTrue();
         assertThat(((Schema<?>) access.getProperties().get("allowedActions")).getType()).isEqualTo("array");
         assertThat(components.getSchemas().get("FileSearchScope").getEnum()).containsExactly(
             "CURRENT_DIRECTORY",

@@ -89,6 +89,7 @@ public class UnifiedFileContractOpenApiConfiguration {
         );
         components.addSchemas("UnifiedFileResourceIdentity", resourceIdentitySchema());
         components.addSchemas("UnifiedFileResourceAccess", resourceAccessSchema());
+        components.addSchemas("UnifiedFileContentSafety", contentSafetySchema());
         components.addSchemas("UnifiedFileBreadcrumb", breadcrumbSchema());
         components.addSchemas("UnifiedFileBrowserEntry", browserEntrySchema());
         components.addSchemas("UnifiedFileBrowserPage", browserPageSchema());
@@ -328,6 +329,7 @@ public class UnifiedFileContractOpenApiConfiguration {
             new ArraySchema().items(new Schema<>().$ref("#/components/schemas/FileAction"))
         );
         schema.addProperty("rowVersion", new IntegerSchema().format("int64").nullable(true));
+        schema.addProperty("contentSafety",new ComposedSchema().addAllOfItem(ref("UnifiedFileContentSafety")).nullable(true));
         schema.setRequired(List.of(
             "projectId",
             "identity",
@@ -339,6 +341,13 @@ public class UnifiedFileContractOpenApiConfiguration {
             "rowVersion"
         ));
         return schema;
+    }
+
+    private static ObjectSchema contentSafetySchema() {
+        return objectSchema(List.of("integrityState","scanState","scannedAt"),
+            "integrityState", new StringSchema()._enum(List.of("VERIFIED","UNKNOWN")),
+            "scanState", new StringSchema()._enum(List.of("SAFE","NOT_SCANNED","REJECTED","UNKNOWN")),
+            "scannedAt", new StringSchema().format("date-time").nullable(true));
     }
 
     private static ObjectSchema createDirectoryRequestSchema() {

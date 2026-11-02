@@ -21,6 +21,8 @@ public class NasInitializationRepository {
 
     public NasInitializationRepository(NamedParameterJdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+    void lockProject(long project) { new NasLegacyExecutionFence(jdbc).lockProject(project); }
+
     Root root(String handle, boolean lock) {
         var rows = jdbc.query("SELECT * FROM data_nas_initialization_roots WHERE project_handle=:handle"
             + (lock ? " FOR UPDATE" : ""), Map.of("handle", handle), NasInitializationRepository::rootRow);
@@ -291,6 +293,7 @@ public class NasInitializationRepository {
     }
 
     NasInitializationLease claim(Root root, String handle, long expected, String worker, int seconds, long actor) {
+        new NasLegacyExecutionFence(jdbc).requireLegacyDrained(root.projectId());
         var current = run(root, handle);
         requireLatest(root, current);
         String token = UUID.randomUUID() + "-" + UUID.randomUUID();
@@ -312,6 +315,7 @@ public class NasInitializationRepository {
 
     NasInitializationLease checkpoint(Root root, NasInitializationLease lease, NasInitializationPhase phase,
                                       NasInitializationProgress progress, String cursor) {
+        new NasLegacyExecutionFence(jdbc).requireLegacyDrained(root.projectId());
         var current = run(root, lease.runHandle());
         requireLatest(root, current);
         var params = new MapSqlParameterSource("handle", lease.runHandle()).addValue("project", root.projectId())
@@ -346,6 +350,7 @@ public class NasInitializationRepository {
     }
 
     NasInitializationRun requireLease(Root root, NasInitializationLease lease) {
+        new NasLegacyExecutionFence(jdbc).requireLegacyDrained(root.projectId());
         var current = run(root, lease.runHandle());
         requireLatest(root, current);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -372,11 +377,12 @@ public class NasInitializationRepository {
             WHERE (run.status='QUEUED' OR (run.status='RUNNING' AND run.lease_expires_at<=CURRENT_TIMESTAMP(6)))
               AND (run.next_poll_at IS NULL OR run.next_poll_at<=CURRENT_TIMESTAMP(6))
               AND (inventory.retry_after IS NULL OR inventory.retry_after<=CURRENT_TIMESTAMP(6))
+              AND NOT %s
               AND EXISTS(SELECT 1 FROM core_user_system_roles assignment JOIN core_system_roles role
                   ON role.id=assignment.system_role_id AND role.deleted=0 AND role.code='SUPER_ADMIN'
                   WHERE assignment.user_id=run.requested_by AND assignment.deleted=0)
             ORDER BY run.updated_at,run.run_handle LIMIT 16
-            """,Map.of(),(rs,i)->new Claimable(rs.getString(1),rs.getString(2),rs.getLong(3),rs.getLong(4)));
+            """.formatted(NasLegacyExecutionFence.legacyBusySql("run.project_id")),Map.of(),(rs,i)->new Claimable(rs.getString(1),rs.getString(2),rs.getLong(3),rs.getLong(4)));
     }
 
     void renew(NasInitializationLease lease) {

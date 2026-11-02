@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ModelAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileSummaryResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectMembersSummaryResponse;
+import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.ResultSet;
@@ -1010,9 +1011,11 @@ public class BimAssetRepository {
                    f.original_name, f.file_kind, f.discipline, f.version_no, f.size_bytes,
                    f.checksum, f.storage_provider, f.storage_uri, f.logical_path,
                    f.source_type, f.process_status, f.review_status, f.confidence_level,
-                   f.created_at, f.updated_at, f.last_verified_at
+                   f.created_at, f.updated_at, f.last_verified_at,
+            """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + """
             FROM data_file_resources f
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL + """
             WHERE f.deleted = 0
                 AND f.logical_quarantine_record_id IS NULL
                 AND f.id = :fileId
@@ -1049,7 +1052,7 @@ public class BimAssetRepository {
                     confidentialityLevel,
                     lastSeenAt,
                     lifecycleStatus(null, rs.getString("process_status"), sourceType, lastVerifiedAt),
-                    indexEligibility);
+                    indexEligibility, FileContentEvidenceRepository.readSummary(rs));
             });
     }
 
@@ -1069,9 +1072,11 @@ public class BimAssetRepository {
                    f.original_name, f.file_kind, f.discipline, f.version_no, f.size_bytes,
                    f.checksum, f.storage_provider, f.storage_uri, f.logical_path,
                    f.source_type, f.process_status, f.review_status, f.confidence_level,
-                   f.created_at, f.updated_at, f.last_verified_at
+                   f.created_at, f.updated_at, f.last_verified_at,
+            """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + """
             FROM data_file_resources f
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL + """
             WHERE f.deleted = 0 AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
               AND EXISTS (SELECT 1 FROM core_user_project_roles upr
                   WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
@@ -1111,7 +1116,7 @@ public class BimAssetRepository {
                 confidentialityLevel,
                 lastSeenAt,
                 lifecycleStatus(null, rs.getString("process_status"), rowSourceType, lastVerifiedAt),
-                indexEligibility);
+                indexEligibility, FileContentEvidenceRepository.readSummary(rs));
         });
     }
 
@@ -1233,8 +1238,10 @@ public class BimAssetRepository {
                    f.original_name, f.file_kind, f.discipline, f.version_no, f.size_bytes,
                    f.checksum, f.storage_provider, f.storage_uri, f.logical_path,
                    f.source_type, f.process_status, f.review_status, f.confidence_level,
-                   f.created_at, f.updated_at, f.last_verified_at
+                   f.created_at, f.updated_at, f.last_verified_at,
+            """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + """
             FROM data_file_resources f
+            """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL + """
             WHERE f.id = :fileId AND f.deleted = 0
             """, new MapSqlParameterSource("fileId", fileId), (rs, rowNum) -> {
                 Timestamp ca = rs.getTimestamp("created_at");
@@ -1265,7 +1272,7 @@ public class BimAssetRepository {
                     confidentialityLevel,
                     lastSeenAt,
                     lifecycleStatus(null, rs.getString("process_status"), sourceType, lastVerifiedAt),
-                    indexEligibility);
+                    indexEligibility, FileContentEvidenceRepository.readSummary(rs));
             });
         return rows.stream().findFirst();
     }

@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.List;
+import java.util.concurrent.Semaphore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -36,10 +37,11 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Recovery publishes only the exact bytes consumed by the configured full-content scanner. */
+/** Recovery stays strictly scanned; admitted NAS intake records uncovered content separately from integrity. */
 @Component
 public class NasGenerationContentSafetyVerifier {
     static final long MAX_BYTES = 100L * 1024 * 1024;
+    private static final Semaphore LARGE_INTAKE_SLOT=new Semaphore(1,true);
     private final NamedParameterJdbcTemplate jdbc;
     private final FieldContentSafetyScanner scanner;
     private final FieldUploadScannerProperties scannerProperties;
@@ -47,6 +49,13 @@ public class NasGenerationContentSafetyVerifier {
     private final String storeDigest;
     private final boolean allowLocal;
     private NasIntakeClamAvScanner intakeScanner;
+    private long intakeMaximumBytes=32L*1024*1024*1024;
+
+    @Value("${delivery.storage.nas-intake.content.max-file-bytes:34359738368}")
+    public void setIntakeMaximumBytes(long value) {
+        if(value<1 || value>5L*1024*1024*1024*1024) throw new IllegalArgumentException("Invalid NAS intake capacity");
+        this.intakeMaximumBytes=value;
+    }
 
     public NasGenerationContentSafetyVerifier(NamedParameterJdbcTemplate jdbc, FieldContentSafetyScanner scanner,
         FieldUploadScannerProperties scannerProperties, ObjectMapper mapper,
@@ -106,12 +115,12 @@ public class NasGenerationContentSafetyVerifier {
         AdmittedRoot admitted,Entry entry) {
         long maximumBytes=MAX_BYTES;
         if(projectIntake) {
-            require(intakeScanner!=null && intakeScanner.qualifiedMaxBytes()>0,"STORAGE_CONTENT_SCANNER_UNQUALIFIED");
-            maximumBytes=intakeScanner.qualifiedMaxBytes();
+            maximumBytes=intakeScanner==null?0:intakeScanner.qualifiedMaxBytes();
         } else {
             require("CLAMAV".equalsIgnoreCase(scannerProperties.getScannerMode()), "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
         }
-        final long maxBytes=maximumBytes;
+        final long scannerMaximumBytes=maximumBytes;
+        final long maxBytes=projectIntake?intakeMaximumBytes:scannerMaximumBytes;
         var rows=jdbc.queryForList("""
             SELECT source.id,source.row_version,source.source_locator,source.size_bytes,source.source_mtime_millis,
               mapping.nas_path,source.content_state,file.checksum AS current_file_checksum
@@ -147,6 +156,10 @@ public class NasGenerationContentSafetyVerifier {
             var before=frozen==null?Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS):frozen.fileAttributes();
             require(before.isRegularFile() && before.fileKey()!=null && before.size()==size
                 && before.lastModifiedTime().toMillis()==number(source,"source_mtime_millis"),"STORAGE_CONTENT_SOURCE_CHANGED");
+            long attemptBound=intakeScanner==null?0:Math.max(scannerMaximumBytes,intakeScanner.attemptMaxBytes());
+            if(projectIntake && size>Math.min(MAX_BYTES,attemptBound>0?attemptBound:MAX_BYTES)) {
+                return prepareStreamingIntake(projectId,fileId,root,file,size,before,source,maxBytes,frozen);
+            }
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             long[] count={0};
             Path temporaryDirectory=scannerProperties.getTemporaryDirectory();
@@ -166,6 +179,7 @@ public class NasGenerationContentSafetyVerifier {
                 }
             }) { Files.copy(input,replay,StandardCopyOption.REPLACE_EXISTING); }
             require(count[0]==size,"STORAGE_CONTENT_SCAN_INCOMPLETE");
+            String checksum=HexFormat.of().formatHex(digest.digest());
             String contentType;
             boolean archiveOnly=false;
             try(var input=Files.newInputStream(replay)) {
@@ -179,6 +193,10 @@ public class NasGenerationContentSafetyVerifier {
                 throw new BusinessException("STORAGE_CONTENT_SAFETY_REJECTED",
                     "源内容安全校验未完成，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
             }
+            ScanEvidence evidence;
+            if(projectIntake) {
+                evidence=scanProjectIntake(()->Files.newInputStream(replay),file.getFileName().toString(),contentType,size,checksum);
+            } else {
             long[] scanned={0};
             FieldContentSafetyScanner.ScanResult result;
             try(var input=new FilterInputStream(Files.newInputStream(replay)) {
@@ -188,22 +206,19 @@ public class NasGenerationContentSafetyVerifier {
                 @Override public int read(byte[] bytes,int offset,int length) throws IOException {
                     int read=in.read(bytes,offset,length);if(read>0)scanned[0]+=read;return read;
                 }
-            }) { result=(projectIntake ? intakeScanner : scanner).scan(input,file.getFileName().toString(),contentType,size); }
+            }) { result=scanner.scan(input,file.getFileName().toString(),contentType,size); }
             require(result==null || !FieldContentSafetyScanner.ScanResult.COVERAGE_EXCEEDED_CODE.equals(result.code()),
                 "STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
-            if(projectIntake && result!=null && "NAS_INTAKE_CONTENT_ENCRYPTED".equals(result.code())) {
-                throw new BusinessException("STORAGE_CONTENT_SCAN_ENCRYPTED",
-                    "文件已加密，无法完成内容检查；本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
-            }
             require(result!=null && result.decision()!=FieldContentSafetyScanner.Decision.UNAVAILABLE,
                 "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
             require(result.decision()==FieldContentSafetyScanner.Decision.SAFE,"STORAGE_CONTENT_SAFETY_REJECTED");
             require(scanned[0]==size,"STORAGE_CONTENT_SCAN_INCOMPLETE");
+            evidence=new ScanEvidence("SAFE",Instant.now());
+            }
             var after=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
             require(before.fileKey().equals(after.fileKey()) && after.size()==size
                 && before.lastModifiedTime().equals(after.lastModifiedTime()),"STORAGE_CONTENT_SOURCE_CHANGED");
             if(frozen!=null)frozen.requireCurrent(root,file);
-            String checksum=HexFormat.of().formatHex(digest.digest());
             if(projectIntake && "IN_SYNC".equals(source.get("content_state"))) {
                 Object currentChecksum=source.get("current_file_checksum");
                 require(currentChecksum instanceof String value && value.matches("[0-9a-fA-F]{64}")
@@ -218,11 +233,82 @@ public class NasGenerationContentSafetyVerifier {
                 // Keep only the read-only descriptor; NAS replacement cannot replace this payload.
                 Files.delete(replay);
                 return new VerifiedContent(projectId,fileId,proof,contentType,integrityRepair,projectIntake,archiveOnly,channel,
-                    ()->requireCurrentSource(root,file,before,proof,maxBytes,projectIntake,frozen));
+                    ()->requireCurrentSource(root,file,before,proof,maxBytes,projectIntake,frozen),evidence);
             } catch(Exception failure) { channel.close();throw failure; }
             } finally { Files.deleteIfExists(replay); }
         } catch(BusinessException failure) { throw failure; }
         catch(Exception failure) { throw unavailable(); }
+    }
+
+    private VerifiedContent prepareStreamingIntake(long projectId,long fileId,Path root,Path file,long size,
+        BasicFileAttributes before,Map<String,Object> source,long maxBytes,FrozenIntakeBinding frozen) throws Exception {
+        require(LARGE_INTAKE_SLOT.tryAcquire(),"NAS_INTAKE_LARGE_FILE_BUSY");
+        boolean transferred=false;
+        try {
+            MessageDigest digest=MessageDigest.getInstance("SHA-256");
+            byte[] prefix;
+            long count;
+            try(var input=openSource(root,file,size,before.lastModifiedTime().toMillis(),maxBytes,true,frozen)) {
+                prefix=input.readNBytes((int)Math.min(size,NasProjectContentTypeDetector.MAX_PREFIX_BYTES));
+                digest.update(prefix);count=prefix.length;
+                byte[] buffer=new byte[64*1024];int read;
+                while((read=input.read(buffer))!=-1) if(read>0) {digest.update(buffer,0,read);count=Math.addExact(count,read);}
+            }
+            require(count==size,"STORAGE_CONTENT_SCAN_INCOMPLETE");
+            requireIdentity(file,before);
+            if(frozen!=null) frozen.requireCurrent(root,file);
+            String checksum=HexFormat.of().formatHex(digest.digest());
+            if("IN_SYNC".equals(source.get("content_state"))) {
+                Object current=source.get("current_file_checksum");
+                require(current instanceof String value && value.matches("[0-9a-fA-F]{64}")
+                    && checksum.equalsIgnoreCase(value),"STORAGE_CONTENT_SOURCE_CHANGED");
+            }
+            var detected=new NasProjectContentTypeDetector().detectPrefix(prefix,size);
+            var evidence=scanProjectIntake(()->openSource(root,file,size,before.lastModifiedTime().toMillis(),maxBytes,true,frozen),
+                file.getFileName().toString(),detected.contentType(),size,checksum);
+            requireIdentity(file,before);
+            if(frozen!=null)frozen.requireCurrent(root,file);
+            var proof=new Proof(number(source,"id"),number(source,"row_version"),size,
+                before.lastModifiedTime().toMillis(),checksum,Instant.now());
+            var result=new VerifiedContent(projectId,fileId,proof,detected.contentType(),detected.archiveOnly(),
+                ()->requireCurrentSource(root,file,before,proof,maxBytes,true,frozen),
+                ()->openSource(root,file,size,before.lastModifiedTime().toMillis(),maxBytes,true,frozen),evidence);
+            transferred=true;
+            return result;
+        } finally {if(!transferred) LARGE_INTAKE_SLOT.release();}
+    }
+
+    private record ScanEvidence(String state,Instant scannedAt) {
+        static ScanEvidence notScanned(){return new ScanEvidence("NOT_SCANNED",null);}
+    }
+
+    private ScanEvidence scanProjectIntake(StreamSource source,String name,String type,long size,String checksum) throws Exception {
+        if(intakeScanner==null)return ScanEvidence.notScanned();
+        long qualified=intakeScanner.qualifiedMaxBytes();
+        long bound=Math.max(qualified,intakeScanner.attemptMaxBytes());
+        if(size>bound)return ScanEvidence.notScanned();
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        long[] count={0};
+        FieldContentSafetyScanner.ScanResult result;
+        try(var input=new FilterInputStream(source.open()) {
+            @Override public int read() throws IOException {
+                int value=in.read();if(value>=0){digest.update((byte)value);count[0]++;}return value;
+            }
+            @Override public int read(byte[] bytes,int offset,int length) throws IOException {
+                int read=in.read(bytes,offset,length);if(read>0){digest.update(bytes,offset,read);count[0]+=read;}return read;
+            }
+            @Override public long skip(long bytes){return 0;}
+        }) {
+            result=qualified>0?intakeScanner.scan(input,name,type,size):intakeScanner.scanBestEffort(input,name,type,size);
+        } catch(IOException incomplete) {return ScanEvidence.notScanned();}
+        if(result!=null && result.decision()==FieldContentSafetyScanner.Decision.REJECTED) {
+            require(!"FIELD_UPLOAD_SIZE_MISMATCH".equals(result.code()),"STORAGE_CONTENT_SCAN_INCOMPLETE");
+            throw new BusinessException("STORAGE_CONTENT_SAFETY_REJECTED","文件未通过恶意内容检查。",HttpStatus.PRECONDITION_FAILED);
+        }
+        boolean safe=result!=null && result.decision()==FieldContentSafetyScanner.Decision.SAFE
+            && qualified>0 && size<=qualified && count[0]==size
+            && checksum.equals(HexFormat.of().formatHex(digest.digest()));
+        return safe?new ScanEvidence("SAFE",Instant.now()):ScanEvidence.notScanned();
     }
 
     private InputStream openSource(Path root,Path file,long size,long mtime,long maxBytes,boolean projectIntake,FrozenIntakeBinding frozen) throws IOException {
@@ -341,14 +427,27 @@ public class NasGenerationContentSafetyVerifier {
         private final boolean archiveOnly;
         private final FileChannel channel;
         private final Runnable sourceGuard;
+        private final StreamSource streamingSource;
+        private final Instant scannedAt;
+        private final String scanState;
+        private InputStream streamingInput;
+        private boolean closed;
         private boolean opened;
 
         private VerifiedContent(long projectId,long fileId,Proof proof,String contentType,boolean integrityRepair,boolean projectIntake,boolean archiveOnly,
-            FileChannel channel,Runnable sourceGuard) {
+            FileChannel channel,Runnable sourceGuard,ScanEvidence evidence) {
             this.projectId=projectId;this.fileId=fileId;this.proof=proof;this.contentType=contentType;
             this.integrityRepair=integrityRepair;
             this.projectIntake=projectIntake;this.archiveOnly=archiveOnly;
             this.channel=channel;this.sourceGuard=sourceGuard;
+            this.streamingSource=null;this.scannedAt=evidence.scannedAt();this.scanState=evidence.state();
+        }
+        private VerifiedContent(long projectId,long fileId,Proof proof,String contentType,boolean archiveOnly,
+            Runnable sourceGuard,StreamSource source,ScanEvidence evidence) {
+            this.projectId=projectId;this.fileId=fileId;this.proof=proof;this.contentType=contentType;
+            this.integrityRepair=false;this.projectIntake=true;this.archiveOnly=archiveOnly;
+            this.channel=null;this.sourceGuard=sourceGuard;this.streamingSource=source;
+            this.scannedAt=evidence.scannedAt();this.scanState=evidence.state();
         }
         public Proof proof(){return proof;}
         public String contentType(){return contentType;}
@@ -356,22 +455,84 @@ public class NasGenerationContentSafetyVerifier {
         public boolean projectIntake(){return projectIntake;}
         /** Permits idempotent re-verification, never publication with a different current checksum. */
         public boolean allowsInSync(){return integrityRepair || projectIntake;}
-        /** Additional original-file execution/embedding restriction; false never grants preview permission. */
+        /** File-format execution/embedding restriction, independent of the scan state. */
         public boolean archiveOnly(){return archiveOnly;}
+        public String scanState(){return scanState;}
+        public Instant scannedAt(){return scannedAt;}
+        private boolean available(){return !closed && (channel==null || channel.isOpen());}
         public void requireTarget(long projectId,long fileId,long bindingId,long rowVersion,long size,long mtime) {
-            require(channel.isOpen() && this.projectId==projectId && this.fileId==fileId
+            require(available() && this.projectId==projectId && this.fileId==fileId
                 && proof.sourceBindingId()==bindingId && proof.sourceRowVersion()==rowVersion
                 && proof.sizeBytes()==size && proof.sourceMtimeMillis()==mtime,"STORAGE_CONTENT_SOURCE_CHANGED");
         }
-        public void requireCurrentSource(){require(channel.isOpen(),"STORAGE_CONTENT_SOURCE_CHANGED");sourceGuard.run();}
+        public void requireCurrentSource(){require(available(),"STORAGE_CONTENT_SOURCE_CHANGED");sourceGuard.run();}
         public synchronized InputStream openUploadStream() throws IOException {
-            require(channel.isOpen() && !opened,"STORAGE_CONTENT_SOURCE_CHANGED");
-            opened=true;channel.position(0);
+            require(available() && !opened,"STORAGE_CONTENT_SOURCE_CHANGED");
+            opened=true;
+            if(streamingSource!=null) {
+                streamingInput=new IntegrityInputStream(streamingSource.open(),proof);
+                return streamingInput;
+            }
+            channel.position(0);
             return new FilterInputStream(Channels.newInputStream(channel)) {
                 @Override public void close() { /* The verified-content scope owns the descriptor. */ }
             };
         }
-        @Override public void close() throws IOException {channel.close();}
+        @Override public synchronized void close() throws IOException {
+            if(closed)return;
+            closed=true;
+            try {if(channel!=null)channel.close();else if(streamingInput!=null)streamingInput.close();}
+            finally {if(streamingSource!=null)LARGE_INTAKE_SLOT.release();}
+        }
+    }
+
+    @FunctionalInterface private interface StreamSource {InputStream open() throws IOException;}
+
+    /** The SDK may stop at the declared length without an extra EOF read. Close still verifies EOF and SHA. */
+    private static final class IntegrityInputStream extends FilterInputStream {
+        private final Proof proof;
+        private final MessageDigest digest;
+        private long count;
+        private boolean complete;
+        private boolean closed;
+        IntegrityInputStream(InputStream source,Proof proof) throws IOException {
+            super(source);this.proof=proof;
+            try {digest=MessageDigest.getInstance("SHA-256");}
+            catch(java.security.NoSuchAlgorithmException failure){source.close();throw new IOException("NAS_CONTENT_HASH_UNAVAILABLE");}
+        }
+        @Override public int read() throws IOException {
+            int value=in.read();if(value>=0){digest.update((byte)value);count++;checkCount();}else verifyComplete();return value;
+        }
+        @Override public int read(byte[] bytes,int offset,int length) throws IOException {
+            int read=in.read(bytes,offset,length);
+            if(read>0){digest.update(bytes,offset,read);count=Math.addExact(count,read);checkCount();}
+            else if(read<0)verifyComplete();
+            return read;
+        }
+        @Override public long skip(long bytes){return 0;}
+        @Override public boolean markSupported(){return false;}
+        @Override public synchronized void reset() throws IOException {throw new IOException("NAS_CONTENT_REPLAY_NOT_ALLOWED");}
+        private void checkCount() throws IOException {
+            if(count>proof.sizeBytes())throw new IOException("NAS_CONTENT_SIZE_CHANGED");
+            if(count==proof.sizeBytes() && !complete) {
+                if(in.read()!=-1)throw new IOException("NAS_CONTENT_SIZE_CHANGED");
+                verifyComplete();
+            }
+        }
+        private void verifyComplete() throws IOException {
+            if(complete)return;
+            if(count!=proof.sizeBytes() || !proof.checksum().equals(HexFormat.of().formatHex(digest.digest())))
+                throw new IOException("NAS_CONTENT_CHANGED");
+            complete=true;
+        }
+        @Override public void close() throws IOException {
+            if(closed)return;
+            closed=true;
+            try {
+                if(count!=proof.sizeBytes())throw new IOException("NAS_CONTENT_UPLOAD_INCOMPLETE");
+                if(!complete) {if(in.read()!=-1)throw new IOException("NAS_CONTENT_SIZE_CHANGED");verifyComplete();}
+            } finally {in.close();}
+        }
     }
 
     private static long number(Map<String,Object> row,String key){return ((Number)row.get(key)).longValue();}

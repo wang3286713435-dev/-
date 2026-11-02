@@ -6,7 +6,7 @@ final class StorageAutopilotMigrationScope {
     private StorageAutopilotMigrationScope() { }
 
     static String unblockedSql() {
-        return """
+        return com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence.legacyAllowedSql("f.project_id") + " AND " + """
             NOT EXISTS (
                 SELECT 1 FROM data_object_migration_tasks migration
                 WHERE migration.file_id = f.id AND migration.deleted = 0

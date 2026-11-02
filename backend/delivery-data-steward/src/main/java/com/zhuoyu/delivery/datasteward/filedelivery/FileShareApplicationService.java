@@ -14,6 +14,7 @@ import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryCacheState;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDtos;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryShareState;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -47,6 +48,7 @@ public class FileShareApplicationService {
     private final AuthorizationGateway authorization;
     private final FileDeliveryProperties properties;
     private final FileDeliveryQuotaService quota;
+    private final FileContentEvidenceRepository contentEvidence;
     private final Clock clock;
     private final SecureRandom random;
 
@@ -58,10 +60,11 @@ public class FileShareApplicationService {
         CloudCacheGateway cloud,
         AuthorizationGateway authorization,
         FileDeliveryProperties properties,
-        FileDeliveryQuotaService quota
+        FileDeliveryQuotaService quota,
+        FileContentEvidenceRepository contentEvidence
     ) {
         this(cacheStore, cacheCoordinator, shares, cloud, authorization, properties, quota,
-            Clock.systemUTC(), new SecureRandom());
+            contentEvidence, Clock.systemUTC(), new SecureRandom());
     }
 
     FileShareApplicationService(
@@ -72,6 +75,7 @@ public class FileShareApplicationService {
         AuthorizationGateway authorization,
         FileDeliveryProperties properties,
         FileDeliveryQuotaService quota,
+        FileContentEvidenceRepository contentEvidence,
         Clock clock,
         SecureRandom random
     ) {
@@ -82,6 +86,7 @@ public class FileShareApplicationService {
         this.authorization = Objects.requireNonNull(authorization, "authorization");
         this.properties = Objects.requireNonNull(properties, "properties");
         this.quota = Objects.requireNonNull(quota, "quota");
+        this.contentEvidence = Objects.requireNonNull(contentEvidence, "contentEvidence");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.random = Objects.requireNonNull(random, "random");
     }
@@ -124,6 +129,7 @@ public class FileShareApplicationService {
             command.projectId(), command.internalFileId(), command.internalRevisionId()
         );
         requireExactSource(command, source);
+        requireShareContentSafety(source);
         FileDeliveryCacheCoordinator.Preparation preparation = cacheCoordinator.prepareCurrent(
             command.projectId(), command.internalFileId(), command.internalRevisionId(),
             command.userId()
@@ -496,6 +502,14 @@ public class FileShareApplicationService {
         );
         if (!share.checksum().equals(current.checksum())
             || current.sizeBytes() != share.sizeBytes()) {
+            throw sourceInvalid();
+        }
+        requireShareContentSafety(current);
+    }
+
+    private void requireShareContentSafety(SourceIdentity source) {
+        if (contentEvidence.findPublished(source.projectId(),source.fileId(),source.revisionId(),
+            source.revisionObjectId(),source.objectVersionId(),source.checksum(),source.sizeBytes()).blocksSharing()) {
             throw sourceInvalid();
         }
     }

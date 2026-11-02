@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.integration.collaboration;
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileQueryGateway;
 import com.zhuoyu.delivery.datasteward.thumbnail.AuthoritativeFileThumbnailResolver;
 import com.zhuoyu.delivery.datasteward.thumbnail.FileThumbnailTarget;
+import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason;
 import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
@@ -67,6 +68,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
 
     private static final String FILE_SELECT = """
         SELECT
+        """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + ", " + """
             f.id AS file_row_id,
             f.project_id,
             f.asset_uuid,
@@ -212,7 +214,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
           ON revision.project_id = f.project_id
          AND revision.file_id = f.id
          AND revision.id = f.current_revision_id
-        """;
+        """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL;
 
     private static final String PROJECTED_FILE_SELECT = FILE_SELECT.replace(
         "    f.logical_path,",
@@ -1661,7 +1663,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
                     availabilityReason,
                     file.revisionId() != null
                 ),
-                file.rowVersion()
+                file.rowVersion(), file.contentSafety()
             ),
             file.name(),
             extension(file.name()),
@@ -1721,7 +1723,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
                     availabilityReason,
                     file.revisionId() != null
                 ),
-                file.rowVersion()
+                file.rowVersion(), file.contentSafety()
             ),
             file.name(),
             extension(file.name()),
@@ -2278,7 +2280,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             nullableInt(rs, "readable_count"),
             nullableInt(rs, "active_queue_count"),
             rs.getString("preview_state"),
-            rs.getString("model_state")
+            rs.getString("model_state"), FileContentEvidenceRepository.readSummary(rs)
         );
     }
 
@@ -2458,7 +2460,8 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         int readableObjectCount,
         int activeQueueCount,
         String previewState,
-        String modelState
+        String modelState,
+        UnifiedFileDtos.ContentSafety contentSafety
     ) {
     }
 }

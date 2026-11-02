@@ -20,6 +20,7 @@ import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectArchiveRe
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectFavoriteRequest;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectIdentityUpdateRequest;
+import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AgentAnnotationRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetDeleteRequestRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetDisciplineRepository;
@@ -39,13 +40,66 @@ import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import java.util.List;
 import java.util.Set;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ContentSafety;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.IntegrityState;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ScanState;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.Arguments;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
 class AssetApplicationServiceProjectCapabilityTest {
+
+    @Test
+    void displayListPreservesUnscannedEvidenceWhileHidingPhysicalPaths() {
+        var files = mock(BimAssetRepository.class);
+        var safety = new ContentSafety(IntegrityState.VERIFIED, ScanState.NOT_SCANNED, null);
+        var file = safetyFile(safety);
+        when(files.listFiles(7L, 503L, null, null, null, null, null, null, null, null, 0, 200))
+            .thenReturn(List.of(file));
+        var service = service(files, mock(ProjectAuthorizationApplicationService.class));
+
+        var result = service.listFileAssetsForDisplay(7L, 503L, null, null, null, null, null, null, null);
+
+        assertThat(result).singleElement().satisfies(value -> {
+            assertThat(value.contentSafety()).isEqualTo(safety);
+            assertThat(value.storagePath()).isNull();
+            assertThat(value.logicalPath()).isEqualTo("report.pdf");
+        });
+    }
+
+    @ParameterizedTest(name = "{0} preserves {1} evidence")
+    @MethodSource("displayEvidenceCases")
+    void allDisplaySurfacesPreserveExactEvidenceWithoutPhysicalLocators(String surface, ScanState scan) {
+        var files = mock(BimAssetRepository.class);
+        var safety = new ContentSafety(scan == ScanState.UNKNOWN ? IntegrityState.UNKNOWN : IntegrityState.VERIFIED,
+            scan, scan == ScanState.SAFE ? "2026-11-02T00:00:00Z" : null);
+        var file = safetyFile(safety);
+        when(files.listFiles(eq(7L), eq(503L), eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(null),
+            eq(null), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(file));
+        when(files.countFiles(7L, 503L, null, null, null, null, null, null, null, null)).thenReturn(1L);
+        when(files.listFileById(7L, 91L)).thenReturn(List.of(file));
+        var service = service(files, mock(ProjectAuthorizationApplicationService.class));
+        var result = switch (surface) {
+            case "LIST" -> service.listFileAssetsForDisplay(7L, 503L, null, null, null, null, null, null, null).getFirst();
+            case "PAGE" -> service.listFileAssetsPageForDisplay(7L, 503L, null, null, null, null, null, null,
+                null, null, 1, 50).items().getFirst();
+            case "DETAIL" -> service.getFileByIdForDisplay(7L, 91L);
+            default -> throw new IllegalArgumentException("test surface");
+        };
+        assertThat(result).usingRecursiveComparison().ignoringFields("storagePath", "logicalPath").isEqualTo(file);
+        assertThat(result.storagePath()).isNull();
+        assertThat(result.logicalPath()).isEqualTo("report.pdf");
+    }
+
+    private static java.util.stream.Stream<Arguments> displayEvidenceCases() {
+        return java.util.stream.Stream.of("LIST", "PAGE", "DETAIL").flatMap(surface ->
+            java.util.Arrays.stream(ScanState.values()).map(scan -> Arguments.of(surface, scan)));
+    }
 
     @Test
     void listProjectsAddsServerAuthoritativeCollaborationCapabilityWithOneBatchEvaluation() {
@@ -290,5 +344,13 @@ class AssetApplicationServiceProjectCapabilityTest {
             false,
             false
         );
+    }
+
+    private static FileAssetResponse safetyFile(ContentSafety safety) {
+        return new FileAssetResponse(91L, "synthetic-asset", 503L, "3", "fixture project", "report.pdf", "pdf",
+            "DOCUMENT", "GENERAL", "V1", 128L, "a".repeat(64), "MINIO", "minio://private-bucket/private/key",
+            "/Volumes/zyzn/private-project/report.pdf", "NAS", "READY", "UNREVIEWED", "HIGH",
+            java.time.Instant.parse("2026-11-02T00:00:00Z"), java.time.Instant.parse("2026-11-02T00:00:00Z"),
+            List.of(), "PROJECT", "INTERNAL", null, "ACTIVE", "ELIGIBLE", safety);
     }
 }

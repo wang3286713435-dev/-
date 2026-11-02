@@ -71,6 +71,27 @@ class AssetPathMappingRepositoryTest {
         assertThat(freshRows).isEmpty();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"QUEUED", "RUNNING", "PAUSING", "PAUSED"})
+    void intakeOwnershipExcludesBothPatrolSelectorsWithoutBlockingAnotherProject(String status) {
+        NamedParameterJdbcTemplate jdbc = testDatabase();
+        JdbcTemplate schema = jdbc.getJdbcTemplate();
+        Instant dueAt = Instant.parse("2026-08-04T00:00:00Z");
+        for (long project = 1; project <= 2; project++) {
+            insertProject(schema, project, "P" + project, "Production project " + project, "FORMAL");
+            insertMapping(schema, project + 10, project, "/nas/p" + project);
+            insertPendingBinding(schema, project + 10, project, dueAt);
+        }
+        schema.update("INSERT INTO data_nas_initialization_runs(run_handle,project_id,status) VALUES ('owned',1,?)", status);
+        AssetPathMappingRepository repository = new AssetPathMappingRepository(jdbc);
+        assertThat(repository.listEnabledPatrolMappings(10, dueAt, dueAt)).extracting(row -> row.id()).containsExactly(12L);
+        assertThat(repository.listStabilityFollowUpMappings(10, dueAt, dueAt, dueAt)).extracting(row -> row.id()).containsExactly(12L);
+
+        schema.update("UPDATE data_nas_initialization_runs SET status='COMPLETED' WHERE run_handle='owned'");
+        assertThat(repository.listEnabledPatrolMappings(10, dueAt, dueAt)).extracting(row -> row.id()).containsExactly(11L, 12L);
+        assertThat(repository.listStabilityFollowUpMappings(10, dueAt, dueAt, dueAt)).extracting(row -> row.id()).containsExactly(11L, 12L);
+    }
+
     private static NamedParameterJdbcTemplate testDatabase() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
             "jdbc:h2:mem:path-mapping-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
@@ -78,6 +99,17 @@ class AssetPathMappingRepositoryTest {
             ""
         );
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        jdbc.execute("""
+            CREATE TABLE data_nas_initialization_runs (
+                run_handle VARCHAR(40) PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                status VARCHAR(24) NOT NULL,
+                active_project_id BIGINT GENERATED ALWAYS AS (
+                    CASE WHEN status IN ('QUEUED','RUNNING','PAUSING','PAUSED') THEN project_id ELSE NULL END
+                ),
+                UNIQUE(active_project_id)
+            )
+            """);
         jdbc.execute("""
             CREATE TABLE core_projects (
                 id BIGINT PRIMARY KEY,

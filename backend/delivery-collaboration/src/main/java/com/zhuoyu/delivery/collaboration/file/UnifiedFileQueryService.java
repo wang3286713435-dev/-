@@ -235,7 +235,7 @@ public class UnifiedFileQueryService {
         return new UnifiedFileDtos.ResourceAccess(
             access.projectId(), access.identity(), access.resourceType(),
             access.lifecycleState(), access.storageState(), access.availabilityReason(),
-            Set.copyOf(allowed), access.rowVersion()
+            Set.copyOf(allowed), access.rowVersion(), access.contentSafety()
         );
     }
 

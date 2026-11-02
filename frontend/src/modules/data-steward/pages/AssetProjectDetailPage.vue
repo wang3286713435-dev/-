@@ -362,7 +362,7 @@
                 <el-table-column label="文件" min-width="260" show-overflow-tooltip>
                   <template #default="{ row }">
                     <div class="project-quality-file">
-                      <strong>{{ row.fileName }}</strong>
+                      <div class="project-file-scan-name"><strong>{{ row.fileName }}</strong><FileScanIndicator :file="row" /></div>
                       <span>{{ row.ownershipNodeLabel || row.logicalPath || '项目内已登记文件' }}</span>
                     </div>
                   </template>
@@ -431,7 +431,7 @@
               <div class="workspace-panel__header workspace-file-inspector__dragbar" @pointerdown="startFileInspectorDrag">
                 <div>
                   <span>DETAIL</span>
-                  <strong>{{ fileInspector.fileName }}</strong>
+                  <div class="project-file-scan-name"><strong>{{ fileInspector.fileName }}</strong><FileScanIndicator :file="fileInspector" /></div>
                 </div>
                 <div class="workspace-file-inspector__window-actions" @pointerdown.stop>
                   <el-button circle text :icon="Close" aria-label="关闭文件详情面板" @click="closeFileInspector" />
@@ -904,7 +904,7 @@
             <h3>文件识别</h3>
             <el-descriptions :column="1" border size="small">
               <el-descriptions-item label="平台资产ID">{{ selectedFile.assetUuid || '-' }}</el-descriptions-item>
-              <el-descriptions-item label="文件名">{{ selectedFile.fileName }}</el-descriptions-item>
+              <el-descriptions-item label="文件名">{{ selectedFile.fileName }}<FileScanIndicator :file="selectedFile" /></el-descriptions-item>
               <el-descriptions-item label="项目">{{ selectedFile.projectCode }} {{ selectedFile.projectName }}</el-descriptions-item>
               <el-descriptions-item label="内部文件ID">{{ selectedFile.fileId }}</el-descriptions-item>
               <el-descriptions-item label="项目平台内部ID">{{ selectedFile.projectId }}</el-descriptions-item>
@@ -1308,6 +1308,7 @@
 </template>
 
 <script setup lang="ts">
+import FileScanIndicator from '@/modules/data-steward/components/FileScanIndicator.vue';
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -3668,6 +3669,12 @@ function scanProgressValue(task: AssetScanTask) {
 </script>
 
 <style scoped>
+.project-file-scan-name {
+  align-items: center;
+  display: flex;
+  min-width: 0;
+}
+
 .asset-page {
   min-width: 0;
 }
