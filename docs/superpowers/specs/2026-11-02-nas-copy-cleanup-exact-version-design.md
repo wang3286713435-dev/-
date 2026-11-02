@@ -10,7 +10,7 @@ The existing upload/derivative cleanup helpers have different ownership and vers
 
 Implement a separate, default-off bounded application service using the existing authorization, audit, source verifier and MinIO configuration. A process-only publication lock is insufficient for independent JVMs. A database key fence serializes all current direct-object and physical-locator reference writers with cleanup. No database transaction spans object-storage or NAS I/O.
 
-Candidate migration V114 follows the unpublished V110-V113 chain. It contains cleanup plans, immutable private item snapshots, idempotent command receipts and physical-key fences. Existing migrations are unchanged. Any runtime reference/schema mismatch disables deletion rather than treating an unknown reference as absent.
+Unfrozen candidate migration V115 follows the unpublished V110-V113 chain and the separately owned large-file V114. V114 is currently absent in the C slice; no executable placeholder is installed, and full fresh acceptance is deferred until its integration. V115 contains cleanup plans, immutable private item snapshots, idempotent command receipts and physical-key fences. Existing migrations are unchanged. Any runtime reference/schema mismatch disables deletion rather than treating an unknown reference as absent.
 
 ## Scope And Proof
 
@@ -23,9 +23,13 @@ Candidate migration V114 follows the unpublished V110-V113 chain. It contains cl
 
 ## Publication Fence
 
-V114 installs bounded key-guard procedures and insert/update guards for the current direct foreign-key references to `data_storage_objects` and known physical locator fields. Reference writes first acquire the same per-key row lock used by cleanup. A reference committed first is seen by the final inspection; a cleanup fence committed first rejects the later reference.
+V115 installs bounded key-guard procedures and insert/update guards for the current direct foreign-key references to `data_storage_objects` and known physical locator fields. Reference writes first acquire the same per-key row lock used by cleanup. A reference committed first is seen by the final inspection; a cleanup fence committed first rejects the later reference.
 
 The guard catalog is explicit and checked against runtime metadata. It includes mobile upload artifacts, file storage locators, delivery provider references and directory manifests as well as direct object IDs. New/unrecognized schema relationships fail closed. No prefix or bucket deletion is exposed.
+
+The C P2 slice currently verifies exactly 22 direct storage-object foreign keys. The separately owned real V114 will add `data_file_content_evidence.storage_object_id`, binding integrity/scan evidence to current revision, revision-object, object-version, storage-object and source-binding scope. This is a known pending reference, not an ignored table: W3 owns its DDL; main owns integration of its V115 INSERT/UPDATE guards and the reference-inspector retention rule. V115 must not be frozen or released until that real FK is present, guarded and included in fresh/catalog tests. No fake V114 or missing-migration ignore rule is permitted.
+
+Each multi-object guard freezes object ID/provider/bucket/key/physical-version tuples before acquiring key fences, deduplicates canonical MINIO/S3-compatible key aliases in binary order, locks by physical-key digest, then current-rereads the frozen tuples. Artifact-set and conversion-attempt writers use this common set guard rather than column order. This is per guard invocation, not a guarantee that arbitrary multi-row transactions or concurrent ledger rewrites can never deadlock; database aborts remain fail-closed and broader batch/retry ownership belongs to the later application slice.
 
 Cleanup persists its intent and key fence before SDK I/O. The key remains fenced after a crash or uncertain outcome. After confirmed exact-version absence, the old object row is tombstoned and the item/audit receipt is completed in the same transaction before the key fence reopens. The old object ID and exact physical tuple cannot be resurrected. A new physical version may be registered as a new legitimate object row; raw-key references after retirement require such a live unretired row. The existing NAS mirror key is derived from project/file/checksum/name, so permanently banning the whole key would incorrectly prevent regeneration. Historical ledger and audit rows are not removed.
 

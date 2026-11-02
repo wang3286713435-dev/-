@@ -1,3 +1,6 @@
+-- Unreleased V115 candidate; large-file V114 is integrated separately before full fresh acceptance.
+-- Pending integration: W3 owns data_file_content_evidence.storage_object_id in the real V114.
+-- Main must add both evidence reference guards here and rerun the complete catalog before freezing V115.
 -- Default-off maintenance metadata. No source, business version or artifact is removed here.
 CREATE TABLE data_nas_copy_cleanup_plans (
     plan_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
@@ -202,29 +205,25 @@ guard_key: BEGIN
     END IF;
 END$$
 
-CREATE PROCEDURE nas_copy_assert_object(IN p_object BIGINT)
-guard_object: BEGIN
-    DECLARE v_provider VARCHAR(32);
-    DECLARE v_bucket VARCHAR(255);
-    DECLARE v_key TEXT;
+CREATE PROCEDURE nas_copy_assert_frozen_object(IN p_object BIGINT, IN p_provider VARCHAR(32),
+    IN p_bucket VARCHAR(255), IN p_key TEXT, IN p_version VARCHAR(255))
+BEGIN
     DECLARE v_current_provider VARCHAR(32);
     DECLARE v_current_bucket VARCHAR(255);
     DECLARE v_current_key TEXT;
+    DECLARE v_current_version VARCHAR(255);
     DECLARE v_retired CHAR(40) DEFAULT NULL;
     DECLARE v_missing BOOLEAN DEFAULT FALSE;
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_missing=TRUE;
-    IF p_object IS NULL THEN LEAVE guard_object; END IF;
-    SELECT provider,bucket,object_key INTO v_provider,v_bucket,v_key
-        FROM data_storage_objects WHERE id=p_object;
+    SELECT provider,bucket,object_key,object_version INTO v_current_provider,v_current_bucket,v_current_key,v_current_version
+        FROM data_storage_objects WHERE id=p_object FOR SHARE;
     IF v_missing THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_REQUIRED';
     END IF;
-    CALL nas_copy_assert_key(v_provider,v_bucket,v_key);
-    SELECT provider,bucket,object_key INTO v_current_provider,v_current_bucket,v_current_key
-        FROM data_storage_objects WHERE id=p_object FOR SHARE;
-    IF NOT (CAST(v_provider AS BINARY)<=>CAST(v_current_provider AS BINARY))
-        OR NOT (CAST(v_bucket AS BINARY)<=>CAST(v_current_bucket AS BINARY))
-        OR NOT (CAST(v_key AS BINARY)<=>CAST(v_current_key AS BINARY)) THEN
+    IF NOT (CAST(p_provider AS BINARY)<=>CAST(v_current_provider AS BINARY))
+        OR NOT (CAST(p_bucket AS BINARY)<=>CAST(v_current_bucket AS BINARY))
+        OR NOT (CAST(p_key AS BINARY)<=>CAST(v_current_key AS BINARY))
+        OR NOT (CAST(p_version AS BINARY)<=>CAST(v_current_version AS BINARY)) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_CHANGED';
     END IF;
     SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
@@ -232,6 +231,217 @@ guard_object: BEGIN
     IF v_retired IS NOT NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_RETIRED';
     END IF;
+END$$
+
+CREATE PROCEDURE nas_copy_assert_objects(IN p_objects JSON)
+guard_objects: BEGIN
+    DECLARE v_frozen JSON;
+    DECLARE v_object BIGINT;
+    DECLARE v_provider VARCHAR(32);
+    DECLARE v_bucket VARCHAR(255);
+    DECLARE v_key TEXT;
+    DECLARE v_done BOOLEAN DEFAULT FALSE;
+    DECLARE v_digest CHAR(64);
+    DECLARE v_version VARCHAR(255);
+    DECLARE key_cursor CURSOR FOR
+        SELECT DISTINCT CAST(bucket AS BINARY) AS bucket_bytes,CAST(object_key AS BINARY) AS key_bytes,
+            SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(bucket),':',bucket,
+                '|',OCTET_LENGTH(object_key),':',object_key),256) AS key_digest
+        FROM JSON_TABLE(v_frozen,'$[*]' COLUMNS (
+            provider VARCHAR(32) PATH '$.provider', bucket VARCHAR(255) PATH '$.bucket',
+            object_key TEXT PATH '$.key')) frozen
+        WHERE CAST(UPPER(TRIM(provider)) AS BINARY) IN ('MINIO','S3_COMPATIBLE')
+        ORDER BY key_digest,bucket_bytes,key_bytes;
+    DECLARE object_cursor CURSOR FOR
+        SELECT object_id,provider,bucket,object_key,object_version FROM JSON_TABLE(v_frozen,'$[*]' COLUMNS (
+            object_id BIGINT PATH '$.id', provider VARCHAR(32) PATH '$.provider',
+            bucket VARCHAR(255) PATH '$.bucket', object_key TEXT PATH '$.key',
+            object_version VARCHAR(255) PATH '$.version')) frozen ORDER BY object_id;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done=TRUE;
+    IF p_objects IS NULL OR JSON_TYPE(p_objects)<>'ARRAY' OR JSON_LENGTH(p_objects)>32 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_REFERENCE_SET_INVALID';
+    END IF;
+    -- Freeze every tuple before the first key lock; never lock in caller column order.
+    SELECT JSON_ARRAYAGG(JSON_OBJECT('id',ids.object_id,'found',object.id,'provider',object.provider,
+        'bucket',object.bucket,'key',object.object_key,'version',object.object_version)) INTO v_frozen
+        FROM (SELECT DISTINCT object_id FROM JSON_TABLE(p_objects,'$[*]' COLUMNS (
+            object_id BIGINT PATH '$' ERROR ON ERROR)) input_ids WHERE object_id IS NOT NULL) ids
+        LEFT JOIN data_storage_objects object ON object.id=ids.object_id;
+    IF v_frozen IS NULL THEN LEAVE guard_objects; END IF;
+    IF EXISTS (SELECT 1 FROM JSON_TABLE(v_frozen,'$[*]' COLUMNS (found BIGINT PATH '$.found')) frozen
+        WHERE found IS NULL) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_REQUIRED';
+    END IF;
+    IF EXISTS (SELECT 1 FROM JSON_TABLE(v_frozen,'$[*]' COLUMNS (provider VARCHAR(32) PATH '$.provider')) frozen
+        WHERE provider IS NULL OR CAST(UPPER(TRIM(provider)) AS BINARY) NOT IN ('MINIO','S3_COMPATIBLE','NAS')) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+    OPEN key_cursor;
+    key_loop: LOOP
+        FETCH key_cursor INTO v_bucket,v_key,v_digest;
+        IF v_done THEN LEAVE key_loop; END IF;
+        CALL nas_copy_assert_key('MINIO',v_bucket,v_key);
+    END LOOP;
+    CLOSE key_cursor;
+    SET v_done=FALSE;
+    OPEN object_cursor;
+    object_loop: LOOP
+        FETCH object_cursor INTO v_object,v_provider,v_bucket,v_key,v_version;
+        IF v_done THEN LEAVE object_loop; END IF;
+        CALL nas_copy_assert_frozen_object(v_object,v_provider,v_bucket,v_key,v_version);
+    END LOOP;
+    CLOSE object_cursor;
+END$$
+
+CREATE PROCEDURE nas_copy_assert_object(IN p_object BIGINT)
+BEGIN
+    CALL nas_copy_assert_objects(JSON_ARRAY(p_object));
+END$$
+
+CREATE FUNCTION nas_copy_decode_locator(p_provider VARCHAR(32),p_locator TEXT) RETURNS JSON
+DETERMINISTIC NO SQL
+decode_locator: BEGIN
+    DECLARE v_path TEXT;
+    DECLARE v_slash INT;
+    IF p_locator IS NULL OR p_locator='' THEN RETURN NULL; END IF;
+    IF CAST(LEFT(LOWER(p_locator),6) AS BINARY)=CAST('nas://' AS BINARY)
+        OR (LEFT(p_locator,1)='/' AND CAST(UPPER(p_provider) AS BINARY)=CAST('NAS' AS BINARY)) THEN
+        IF CAST(UPPER(p_provider) AS BINARY) IN ('MINIO','S3_COMPATIBLE') THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+        END IF;
+        RETURN NULL;
+    END IF;
+    IF p_locator REGEXP '^object://asset/[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$' THEN
+        RETURN NULL;
+    END IF;
+    IF CAST(LEFT(LOWER(p_locator),8) AS BINARY)=CAST('minio://' AS BINARY) THEN SET v_path=SUBSTRING(p_locator,9);
+    ELSEIF CAST(LEFT(LOWER(p_locator),5) AS BINARY)=CAST('s3://' AS BINARY) THEN SET v_path=SUBSTRING(p_locator,6);
+    ELSEIF CAST(LEFT(LOWER(p_locator),6) AS BINARY)=CAST('oss://' AS BINARY) THEN SET v_path=SUBSTRING(p_locator,7);
+    ELSEIF CAST(UPPER(p_provider) AS BINARY) IN ('MINIO','S3_COMPATIBLE') AND LOCATE('://',p_locator)=0 THEN SET v_path=p_locator;
+    ELSE SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+    -- No URL decoding, endpoint guessing or normalization of ambiguous raw references.
+    IF NOT (CAST(p_locator AS BINARY)<=>CAST(TRIM(p_locator) AS BINARY))
+        OR LOCATE('%',v_path)>0 OR LOCATE('?',v_path)>0 OR LOCATE('#',v_path)>0
+        OR LOCATE(CHAR(92),v_path)>0 OR LOCATE('..',v_path)>0 OR v_path REGEXP '[[:cntrl:]]' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+    SET v_slash=LOCATE('/',v_path);
+    IF v_slash<=1 OR v_slash=CHAR_LENGTH(v_path) OR SUBSTRING(v_path,v_slash+1,1)='/' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+    RETURN JSON_OBJECT('provider','MINIO','bucket',LEFT(v_path,v_slash-1),'key',SUBSTRING(v_path,v_slash+1));
+END$$
+
+CREATE PROCEDURE nas_copy_assert_raw_key(IN p_bucket VARCHAR(255),IN p_key TEXT)
+BEGIN
+    DECLARE v_digest CHAR(64);
+    DECLARE v_retired CHAR(40) DEFAULT NULL;
+    DECLARE v_live BIGINT DEFAULT NULL;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_live=NULL;
+    CALL nas_copy_assert_key('MINIO',p_bucket,p_key);
+    SET v_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(p_bucket),':',p_bucket,
+        '|',OCTET_LENGTH(p_key),':',p_key),256);
+    SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
+        WHERE key_digest=v_digest AND status='ABSENT_CONFIRMED' LIMIT 1 FOR SHARE;
+    IF v_retired IS NOT NULL THEN
+        SELECT object.id INTO v_live FROM data_storage_objects object
+            WHERE object.provider IN ('MINIO','S3_COMPATIBLE') AND object.deleted=0 AND object.delete_token=0
+              AND object.storage_state='OBJECT_STORED'
+              AND CAST(object.bucket AS BINARY)=CAST(p_bucket AS BINARY)
+              AND CAST(object.object_key AS BINARY)=CAST(p_key AS BINARY)
+              AND object.object_version IS NOT NULL AND object.object_version<>''
+              AND LOWER(object.object_version)<>'null' AND LOWER(LEFT(object.object_version,5))<>'etag:'
+              AND NOT EXISTS (SELECT 1 FROM data_nas_copy_cleanup_items retired
+                  WHERE retired.key_digest=v_digest AND retired.status='ABSENT_CONFIRMED'
+                    AND (retired.storage_object_id=object.id
+                      OR CAST(retired.physical_version AS BINARY)=CAST(object.object_version AS BINARY)))
+            ORDER BY object.id LIMIT 1 FOR SHARE;
+        IF v_live IS NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_RAW_RECREATION_UNPROVEN';
+        END IF;
+    END IF;
+END$$
+
+CREATE PROCEDURE nas_copy_assert_raw_keys(IN p_keys JSON)
+BEGIN
+    DECLARE v_provider VARCHAR(32);
+    DECLARE v_bucket VARCHAR(255);
+    DECLARE v_key TEXT;
+    DECLARE v_digest CHAR(64);
+    DECLARE v_done BOOLEAN DEFAULT FALSE;
+    DECLARE key_cursor CURSOR FOR
+        SELECT DISTINCT CASE WHEN CAST(UPPER(TRIM(provider)) AS BINARY) IN ('MINIO','S3_COMPATIBLE')
+                THEN 'MINIO' ELSE provider END AS normalized_provider,
+            CAST(bucket AS BINARY) AS bucket_bytes,CAST(object_key AS BINARY) AS key_bytes,
+            SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(bucket),':',bucket,
+                '|',OCTET_LENGTH(object_key),':',object_key),256) AS key_digest
+        FROM JSON_TABLE(p_keys,'$[*]' COLUMNS (provider VARCHAR(32) PATH '$.provider',
+            bucket VARCHAR(255) PATH '$.bucket',object_key TEXT PATH '$.key')) frozen
+        WHERE provider IS NOT NULL OR bucket IS NOT NULL OR object_key IS NOT NULL
+        ORDER BY key_digest,bucket_bytes,key_bytes,normalized_provider;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done=TRUE;
+    OPEN key_cursor;
+    key_loop: LOOP
+        FETCH key_cursor INTO v_provider,v_bucket,v_key,v_digest;
+        IF v_done THEN LEAVE key_loop; END IF;
+        IF v_provider IS NULL OR CAST(v_provider AS BINARY)<>CAST('MINIO' AS BINARY) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+        END IF;
+        CALL nas_copy_assert_raw_key(v_bucket,v_key);
+    END LOOP;
+    CLOSE key_cursor;
+END$$
+
+CREATE TRIGGER tr_ncc_file_locator_bi BEFORE INSERT ON data_file_resources FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_raw_keys(JSON_ARRAY(nas_copy_decode_locator(NEW.storage_provider,NEW.storage_uri),
+        nas_copy_decode_locator(NEW.storage_provider,NEW.storage_key)));
+END$$
+CREATE TRIGGER tr_ncc_file_locator_bu BEFORE UPDATE ON data_file_resources FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_raw_keys(JSON_ARRAY(nas_copy_decode_locator(NEW.storage_provider,NEW.storage_uri),
+        nas_copy_decode_locator(NEW.storage_provider,NEW.storage_key)));
+END$$
+
+CREATE TRIGGER tr_ncc_mobile_locator_bi BEFORE INSERT ON mobile_upload_object_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_raw_keys(JSON_ARRAY(JSON_OBJECT('provider',NEW.provider,'bucket',NEW.bucket,'key',NEW.object_key)));
+END$$
+CREATE TRIGGER tr_ncc_mobile_locator_bu BEFORE UPDATE ON mobile_upload_object_artifacts FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_raw_keys(JSON_ARRAY(JSON_OBJECT('provider',NEW.provider,'bucket',NEW.bucket,'key',NEW.object_key)));
+END$$
+CREATE TRIGGER tr_ncc_inventory_locator_bi BEFORE INSERT ON data_nas_intake_inventory FOR EACH ROW
+BEGIN
+    IF NEW.manifest_bucket IS NOT NULL OR NEW.manifest_object_key IS NOT NULL THEN
+        CALL nas_copy_assert_raw_keys(JSON_ARRAY(JSON_OBJECT('provider','MINIO','bucket',NEW.manifest_bucket,'key',NEW.manifest_object_key)));
+    END IF;
+END$$
+CREATE TRIGGER tr_ncc_inventory_locator_bu BEFORE UPDATE ON data_nas_intake_inventory FOR EACH ROW
+BEGIN
+    IF NEW.manifest_bucket IS NOT NULL OR NEW.manifest_object_key IS NOT NULL THEN
+        CALL nas_copy_assert_raw_keys(JSON_ARRAY(JSON_OBJECT('provider','MINIO','bucket',NEW.manifest_bucket,'key',NEW.manifest_object_key)));
+    END IF;
+END$$
+
+CREATE PROCEDURE nas_copy_assert_delivery_ref(IN p_provider VARCHAR(32),IN p_ref TEXT)
+guard_delivery: BEGIN
+    IF p_ref IS NULL THEN LEAVE guard_delivery; END IF;
+    -- This table's only supported namespace is the separate COS cache, not a MinIO URL.
+    IF NOT (CAST(p_provider AS BINARY)<=>CAST('TENCENT_COS' AS BINARY)) OR p_ref=''
+        OR LOCATE('://',p_ref)>0 OR LOCATE('..',p_ref)>0 OR LOCATE('/v1/',p_ref)<=1
+        OR p_ref NOT REGEXP '^[A-Za-z0-9._/-]+$' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_LOCATOR_UNRESOLVED';
+    END IF;
+END$$
+CREATE TRIGGER tr_ncc_delivery_locator_bi BEFORE INSERT ON data_file_delivery_cache_entries FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_delivery_ref(NEW.cache_provider,NEW.provider_object_ref);
+END$$
+CREATE TRIGGER tr_ncc_delivery_locator_bu BEFORE UPDATE ON data_file_delivery_cache_entries FOR EACH ROW
+BEGIN
+    CALL nas_copy_assert_delivery_ref(NEW.cache_provider,NEW.provider_object_ref);
 END$$
 
 CREATE TRIGGER tr_ncc_fov_bi BEFORE INSERT ON data_file_object_versions FOR EACH ROW
@@ -364,13 +574,11 @@ BEGIN
 END$$
 CREATE TRIGGER tr_ncc_object_16_bi BEFORE INSERT ON visualization_bim_lw_artifact_sets FOR EACH ROW
 BEGIN
-    CALL nas_copy_assert_object(NEW.manifest_storage_object_id);
-    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+    CALL nas_copy_assert_objects(JSON_ARRAY(NEW.manifest_storage_object_id,NEW.source_storage_object_id));
 END$$
 CREATE TRIGGER tr_ncc_object_16_bu BEFORE UPDATE ON visualization_bim_lw_artifact_sets FOR EACH ROW
 BEGIN
-    CALL nas_copy_assert_object(NEW.manifest_storage_object_id);
-    CALL nas_copy_assert_object(NEW.source_storage_object_id);
+    CALL nas_copy_assert_objects(JSON_ARRAY(NEW.manifest_storage_object_id,NEW.source_storage_object_id));
 END$$
 CREATE TRIGGER tr_ncc_object_17_bi BEFORE INSERT ON visualization_bim_lw_artifact_slots FOR EACH ROW
 BEGIN
@@ -390,13 +598,11 @@ BEGIN
 END$$
 CREATE TRIGGER tr_ncc_object_19_bi BEFORE INSERT ON visualization_conversion_attempts FOR EACH ROW
 BEGIN
-    CALL nas_copy_assert_object(NEW.output_glb_object_id);
-    CALL nas_copy_assert_object(NEW.thumbnail_object_id);
+    CALL nas_copy_assert_objects(JSON_ARRAY(NEW.output_glb_object_id,NEW.thumbnail_object_id));
 END$$
 CREATE TRIGGER tr_ncc_object_19_bu BEFORE UPDATE ON visualization_conversion_attempts FOR EACH ROW
 BEGIN
-    CALL nas_copy_assert_object(NEW.output_glb_object_id);
-    CALL nas_copy_assert_object(NEW.thumbnail_object_id);
+    CALL nas_copy_assert_objects(JSON_ARRAY(NEW.output_glb_object_id,NEW.thumbnail_object_id));
 END$$
 CREATE PROCEDURE nas_copy_assert_store_insert(IN p_provider VARCHAR(32),IN p_bucket VARCHAR(255),
     IN p_key TEXT,IN p_version VARCHAR(255))
