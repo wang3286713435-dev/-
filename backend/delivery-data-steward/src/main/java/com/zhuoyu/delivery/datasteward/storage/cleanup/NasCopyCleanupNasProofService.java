@@ -104,6 +104,26 @@ final class NasCopyCleanupNasProofService {
         NasCopyCleanupPolicy.require(snapshot.equals(snapshot(expected)), CHANGED);
     }
 
+    private void lockSnapshotRows(Expected expected, Snapshot snapshot) {
+        var parameters = new MapSqlParameterSource("projectId", expected.projectId())
+            .addValue("fileId", expected.fileId()).addValue("mappingId", snapshot.mappingId());
+        // Short SQL-only intent transaction: project -> file -> every source -> frozen mapping.
+        // The file's exclusive lock also blocks new source rows through the real file FK.
+        NasCopyCleanupPolicy.require(jdbc.queryForList(
+            "SELECT id FROM core_projects WHERE id=:projectId FOR UPDATE", parameters, Long.class).size() == 1,
+            CHANGED);
+        NasCopyCleanupPolicy.require(jdbc.queryForList(
+            "SELECT id FROM data_file_resources WHERE id=:fileId AND project_id=:projectId FOR UPDATE",
+            parameters, Long.class).size() == 1, CHANGED);
+        // Include retired and nonstandard-token rows so they cannot become active after the check.
+        NasCopyCleanupPolicy.require(!jdbc.queryForList(
+            "SELECT id FROM data_file_source_bindings WHERE file_id=:fileId ORDER BY id FOR UPDATE",
+            parameters, Long.class).isEmpty(), CHANGED);
+        NasCopyCleanupPolicy.require(jdbc.queryForList(
+            "SELECT id FROM data_asset_project_path_mappings WHERE id=:mappingId FOR UPDATE",
+            parameters, Long.class).size() == 1, CHANGED);
+    }
+
     private static long number(Map<String, Object> row, String key) {
         Object value = row.get(key);
         NasCopyCleanupPolicy.require(value instanceof Number, CHANGED);
@@ -187,13 +207,14 @@ final class NasCopyCleanupNasProofService {
             }
         }
 
-        /** SQL-only last check, called inside the deletion-intent transaction after reference fences. */
+        /** SQL-only locking check in the intent transaction; acquire before object/reference fences. */
         synchronized void requireDatabaseSnapshotCurrent() {
             try {
                 requireOpen();
                 NasCopyCleanupPolicy.require(TransactionSynchronizationManager.isActualTransactionActive()
                     && Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),
                         TransactionDefinition.ISOLATION_READ_COMMITTED), TRANSACTION_REQUIRED);
+                owner.lockSnapshotRows(expected, snapshot);
                 owner.requireSnapshot(expected, snapshot);
             } catch (Exception failure) {
                 failClosed();

@@ -11,9 +11,12 @@ import com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationConte
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -193,6 +196,49 @@ class NasCopyCleanupNasProofServiceTest {
             verifyNoInteractions(content);
         }
         verify(content).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "UPDATE core_projects SET status='ARCHIVED' WHERE id=7",
+        "UPDATE data_file_resources SET checksum='changed' WHERE id=9",
+        "UPDATE data_asset_project_path_mappings SET nas_path='/changed' WHERE id=11",
+        "UPDATE data_file_source_bindings SET row_version=6 WHERE id=13",
+        "UPDATE data_file_source_bindings SET source_state='SOURCE_ACTIVE',deleted=0 WHERE id=14"
+    })
+    void finalSnapshotLocksAllSourceAndParentRowsUntilIntentCommit(String mutation) throws Exception {
+        jdbc.update("INSERT INTO data_file_source_bindings SELECT 14,file_id,project_id,mapping_id,1,"
+            + "'RETIRED',authority_mode,source_provider,stable_observation_count,content_state,"
+            + "'/retired',row_version,size_bytes,source_mtime_millis FROM data_file_source_bindings WHERE id=13");
+        try (var proof = service.prove(7,9,13,5,100,123456,CHECKSUM);
+             var otherConnection = jdbc.getDataSource().getConnection();
+             var executor = Executors.newSingleThreadExecutor()) {
+            try (var statement = otherConnection.createStatement()) {
+                statement.execute("SET LOCK_TIMEOUT 150");
+            }
+            clearInvocations(content);
+            transaction.executeWithoutResult(status -> {
+                proof.requireDatabaseSnapshotCurrent();
+                var competingWrite = executor.submit(() -> {
+                    try (var statement = otherConnection.createStatement()) {
+                        statement.executeUpdate(mutation);
+                        return 0;
+                    } catch (SQLException failure) {
+                        return failure.getErrorCode();
+                    }
+                });
+                try {
+                    assertThat(competingWrite.get(5, TimeUnit.SECONDS))
+                        .as("another connection must wait for the deletion-intent transaction").isEqualTo(50200);
+                } catch (Exception failure) {
+                    throw new AssertionError("competing write did not finish within the bounded lock test", failure);
+                }
+                verifyNoInteractions(content);
+            });
+            try (var statement = otherConnection.createStatement()) {
+                assertThat(statement.executeUpdate(mutation)).isEqualTo(1);
+            }
+        }
     }
 
     @Test
