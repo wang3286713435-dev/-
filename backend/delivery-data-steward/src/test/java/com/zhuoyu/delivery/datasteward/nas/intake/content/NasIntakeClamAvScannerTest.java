@@ -143,6 +143,36 @@ class NasIntakeClamAvScannerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"stream: Heuristics.Encrypted FOUND\0",
+        "stream: Heuristics.Encrypted.Zip FOUND\0", "stream: Heuristics.Encrypted.Doc FOUND\0",
+        "stream: Heuristics.Encrypted.Zip.Member FOUND\0"})
+    void encryptedContentIsUnavailableForCompleteInspectionRatherThanMalware(String response) throws Exception {
+        try (Daemon daemon = new Daemon(VERSION, response, false)) {
+            var scanner = new NasIntakeClamAvScanner(qualified(daemon.port()));
+            var result = scanner.scan(new ByteArrayInputStream(new byte[]{1}), "file", "application/octet-stream", 1L);
+            assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.UNAVAILABLE);
+            assertThat(result.code()).isEqualTo("NAS_INTAKE_CONTENT_ENCRYPTED");
+            assertThat(result.message()).isEqualTo("文件已加密，无法完成内容检查");
+            daemon.await();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stream: Trojan.Encrypted.Payload FOUND\0",
+        "stream: Prefix.Heuristics.Encrypted.Zip FOUND\0",
+        "stream: Heuristics.Encryptedness FOUND\0",
+        "stream: Heuristics.Encrypted.Zip-Trojan FOUND\0"})
+    void unrelatedMalwareSignaturesContainingEncryptedRemainRejected(String response) throws Exception {
+        try (Daemon daemon = new Daemon(VERSION, response, false)) {
+            var scanner = new NasIntakeClamAvScanner(qualified(daemon.port()));
+            var result = scanner.scan(new ByteArrayInputStream(new byte[]{1}), "file", "application/octet-stream", 1L);
+            assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.REJECTED);
+            assertThat(result.code()).isEqualTo("FIELD_UPLOAD_MALWARE_DETECTED");
+            daemon.await();
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"stream: OK", "unexpected\0", "stream: OK\n\0"})
     void unknownOrIncompleteResponsesNeverBecomeSafe(String response) throws Exception {
         try (Daemon daemon = new Daemon(VERSION, response, false)) {

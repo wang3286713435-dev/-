@@ -34,6 +34,8 @@
 
 扫描器只在完整发送声明字节、确认 EOF、收到完整明确的 `stream: OK` 后返回 SAFE。恶意内容拒绝；覆盖超限返回基础设施容量不足；未知、截断回复及连接异常不成功。只有覆盖范围内的成功才能进入后续发布。
 
+严格匹配 `Heuristics.Encrypted[.*] FOUND` 时返回 `UNAVAILABLE / NAS_INTAKE_CONTENT_ENCRYPTED`；H1 转为 `STORAGE_CONTENT_SCAN_ENCRYPTED` 和明确中文原因。它是文件加密导致无法检查，不是病毒或扫描服务宕机；Worker 应作为文件级需人工处理项，不能无限基础设施重试。包含 Encrypted 字样但不匹配该固定启发式名称的恶意签名仍被拒绝为 malware。
+
 ## NAS 读取边界
 
 `PinnedNasSourceReader.openForIntake(..., maxBytes)` 生成明确 `purpose=PROJECT_INTAKE` 请求；支持 0B 和大于 100 MiB，受服务端传入的正数上限控制。旧请求仍保留 base helper 的 10 MiB、objectification helper 的 100 MiB 上限。
@@ -55,6 +57,7 @@
 - `intake-clamav-scanner/`：独立 JUnit、本地 TCP 假 daemon 验证总截止、写阻塞关闭、资格/版本错误、完整协议及错误分类。这不替代真实 daemon 测试。
 - 引擎版本/病毒库日更策略调整后，独立 scanner JUnit 28/28 通过；证据为 `intake-clamav-scanner/runs/20261102T084127.372192Z/`。此组是更新后的专项结果，不与此前 46 项重复相加。
 - 冻结身份修复后，H1 独立 JUnit 11/11（含新增6例），证据 `intake-frozen-source/runs/20261102T090245.328972Z/`；reader 独立 JUnit 9/9、native Python 11/11，证据 `intake-pinned-reader-frozen/`。包含完成库存后换项目根、换authority、同大小mtime换文件、同毫秒内纳秒变化、路径错配及0B。独立编译未写共享 Maven target。
+- 加密分类新增后，scanner 独立 JUnit 36/36（`intake-clamav-scanner/runs/20261102T091050.179580Z/`），H1 独立 12/12；新增用例确认具体错误码、临时 replay 清除以及源文件保留。当前 scanner SHA 为 `e64eb3d3d6c9b9bb5287192749dae1509b3ccfcb4c4a8d6fac03a119365969a8`；下文第一轮 Java 资格记录绑定的是此前版本，更新后的真实 archive 资格另见 `http-e2e/clamav/`。
 
 ## 真实隔离 daemon 验证
 

@@ -130,6 +130,10 @@ public final class NasIntakeClamAvScanner implements FieldContentSafetyScanner {
             || normalized.matches("^INSTREAM SIZE LIMIT EXCEEDED\\.? ERROR$")) {
             return ScanResult.coverageExceeded();
         }
+        if (normalized.matches("^STREAM: HEURISTICS\\.ENCRYPTED(?:\\.[A-Z0-9_]+)* FOUND$")) {
+            return new ScanResult(Decision.UNAVAILABLE, "NAS_INTAKE_CONTENT_ENCRYPTED",
+                "文件已加密，无法完成内容检查");
+        }
         if (normalized.matches("^STREAM: .+ FOUND$")) {
             return ScanResult.rejected("FIELD_UPLOAD_MALWARE_DETECTED", "文件未通过恶意内容检查");
         }

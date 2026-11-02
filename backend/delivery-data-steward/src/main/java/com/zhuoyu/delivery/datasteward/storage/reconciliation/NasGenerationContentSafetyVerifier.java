@@ -191,6 +191,10 @@ public class NasGenerationContentSafetyVerifier {
             }) { result=(projectIntake ? intakeScanner : scanner).scan(input,file.getFileName().toString(),contentType,size); }
             require(result==null || !FieldContentSafetyScanner.ScanResult.COVERAGE_EXCEEDED_CODE.equals(result.code()),
                 "STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+            if(projectIntake && result!=null && "NAS_INTAKE_CONTENT_ENCRYPTED".equals(result.code())) {
+                throw new BusinessException("STORAGE_CONTENT_SCAN_ENCRYPTED",
+                    "文件已加密，无法完成内容检查；本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
+            }
             require(result!=null && result.decision()!=FieldContentSafetyScanner.Decision.UNAVAILABLE,
                 "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
             require(result.decision()==FieldContentSafetyScanner.Decision.SAFE,"STORAGE_CONTENT_SAFETY_REJECTED");

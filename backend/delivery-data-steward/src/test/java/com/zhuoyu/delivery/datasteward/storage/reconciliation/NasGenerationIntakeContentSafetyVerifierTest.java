@@ -201,6 +201,21 @@ class NasGenerationIntakeContentSafetyVerifierTest {
             "STORAGE_CONTENT_SOURCE_CHANGED");
     }
 
+    @Test void encryptedContentPreservesAnActionableFileReasonWithoutPublishingOrCallingItMalware() throws Exception {
+        var frozen=frozenSample(false);var verifier=verifier();var scanner=mock(NasIntakeClamAvScanner.class);
+        when(scanner.qualifiedMaxBytes()).thenReturn(1000L);
+        when(scanner.scan(any(),any(),any(),any())).thenAnswer(invocation->{
+            ((InputStream)invocation.getArgument(0)).transferTo(OutputStream.nullOutputStream());
+            return new FieldContentSafetyScanner.ScanResult(FieldContentSafetyScanner.Decision.UNAVAILABLE,
+                "NAS_INTAKE_CONTENT_ENCRYPTED","文件已加密，无法完成内容检查");
+        });
+        verifier.configureIntakeScanner(scanner);
+        assertCode(()->verifier.prepareForIntake(512,103588,frozen.admission(),frozen.entry()),
+            "STORAGE_CONTENT_SCAN_ENCRYPTED");
+        try(var files=Files.list(properties.getTemporaryDirectory())) {assertThat(files.toList()).isEmpty();}
+        assertThat(Files.readString(file)).isEqualTo("stable-source");
+    }
+
     private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call,String code) {
         assertThatThrownBy(call).isInstanceOfSatisfying(BusinessException.class,failure->
             assertThat(failure.getCode()).isEqualTo(code));
