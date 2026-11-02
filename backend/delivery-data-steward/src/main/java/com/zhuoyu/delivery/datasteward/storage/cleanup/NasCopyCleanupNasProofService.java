@@ -14,6 +14,10 @@ import java.util.Objects;
 import java.util.Set;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.ConnectionHolder;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -30,10 +34,16 @@ final class NasCopyCleanupNasProofService {
         IN_TRANSACTION, TRANSACTION_REQUIRED);
     private final NamedParameterJdbcTemplate jdbc;
     private final NasGenerationContentSafetyVerifier verifier;
+    private final TransactionTemplate existingTransaction;
 
     NasCopyCleanupNasProofService(NamedParameterJdbcTemplate jdbc, NasGenerationContentSafetyVerifier verifier) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.verifier = Objects.requireNonNull(verifier);
+        var manager = new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getJdbcTemplate().getDataSource()));
+        manager.setValidateExistingTransaction(true);
+        this.existingTransaction = new TransactionTemplate(manager);
+        this.existingTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
+        this.existingTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     VerifiedNasProof prove(long projectId, long fileId, long bindingId, long rowVersion,
@@ -214,6 +224,20 @@ final class NasCopyCleanupNasProofService {
                 NasCopyCleanupPolicy.require(TransactionSynchronizationManager.isActualTransactionActive()
                     && Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),
                         TransactionDefinition.ISOLATION_READ_COMMITTED), TRANSACTION_REQUIRED);
+                // A transaction on another DataSource leaves this repository in autocommit;
+                // FOR UPDATE would then release its locks before the intent is committed.
+                Object resource = TransactionSynchronizationManager.getResource(owner.jdbc.getJdbcTemplate().getDataSource());
+                NasCopyCleanupPolicy.require(resource instanceof ConnectionHolder holder
+                    && !holder.getConnection().getAutoCommit()
+                    && holder.getConnection().getTransactionIsolation() == java.sql.Connection.TRANSACTION_READ_COMMITTED,
+                    TRANSACTION_REQUIRED);
+                // MANDATORY also rejects a synchronization-only holder created under another manager.
+                // This participates in the caller's existing transaction and never starts or commits a new one.
+                try {
+                    owner.existingTransaction.executeWithoutResult(status -> { });
+                } catch (IllegalTransactionStateException wrongTransaction) {
+                    throw NasCopyCleanupPolicy.rejected(TRANSACTION_REQUIRED);
+                }
                 owner.lockSnapshotRows(expected, snapshot);
                 owner.requireSnapshot(expected, snapshot);
             } catch (Exception failure) {
