@@ -44,10 +44,20 @@ class PinnedNasSourceReader {
     }
 
     InputStream open(Path root, Path file, long size, long mtimeMillis, long maxBytes) throws IOException {
+        return open(root, file, size, mtimeMillis, maxBytes, false);
+    }
+
+    /** Intake has an explicit caller-qualified size bound; repair keeps its legacy policy. */
+    InputStream openForIntake(Path root, Path file, long size, long mtimeMillis, long maxBytes) throws IOException {
+        return open(root, file, size, mtimeMillis, maxBytes, true);
+    }
+
+    private InputStream open(Path root, Path file, long size, long mtimeMillis, long maxBytes,
+        boolean intake) throws IOException {
         Path helper = verifiedCode(helperPath, helperSha, false);
         Path python = verifiedCode(pythonPath, pythonSha, true);
-        require(file.startsWith(root) && !file.equals(root) && size > 0
-            && maxBytes > 0 && maxBytes <= 100L * 1024 * 1024 && size <= maxBytes,
+        require(file.startsWith(root) && !file.equals(root) && (intake ? size >= 0 : size > 0)
+            && maxBytes > 0 && (intake || maxBytes <= 100L * 1024 * 1024) && size <= maxBytes,
             "READ_REPAIR_SOURCE_OUTSIDE_MAPPING");
         var request = new LinkedHashMap<String, Object>();
         request.put("root", root.toString());
@@ -58,6 +68,10 @@ class PinnedNasSourceReader {
         request.put("rootIno", Files.getAttribute(root, "unix:ino", LinkOption.NOFOLLOW_LINKS));
         request.put("fileDev", Files.getAttribute(file, "unix:dev", LinkOption.NOFOLLOW_LINKS));
         request.put("fileIno", Files.getAttribute(file, "unix:ino", LinkOption.NOFOLLOW_LINKS));
+        if (intake) {
+            request.put("purpose", "PROJECT_INTAKE");
+            request.put("maxBytes", maxBytes);
+        }
         byte[] payload = mapper.writeValueAsBytes(request);
         require(payload.length <= 16_384, "READ_REPAIR_SOURCE_SCOPE_TOO_LONG");
         ProcessBuilder builder = new ProcessBuilder(python.toString(), "-I", "-S", helper.toString());

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Reuse the pinned descriptor reader with a separate 100 MiB recovery bound."""
+"""Keep the 100 MiB recovery bound; intake uses its explicit qualified limit."""
 
 import hashlib
 from pathlib import Path
 import sys
 
 
-BASE_SHA256 = "7838a5cc9f89acb759023f5163c54fb8d542c18587ac20f85de08fac9f34b12d"
+BASE_SHA256 = "0b203eb105eb7f6a69f1b7eab4f76dcf905507105fc5fa77d1cde179a069d9ce"
 MAX_BYTES = 100 * 1024 * 1024
 
 
