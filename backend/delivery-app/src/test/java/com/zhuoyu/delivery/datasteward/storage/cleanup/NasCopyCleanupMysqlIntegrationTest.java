@@ -150,6 +150,28 @@ class NasCopyCleanupMysqlIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item())).isEqualTo(before);
     }
 
+    @Test @Order(7)
+    void aCommittedIntentCannotBeRetargetedToAnotherPhysicalVersion() {
+        var fixture = fencedObject("fixed-intent.txt");
+        var before = jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item());
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_cleanup_items SET physical_version='version-two' WHERE item_handle=?",
+            fixture.item())).hasStackTraceContaining("NAS_COPY_TARGET_IMMUTABLE");
+        assertThat(jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item())).isEqualTo(before);
+    }
+
+    @Test @Order(8)
+    void anUncertainDeleteCannotLoseItsIntentOrReturnToReady() {
+        var fixture = fencedObject("uncertain-intent.txt");
+        jdbc.update("UPDATE data_nas_copy_cleanup_items SET status='OUTCOME_UNKNOWN',row_version=row_version+1 WHERE item_handle=?",
+            fixture.item());
+        var before = jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item());
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_cleanup_items SET status='READY',intent_digest=NULL WHERE item_handle=?",
+            fixture.item())).hasStackTraceContaining("NAS_COPY_INTENT_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_cleanup_items SET intent_digest=? WHERE item_handle=?",
+            "2".repeat(64), fixture.item())).hasStackTraceContaining("NAS_COPY_INTENT_IMMUTABLE");
+        assertThat(jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item())).isEqualTo(before);
+    }
+
     private static void completeAbsence(Fixture fixture) {
         var transaction = new org.springframework.transaction.support.TransactionTemplate(
             new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));

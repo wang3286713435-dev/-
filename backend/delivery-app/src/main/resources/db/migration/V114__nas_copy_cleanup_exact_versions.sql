@@ -110,6 +110,28 @@ BEGIN
     IF OLD.status='ABSENT_CONFIRMED' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_RECEIPT_IMMUTABLE';
     END IF;
+    IF OLD.intent_digest IS NOT NULL AND (NOT (OLD.intent_digest<=>NEW.intent_digest)
+        OR NEW.status NOT IN ('DELETE_REQUESTED','OUTCOME_UNKNOWN','ABSENT_CONFIRMED')) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_INTENT_IMMUTABLE';
+    END IF;
+    IF NOT (OLD.item_handle<=>NEW.item_handle) OR NOT (OLD.plan_handle<=>NEW.plan_handle)
+        OR NOT (OLD.item_sequence<=>NEW.item_sequence) OR NOT (OLD.storage_object_id<=>NEW.storage_object_id)
+        OR NOT (OLD.file_id<=>NEW.file_id) OR NOT (OLD.source_binding_id<=>NEW.source_binding_id)
+        OR NOT (OLD.source_row_version<=>NEW.source_row_version) OR NOT (OLD.source_mtime_millis<=>NEW.source_mtime_millis)
+        OR NOT (OLD.source_uri_digest<=>NEW.source_uri_digest) OR NOT (OLD.source_path_digest<=>NEW.source_path_digest)
+        OR NOT (OLD.source_observed_at<=>NEW.source_observed_at)
+        OR NOT (CAST(OLD.provider AS BINARY)<=>CAST(NEW.provider AS BINARY))
+        OR NOT (CAST(OLD.bucket AS BINARY)<=>CAST(NEW.bucket AS BINARY))
+        OR NOT (CAST(OLD.object_key AS BINARY)<=>CAST(NEW.object_key AS BINARY))
+        OR NOT (CAST(OLD.physical_version AS BINARY)<=>CAST(NEW.physical_version AS BINARY))
+        OR NOT (CAST(OLD.etag AS BINARY)<=>CAST(NEW.etag AS BINARY))
+        OR NOT (OLD.checksum<=>NEW.checksum) OR NOT (OLD.size_bytes<=>NEW.size_bytes)
+        OR NOT (OLD.object_created_at<=>NEW.object_created_at) OR NOT (OLD.object_updated_at<=>NEW.object_updated_at)
+        OR NOT (OLD.key_digest<=>NEW.key_digest) OR NOT (OLD.physical_digest<=>NEW.physical_digest)
+        OR NOT (OLD.provider_digest<=>NEW.provider_digest) OR NOT (OLD.snapshot_digest<=>NEW.snapshot_digest)
+        OR NOT (OLD.created_at<=>NEW.created_at) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_TARGET_IMMUTABLE';
+    END IF;
 END$$
 CREATE TRIGGER tr_ncc_receipt_bd BEFORE DELETE ON data_nas_copy_cleanup_items FOR EACH ROW
 BEGIN
