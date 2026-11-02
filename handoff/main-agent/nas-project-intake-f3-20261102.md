@@ -108,7 +108,7 @@ This batch did not migrate the formal database, initialize a real NAS project, d
 
 ## Explicit Remaining Gates
 
-1. Real NAS compatibility is INSUFFICIENT: `/Volumes/zyzn` was absent and there were zero SMB mounts. No real SMB pages or content were read. The user has already been asked to reconnect NAS; do not duplicate that request or call local APFS acceptance a NAS pass.
+1. The initial real NAS check was INSUFFICIENT (`NAS_NOT_MOUNTED`), retained as historical evidence. After the user reconnected NAS, the bounded compatibility repeat at 2026-11-02T10:52Z passed using the sealed final backend JAR and frozen helpers: two pages (authority plus one project root), Java `smbfs` FileStore/F1 identity, and one naturally encountered 10,466-byte file read through the frozen pinned FD reader and hashed without retaining its body. Evidence: `H/http-e2e/nas-compat-r4/runs/20261102T105213.480426Z/result.private.json`. NAS writes/DB requests/MinIO requests/initializations were all zero. This supersedes the mount prerequisite failure only; full-NAS inventory, all-file availability and throughput remain unverified.
 2. Formal large/all-file scanning needs a separately qualified daemon and capacity configuration. The existing formal 100 MiB scanner cannot inherit the isolated daemon's qualification by assertion.
 3. The new consumer has not been integrated with legacy Autopilot/queue ownership. Do not enable both on the same project without an explicit coexistence/drain gate.
 4. Periodic automatic reconciliation, moved-file identity rebinding, absent-after-two-complete-scans plus 24-hour retirement and project self-rebuild thresholds are not implemented in this candidate. API-triggered RECONCILE is not continuous NAS synchronization.
@@ -131,4 +131,4 @@ The authoritative retained-environment receipt is `H/http-e2e/current-safe-runti
 - `H/http-e2e/stop-owned-resources.py` defaults to read-only status. Explicit `--stop` first verifies exact PID/JAR/config/container identities, stops only the owned backend/Vite/MinIO/ClamAV and deletes no data or evidence. It excludes the shared MySQL container. Script SHA `3d62fcba492052aa5a5bdaacf11590c6aec7f4b942752ef4ba132e41b1165b53`.
 - The environment is intentionally retained for the NAS reconnection follow-up. Do not stop or delete its processes, schemas or object-store container by name alone.
 
-Final conclusion remains ISOLATED_INTAKE_ACCEPTANCE_PASS / NOT_RELEASED. The explicit full-app typecheck and real-NAS gates above remain open; the formal service is still the recovered V109.
+Final conclusion remains ISOLATED_INTAKE_ACCEPTANCE_PASS / NOT_RELEASED. The explicit full-app typecheck, full-NAS/capacity and legacy-executor ownership gates above remain open; the bounded real-SMB compatibility prerequisite has passed. The formal service is still the recovered V109.
