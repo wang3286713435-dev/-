@@ -112,7 +112,8 @@ public class NasIntakeInventoryRepository {
             SELECT COUNT(*) observed,COALESCE(SUM(entry_kind='FILE' AND exclusion_reason IS NULL),0) eligible,
               COALESCE(SUM(exclusion_reason IS NOT NULL),0) excluded,
               COALESCE(SUM(entry_kind='FILE' AND publication_state='VERIFIED'),0) verified,
-              COALESCE(SUM(entry_kind='FILE' AND publication_state='FAILED'),0) problem,
+              COALESCE(SUM(entry_kind='FILE' AND exclusion_reason IS NULL
+                AND publication_state IN ('FAILED','SECURITY_BLOCKED')),0) problem,
               COALESCE(SUM(CASE WHEN entry_kind='FILE' AND exclusion_reason IS NULL THEN size_bytes ELSE 0 END),0) bytes,
               COALESCE(SUM(CASE WHEN entry_kind='FILE' AND publication_state='VERIFIED' THEN size_bytes ELSE 0 END),0) verifiedBytes
             FROM data_nas_intake_entries entry JOIN data_nas_intake_inventory inventory

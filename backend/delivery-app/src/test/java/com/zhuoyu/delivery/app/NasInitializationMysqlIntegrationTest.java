@@ -89,6 +89,8 @@ class NasInitializationMysqlIntegrationTest {
         assertThat(jdbc.queryForList("SELECT * FROM core_users")).isEqualTo(users);
         assertThat(jdbc.queryForList("SELECT * FROM data_file_resources ORDER BY id")).isEqualTo(originalFiles);
         assertThat(migrate("110")).isZero();
+        assertThat(migrate("114")).isEqualTo(4);
+        assertThat(jdbc.queryForList("SELECT * FROM data_file_resources ORDER BY id")).isEqualTo(originalFiles);
     }
 
     @Test
@@ -96,8 +98,8 @@ class NasInitializationMysqlIntegrationTest {
     void registrationAndStartAreIdempotentAndRetainOneActiveGeneration() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
-        assertThat(service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1"))
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
+        assertThat(service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1"))
             .isEqualTo(root);
         var run = service.start(1L, root.projectHandle(), root.rowVersion(), "request-0001", "INITIALIZE");
         assertThat(service.start(1L, root.projectHandle(), root.rowVersion(), "request-0001", "INITIALIZE"))
@@ -118,7 +120,7 @@ class NasInitializationMysqlIntegrationTest {
     void cancelAndResumeKeepCheckpointButFenceTheOldLease() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var run = service.start(1L, root.projectHandle(), 0, "cancel-request", "INITIALIZE");
         var lease = service.claim(1L, root.projectHandle(), run.runHandle(), 0, "worker-fixture", 60);
         var progress = new NasInitializationProgress(3, 2, 0, 0, 1, 0, 0, 100, 0);
@@ -147,7 +149,7 @@ class NasInitializationMysqlIntegrationTest {
     void changedMappingCannotReuseAnOldInitializationProof() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var run = service.start(1L, root.projectHandle(), 0, "mapping-request", "INITIALIZE");
         jdbc.update("UPDATE data_asset_project_path_mappings SET nas_path=? WHERE id=?", "/isolated/changed-root", seed.mappingId());
         assertThatThrownBy(() -> service.get(1L, root.projectHandle(), run.runHandle()))
@@ -159,7 +161,7 @@ class NasInitializationMysqlIntegrationTest {
     void checkpointRenewsTheLeaseButExpiredEpochsAndReplaysAreRefused() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var run = service.start(1L, root.projectHandle(), 0, "expiry-request", "INITIALIZE");
         var lease = service.claim(1L, root.projectHandle(), run.runHandle(), 0, "worker-fixture", 30);
         var renewed = service.checkpoint(lease, NasInitializationPhase.DISCOVER, NasInitializationProgress.empty(), "");
@@ -181,8 +183,8 @@ class NasInitializationMysqlIntegrationTest {
     void durableAuditContainsSafeCheckpointStateAndDoesNotDuplicateRootRegistration() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
-        service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
+        service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=? AND action_code='nas.initialization.register'", Integer.class, root.projectHandle())).isEqualTo(1);
         var run = service.start(1L, root.projectHandle(), 0, "audit-request", "INITIALIZE");
         var lease = service.claim(1L, root.projectHandle(), run.runHandle(), 0, "worker-fixture", 60);
@@ -196,7 +198,7 @@ class NasInitializationMysqlIntegrationTest {
     void tenConcurrentRequestsHaveOneRunAndTheDatabaseAlsoEnforcesTheActiveSlot() throws Exception {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var ready = new CountDownLatch(10);
         var start = new CountDownLatch(1);
         var handles = new ArrayList<String>();
@@ -228,7 +230,7 @@ class NasInitializationMysqlIntegrationTest {
     void auditOrEventFailureRollsBackAllStateChanges() {
         var seed = seed();
         var normal = service();
-        var root = normal.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = normal.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var brokenAudit = mock(AuditLogApplicationService.class);
         doThrow(new IllegalStateException("isolated audit failure")).when(brokenAudit)
             .record(any(), anyString(), anyString(), anyString(), anyString(), any(), anyMap());
@@ -253,8 +255,8 @@ class NasInitializationMysqlIntegrationTest {
         var service = service();
         var a = seed();
         var b = seed();
-        var root = service.register(1L, a.projectId(), a.mappingId(), "a".repeat(64), "nas-rules-v1");
-        var other = service.register(1L, b.projectId(), b.mappingId(), "b".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, a.projectId(), a.mappingId(), a.identity(), "nas-rules-v1");
+        var other = service.register(1L, b.projectId(), b.mappingId(), b.identity(), "nas-rules-v1");
         var first = service.start(1L, root.projectHandle(), 0, "old-generation", "INITIALIZE");
         var cancelled = service.cancel(1L, root.projectHandle(), first.runHandle(), 0);
         var second = service.start(1L, root.projectHandle(), 1, "new-generation", "REBUILD");
@@ -271,7 +273,7 @@ class NasInitializationMysqlIntegrationTest {
     void disabledFeatureRevokedAdminArchivedProjectAndDisabledMappingFailClosed() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         assertThatThrownBy(() -> service(mock(AuditLogApplicationService.class), false)
             .start(1L, root.projectHandle(), 0, "disabled-key", "INITIALIZE"))
             .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_DISABLED");
@@ -304,7 +306,7 @@ class NasInitializationMysqlIntegrationTest {
         admin.execute("CREATE DATABASE `" + fresh + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         try {
             var freshDataSource = new DriverManagerDataSource(System.getenv("NAS_P2_MYSQL_URL").replace("/mysql", "/" + fresh), "root", "");
-            Flyway.configure().dataSource(freshDataSource).locations("classpath:db/migration").target("110").load().migrate();
+            Flyway.configure().dataSource(freshDataSource).locations("classpath:db/migration").target("114").load().migrate();
             var freshJdbc = new JdbcTemplate(freshDataSource);
             assertThat(freshJdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"))
                 .isEqualTo(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"));
@@ -317,7 +319,7 @@ class NasInitializationMysqlIntegrationTest {
     void pausedRunCanResumeWithoutConflictingWithItsOwnActiveSlot() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var run = service.start(1L, root.projectHandle(), 0, "paused-request", "INITIALIZE");
         jdbc.update("UPDATE data_nas_initialization_runs SET status='PAUSED' WHERE run_handle=?", run.runHandle());
         assertThat(service.get(1L, root.projectHandle(), run.runHandle()).canResume()).isTrue();
@@ -332,7 +334,7 @@ class NasInitializationMysqlIntegrationTest {
     void cannotJoinAnOuterRepeatableReadSnapshotThatCouldHideRevocation() {
         var seed = seed();
         var service = service();
-        var root = service.register(1L, seed.projectId(), seed.mappingId(), "a".repeat(64), "nas-rules-v1");
+        var root = service.register(1L, seed.projectId(), seed.mappingId(), seed.identity(), "nas-rules-v1");
         var outer = new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(dataSource));
         outer.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
         assertThatThrownBy(() -> outer.execute(ignored ->
@@ -363,7 +365,9 @@ class NasInitializationMysqlIntegrationTest {
         return new Seed(project, mapping);
     }
 
-    private record Seed(long projectId, long mappingId) {}
+    private record Seed(long projectId, long mappingId) {
+        String identity() { return String.format("%064x", projectId); }
+    }
 
     @Test
     @Order(14)

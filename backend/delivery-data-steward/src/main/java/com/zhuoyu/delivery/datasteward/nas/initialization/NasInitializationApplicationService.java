@@ -150,8 +150,10 @@ public class NasInitializationApplicationService {
                 && before.status() != com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.QUEUED)
                 throw conflict("NAS_INITIALIZATION_STATE_INVALID");
             var after = repository.transition(root, runHandle, expected, true, actor);
-            if (before.rowVersion()!=after.rowVersion() && before.phase().ordinal()>=NasInitializationPhase.OBJECTIFY.ordinal())
+            if (before.rowVersion()!=after.rowVersion() && before.phase().ordinal()>=NasInitializationPhase.OBJECTIFY.ordinal()) {
                 repository.resetIntakeRetries(runHandle);
+                after = repository.run(root, runHandle);
+            }
             if (before.rowVersion() != after.rowVersion()) audit.record(root.projectId(), "data-steward",
                 "nas.initialization.retry-failed", "NAS_INITIALIZATION_RUN", runHandle, actor,
                 Map.of("generation", after.generation(), "rowVersion", after.rowVersion()));

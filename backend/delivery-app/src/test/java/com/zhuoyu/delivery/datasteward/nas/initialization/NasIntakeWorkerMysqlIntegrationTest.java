@@ -46,6 +46,7 @@ class NasIntakeWorkerMysqlIntegrationTest {
         assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=112 ORDER BY installed_rank")).isEqualTo(before);
         assertThat(jdbc.queryForObject("SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='data_nas_intake_inventory' AND column_name='checkpoint_payload'",String.class)).isEqualTo("mediumblob");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_file_resources",Integer.class)).isZero();
+        assertThat(Flyway.configure().dataSource(source).locations("classpath:db/migration").target("114").load().migrate().migrationsExecuted).isEqualTo(1);
     }
 
     @Test @Order(2) void pageAndPrivateCheckpointCommitTogetherAndOldLeaseCannotAppend() {
@@ -187,6 +188,92 @@ class NasIntakeWorkerMysqlIntegrationTest {
             .hasFieldOrPropertyWithValue("code","CORE_PROJECT_ROLE_ASSIGN_FORBIDDEN");
         assertThat(calls.get()).isZero();
     }
+
+    @Test @Order(7) void pureSecurityBlockRejectsBothRecoveryCommandsWithoutChangingEvidenceOrAudit() {
+        var fixture=securityFixture("VERIFIED");
+        var init=initialization();
+        var beforeRun=jdbc.queryForMap("SELECT * FROM data_nas_initialization_runs WHERE run_handle=?",fixture.run());
+        var beforeEntries=jdbc.queryForList("SELECT * FROM data_nas_intake_entries WHERE run_handle=? ORDER BY entry_sequence",fixture.run());
+        long beforeAudit=jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=?",Long.class,fixture.run());
+        long beforeEvents=jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_events WHERE run_handle=?",Long.class,fixture.run());
+        var view=init.get(1,fixture.projectHandle(),fixture.run());
+        assertThat(view.progress().problem()).isEqualTo(1);
+        assertThat(view.canResume()).isFalse();
+        assertThat(view.canRetry()).isFalse();
+        assertThatThrownBy(()->init.resume(1,fixture.projectHandle(),fixture.run(),0))
+            .hasFieldOrPropertyWithValue("code","NAS_INITIALIZATION_SECURITY_BLOCKED");
+        assertThatThrownBy(()->init.retryFailed(1,fixture.projectHandle(),fixture.run(),0,fixture.identity()))
+            .hasFieldOrPropertyWithValue("code","NAS_INITIALIZATION_SECURITY_BLOCKED");
+        assertThat(jdbc.queryForMap("SELECT * FROM data_nas_initialization_runs WHERE run_handle=?",fixture.run())).isEqualTo(beforeRun);
+        assertThat(jdbc.queryForList("SELECT * FROM data_nas_intake_entries WHERE run_handle=? ORDER BY entry_sequence",fixture.run())).isEqualTo(beforeEntries);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=?",Long.class,fixture.run())).isEqualTo(beforeAudit);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_events WHERE run_handle=?",Long.class,fixture.run())).isEqualTo(beforeEvents);
+    }
+
+    @Test @Order(8) void mixedRetryOnlyResetsRecoverableFilesAndReturnsTheRemainingSecurityCount() {
+        var fixture=securityFixture("FAILED");
+        var init=initialization();
+        var blocked=jdbc.queryForMap("SELECT * FROM data_nas_intake_entries WHERE run_handle=? AND entry_sequence=1",fixture.run());
+        assertThat(init.get(1,fixture.projectHandle(),fixture.run()).progress().problem()).isEqualTo(2);
+        var after=init.retryFailed(1,fixture.projectHandle(),fixture.run(),0,fixture.identity());
+        assertThat(after.status().name()).isEqualTo("QUEUED");
+        assertThat(after.progress().problem()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT problem_count FROM data_nas_initialization_runs WHERE run_handle=?",Long.class,fixture.run())).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT * FROM data_nas_intake_entries WHERE run_handle=? AND entry_sequence=1",fixture.run())).isEqualTo(blocked);
+        var retried=jdbc.queryForMap("SELECT publication_state,effective_failures,failure_code,retry_after FROM data_nas_intake_entries WHERE run_handle=? AND entry_sequence=2",fixture.run());
+        assertThat(retried.get("publication_state")).isEqualTo("REGISTERED");
+        assertThat(((Number)retried.get("effective_failures")).intValue()).isZero();
+        assertThat(retried.get("failure_code")).isNull();
+        assertThat(retried.get("retry_after")).isNull();
+        assertThat(init.retryFailed(1,fixture.projectHandle(),fixture.run(),0,fixture.identity())).isEqualTo(after);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_audit_logs WHERE target_id=? AND action_code='nas.initialization.retry-failed'",Long.class,fixture.run())).isEqualTo(1);
+    }
+
+    @Test @Order(9) void mixedPausedRunResumesPendingWorkWithoutClearingSecurityEvidence() {
+        var fixture=securityFixture("WAITING");
+        jdbc.update("UPDATE data_nas_initialization_runs SET status='PAUSED' WHERE run_handle=?",fixture.run());
+        var entries=jdbc.queryForList("SELECT * FROM data_nas_intake_entries WHERE run_handle=? ORDER BY entry_sequence",fixture.run());
+        var init=initialization();
+        assertThat(init.get(1,fixture.projectHandle(),fixture.run()).canResume()).isTrue();
+        assertThat(init.resume(1,fixture.projectHandle(),fixture.run(),0).status().name()).isEqualTo("QUEUED");
+        assertThat(jdbc.queryForList("SELECT * FROM data_nas_intake_entries WHERE run_handle=? ORDER BY entry_sequence",fixture.run())).isEqualTo(entries);
+    }
+
+    private static SecurityFixture securityFixture(String otherState) {
+        String code="SECURITY-"+UUID.randomUUID();
+        jdbc.update("INSERT INTO core_projects(code,name,industry_type) VALUES (?,'Security recovery fixture','TEST')",code);
+        long project=jdbc.queryForObject("SELECT id FROM core_projects WHERE code=?",Long.class,code);
+        jdbc.update("INSERT INTO data_asset_project_path_mappings(project_id,provider_code,nas_path,match_strategy) VALUES (?,'NAS',?,'PREFIX')",project,"/isolated/security/"+code);
+        long mapping=jdbc.queryForObject("SELECT id FROM data_asset_project_path_mappings WHERE project_id=?",Long.class,project);
+        var init=initialization();
+        String identity=String.format("%064x",project);
+        var root=init.register(1,project,mapping,identity,"nas-rules-v1");
+        var run=init.start(1,root.projectHandle(),0,"security-fixture","INITIALIZE");
+        jdbc.update("""
+            UPDATE data_nas_initialization_runs SET status='FAILED',phase='OBJECTIFY',inventory_complete=1,
+              observed_count=2,eligible_count=2,observed_bytes=2,total_file_count=2,total_size_bytes=2
+            WHERE run_handle=?
+            """,run.runHandle());
+        jdbc.update("""
+            INSERT INTO data_nas_intake_inventory(run_handle,scan_epoch,checkpoint_payload,checkpoint_digest,inventory_pass,inventory_digest)
+            VALUES (?,1,? ,?,'COMPLETE',?)
+            """,run.runHandle(),new byte[]{1},"a".repeat(64),"b".repeat(64));
+        for(int sequence=1;sequence<=2;sequence++) {
+            String asset=UUID.randomUUID().toString();
+            jdbc.update("INSERT INTO data_file_resources(project_id,asset_uuid,original_name,file_kind,size_bytes,storage_uri) VALUES (?,?,'fixture.bin','OTHER',1,?)",project,asset,"fixture://security/"+asset);
+            long file=jdbc.queryForObject("SELECT id FROM data_file_resources WHERE asset_uuid=?",Long.class,asset);
+            String state=sequence==1?"SECURITY_BLOCKED":otherState;
+            jdbc.update("""
+                INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_sequence,path_digest,relative_path,entry_kind,
+                  size_bytes,modified_epoch_second,modified_nano,publication_state,file_id,failure_code,effective_failures)
+                VALUES (?,1,?,?,?,'FILE',1,1,0,?,?,?,?)
+                """,run.runHandle(),sequence,String.valueOf(sequence).repeat(64),"fixture-"+sequence+".bin",state,file,
+                sequence==1?"STORAGE_CONTENT_SAFETY_REJECTED":"NAS_INTAKE_PROCESSING_FAILED",sequence==1?0:3);
+        }
+        return new SecurityFixture(root.projectHandle(),run.runHandle(),identity);
+    }
+
+    private record SecurityFixture(String projectHandle,String run,String identity) {}
 
     @Test @Order(6) void multipleProjectRoleGrantsCannotDuplicateFilesOrConsumePaginationSlots() {
         String code="ROLES-"+UUID.randomUUID();
