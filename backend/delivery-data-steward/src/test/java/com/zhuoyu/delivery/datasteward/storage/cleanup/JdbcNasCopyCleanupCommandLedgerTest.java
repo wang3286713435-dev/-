@@ -2,15 +2,27 @@ package com.zhuoyu.delivery.datasteward.storage.cleanup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -220,6 +232,212 @@ class JdbcNasCopyCleanupCommandLedgerTest {
     }
 
     @Test
+    void anotherDataSourcesTransactionCannotAdmitOrPersistACommand() {
+        var transactionOwner = fixture();
+        var autonomousLedger = fixture();
+        assertThatThrownBy(() -> transactionOwner.transactions().executeWithoutResult(status ->
+            autonomousLedger.ledger().begin(autonomousLedger.plan(), 7, IDEMPOTENCY, REQUEST, MANIFEST, 1,
+                JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1)))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_TRANSACTION_REQUIRED").hasNoCause();
+        assertThat(autonomousLedger.jdbc().queryForObject("SELECT COUNT(*) FROM data_nas_copy_cleanup_commands", Long.class)).isZero();
+        assertThat(autonomousLedger.jdbc().queryForObject("SELECT row_version FROM data_nas_copy_cleanup_plans", Long.class)).isEqualTo(1);
+        assertThat(autonomousLedger.jdbc().queryForObject("SELECT execution_command_id FROM data_nas_copy_cleanup_plans", Long.class)).isNull();
+    }
+
+    @Test
+    void aSynchronizedConnectionWithoutThisDataSourcesActiveTransactionCannotAdmit() {
+        var transactionOwner = fixture();
+        var target = fixture();
+        var synchronizedSource = new DelegatingDataSource(target.jdbc().getDataSource()) {
+            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+                var connection = super.getConnection();
+                connection.setAutoCommit(false);
+                connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_READ_COMMITTED);
+                return connection;
+            }
+        };
+        var ledger = new JdbcNasCopyCleanupCommandLedger(new NamedParameterJdbcTemplate(synchronizedSource),
+            Clock.fixed(NOW, ZoneOffset.UTC));
+        assertThatThrownBy(() -> transactionOwner.transactions().executeWithoutResult(status -> {
+            var connection = DataSourceUtils.getConnection(synchronizedSource);
+            try {
+                assertThat(connection.getAutoCommit()).isFalse();
+                assertThat(connection.getTransactionIsolation()).isEqualTo(java.sql.Connection.TRANSACTION_READ_COMMITTED);
+                assertThat(DataSourceUtils.isConnectionTransactional(connection, synchronizedSource)).isTrue();
+                ledger.begin(target.plan(), 7, IDEMPOTENCY, REQUEST, MANIFEST, 1,
+                    JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1);
+            } catch (java.sql.SQLException failure) {
+                throw new IllegalStateException(failure);
+            } finally {
+                try { connection.rollback(); }
+                catch (java.sql.SQLException failure) { throw new IllegalStateException(failure); }
+                finally { DataSourceUtils.releaseConnection(connection, synchronizedSource); }
+            }
+        })).hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_TRANSACTION_REQUIRED").hasNoCause();
+        assertThat(target.jdbc().queryForObject("SELECT COUNT(*) FROM data_nas_copy_cleanup_commands", Long.class)).isZero();
+        assertThat(target.jdbc().queryForObject("SELECT row_version FROM data_nas_copy_cleanup_plans", Long.class)).isEqualTo(1);
+        assertThat(target.jdbc().queryForObject("SELECT execution_command_id FROM data_nas_copy_cleanup_plans", Long.class)).isNull();
+    }
+
+    @Test
+    void emptyParticipationProbeDoesNotPoisonACallersCaughtBusinessRejection() {
+        var fixture = fixture();
+        fixture.transactions().executeWithoutResult(status -> {
+            assertThatThrownBy(() -> fixture.ledger().begin(fixture.plan(), 7, IDEMPOTENCY, REQUEST,
+                "f".repeat(64), 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1))
+                .hasFieldOrPropertyWithValue("code", "NAS_COPY_MANIFEST_CHANGED");
+            assertThat(status.isRollbackOnly()).isFalse();
+        });
+        assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM data_nas_copy_cleanup_commands", Long.class)).isZero();
+        assertThat(fixture.jdbc().queryForObject("SELECT row_version FROM data_nas_copy_cleanup_plans", Long.class)).isEqualTo(1);
+    }
+
+    @Test
+    void finishRejectsExpiryAfterSummaryReadBeforeAnyReceiptOrOwnerWrite() {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        var planBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans");
+        var commandBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands");
+        doAnswer(invocation -> {
+            Object rows = invocation.callRealMethod();
+            clock.set(NOW.plusSeconds(301));
+            return rows;
+        }).when(sql).queryForList(contains("COUNT(*) AS item_count"), any(SqlParameterSource.class));
+        assertThatThrownBy(() -> fixture.transactions().execute(status -> ledger.finish(admitted.lease())))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST").hasNoCause();
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans")).isEqualTo(planBefore);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands")).isEqualTo(commandBefore);
+    }
+
+    @Test
+    void finishRejectsExpiryBetweenReceiptAndOwnerCasAndRollsBackBoth() {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        var planBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans");
+        var commandBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands");
+        doAnswer(invocation -> {
+            Object changed = invocation.callRealMethod();
+            clock.set(NOW.plusSeconds(300));
+            return changed;
+        }).when(sql).update(contains("SET status='COMPLETED'"), any(SqlParameterSource.class));
+        assertThatThrownBy(() -> fixture.transactions().execute(status -> ledger.finish(admitted.lease())))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST").hasNoCause();
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans")).isEqualTo(planBefore);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands")).isEqualTo(commandBefore);
+    }
+
+    @Test
+    void finishRejectsExpiryDuringTheFinalOwnerCasAndRollsBackItsReceipt() {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        var planBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans");
+        var commandBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands");
+        doAnswer(invocation -> {
+            Object changed = invocation.callRealMethod();
+            clock.set(NOW.plusSeconds(300));
+            return changed;
+        }).when(sql).update(contains("UPDATE data_nas_copy_cleanup_plans SET status=:next"), any(SqlParameterSource.class));
+        assertThatThrownBy(() -> fixture.transactions().execute(status -> ledger.finish(admitted.lease())))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST").hasNoCause();
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans")).isEqualTo(planBefore);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands")).isEqualTo(commandBefore);
+    }
+
+    @Test
+    void catchingExpiryAfterAReceiptWriteCannotCommitPartialCompletion() {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        var planBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans");
+        var commandBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands");
+        doAnswer(invocation -> {
+            Object changed = invocation.callRealMethod();
+            clock.set(NOW.plusSeconds(300));
+            return changed;
+        }).when(sql).update(contains("SET status='COMPLETED'"), any(SqlParameterSource.class));
+        assertThatThrownBy(() -> fixture.transactions().executeWithoutResult(status -> {
+            assertThatThrownBy(() -> ledger.finish(admitted.lease()))
+                .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST");
+            assertThat(status.isRollbackOnly()).isTrue();
+        })).isInstanceOf(org.springframework.transaction.UnexpectedRollbackException.class);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans")).isEqualTo(planBefore);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands")).isEqualTo(commandBefore);
+    }
+
+    @Test
+    void finalOwnerCasBindsTheExactLeaseAndANewTimeAfterTheReceiptWrite() {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        doAnswer(invocation -> {
+            Object changed = invocation.callRealMethod();
+            clock.set(NOW.plusSeconds(299));
+            return changed;
+        }).when(sql).update(contains("SET status='COMPLETED'"), any(SqlParameterSource.class));
+        doAnswer(invocation -> {
+            String statement = invocation.getArgument(0);
+            SqlParameterSource parameters = invocation.getArgument(1);
+            assertThat(statement).contains("execution_command_id=:command", "execution_epoch=:epoch",
+                "execution_token_digest=:token", "execution_lease_expires_at=:expires", "execution_lease_expires_at>:now");
+            assertThat(parameters.getValue("now")).isEqualTo(java.sql.Timestamp.from(NOW.plusSeconds(299)));
+            assertThat(parameters.getValue("expires")).isEqualTo(java.sql.Timestamp.from(NOW.plusSeconds(300)));
+            return invocation.callRealMethod();
+        }).when(sql).update(contains("UPDATE data_nas_copy_cleanup_plans SET status=:next"), any(SqlParameterSource.class));
+        var receipt = fixture.transactions().execute(status -> ledger.finish(admitted.lease()));
+        assertThat(receipt.planStatus()).isEqualTo("DRAFT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLAIM", "DELETE"})
+    void admissionRejectsExpiryDuringItsLastReadWithoutChangingAuthority(String action) {
+        var fixture = fixture();
+        var clock = new MutableClock();
+        var sql = spy(new NamedParameterJdbcTemplate(fixture.jdbc()));
+        var ledger = new JdbcNasCopyCleanupCommandLedger(sql, clock);
+        var admitted = fixture.transactions().execute(status -> ledger.begin(fixture.plan(), 7,
+            IDEMPOTENCY, REQUEST, MANIFEST, 1, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        var planBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans");
+        var commandBefore = fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands");
+        if ("CLAIM".equals(action)) {
+            doAnswer(invocation -> {
+                Object row = invocation.callRealMethod();
+                clock.set(NOW.plusSeconds(300));
+                return row;
+            }).when(sql).queryForMap(contains("SELECT status,expires_at FROM"), any(SqlParameterSource.class));
+        } else {
+            doAnswer(invocation -> {
+                Object expiry = invocation.callRealMethod();
+                clock.set(NOW.plusSeconds(300));
+                return expiry;
+            }).when(sql).queryForObject(contains("SELECT expires_at FROM"), any(SqlParameterSource.class), eq(java.sql.Timestamp.class));
+        }
+        assertThatThrownBy(() -> fixture.transactions().executeWithoutResult(status -> {
+            if ("CLAIM".equals(action)) ledger.requireClaimable(admitted.lease());
+            else ledger.requireDeleteAllowed(admitted.lease());
+        })).hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST").hasNoCause();
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_plans")).isEqualTo(planBefore);
+        assertThat(fixture.jdbc().queryForMap("SELECT * FROM data_nas_copy_cleanup_commands")).isEqualTo(commandBefore);
+    }
+
+    @Test
     void pauseReceiptIsIdempotentAndOwnedCompletionRemainsPaused() throws Exception {
         var fixture = fixture();
         var admitted = fixture.transactions().execute(status -> fixture.ledger().begin(fixture.plan(), 7,
@@ -279,4 +497,15 @@ class JdbcNasCopyCleanupCommandLedgerTest {
 
     private record Fixture(JdbcTemplate jdbc, TransactionTemplate transactions,
         JdbcNasCopyCleanupCommandLedger ledger, String plan) { }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> value;
+        private final ZoneId zone;
+        MutableClock() { this(new AtomicReference<>(NOW), ZoneOffset.UTC); }
+        private MutableClock(AtomicReference<Instant> value, ZoneId zone) { this.value = value; this.zone = zone; }
+        void set(Instant instant) { value.set(instant); }
+        @Override public Instant instant() { return value.get(); }
+        @Override public ZoneId getZone() { return zone; }
+        @Override public Clock withZone(ZoneId zone) { return new MutableClock(value, zone); }
+    }
 }

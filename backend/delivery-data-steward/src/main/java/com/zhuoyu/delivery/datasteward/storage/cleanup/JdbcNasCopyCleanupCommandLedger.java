@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage.cleanup;
 
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -9,11 +10,15 @@ import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** SQL-only admission. The application composes authorization and audit in this same transaction. */
 final class JdbcNasCopyCleanupCommandLedger {
@@ -21,10 +26,16 @@ final class JdbcNasCopyCleanupCommandLedger {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
+    private final TransactionTemplate existingTransaction;
 
     JdbcNasCopyCleanupCommandLedger(NamedParameterJdbcTemplate jdbc, Clock clock) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.clock = Objects.requireNonNull(clock);
+        var manager = new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getJdbcTemplate().getDataSource()));
+        manager.setValidateExistingTransaction(true);
+        this.existingTransaction = new TransactionTemplate(manager);
+        this.existingTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
+        this.existingTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     Admission begin(String plan, long actor, String idempotency, String request, String manifest,
@@ -112,7 +123,7 @@ final class JdbcNasCopyCleanupCommandLedger {
 
     void requireOwned(Lease lease) {
         requireTransaction();
-        NasCopyCleanupPolicy.require(lease != null && now().isBefore(lease.expires), "NAS_COPY_COMMAND_LEASE_LOST");
+        requireFreshLease(lease);
         var rows = jdbc.queryForList("""
             SELECT plan.status FROM data_nas_copy_cleanup_plans plan
             JOIN data_nas_copy_cleanup_commands command ON command.id=plan.execution_command_id
@@ -124,12 +135,15 @@ final class JdbcNasCopyCleanupCommandLedger {
               AND plan.status IN ('RUNNING','PAUSING') FOR UPDATE
             """, leaseParameters(lease).addValue("now", Timestamp.from(now())));
         NasCopyCleanupPolicy.require(rows.size() == 1, "NAS_COPY_COMMAND_LEASE_LOST");
+        // The locking read may have waited past the timestamp bound before it started.
+        requireFreshLease(lease);
     }
 
     void requireClaimable(Lease lease) {
         requireOwned(lease);
         var state = jdbc.queryForMap("SELECT status,expires_at FROM data_nas_copy_cleanup_plans WHERE plan_handle=:plan",
             leaseParameters(lease));
+        requireFreshLease(lease);
         NasCopyCleanupPolicy.require("RUNNING".equals(state.get("status")), "NAS_COPY_PLAN_PAUSED");
         NasCopyCleanupPolicy.require(lease.operation != Operation.EXECUTE
             || now().isBefore(((Timestamp) state.get("expires_at")).toInstant()), "NAS_COPY_PLAN_EXPIRED");
@@ -139,6 +153,7 @@ final class JdbcNasCopyCleanupCommandLedger {
         requireClaimable(lease);
         var expires = jdbc.queryForObject("SELECT expires_at FROM data_nas_copy_cleanup_plans WHERE plan_handle=:plan",
             leaseParameters(lease), Timestamp.class);
+        requireFreshLease(lease);
         NasCopyCleanupPolicy.require(expires != null && now().isBefore(expires.toInstant()), "NAS_COPY_PLAN_EXPIRED");
     }
 
@@ -166,19 +181,35 @@ final class JdbcNasCopyCleanupCommandLedger {
             : retained + uncertain + failed > 0 ? "COMPLETED_WITH_ISSUES" : "COMPLETED";
         var receipt = new Receipt(lease.plan, next, ((Number) plan.get("row_version")).longValue() + 1,
             ready, retained, absent, uncertain, failed);
+        requireFreshLease(lease);
         var parameters = leaseParameters(lease).addValue("next", next).addValue("receipt", encode(receipt))
             .addValue("now", Timestamp.from(now()));
-        NasCopyCleanupPolicy.require(jdbc.update("""
-            UPDATE data_nas_copy_cleanup_commands SET status='COMPLETED',safe_receipt_json=:receipt,completed_at=:now
-            WHERE id=:command AND plan_handle=:plan AND status='RUNNING'
-            """, parameters) == 1, "NAS_COPY_COMMAND_LEASE_LOST");
-        NasCopyCleanupPolicy.require(jdbc.update("""
-            UPDATE data_nas_copy_cleanup_plans SET status=:next,row_version=row_version+1,
-              execution_command_id=NULL,execution_token_digest=NULL,execution_lease_expires_at=NULL
-            WHERE plan_handle=:plan AND execution_command_id=:command AND execution_epoch=:epoch
-              AND execution_token_digest=:token
-            """, parameters) == 1, "NAS_COPY_COMMAND_LEASE_LOST");
-        return receipt;
+        try {
+            NasCopyCleanupPolicy.require(jdbc.update("""
+                UPDATE data_nas_copy_cleanup_commands SET status='COMPLETED',safe_receipt_json=:receipt,completed_at=:now
+                WHERE id=:command AND plan_handle=:plan AND requested_by=:actor AND operation=:operation AND status='RUNNING'
+                  AND EXISTS (SELECT 1 FROM data_nas_copy_cleanup_plans plan
+                    WHERE plan.plan_handle=:plan AND plan.execution_command_id=:command AND plan.execution_epoch=:epoch
+                      AND plan.execution_token_digest=:token AND plan.execution_lease_expires_at=:expires
+                      AND plan.execution_lease_expires_at>:now AND plan.status IN ('RUNNING','PAUSING'))
+                """, parameters) == 1, "NAS_COPY_COMMAND_LEASE_LOST");
+            requireFreshLease(lease);
+            // Refresh the second CAS deadline; both writes remain in the caller's transaction.
+            parameters.addValue("now", Timestamp.from(now()));
+            NasCopyCleanupPolicy.require(jdbc.update("""
+                UPDATE data_nas_copy_cleanup_plans SET status=:next,row_version=row_version+1,
+                  execution_command_id=NULL,execution_token_digest=NULL,execution_lease_expires_at=NULL
+                WHERE plan_handle=:plan AND execution_command_id=:command AND execution_epoch=:epoch
+                  AND execution_token_digest=:token AND execution_lease_expires_at=:expires
+                  AND execution_lease_expires_at>:now AND status IN ('RUNNING','PAUSING')
+                """, parameters) == 1, "NAS_COPY_COMMAND_LEASE_LOST");
+            requireFreshLease(lease);
+            return receipt;
+        } catch (RuntimeException rejected) {
+            // A caller catching a late rejection must not commit a partially written completion.
+            existingTransaction.executeWithoutResult(status -> status.setRollbackOnly());
+            throw rejected;
+        }
     }
 
     private static MapSqlParameterSource leaseParameters(Lease lease) {
@@ -190,6 +221,10 @@ final class JdbcNasCopyCleanupCommandLedger {
 
     private Instant now() { return clock.instant().truncatedTo(ChronoUnit.MICROS); }
 
+    private void requireFreshLease(Lease lease) {
+        NasCopyCleanupPolicy.require(lease != null && now().isBefore(lease.expires), "NAS_COPY_COMMAND_LEASE_LOST");
+    }
+
     private static String encode(Object receipt) {
         try { return new ObjectMapper().writeValueAsString(receipt); }
         catch (Exception rejected) { throw NasCopyCleanupPolicy.rejected("NAS_COPY_RECEIPT_INVALID"); }
@@ -197,10 +232,24 @@ final class JdbcNasCopyCleanupCommandLedger {
 
     private static boolean digest(String value) { return value != null && value.matches("[0-9a-f]{64}"); }
 
-    private static void requireTransaction() {
+    private void requireTransaction() {
         NasCopyCleanupPolicy.require(TransactionSynchronizationManager.isActualTransactionActive()
             && Objects.equals(TransactionSynchronizationManager.getCurrentTransactionIsolationLevel(),
                 TransactionDefinition.ISOLATION_READ_COMMITTED), "NAS_COPY_COMMAND_TRANSACTION_REQUIRED");
+        var source = jdbc.getJdbcTemplate().getDataSource();
+        NasCopyCleanupPolicy.require(source != null && TransactionSynchronizationManager.hasResource(source),
+            "NAS_COPY_COMMAND_TRANSACTION_REQUIRED");
+        Boolean transactional;
+        try {
+            // Empty participation probe only: business failures must not mark the caller rollback-only here.
+            existingTransaction.executeWithoutResult(status -> { });
+            transactional = jdbc.getJdbcTemplate().execute((ConnectionCallback<Boolean>) connection ->
+                DataSourceUtils.isConnectionTransactional(DataSourceUtils.getTargetConnection(connection), source)
+                    && !connection.getAutoCommit() && connection.getTransactionIsolation() == Connection.TRANSACTION_READ_COMMITTED);
+        } catch (RuntimeException unavailable) {
+            throw NasCopyCleanupPolicy.rejected("NAS_COPY_COMMAND_TRANSACTION_REQUIRED");
+        }
+        NasCopyCleanupPolicy.require(Boolean.TRUE.equals(transactional), "NAS_COPY_COMMAND_TRANSACTION_REQUIRED");
     }
 
     record Admission(long commandId, boolean replayed, Lease lease) { }
