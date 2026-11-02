@@ -38,6 +38,28 @@ class NasInitializationControllerTest {
     }
 
     @Test
+    void pauseUsesTheCurrentActorAndAnExpectedRunVersion() throws Exception {
+        String project = "nsp_" + java.util.UUID.randomUUID();
+        String run = "nsr_" + java.util.UUID.randomUUID();
+        mvc.perform(post("/api/data-steward/nas-initialization/projects/" + project + "/runs/" + run + ":pause")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{\"expectedRowVersion\":9}"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        verify(initialization).pause(7L, project, run, 9);
+    }
+
+    @Test
+    void retryFailedRequiresAnExplicitCommandRatherThanAProgressRead() throws Exception {
+        String project = "nsp_" + java.util.UUID.randomUUID();
+        String run = "nsr_" + java.util.UUID.randomUUID();
+        mvc.perform(post("/api/data-steward/nas-initialization/projects/" + project + "/runs/" + run + ":retry-failed")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).content("{\"expectedRowVersion\":9}"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        verify(admission).retryFailed(7L, project, run, 9);
+    }
+
+    @Test
     void discoveryUsesTheAuthenticatedCompanyActorAndNeverAcceptsAClientRootPath() throws Exception {
         when(admission.discover(7L)).thenReturn(new NasProjectDiscovery("nsd_" + "a".repeat(36), Instant.EPOCH, 0, List.of()));
         mvc.perform(post("/api/data-steward/nas-initialization/discoveries"))

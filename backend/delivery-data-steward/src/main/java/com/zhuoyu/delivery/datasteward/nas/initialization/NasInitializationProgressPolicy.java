@@ -27,5 +27,19 @@ final class NasInitializationProgressPolicy {
             || after.verifiedBytes() < before.verifiedBytes()) {
             throw new IllegalArgumentException("NAS_INITIALIZATION_PROGRESS_INVALID");
         }
+        if (after.inventoryComplete()
+            ? after.totalFiles() == null || after.totalBytes() == null || after.totalFiles() < 0 || after.totalBytes() < 0
+                || after.verified() > after.totalFiles() || after.verifiedBytes() > after.totalBytes()
+            : after.totalFiles() != null || after.totalBytes() != null || after.transferredBytes() != null) {
+            throw new IllegalArgumentException("NAS_INITIALIZATION_PROGRESS_INVALID");
+        }
+        if (before.inventoryComplete() && (!after.inventoryComplete()
+            || !java.util.Objects.equals(before.totalFiles(), after.totalFiles())
+            || !java.util.Objects.equals(before.totalBytes(), after.totalBytes()))
+            || after.transferredBytes() != null && (after.transferredBytes() < 0 || after.transferredBytes() > after.totalBytes())
+            || before.transferredBytes() != null && (after.transferredBytes() == null
+                || after.transferredBytes() < before.transferredBytes())) {
+            throw new IllegalArgumentException("NAS_INITIALIZATION_PROGRESS_INVALID");
+        }
     }
 }

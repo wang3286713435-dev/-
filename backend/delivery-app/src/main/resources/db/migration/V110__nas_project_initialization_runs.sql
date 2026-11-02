@@ -1,4 +1,4 @@
--- Candidate-only orchestration. No file, project, mapping or object data is rewritten.
+-- Candidate-only orchestration after the existing V109 read indexes.
 CREATE TABLE data_nas_initialization_roots (
     project_id BIGINT NOT NULL PRIMARY KEY,
     project_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -38,6 +38,10 @@ CREATE TABLE data_nas_initialization_runs (
     problem_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
     observed_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
     verified_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    inventory_complete TINYINT(1) NOT NULL DEFAULT 0,
+    total_file_count BIGINT UNSIGNED NULL,
+    total_size_bytes BIGINT UNSIGNED NULL,
+    transferred_bytes BIGINT UNSIGNED NULL,
     checkpoint_cursor VARCHAR(2048) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
     directory_manifest_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
     lease_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0,
@@ -65,6 +69,12 @@ CREATE TABLE data_nas_initialization_runs (
         AND waiting_count <= observed_count - eligible_count - excluded_count
         AND problem_count <= eligible_count AND verified_bytes <= observed_bytes
     ),
+    CONSTRAINT ck_nas_initialization_inventory_totals CHECK (
+        (inventory_complete=0 AND total_file_count IS NULL AND total_size_bytes IS NULL AND transferred_bytes IS NULL)
+        OR (inventory_complete=1 AND total_file_count IS NOT NULL AND total_size_bytes IS NOT NULL
+            AND verified_count<=total_file_count AND verified_bytes<=total_size_bytes
+            AND (transferred_bytes IS NULL OR transferred_bytes<=total_size_bytes))
+    ),
     CONSTRAINT ck_nas_initialization_lease CHECK (
         (lease_token_digest IS NULL AND lease_expires_at IS NULL AND worker_handle IS NULL)
         OR (status='RUNNING' AND lease_token_digest IS NOT NULL AND lease_expires_at IS NOT NULL AND worker_handle IS NOT NULL)
@@ -82,5 +92,5 @@ CREATE TABLE data_nas_initialization_events (
     UNIQUE KEY uk_nas_initialization_event_version (run_handle,run_row_version),
     CONSTRAINT fk_nas_initialization_event_run FOREIGN KEY (run_handle) REFERENCES data_nas_initialization_runs(run_handle),
     CONSTRAINT fk_nas_initialization_event_actor FOREIGN KEY (actor_id) REFERENCES core_users(id),
-    CONSTRAINT ck_nas_initialization_event CHECK (event_type IN ('STARTED','CANCELLED','RESUMED','LEASE_ACQUIRED','CHECKPOINT'))
+    CONSTRAINT ck_nas_initialization_event CHECK (event_type IN ('STARTED','CANCELLED','PAUSED','RESUMED','LEASE_ACQUIRED','CHECKPOINT'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

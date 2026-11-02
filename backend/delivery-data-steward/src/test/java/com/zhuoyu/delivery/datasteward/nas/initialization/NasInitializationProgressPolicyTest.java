@@ -8,6 +8,15 @@ import com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase;
 import org.junit.jupiter.api.Test;
 
 class NasInitializationProgressPolicyTest {
+    @org.junit.jupiter.api.Test
+    void completeInventoryKeepsItsFileAndByteDenominatorsAcrossRetries() {
+        var before = new NasInitializationProgress(3, 3, 1, 1, 0, 0, 0, 120, 40, true, 3L, 120L, 40L);
+        var changed = new NasInitializationProgress(3, 3, 2, 2, 0, 0, 0, 120, 80, true, 2L, 120L, 80L);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> NasInitializationProgressPolicy.validate(
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.OBJECTIFY, before,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.OBJECTIFY, changed))
+            .hasMessage("NAS_INITIALIZATION_PROGRESS_INVALID");
+    }
     @Test
     void acceptsPersistedProgressAndOnlyTheNextPhase() {
         var before = new NasInitializationProgress(10, 6, 2, 1, 1, 3, 0, 100, 10);

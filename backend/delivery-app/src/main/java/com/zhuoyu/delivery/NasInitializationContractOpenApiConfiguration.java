@@ -49,6 +49,8 @@ public class NasInitializationContractOpenApiConfiguration {
         for (String name : List.of("observed", "eligible", "objectified", "verified", "excluded", "waiting", "problem", "observedBytes", "verifiedBytes")) {
             progress.addProperty(name, count());
         }
+        progress.addProperty("inventoryComplete", new BooleanSchema());
+        for (String name : List.of("totalFiles", "totalBytes", "transferredBytes")) progress.addProperty(name, count().nullable(true));
         components.addSchemas("NasInitializationProgress", required(progress));
 
         var run = new ObjectSchema();
@@ -63,7 +65,36 @@ public class NasInitializationContractOpenApiConfiguration {
         run.addProperty("updatedAt", new DateTimeSchema());
         run.addProperty("canCancel", new BooleanSchema());
         run.addProperty("canResume", new BooleanSchema());
+        run.addProperty("canPause", new BooleanSchema());
+        run.addProperty("canRetry", new BooleanSchema());
+        run.addProperty("projectNavigationPath", new StringSchema().pattern("^/data-steward/assets/[1-9][0-9]*$").nullable(true));
         components.addSchemas("NasInitializationRun", required(run));
+
+        var page = new ObjectSchema();
+        page.addProperty("items", new ArraySchema().items(ref("NasInitializationRun")));
+        page.addProperty("nextBeforeGeneration", count().nullable(true));
+        components.addSchemas("NasInitializationRunPage", required(page));
+
+        var current = new ObjectSchema();
+        current.addProperty("projectHandle", handle("nsp").nullable(true));
+        current.addProperty("currentRun", new ComposedSchema().addAllOfItem(ref("NasInitializationRun")).nullable(true));
+        current.addProperty("canInitialize", new BooleanSchema());
+        components.addSchemas("NasProjectInitializationCurrent", required(current));
+
+        var summary = new ObjectSchema();
+        summary.addProperty("projectId", new IntegerSchema().format("int64").minimum(BigDecimal.ONE));
+        summary.addProperty("projectHandle", handle("nsp").nullable(true));
+        summary.addProperty("currentRun", new ComposedSchema().addAllOfItem(ref("NasInitializationRun")).nullable(true));
+        summary.addProperty("canInitialize", new BooleanSchema());
+        components.addSchemas("NasProjectInitializationSummary", required(summary));
+
+        var batch = new ObjectSchema();
+        batch.addProperty("items", new ArraySchema().items(ref("NasProjectInitializationSummary")));
+        components.addSchemas("NasProjectInitializationBatch", required(batch));
+        var batchRequest = new ObjectSchema();
+        batchRequest.addProperty("projectIds", new ArraySchema().items(new IntegerSchema().format("int64").minimum(BigDecimal.ONE))
+            .minItems(1).maxItems(50).uniqueItems(true));
+        components.addSchemas("NasProjectInitializationBatchRequest", required(batchRequest));
 
         var candidate = new ObjectSchema();
         candidate.addProperty("candidateHandle", handle("nsc"));
@@ -120,6 +151,11 @@ public class NasInitializationContractOpenApiConfiguration {
         operation(api, "/candidates/{candidateHandle}:initialize", false, "initializeNasProject");
         operation(api, "/candidates/{candidateHandle}:rebind", false, "rebindNasProjectRoot");
         operation(api, "/projects/{projectHandle}/runs/{runHandle}", true, "readNasProjectInitialization");
+        operation(api, "/projects/{projectHandle}/runs", true, "listNasProjectInitializations");
+        operation(api, "/projects/by-id/{projectId}/current", true, "readCurrentNasProjectInitialization");
+        operation(api, "/projects:current", false, "readCurrentNasProjectInitializationBatch");
+        operation(api, "/projects/{projectHandle}/runs/{runHandle}:pause", false, "pauseNasProjectInitialization");
+        operation(api, "/projects/{projectHandle}/runs/{runHandle}:retry-failed", false, "retryFailedNasProjectInitialization");
         operation(api, "/projects/{projectHandle}/runs/{runHandle}:cancel", false, "cancelNasProjectInitialization");
         operation(api, "/projects/{projectHandle}/runs/{runHandle}:resume", false, "resumeNasProjectInitialization");
     }

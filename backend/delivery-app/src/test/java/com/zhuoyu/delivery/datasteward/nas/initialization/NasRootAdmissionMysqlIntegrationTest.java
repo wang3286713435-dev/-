@@ -50,7 +50,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         created = true;
         dataSource = new DriverManagerDataSource(url.replace("/mysql", "/" + schema), "root", "");
         jdbc = new JdbcTemplate(dataSource);
-        migrate("108");
+        migrate("110");
     }
 
     @Test
@@ -58,11 +58,11 @@ class NasRootAdmissionMysqlIntegrationTest {
     void discoveryProofMigrationIsAppendOnlyAndEnforcesOnePhysicalRootPerProject() {
         var before = jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
         var users = jdbc.queryForList("SELECT * FROM core_users");
-        assertThat(migrate("109")).isEqualTo(1);
+        assertThat(migrate("111")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='data_nas_root_discoveries'", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=108 ORDER BY installed_rank")).isEqualTo(before);
+        assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=110 ORDER BY installed_rank")).isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM core_users")).isEqualTo(users);
-        assertThat(migrate("109")).isZero();
+        assertThat(migrate("111")).isZero();
     }
 
     @Test
@@ -249,12 +249,12 @@ class NasRootAdmissionMysqlIntegrationTest {
 
     @Test
     @Order(10)
-    void freshThrough109MatchesTheConsecutiveUpgradeChecksums() {
+    void freshThrough111MatchesTheConsecutiveUpgradeChecksums() {
         String fresh = "nas_p2b_fresh_" + UUID.randomUUID().toString().replace("-", "");
         admin.execute("CREATE DATABASE `" + fresh + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         try {
             var ds = new DriverManagerDataSource(System.getenv("NAS_P2B_MYSQL_URL").replace("/mysql", "/" + fresh), "root", "");
-            Flyway.configure().dataSource(ds).locations("classpath:db/migration").target("109").load().migrate();
+            Flyway.configure().dataSource(ds).locations("classpath:db/migration").target("111").load().migrate();
             var freshJdbc = new JdbcTemplate(ds);
             assertThat(freshJdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"))
                 .isEqualTo(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"));
@@ -408,7 +408,7 @@ class NasRootAdmissionMysqlIntegrationTest {
     @Test
     @Order(17)
     void newRootCreatesOneProjectAndReplaysOnlyTheSameOwnerAndRequest() throws Exception {
-        migrate("110");
+        migrate("112");
         Path authority = Files.createDirectory(temporary.resolve("new-authority")).toRealPath();
         Path root = Files.createDirectory(authority.resolve("新项目-无编号"));
         var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);

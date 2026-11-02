@@ -226,6 +226,26 @@ public class NasRootAdmissionService {
         });
     }
 
+    public NasInitializationRun retryFailed(long actor, String projectHandle, String runHandle, long expected) {
+        requireEnabled();
+        if (projectHandle == null || !projectHandle.matches("nsp_[a-f0-9-]{36}")
+            || runHandle == null || !runHandle.matches("nsr_[a-f0-9-]{36}") || expected < 0)
+            throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        roles.requireSuperAdmin(actor);
+        return inTransaction(actor, () -> {
+            var path = repository.mappingPath(projectHandle);
+            var matches = scanner.scan().roots().stream().filter(root -> root.path().equals(path)).toList();
+            if (matches.size() != 1 || matches.getFirst().identityDigest() == null)
+                throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            String identity = matches.getFirst().identityDigest();
+            var result = initialization.retryFailed(actor, projectHandle, runHandle, expected, identity);
+            var after = scanner.scan().roots().stream()
+                .filter(root -> root.path().equals(path) && identity.equals(root.identityDigest())).toList();
+            if (after.size() != 1) throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            return result;
+        });
+    }
+
     private void recordAdmission(long actor, NasRootAdmissionRepository.Candidate candidate, long project, NasInitializationRoot root) {
         audit.record(project, "data-steward", "nas.initialization.admit", "NAS_ROOT_DISCOVERY", candidate.handle(), actor,
             Map.of("projectHandle", root.projectHandle(), "ruleVersion", root.ruleVersion()));

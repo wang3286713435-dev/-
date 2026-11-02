@@ -28,6 +28,51 @@ public class NasInitializationRepository {
         return rows.getFirst();
     }
 
+    Root findRootByProject(long projectId) {
+        var rows = jdbc.query("SELECT * FROM data_nas_initialization_roots WHERE project_id=:project",
+            Map.of("project", projectId), NasInitializationRepository::rootRow);
+        if (rows.size() > 1) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    NasInitializationRun currentRun(Root root) {
+        var rows = jdbc.query("SELECT * FROM data_nas_initialization_runs WHERE project_id=:project AND generation=:generation",
+            Map.of("project", root.projectId(), "generation", root.latestGeneration()), (rs, index) -> runRow(root, rs));
+        if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+        return rows.getFirst();
+    }
+
+    java.util.List<Root> findRootsByProjects(java.util.List<Long> projects) {
+        if (projects == null || projects.isEmpty() || projects.size() > 50)
+            throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        return jdbc.query("SELECT * FROM data_nas_initialization_roots WHERE project_id IN (:projects)",
+            Map.of("projects", projects), NasInitializationRepository::rootRow);
+    }
+
+    Map<Long, NasInitializationRun> currentRuns(java.util.List<Root> roots) {
+        if (roots.isEmpty()) return Map.of();
+        if (roots.size() > 50) throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        var rootById = roots.stream().collect(java.util.stream.Collectors.toMap(Root::projectId, java.util.function.Function.identity()));
+        var runs = jdbc.query("""
+            SELECT run.* FROM data_nas_initialization_runs run
+            JOIN data_nas_initialization_roots root ON root.project_id=run.project_id AND root.latest_generation=run.generation
+            WHERE run.project_id IN (:projects)
+            """, Map.of("projects", rootById.keySet()), (rs, index) -> {
+                var root = rootById.get(rs.getLong("project_id"));
+                if (root == null || root.latestGeneration() != rs.getLong("generation"))
+                    throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+                return new java.util.AbstractMap.SimpleImmutableEntry<>(root.projectId(), runRow(root, rs));
+            });
+        var result = new java.util.HashMap<Long, NasInitializationRun>();
+        for (var run : runs) {
+            if (result.put(run.getKey(), run.getValue()) != null) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+        }
+        for (var root : roots) {
+            if (root.latestGeneration() > 0 && !result.containsKey(root.projectId())) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+        }
+        return Map.copyOf(result);
+    }
+
     RegisteredRoot register(long project, long mapping, String mappingDigest, String identity, String rules) {
         var rows = jdbc.query("SELECT * FROM data_nas_initialization_roots WHERE project_id=:project FOR UPDATE",
             Map.of("project", project), NasInitializationRepository::rootRow);
@@ -116,17 +161,48 @@ public class NasInitializationRepository {
     NasInitializationRun run(Root root, String handle) {
         var rows = jdbc.query("""
             SELECT * FROM data_nas_initialization_runs WHERE run_handle=:handle AND project_id=:project
-            """, Map.of("handle", handle, "project", root.projectId()), (rs, index) -> {
-                var status = NasInitializationStatus.valueOf(rs.getString("status"));
-                boolean latest = rs.getLong("generation") == root.latestGeneration();
-                return new NasInitializationRun(root.handle(), handle, rs.getLong("generation"), rs.getLong("row_version"),
-                    rs.getString("mode"), status, NasInitializationPhase.valueOf(rs.getString("phase")), progress(rs),
-                    rs.getTimestamp("updated_at").toInstant(),
-                    latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING || status == NasInitializationStatus.PAUSED),
-                    latest && (status == NasInitializationStatus.CANCELLED || status == NasInitializationStatus.FAILED || status == NasInitializationStatus.PAUSED));
-            });
+            """, Map.of("handle", handle, "project", root.projectId()), (rs, index) -> runRow(root, rs));
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_NOT_FOUND", HttpStatus.NOT_FOUND);
         return rows.getFirst();
+    }
+
+    com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage history(Root root, Long beforeGeneration, int limit) {
+        requireHistoryPage(beforeGeneration, limit);
+        var params = new MapSqlParameterSource("project", root.projectId()).addValue("latest", root.latestGeneration()).addValue("limit", limit + 1);
+        if (beforeGeneration != null) params.addValue("before", beforeGeneration);
+        var rows = jdbc.query("SELECT * FROM data_nas_initialization_runs WHERE project_id=:project AND generation<=:latest"
+            + (beforeGeneration == null ? "" : " AND generation<:before") + " ORDER BY generation DESC LIMIT :limit",
+            params, (rs, index) -> runRow(root, rs));
+        if (rows == null || rows.size() > limit + 1) throw conflict("NAS_INITIALIZATION_HISTORY_CHANGED");
+        Long previous = null;
+        for (var run : rows) {
+            if (run == null || !root.handle().equals(run.projectHandle()) || run.generation() < 1 || run.generation() > root.latestGeneration()
+                || beforeGeneration != null && run.generation() >= beforeGeneration || previous != null && run.generation() >= previous)
+                throw conflict("NAS_INITIALIZATION_HISTORY_CHANGED");
+            previous = run.generation();
+        }
+        var items = rows.subList(0, Math.min(limit, rows.size()));
+        return new com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage(items,
+            rows.size() > limit ? items.getLast().generation() : null);
+    }
+
+    static void requireHistoryPage(Long beforeGeneration, int limit) {
+        if (beforeGeneration != null && beforeGeneration < 1 || limit < 1 || limit > 100)
+            throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+    }
+
+    private static NasInitializationRun runRow(Root root, ResultSet rs) throws SQLException {
+        var status = NasInitializationStatus.valueOf(rs.getString("status"));
+        boolean latest = rs.getLong("generation") == root.latestGeneration();
+        return new NasInitializationRun(root.handle(), rs.getString("run_handle"), rs.getLong("generation"), rs.getLong("row_version"),
+            rs.getString("mode"), status, NasInitializationPhase.valueOf(rs.getString("phase")), progress(rs),
+            rs.getTimestamp("updated_at").toInstant(),
+            latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING || status == NasInitializationStatus.PAUSED),
+            latest && (status == NasInitializationStatus.CANCELLED || status == NasInitializationStatus.FAILED || status == NasInitializationStatus.PAUSED),
+            latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING)
+                && NasInitializationPhase.valueOf(rs.getString("phase")).ordinal() <= NasInitializationPhase.STABILIZE.ordinal(),
+            latest && status == NasInitializationStatus.FAILED,
+            "/data-steward/assets/" + root.projectId());
     }
 
     void event(String handle, long version, String type, long actor) {
@@ -151,7 +227,14 @@ public class NasInitializationRepository {
     static NasInitializationProgress progress(ResultSet rs) throws SQLException {
         return new NasInitializationProgress(rs.getLong("observed_count"), rs.getLong("eligible_count"),
             rs.getLong("objectified_count"), rs.getLong("verified_count"), rs.getLong("excluded_count"),
-            rs.getLong("waiting_count"), rs.getLong("problem_count"), rs.getLong("observed_bytes"), rs.getLong("verified_bytes"));
+            rs.getLong("waiting_count"), rs.getLong("problem_count"), rs.getLong("observed_bytes"), rs.getLong("verified_bytes"),
+            rs.getBoolean("inventory_complete"), nullableLong(rs, "total_file_count"),
+            nullableLong(rs, "total_size_bytes"), nullableLong(rs, "transferred_bytes"));
+    }
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 
     record Root(long projectId, String handle, long mappingId, String mappingDigest, String identity, String rules,
@@ -163,6 +246,23 @@ public class NasInitializationRepository {
 
     record StartedRun(NasInitializationRun run, boolean created) {}
     record RegisteredRoot(Root root, boolean created) {}
+
+    NasInitializationRun pause(Root root, String handle, long expected, long actor) {
+        var current = run(root, handle);
+        requireLatest(root, current);
+        if (current.status() == NasInitializationStatus.PAUSED) return current;
+        if (current.rowVersion() != expected) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+        if (!current.canPause()) throw conflict("NAS_INITIALIZATION_PAUSE_NOT_SAFE");
+        int changed = jdbc.update("""
+            UPDATE data_nas_initialization_runs SET status='PAUSED',lease_epoch=lease_epoch+1,
+                lease_token_digest=NULL,lease_expires_at=NULL,worker_handle=NULL,row_version=row_version+1
+            WHERE run_handle=:handle AND project_id=:project AND row_version=:expected
+                AND status IN ('QUEUED','RUNNING') AND phase IN ('DISCOVER','INVENTORY','STABILIZE')
+            """, Map.of("handle", handle, "project", root.projectId(), "expected", expected));
+        if (changed != 1) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+        event(handle, expected + 1, "PAUSED", actor);
+        return run(root, handle);
+    }
 
     NasInitializationRun transition(Root root, String handle, long expected, boolean resume, long actor) {
         var current = run(root, handle);
@@ -225,11 +325,15 @@ public class NasInitializationRepository {
         params.addValue("phase", phase.name()).addValue("observed", progress.observed()).addValue("eligible", progress.eligible())
             .addValue("objectified", progress.objectified()).addValue("verified", progress.verified())
             .addValue("excluded", progress.excluded()).addValue("waiting", progress.waiting()).addValue("problem", progress.problem())
-            .addValue("observedBytes", progress.observedBytes()).addValue("verifiedBytes", progress.verifiedBytes()).addValue("cursor", cursor);
+            .addValue("observedBytes", progress.observedBytes()).addValue("verifiedBytes", progress.verifiedBytes()).addValue("cursor", cursor)
+            .addValue("inventoryComplete", progress.inventoryComplete()).addValue("totalFiles", progress.totalFiles())
+            .addValue("totalBytes", progress.totalBytes()).addValue("transferredBytes", progress.transferredBytes());
         int changed = jdbc.update("""
             UPDATE data_nas_initialization_runs SET phase=:phase,observed_count=:observed,eligible_count=:eligible,
                 objectified_count=:objectified,verified_count=:verified,excluded_count=:excluded,waiting_count=:waiting,
                 problem_count=:problem,observed_bytes=:observedBytes,verified_bytes=:verifiedBytes,
+                inventory_complete=:inventoryComplete,total_file_count=:totalFiles,total_size_bytes=:totalBytes,
+                transferred_bytes=:transferredBytes,
                 checkpoint_cursor=:cursor,lease_expires_at=TIMESTAMPADD(SECOND,60,CURRENT_TIMESTAMP(6)),
                 row_version=row_version+1 WHERE
             """ + predicate, params);

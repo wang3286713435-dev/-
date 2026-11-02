@@ -77,16 +77,18 @@ class NasInitializationMysqlIntegrationTest {
         assertThat(migrate("107")).isEqualTo(1);
         var before = jdbc.queryForList("SELECT version,checksum FROM flyway_schema_history ORDER BY installed_rank");
         var users = jdbc.queryForList("SELECT * FROM core_users");
-        assertThat(migrate("108")).isEqualTo(1);
+        assertThat(migrate("109")).isEqualTo(2);
+        before = jdbc.queryForList("SELECT version,checksum FROM flyway_schema_history ORDER BY installed_rank");
+        assertThat(migrate("110")).isEqualTo(1);
         assertThat(jdbc.queryForObject("""
             SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
             AND table_name IN ('data_nas_initialization_roots','data_nas_initialization_runs','data_nas_initialization_events')
             """, Integer.class)).isEqualTo(3);
-        assertThat(jdbc.queryForList("SELECT version,checksum FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=107 ORDER BY installed_rank"))
+        assertThat(jdbc.queryForList("SELECT version,checksum FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=109 ORDER BY installed_rank"))
             .isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM core_users")).isEqualTo(users);
         assertThat(jdbc.queryForList("SELECT * FROM data_file_resources ORDER BY id")).isEqualTo(originalFiles);
-        assertThat(migrate("108")).isZero();
+        assertThat(migrate("110")).isZero();
     }
 
     @Test
@@ -302,7 +304,7 @@ class NasInitializationMysqlIntegrationTest {
         admin.execute("CREATE DATABASE `" + fresh + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         try {
             var freshDataSource = new DriverManagerDataSource(System.getenv("NAS_P2_MYSQL_URL").replace("/mysql", "/" + fresh), "root", "");
-            Flyway.configure().dataSource(freshDataSource).locations("classpath:db/migration").target("108").load().migrate();
+            Flyway.configure().dataSource(freshDataSource).locations("classpath:db/migration").target("110").load().migrate();
             var freshJdbc = new JdbcTemplate(freshDataSource);
             assertThat(freshJdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"))
                 .isEqualTo(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"));
@@ -362,6 +364,36 @@ class NasInitializationMysqlIntegrationTest {
     }
 
     private record Seed(long projectId, long mappingId) {}
+
+    @Test
+    @Order(14)
+    void pausePersistsTheFrozenInventoryAndFencesThePreviousWorkerWithoutDeletingAnything() {
+        var seed = seed();
+        var service = service();
+        var root = service.register(1, seed.projectId(), seed.mappingId(), "7".repeat(64), "nas-rules-v1");
+        var run = service.start(1, root.projectHandle(), 0, "pause-project-fixture", "INITIALIZE");
+        var lease = service.claim(1, root.projectHandle(), run.runHandle(), run.rowVersion(), "isolated-worker", 60);
+        var progress = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationProgress(
+            3, 3, 0, 0, 0, 0, 0, 120, 0, true, 3L, 120L, null);
+        var checkpoint = service.checkpoint(lease, com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.INVENTORY, progress, "fixture_cursor");
+        var paused = service.pause(1, root.projectHandle(), run.runHandle(), checkpoint.rowVersion());
+        assertThat(paused.status()).isEqualTo(com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.PAUSED);
+        assertThat(paused.progress()).isEqualTo(progress);
+        assertThat(paused.canPause()).isFalse();
+        assertThat(paused.canResume()).isTrue();
+        assertThat(paused.projectNavigationPath()).isEqualTo("/data-steward/assets/" + seed.projectId());
+        assertThat(service.pause(1, root.projectHandle(), run.runHandle(), checkpoint.rowVersion())).isEqualTo(paused);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_events WHERE run_handle=? AND event_type='PAUSED'",
+            Integer.class, run.runHandle())).isEqualTo(1);
+        assertThatThrownBy(() -> service.checkpoint(checkpoint,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.INVENTORY, progress, "fixture_cursor"))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_LEASE_LOST");
+        var resumed = service.resume(1, root.projectHandle(), run.runHandle(), paused.rowVersion());
+        assertThat(resumed.runHandle()).isEqualTo(run.runHandle());
+        assertThat(resumed.progress()).isEqualTo(progress);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs WHERE project_id=?", Integer.class, seed.projectId()))
+            .isEqualTo(1);
+    }
 
     private static int migrate(String target) {
         return Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")

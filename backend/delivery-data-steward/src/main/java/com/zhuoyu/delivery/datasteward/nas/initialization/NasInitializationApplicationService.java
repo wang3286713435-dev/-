@@ -111,12 +111,50 @@ public class NasInitializationApplicationService {
         return inTransaction(() -> repository.run(scope(actor, projectHandle), runHandle));
     }
 
+    public com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage history(long actor, String projectHandle, Long beforeGeneration, int limit) {
+        NasInitializationRepository.requireHistoryPage(beforeGeneration, limit);
+        return inTransaction(() -> repository.history(scope(actor, projectHandle), beforeGeneration, limit));
+    }
+
     public NasInitializationRun cancel(long actor, String projectHandle, String runHandle, long expected) {
         return transition(actor, projectHandle, runHandle, expected, false);
     }
 
+    public NasInitializationRun pause(long actor, String projectHandle, String runHandle, long expected) {
+        requireRunHandle(runHandle);
+        if (expected < 0) throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        return inTransaction(() -> {
+            var root = scope(actor, projectHandle);
+            var before = repository.run(root, runHandle);
+            var after = repository.pause(root, runHandle, expected, actor);
+            if (before.rowVersion() != after.rowVersion()) audit.record(root.projectId(), "data-steward",
+                "nas.initialization.pause", "NAS_INITIALIZATION_RUN", runHandle, actor,
+                Map.of("generation", after.generation(), "rowVersion", after.rowVersion()));
+            return after;
+        });
+    }
+
     public NasInitializationRun resume(long actor, String projectHandle, String runHandle, long expected) {
         return transition(actor, projectHandle, runHandle, expected, true);
+    }
+
+    NasInitializationRun retryFailed(long actor, String projectHandle, String runHandle, long expected, String verifiedIdentity) {
+        requireRunHandle(runHandle);
+        requireText(verifiedIdentity, "[a-f0-9]{64}");
+        if (expected < 0) throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
+        return inTransaction(() -> {
+            var root = scope(actor, projectHandle);
+            if (!root.identity().equals(verifiedIdentity)) throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            var before = repository.run(root, runHandle);
+            if (before.status() != com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.FAILED
+                && before.status() != com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.QUEUED)
+                throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+            var after = repository.transition(root, runHandle, expected, true, actor);
+            if (before.rowVersion() != after.rowVersion()) audit.record(root.projectId(), "data-steward",
+                "nas.initialization.retry-failed", "NAS_INITIALIZATION_RUN", runHandle, actor,
+                Map.of("generation", after.generation(), "rowVersion", after.rowVersion()));
+            return after;
+        });
     }
 
     private NasInitializationRun transition(long actor, String projectHandle, String handle, long expected, boolean resume) {

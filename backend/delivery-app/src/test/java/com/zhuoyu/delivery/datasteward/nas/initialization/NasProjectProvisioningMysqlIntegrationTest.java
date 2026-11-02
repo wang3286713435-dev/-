@@ -71,7 +71,7 @@ class NasProjectProvisioningMysqlIntegrationTest {
         created = true;
         dataSource = new DriverManagerDataSource(url.replace("/mysql", "/" + schema), "root", "");
         jdbc = new JdbcTemplate(dataSource);
-        migrate("109");
+        migrate("111");
         jdbc.update("INSERT INTO core_projects(code,name,industry_type,project_manager_name) VALUES (?,'Legacy project','TEST','Legacy manager text')", "NAS-OWNER-" + UUID.randomUUID());
     }
 
@@ -82,14 +82,14 @@ class NasProjectProvisioningMysqlIntegrationTest {
         var projects = jdbc.queryForList("SELECT " + columns + " FROM core_projects ORDER BY id");
         var users = jdbc.queryForList("SELECT * FROM core_users ORDER BY id");
         var history = jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
-        assertThat(migrate("110")).isEqualTo(1);
+        assertThat(migrate("112")).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT " + columns + " FROM core_projects ORDER BY id")).isEqualTo(projects);
         assertThat(jdbc.queryForList("SELECT * FROM core_users ORDER BY id")).isEqualTo(users);
-        assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=109 ORDER BY installed_rank")).isEqualTo(history);
+        assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=111 ORDER BY installed_rank")).isEqualTo(history);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM core_projects WHERE project_manager_user_id IS NOT NULL", Integer.class)).isZero();
         assertThatThrownBy(() -> jdbc.update("UPDATE core_projects SET project_manager_user_id=? WHERE code LIKE 'NAS-OWNER-%'", Long.MAX_VALUE))
             .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-        assertThat(migrate("110")).isZero();
+        assertThat(migrate("112")).isZero();
     }
 
     @Test

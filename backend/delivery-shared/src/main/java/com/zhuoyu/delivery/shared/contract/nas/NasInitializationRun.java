@@ -13,5 +13,15 @@ public record NasInitializationRun(
     NasInitializationProgress progress,
     Instant updatedAt,
     boolean canCancel,
-    boolean canResume
-) {}
+    boolean canResume,
+    boolean canPause,
+    boolean canRetry,
+    String projectNavigationPath
+) {
+    public NasInitializationRun(String projectHandle, String runHandle, long generation, long rowVersion,
+        String mode, NasInitializationStatus status, NasInitializationPhase phase, NasInitializationProgress progress,
+        Instant updatedAt, boolean canCancel, boolean canResume) {
+        this(projectHandle, runHandle, generation, rowVersion, mode, status, phase, progress, updatedAt,
+            canCancel, canResume, false, false, null);
+    }
+}

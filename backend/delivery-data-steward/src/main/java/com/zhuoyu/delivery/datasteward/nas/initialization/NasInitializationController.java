@@ -67,16 +67,35 @@ public class NasInitializationController {
         return response(initialization.get(actor(), projectHandle, runHandle));
     }
 
+    @GetMapping("/projects/{projectHandle}/runs")
+    public ResponseEntity<ApiResponse<com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage>> history(@PathVariable String projectHandle,
+        @org.springframework.web.bind.annotation.RequestParam(required = false) Long beforeGeneration,
+        @org.springframework.web.bind.annotation.RequestParam(defaultValue = "20") int limit) {
+        return response(initialization.history(actor(), projectHandle, beforeGeneration, limit));
+    }
+
     @PostMapping("/projects/{projectHandle}/runs/{runHandle}:cancel")
     public ResponseEntity<ApiResponse<NasInitializationRun>> cancel(@PathVariable String projectHandle, @PathVariable String runHandle,
         @Valid @RequestBody NasInitializationVersionRequest request) {
         return response(initialization.cancel(actor(), projectHandle, runHandle, request.expectedRowVersion()));
     }
 
+    @PostMapping("/projects/{projectHandle}/runs/{runHandle}:pause")
+    public ResponseEntity<ApiResponse<NasInitializationRun>> pause(@PathVariable String projectHandle, @PathVariable String runHandle,
+        @Valid @RequestBody NasInitializationVersionRequest request) {
+        return response(initialization.pause(actor(), projectHandle, runHandle, request.expectedRowVersion()));
+    }
+
     @PostMapping("/projects/{projectHandle}/runs/{runHandle}:resume")
     public ResponseEntity<ApiResponse<NasInitializationRun>> resume(@PathVariable String projectHandle, @PathVariable String runHandle,
         @Valid @RequestBody NasInitializationResumeRequest request) {
         return response(admission.resume(actor(), projectHandle, runHandle, request));
+    }
+
+    @PostMapping("/projects/{projectHandle}/runs/{runHandle}:retry-failed")
+    public ResponseEntity<ApiResponse<NasInitializationRun>> retryFailed(@PathVariable String projectHandle, @PathVariable String runHandle,
+        @Valid @RequestBody NasInitializationVersionRequest request) {
+        return response(admission.retryFailed(actor(), projectHandle, runHandle, request.expectedRowVersion()));
     }
 
     private long actor() { return principals.requireCurrentPrincipal().userId(); }
@@ -87,7 +106,8 @@ public class NasInitializationController {
             .body(ApiResponse.error(error.getCode(), error.getMessage()));
     }
 
-    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MissingRequestHeaderException.class})
+    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, MissingRequestHeaderException.class,
+        org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ApiResponse<Void>> invalidRequest(Exception error) {
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore().cachePrivate())
             .body(ApiResponse.error("NAS_INITIALIZATION_REQUEST_INVALID", "初始化请求参数无效，请刷新后重试"));
