@@ -30,18 +30,23 @@ public class CoreProjectRoleMapper {
                 unknownRoles.add(roleCode);
             }
         }
-        boolean projectAdmin = roles.contains(PROJECT_ADMIN);
+        boolean projectAdmin = roles.contains(PROJECT_ADMIN) || roles.contains("PROJECT_OWNER");
         SystemRoleCode defaultRole = projectAdmin
             ? SystemRoleCode.PROJECT_OWNER
-            : roles.contains(DELIVERY_ENGINEER)
-                ? SystemRoleCode.PARTICIPANT
-                : SystemRoleCode.OBSERVER;
+            : roles.contains("BIM_LEAD") ? SystemRoleCode.BIM_LEAD
+                : roles.contains(DELIVERY_ENGINEER) || roles.contains("DELIVERY_MEMBER") || roles.contains("PARTICIPANT")
+                    ? SystemRoleCode.PARTICIPANT : SystemRoleCode.OBSERVER;
         return new Mapping(defaultRole, projectAdmin, List.copyOf(unknownRoles));
     }
 
     private static boolean isKnown(String roleCode) {
         return PROJECT_ADMIN.equals(roleCode)
             || DELIVERY_ENGINEER.equals(roleCode)
+            || "PARTICIPANT".equals(roleCode)
+            || "PROJECT_OWNER".equals(roleCode)
+            || "BIM_LEAD".equals(roleCode)
+            || "DELIVERY_MEMBER".equals(roleCode)
+            || "OBSERVER".equals(roleCode)
             || PROJECT_VIEWER.equals(roleCode);
     }
 
