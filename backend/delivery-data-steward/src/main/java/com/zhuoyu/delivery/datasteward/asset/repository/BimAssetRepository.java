@@ -543,11 +543,11 @@ public class BimAssetRepository {
                    f.discipline,
                    f.source_type,
                    f.last_verified_at
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'MODEL'
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            WHERE f.deleted = 0 AND f.file_kind = 'MODEL' AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
+              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
               AND (:projectId IS NULL OR p.id = :projectId)
               AND (:discipline IS NULL OR f.discipline = :discipline)
               AND (
@@ -583,11 +583,11 @@ public class BimAssetRepository {
                    f.discipline,
                    f.source_type,
                    f.last_verified_at
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'MODEL'
-            WHERE upr.user_id = :userId
-              AND upr.deleted = 0
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            WHERE f.deleted = 0 AND f.file_kind = 'MODEL'
+              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
               AND p.id = :projectId
               AND f.id = :fileId
             """, new MapSqlParameterSource()
@@ -1011,13 +1011,13 @@ public class BimAssetRepository {
                    f.checksum, f.storage_provider, f.storage_uri, f.logical_path,
                    f.source_type, f.process_status, f.review_status, f.confidence_level,
                    f.created_at, f.updated_at, f.last_verified_at
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            JOIN data_file_resources f ON f.project_id = p.id
-                AND f.deleted = 0
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            WHERE f.deleted = 0
                 AND f.logical_quarantine_record_id IS NULL
                 AND f.id = :fileId
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
             .addValue("fileId", fileId), (rs, rowNum) -> {
@@ -1070,10 +1070,11 @@ public class BimAssetRepository {
                    f.checksum, f.storage_provider, f.storage_uri, f.logical_path,
                    f.source_type, f.process_status, f.review_status, f.confidence_level,
                    f.created_at, f.updated_at, f.last_verified_at
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            WHERE f.deleted = 0 AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
+              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         appendFileFilters(sb, params, projectId, fileKind, discipline, fileName,
@@ -1120,10 +1121,11 @@ public class BimAssetRepository {
                            String qualityIssue) {
         StringBuilder sb = new StringBuilder("""
             SELECT COUNT(1)
-            FROM core_user_project_roles upr
-            JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
-            JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
-            WHERE upr.user_id = :userId AND upr.deleted = 0
+            FROM data_file_resources f
+            JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
+            WHERE f.deleted = 0 AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
+              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
             """);
         MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
         appendFileFilters(sb, params, projectId, fileKind, discipline, fileName,

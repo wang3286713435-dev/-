@@ -187,4 +187,29 @@ class NasIntakeWorkerMysqlIntegrationTest {
             .hasFieldOrPropertyWithValue("code","CORE_PROJECT_ROLE_ASSIGN_FORBIDDEN");
         assertThat(calls.get()).isZero();
     }
+
+    @Test @Order(6) void multipleProjectRoleGrantsCannotDuplicateFilesOrConsumePaginationSlots() {
+        String code="ROLES-"+UUID.randomUUID();
+        jdbc.update("INSERT INTO core_projects(code,name,industry_type) VALUES (?,'Role fixture','TEST')",code);
+        long project=jdbc.queryForObject("SELECT id FROM core_projects WHERE code=?",Long.class,code);
+        long role=jdbc.queryForObject("SELECT id FROM core_roles WHERE code='PROJECT_ADMIN' AND deleted=0",Long.class);
+        for(String grant:java.util.List.of("MANUAL","SYSTEM_SUPER_ADMIN"))
+            jdbc.update("INSERT INTO core_user_project_roles(user_id,project_id,role_id,grant_source,created_by,updated_by) VALUES (1,?,?,?,1,1)",project,role,grant);
+        var repository=new com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository(new NamedParameterJdbcTemplate(source));
+        long first=repository.insertFileAsset(project,"one.txt","OTHER",7L,"fixture://"+UUID.randomUUID(),"NAS","one",null,null,"V1","NAS","TEST",1L);
+        long second=repository.insertFileAsset(project,"two.txt","OTHER",9L,"fixture://"+UUID.randomUUID(),"NAS","two",null,null,"V1","NAS","TEST",1L);
+        assertThat(repository.countFiles(1L,project,null,null,null,null,null,null,null,null)).isEqualTo(2);
+        assertThat(repository.listFiles(1L,project,null,null,null,null,null,null,null,null,0,100))
+            .extracting(com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse::fileId).containsExactly(second,first);
+        assertThat(repository.listFiles(1L,project,null,null,null,null,null,null,null,null,1,1))
+            .extracting(com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse::fileId).containsExactly(first);
+        assertThat(repository.listFileById(1L,first)).hasSize(1);
+        assertThat(repository.listFiles(999999L,project,null,null,null,null,null,null,null,null,0,100)).isEmpty();
+        repository.markNasInventoryDraft(project,second,1);
+        assertThat(repository.countFiles(1L,project,null,null,null,null,null,null,null,null)).isEqualTo(1);
+        assertThat(repository.listFiles(1L,project,null,null,null,null,null,null,null,null,0,100))
+            .extracting(com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse::fileId).containsExactly(first);
+        repository.insertFileAsset(project,"one.ifc","MODEL",12L,"fixture://"+UUID.randomUUID(),"NAS","model",null,null,"V1","NAS","TEST",1L);
+        assertThat(repository.listModels(1L,null,project,null)).hasSize(1);
+    }
 }
