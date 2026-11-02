@@ -141,6 +141,12 @@ CREATE TRIGGER tr_ncc_fence_bu BEFORE UPDATE ON data_nas_copy_key_fences FOR EAC
 BEGIN
     DECLARE v_receipt CHAR(40) DEFAULT NULL;
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_receipt=NULL;
+    IF NOT (OLD.key_digest<=>NEW.key_digest)
+        OR NOT (CAST(OLD.provider AS BINARY)<=>CAST(NEW.provider AS BINARY))
+        OR NOT (CAST(OLD.bucket AS BINARY)<=>CAST(NEW.bucket AS BINARY))
+        OR NOT (CAST(OLD.object_key AS BINARY)<=>CAST(NEW.object_key AS BINARY)) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_FENCE_IMMUTABLE';
+    END IF;
     IF OLD.state='FENCED' AND NEW.state='OPEN' THEN
         SELECT item.item_handle INTO v_receipt FROM data_nas_copy_cleanup_items item
             JOIN data_storage_objects object ON object.id=item.storage_object_id
@@ -155,6 +161,10 @@ BEGIN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_FENCE_RELEASE_REQUIRES_RECEIPT';
         END IF;
     END IF;
+END$$
+CREATE TRIGGER tr_ncc_fence_bd BEFORE DELETE ON data_nas_copy_key_fences FOR EACH ROW
+BEGIN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_FENCE_IMMUTABLE';
 END$$
 
 CREATE PROCEDURE nas_copy_assert_key(IN p_provider VARCHAR(32), IN p_bucket VARCHAR(255), IN p_key TEXT)

@@ -185,6 +185,17 @@ class NasCopyCleanupMysqlIntegrationTest {
             String.class, fixture.keyDigest())).isEqualTo("FENCED");
     }
 
+    @Test @Order(10)
+    void aPersistedKeyFenceCannotBeDeletedOrMovedToAnotherKey() {
+        var fixture = fencedObject("immutable-fence.txt");
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM data_nas_copy_key_fences WHERE key_digest=?",
+            fixture.keyDigest())).hasStackTraceContaining("NAS_COPY_FENCE_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_key_fences SET object_key=? WHERE key_digest=?",
+            fixture.key()+"-moved", fixture.keyDigest())).hasStackTraceContaining("NAS_COPY_FENCE_IMMUTABLE");
+        assertThat(jdbc.queryForObject("SELECT object_key FROM data_nas_copy_key_fences WHERE key_digest=?",
+            String.class, fixture.keyDigest())).isEqualTo(fixture.key());
+    }
+
     private static void completeAbsence(Fixture fixture) {
         var transaction = new org.springframework.transaction.support.TransactionTemplate(
             new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
