@@ -172,6 +172,19 @@ class NasCopyCleanupMysqlIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item())).isEqualTo(before);
     }
 
+    @Test @Order(9)
+    void aFenceCannotOpenWhileTheExactDeleteOutcomeIsUnknown() {
+        var fixture = fencedObject("owned-fence.txt");
+        jdbc.update("UPDATE data_nas_copy_cleanup_items SET status='OUTCOME_UNKNOWN',row_version=row_version+1 WHERE item_handle=?",
+            fixture.item());
+        assertThatThrownBy(() -> jdbc.update("""
+            UPDATE data_nas_copy_key_fences SET state='OPEN',owner_item_handle=NULL,row_version=row_version+1
+            WHERE key_digest=?
+            """, fixture.keyDigest())).hasStackTraceContaining("NAS_COPY_FENCE_RELEASE_REQUIRES_RECEIPT");
+        assertThat(jdbc.queryForObject("SELECT state FROM data_nas_copy_key_fences WHERE key_digest=?",
+            String.class, fixture.keyDigest())).isEqualTo("FENCED");
+    }
+
     private static void completeAbsence(Fixture fixture) {
         var transaction = new org.springframework.transaction.support.TransactionTemplate(
             new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
