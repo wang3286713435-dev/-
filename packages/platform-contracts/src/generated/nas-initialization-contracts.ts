@@ -27,6 +27,10 @@ export interface NasInitializationProgress {
   problem: number;
   observedBytes: number;
   verifiedBytes: number;
+  inventoryComplete: boolean;
+  totalFiles: number | null;
+  totalBytes: number | null;
+  transferredBytes: number | null;
 }
 
 export interface NasInitializationRun {
@@ -41,6 +45,9 @@ export interface NasInitializationRun {
   updatedAt: string;
   canCancel: boolean;
   canResume: boolean;
+  canPause: boolean;
+  canRetry: boolean;
+  projectNavigationPath: string | null;
 }
 
 export interface NasProjectCandidate {
@@ -92,4 +99,30 @@ export interface NasRootRebindRequest {
 
 export interface NasInitializationVersionRequest {
   expectedRowVersion: number;
+}
+
+export interface NasInitializationRunPage {
+  items: NasInitializationRun[];
+  nextBeforeGeneration: number | null;
+}
+
+export interface NasProjectInitializationCurrent {
+  projectHandle: string | null;
+  currentRun: NasInitializationRun | null;
+  canInitialize: boolean;
+}
+
+export interface NasProjectInitializationSummary {
+  projectId: number;
+  projectHandle: string | null;
+  currentRun: NasInitializationRun | null;
+  canInitialize: boolean;
+}
+
+export interface NasProjectInitializationBatch {
+  items: NasProjectInitializationSummary[];
+}
+
+export interface NasProjectInitializationBatchRequest {
+  projectIds: number[];
 }

@@ -1,12 +1,18 @@
 export const MOBILE_FILE_CONTENT_PATH_PREFIX = '/api/mobile/v1/file-content/' as const;
 
 export const NAS_INITIALIZATION_DISCOVERIES_PATH = '/api/data-steward/nas-initialization/discoveries' as const;
+export const NAS_INITIALIZATION_CURRENT_BATCH_PATH = '/api/data-steward/nas-initialization/projects:current' as const;
 export const NAS_INITIALIZATION_OPERATIONS = {
   discover: 'discoverNasProjectRoots',
   preflight: 'preflightNasProject',
   initialize: 'initializeNasProject',
   rebind: 'rebindNasProjectRoot',
   read: 'readNasProjectInitialization',
+  current: 'readCurrentNasProjectInitialization',
+  currentBatch: 'readCurrentNasProjectInitializationBatch',
+  history: 'listNasProjectInitializations',
+  pause: 'pauseNasProjectInitialization',
+  retryFailed: 'retryFailedNasProjectInitialization',
   cancel: 'cancelNasProjectInitialization',
   resume: 'resumeNasProjectInitialization'
 } as const;
@@ -15,8 +21,17 @@ export function nasInitializationCandidatePath(candidateHandle: string, action: 
   return `/api/data-steward/nas-initialization/candidates/${segment(candidateHandle)}:${action}`;
 }
 
-export function nasInitializationRunPath(projectHandle: string, runHandle: string, action?: 'cancel' | 'resume'): string {
+export function nasInitializationRunPath(projectHandle: string, runHandle: string, action?: 'cancel' | 'resume' | 'pause' | 'retry-failed'): string {
   return `/api/data-steward/nas-initialization/projects/${segment(projectHandle)}/runs/${segment(runHandle)}${action ? `:${action}` : ''}`;
+}
+
+export function nasInitializationCurrentPath(projectId: number): string {
+  if (!Number.isSafeInteger(projectId) || projectId <= 0) throw new Error('Invalid project identity');
+  return `/api/data-steward/nas-initialization/projects/by-id/${projectId}/current`;
+}
+
+export function nasInitializationHistoryPath(projectHandle: string): string {
+  return `/api/data-steward/nas-initialization/projects/${segment(projectHandle)}/runs`;
 }
 
 export const MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS = {

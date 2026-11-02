@@ -6,7 +6,9 @@ import type { NasProjectPreflight } from '../src/index.js';
 
 const names = ['NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
   'NasInitializationProgress', 'NasInitializationRun', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
-  'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest'];
+  'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest',
+  'NasInitializationRunPage', 'NasProjectInitializationCurrent', 'NasProjectInitializationSummary',
+  'NasProjectInitializationBatch', 'NasProjectInitializationBatchRequest'];
 
 test('an unstarted project has no fabricated current run', () => {
   const empty: Pick<NasProjectPreflight, 'projectHandle' | 'rootRowVersion' | 'currentRun'> = {
@@ -24,6 +26,11 @@ function document(): OpenApiDocument {
     ['/candidates/{candidateHandle}:initialize', 'post', 'initializeNasProject'],
     ['/candidates/{candidateHandle}:rebind', 'post', 'rebindNasProjectRoot'],
     ['/projects/{projectHandle}/runs/{runHandle}', 'get', 'readNasProjectInitialization'],
+    ['/projects/{projectHandle}/runs', 'get', 'listNasProjectInitializations'],
+    ['/projects/by-id/{projectId}/current', 'get', 'readCurrentNasProjectInitialization'],
+    ['/projects:current', 'post', 'readCurrentNasProjectInitializationBatch'],
+    ['/projects/{projectHandle}/runs/{runHandle}:pause', 'post', 'pauseNasProjectInitialization'],
+    ['/projects/{projectHandle}/runs/{runHandle}:retry-failed', 'post', 'retryFailedNasProjectInitialization'],
     ['/projects/{projectHandle}/runs/{runHandle}:cancel', 'post', 'cancelNasProjectInitialization'],
     ['/projects/{projectHandle}/runs/{runHandle}:resume', 'post', 'resumeNasProjectInitialization']
   ] as const) paths[base + suffix] = { [method]: { operationId } };
