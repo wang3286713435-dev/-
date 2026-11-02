@@ -116,4 +116,19 @@ This batch did not migrate the formal database, initialize a real NAS project, d
 6. Old object-copy deletion has not been executed. A bounded 200-object sample with no eligible deletions is not a complete inventory or a deletion authorization substitute. Exact version/reference and NAS regeneration proof remain required.
 7. No new formal release authorization is inferred from the separate V109 service-recovery approval. No public DataHub/Collab/miniapp static package has been switched by F3.
 
-The isolated HTTP environment is owned by the root acceptance task. Its current resource receipt, final frontend checks and cleanup decision are recorded separately; do not stop or delete its processes, schemas or object-store container by name alone.
+## Final Browser And Retained Environment Receipt
+
+Final frontend product `a088ca3` passed seven actual browser checks with real APIs and five screenshots. C/project 6 shows confirmed empty inventory as `本轮无文件`, without `总量待确认` or a numeric 0/0 percentage. A/project 3 retains generation 2, verified 13/13 and 100%. The employee sees A/D/C but not B and has no new-project control. Existing-project reopening was tested after the UI fixes; no new project was created in this final repeat (`initializeRequests=0`). The post-creation branch is covered separately by unit tests and the earlier real C creation.
+
+- Result: `H/http-e2e/ui/runs/2026-11-02T10-13-02.754Z/ui-result.json`.
+- SHA-256: `f0d2b724a7c9b953de7fa5937b22733a464f8d4dc645345da58c57e4de443718`.
+
+The authoritative retained-environment receipt is `H/http-e2e/current-safe-runtime-20261102.json`, recorded at 2026-11-02T10:13:12Z. The older contradictory resource receipt was retained separately and `resources-safe.json` now matches the current receipt.
+
+- Isolated backend PID 433 / port 18184 / final JAR SHA `5383ddb...c44ea`; isolated Vite PID 5993 / port 18185.
+- Isolated MySQL port 64427, schema `nas_intake_http_20261102_u_861d1e5e`, V113 / 110 successful versioned migrations / 0 failed.
+- Five fixture runs, zero active runs. Retained object-store and scanner resources are exclusively test resources; no formal source or object writes are implied.
+- `H/http-e2e/stop-owned-resources.py` defaults to read-only status. Explicit `--stop` first verifies exact PID/JAR/config/container identities, stops only the owned backend/Vite/MinIO/ClamAV and deletes no data or evidence. It excludes the shared MySQL container. Script SHA `3d62fcba492052aa5a5bdaacf11590c6aec7f4b942752ef4ba132e41b1165b53`.
+- The environment is intentionally retained for the NAS reconnection follow-up. Do not stop or delete its processes, schemas or object-store container by name alone.
+
+Final conclusion remains ISOLATED_INTAKE_ACCEPTANCE_PASS / NOT_RELEASED. The explicit full-app typecheck and real-NAS gates above remain open; the formal service is still the recovered V109.
