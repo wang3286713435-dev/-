@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "composite": false,
+    "incremental": false,
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client", "node"]
+  },
+  "include": [
+    "src/modules/data-steward/pages/AssetCatalogPage.vue",
+    "src/modules/data-steward/pages/ObjectStorageOverviewPage.vue",
+    "src/modules/data-steward/components/NasProjectInitializationPanel.vue",
+    "src/modules/data-steward/components/ProjectIngestionProgress.vue",
+    "src/modules/data-steward/components/ProjectFileIngestionStatus.vue",
+    "src/modules/data-steward/components/ProjectIngestionBatchProgress.vue",
+    "src/modules/data-steward/api/nasInitialization.ts",
+    "src/modules/data-steward/utils/nasInitialization*.ts",
+    "src/modules/data-steward/utils/projectIngestionProgress*.ts",
+    "src/modules/data-steward/utils/projectFileIngestionStatus*.ts",
+    "src/modules/data-steward/utils/projectIngestionBatch*.ts"
+  ],
+  "exclude": []
+}

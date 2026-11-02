@@ -12,6 +12,7 @@ import type {
 export interface EmployeeListParams {
   keyword?: string;
   status?: 'ACTIVE' | 'DISABLED' | '';
+  accountType?: 'COMPANY' | 'COLLAB_EXTERNAL';
 }
 
 export async function fetchEmployees(params: EmployeeListParams) {

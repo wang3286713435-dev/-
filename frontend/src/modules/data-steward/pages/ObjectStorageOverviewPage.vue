@@ -4,14 +4,21 @@
       <div>
         <span class="object-console__eyebrow">资产治理</span>
         <h1>对象存储</h1>
-        <p>查看全平台文件对象化进度与后台运行状态。</p>
+        <p>查看已收录文件的对象化进度与后台运行状态。</p>
       </div>
       <div class="object-console__header-actions">
         <span v-if="refreshing" class="object-console__refreshing">正在更新</span>
+        <el-button v-if="isSuperAdmin" :icon="FolderOpened" @click="nasPanelVisible = true">NAS 项目</el-button>
         <el-button v-if="canManage" text @click="openDiagnostics">高级诊断</el-button>
         <el-button :icon="Refresh" :loading="refreshing" @click="refresh">刷新</el-button>
       </div>
     </header>
+
+    <section class="object-console__ingestion">
+      <el-alert v-if="ingestionProjectsError" :title="ingestionProjectsError" type="error" :closable="false" show-icon />
+      <el-skeleton v-if="!ingestionProjectsLoaded && refreshing" :rows="3" animated />
+      <ProjectIngestionBatchProgress v-else-if="ingestionProjectsLoaded" :projects="ingestionProjects" @manage="openProject" />
+    </section>
 
     <el-alert
       v-if="loadState === 'error'"
@@ -41,7 +48,7 @@
         </div>
         <div class="object-console__progress">
           <div>
-            <span>全平台对象化率</span>
+            <span>已收录文件对象化率</span>
             <strong>{{ formatPercent(overallRate) }}%</strong>
           </div>
           <el-progress :percentage="overallRate" :stroke-width="10" :show-text="false" />
@@ -118,8 +125,8 @@
       <section class="object-console__projects">
         <header>
           <div>
-            <h2>项目对象化进度</h2>
-            <span>{{ projectRows.length }} 个项目</span>
+            <h2>已收录文件统计</h2>
+            <span>{{ projectRows.length }} 个已收录项目</span>
           </div>
           <el-button text type="primary" @click="openQuality">查看待治理问题</el-button>
         </header>
@@ -162,16 +169,20 @@
         </el-table>
       </section>
     </template>
+    <el-drawer v-model="nasPanelVisible" title="NAS 项目初始化" size="min(1100px, 100vw)" destroy-on-close>
+      <NasProjectInitializationPanel v-if="nasPanelVisible && isSuperAdmin" auto-discover @run-started="refresh" />
+    </el-drawer>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { Refresh } from '@element-plus/icons-vue';
+import { FolderOpened, Refresh } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRouter } from 'vue-router';
 
 import {
+  fetchAssetProjects,
   fetchStorageObjectificationAutopilotStatus,
   fetchStorageObjectificationCoverage,
   pauseStorageObjectificationAutopilot,
@@ -188,6 +199,8 @@ import {
   type StorageOverviewSnapshot
 } from '@/modules/data-steward/state/viewSnapshots';
 import { useAuthStore } from '@/stores/auth';
+import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
+import ProjectIngestionBatchProgress from '@/modules/data-steward/components/ProjectIngestionBatchProgress.vue';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 type AutopilotAction = 'start' | 'pause' | 'resume';
@@ -206,6 +219,8 @@ interface ProjectRow {
 }
 
 const authStore = useAuthStore();
+const nasPanelVisible = ref(false);
+const isSuperAdmin = computed(() => (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN'));
 const router = useRouter();
 const cachedStorageSnapshot: StorageOverviewSnapshot | null = readStorageOverviewSnapshot(
   authStore.currentUser?.userId
@@ -216,6 +231,13 @@ const loadState = ref<LoadState>(cachedStorageSnapshot ? 'ready' : 'idle');
 const loadError = ref('');
 const refreshing = ref(false);
 const actionLoading = ref(false);
+const ingestionProjects = ref<Array<{ projectId: number; projectName: string }>>([]);
+const ingestionProjectsLoaded = ref(false);
+const ingestionProjectsError = ref('');
+
+function openProject(projectId: number) {
+  if (Number.isSafeInteger(projectId) && projectId > 0) void router.push(`/data-steward/assets/${projectId}`);
+}
 
 const permissions = computed(() => authStore.currentUser?.permissions ?? []);
 const canManage = computed(() => (
@@ -294,14 +316,28 @@ const projectRows = computed<ProjectRow[]>(() => {
 onMounted(refresh);
 
 async function refresh() {
+  if (refreshing.value) return;
   if (!hasSnapshot.value) loadState.value = 'loading';
   refreshing.value = true;
   loadError.value = '';
   const requests: Array<Promise<unknown>> = [fetchStorageObjectificationCoverage()];
   if (canManage.value) requests.push(fetchStorageObjectificationAutopilotStatus());
+  const projectsIndex = requests.length;
+  requests.push(fetchAssetProjects());
   const results = await Promise.allSettled(requests);
   const nextCoverage = results[0];
   const nextAutopilot = canManage.value ? results[1] : null;
+  const nextProjects = results[projectsIndex];
+  if (nextProjects?.status === 'fulfilled') {
+    ingestionProjects.value = (nextProjects.value as Awaited<ReturnType<typeof fetchAssetProjects>>)
+      .map(project => ({ projectId: project.projectId, projectName: project.name }));
+    ingestionProjectsLoaded.value = true;
+    ingestionProjectsError.value = '';
+  } else {
+    ingestionProjectsError.value = '项目列表暂时无法更新，请重试';
+    const status = nextProjects?.status === 'rejected' ? nextProjects.reason?.status ?? nextProjects.reason?.response?.status : undefined;
+    if (status === 401 || status === 403) { ingestionProjects.value = []; ingestionProjectsLoaded.value = false; }
+  }
 
   if (nextCoverage?.status === 'fulfilled') coverage.value = nextCoverage.value as StorageObjectificationCoverageReport;
   if (nextAutopilot?.status === 'fulfilled') autopilot.value = nextAutopilot.value as StorageObjectificationAutopilotStatus;

@@ -41,6 +41,8 @@
       </div>
     </header>
 
+    <ProjectFileIngestionStatus v-if="project && Number.isSafeInteger(projectId) && projectId > 0" :project-id="projectId" compact />
+
     <nav class="project-primary-tabs" aria-label="项目内一级导航">
       <button
         v-for="item in visibleProjectWorkspaceTabs"
@@ -1355,6 +1357,7 @@ import {
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
 import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProjectFileBrowser.vue';
 import ProjectContractPanel from '@/modules/data-steward/components/ProjectContractPanel.vue';
+import ProjectFileIngestionStatus from '@/modules/data-steward/components/ProjectFileIngestionStatus.vue';
 import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';

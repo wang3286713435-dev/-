@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { buildProjectIngestionProgress, type ProjectIngestionSnapshot } from './projectIngestionProgress';
+
+function snapshot(overrides: Partial<ProjectIngestionSnapshot> = {}): ProjectIngestionSnapshot {
+  return {
+    runId: 'run-1', projectId: 503, generation: 'generation-1',
+    state: 'RUNNING', phase: 'DISCOVERING', discoveryComplete: false,
+    discoveredFiles: 12, totalFiles: null, verifiedFiles: 0,
+    discoveredBytes: 8192, totalBytes: null, verifiedBytes: 0,
+    waitingFiles: 12, failedFiles: 0, excludedFiles: 2,
+    updatedAt: '2026-11-02T08:00:00Z',
+    ...overrides
+  };
+}
+
+test('discovery with an unknown denominator never presents a percentage or completion', () => {
+  const view = buildProjectIngestionProgress(snapshot());
+  assert.equal(view.valid, true);
+  assert.equal(view.files.percentage, null);
+  assert.equal(view.bytes.percentage, null);
+  assert.equal(view.completed, false);
+  assert.equal(view.discoveryText, '正在发现文件，已发现 12 个');
+});
+
+test('known totals use only verified files and bytes, keeping failed items in the denominator', () => {
+  const view = buildProjectIngestionProgress(snapshot({
+    phase: 'OBJECTIFYING', discoveryComplete: true,
+    discoveredFiles: 10, totalFiles: 10, verifiedFiles: 6,
+    discoveredBytes: 1000, totalBytes: 1000, verifiedBytes: 250,
+    waitingFiles: 2, failedFiles: 2
+  }));
+  assert.equal(view.files.percentage, 60);
+  assert.equal(view.bytes.percentage, 25);
+  assert.equal(view.completed, false);
+});
+
+test('completion requires final server state, a complete inventory and every file and byte verified', () => {
+  const ready = snapshot({
+    state: 'COMPLETED', phase: 'COMPLETED', discoveryComplete: true,
+    totalFiles: 12, verifiedFiles: 12, totalBytes: 8192, verifiedBytes: 8192,
+    waitingFiles: 0
+  });
+  assert.equal(buildProjectIngestionProgress(ready).completed, true);
+  assert.equal(buildProjectIngestionProgress({ ...ready, state: 'RUNNING' }).completed, false);
+  assert.equal(buildProjectIngestionProgress({ ...ready, verifiedBytes: 8000 }).completed, false);
+  assert.equal(buildProjectIngestionProgress({ ...ready, discoveryComplete: false }).completed, false);
+  assert.equal(buildProjectIngestionProgress({ ...ready, failedFiles: 1 }).completed, false);
+});
+
+test('invalid counters are rejected rather than clamped into apparent completion', () => {
+  const normal = snapshot({
+    discoveryComplete: true, totalFiles: 12, totalBytes: 8192, waitingFiles: 0
+  });
+  for (const patch of [
+    { verifiedFiles: -1 }, { verifiedFiles: 13 }, { verifiedFiles: Number.NaN },
+    { totalFiles: Number.POSITIVE_INFINITY }, { totalFiles: Number.MAX_SAFE_INTEGER + 1 },
+    { verifiedBytes: 8193 }, { waitingFiles: 13 }, { failedFiles: -1 },
+    { excludedFiles: 0.5 }, { discoveredBytes: -1 },
+    { verifiedFiles: 10, waitingFiles: 2, failedFiles: 1 }
+  ]) {
+    const view = buildProjectIngestionProgress({ ...normal, ...patch });
+    assert.equal(view.valid, false, JSON.stringify(patch));
+    assert.equal(view.completed, false);
+    assert.equal(view.files.percentage, null);
+    assert.equal(view.bytes.percentage, null);
+  }
+});
+
+test('empty directories and zero-byte files have distinct truthful progress', () => {
+  const empty = snapshot({
+    state: 'COMPLETED', phase: 'COMPLETED', discoveryComplete: true,
+    discoveredFiles: 0, totalFiles: 0, verifiedFiles: 0,
+    discoveredBytes: 0, totalBytes: 0, verifiedBytes: 0, waitingFiles: 0, excludedFiles: 0
+  });
+  const emptyView = buildProjectIngestionProgress(empty);
+  assert.equal(emptyView.completed, true);
+  assert.equal(emptyView.empty, true);
+  assert.equal(emptyView.discoveryText, '扫描完成，目录为空');
+  const zeroByteView = buildProjectIngestionProgress({
+    ...empty, state: 'RUNNING', discoveredFiles: 2, totalFiles: 2, verifiedFiles: 1
+  });
+  assert.equal(zeroByteView.empty, false);
+  assert.equal(zeroByteView.files.percentage, 50);
+  assert.equal(zeroByteView.bytes.percentage, null);
+  assert.equal(zeroByteView.bytes.description, '本轮文件均为 0 B，以文件数核对进度');
+  assert.equal(zeroByteView.completed, false);
+});
+
+test('stale snapshots retain measured counts but clearly label the information as not current', () => {
+  const view = buildProjectIngestionProgress(snapshot({
+    discoveryComplete: true, totalFiles: 12, verifiedFiles: 3,
+    totalBytes: 8192, verifiedBytes: 4096, waitingFiles: 9
+  }), { stale: true, loadError: '连接暂时中断' });
+  assert.equal(view.files.percentage, 25);
+  assert.equal(view.bytes.percentage, 50);
+  assert.equal(view.stale, true);
+  assert.equal(view.notice, '状态尚未更新，以下为最近一次已确认的进度。连接暂时中断');
+  assert.equal(view.tone, 'warning');
+});
+
+test('state labels distinguish pausing, paused, dependency blocks and incomplete completion claims', () => {
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'PAUSING' })).stateLabel, '正在暂停');
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'PAUSED' })).stateLabel, '已暂停');
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'BLOCKED' })).stateLabel, '等待恢复');
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'COMPLETED' })).stateLabel, '等待结果确认');
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'SOMETHING_NEW' })).stateLabel, '状态待确认');
+});
+
+test('missing or contradictory completed inventory totals cannot be presented as a valid measured snapshot', () => {
+  for (const patch of [
+    { discoveryComplete: true, totalFiles: null, totalBytes: 8192 },
+    { discoveryComplete: true, totalFiles: 12, totalBytes: null },
+    { discoveryComplete: true, totalFiles: 0, totalBytes: 8192, waitingFiles: 0 },
+    { discoveredFiles: 1, verifiedFiles: 2, waitingFiles: 0 },
+    { discoveredBytes: 8, verifiedBytes: 9, waitingFiles: 0 }
+  ]) {
+    const view = buildProjectIngestionProgress(snapshot(patch));
+    assert.equal(view.valid, false, JSON.stringify(patch));
+    assert.equal(view.files.percentage, null);
+    assert.equal(view.completed, false);
+  }
+});
+
+test('excluded-only inventory is disclosed instead of labelled as an empty folder', () => {
+  const view = buildProjectIngestionProgress(snapshot({
+    state: 'COMPLETED', discoveryComplete: true, discoveredFiles: 2,
+    totalFiles: 0, verifiedFiles: 0, discoveredBytes: 0,
+    totalBytes: 0, verifiedBytes: 0, waitingFiles: 0, excludedFiles: 2
+  }));
+  assert.equal(view.empty, false);
+  assert.equal(view.discoveryText, '扫描完成，本轮没有待接入文件；已按规则排除 2 个');
+});
+
+test('display descriptions preserve distinct file and byte measurements without rounding unfinished work to 100%', () => {
+  const view = buildProjectIngestionProgress(snapshot({
+    projectId: 'project_opaque', discoveryComplete: true, discoveredFiles: 10000,
+    totalFiles: 10000, verifiedFiles: 9999, waitingFiles: 1,
+    discoveredBytes: 2048, totalBytes: 2048, verifiedBytes: 1024
+  }));
+  assert.equal(view.files.percentage, 99.9);
+  assert.equal(view.files.description, '已验证可用 9,999 / 10,000 个文件');
+  assert.equal(view.bytes.percentage, 50);
+  assert.equal(view.bytes.description, '已验证 1 KiB / 2 KiB');
+  assert.equal(view.completed, false);
+});

@@ -17,10 +17,25 @@
             <el-icon><Search /></el-icon>
           </template>
         </el-input>
-        <el-button :icon="Refresh" @click="loadProjects">刷新</el-button>
+        <div class="project-management-search__actions">
+          <el-button :icon="Refresh" @click="loadProjects">刷新</el-button>
+          <el-button v-if="isSuperAdmin" type="primary" :icon="Plus" @click="fileManagerOpen = true">新增项目</el-button>
+        </div>
       </div>
     </header>
 
+    <section v-if="fileManagerOpen && isSuperAdmin" class="project-file-onboarding" aria-label="新增 NAS 项目">
+      <header>
+        <div>
+          <h2>选择项目文件夹</h2>
+          <p>选择 NAS 中的项目文件夹并指定负责人。创建后自动整理目录、接入文件，关闭页面后后台仍会继续。</p>
+        </div>
+        <el-button @click="fileManagerOpen = false">返回项目清单</el-button>
+      </header>
+      <NasProjectInitializationPanel creation-mode auto-discover @run-started="loadProjects" />
+    </section>
+
+    <template v-if="!fileManagerOpen || !isSuperAdmin">
     <section class="project-management-kpis" aria-label="项目管理摘要">
       <article>
         <span>可管理项目</span>
@@ -154,6 +169,8 @@
       </main>
 
     </section>
+
+    </template>
 
     <Teleport to="body">
       <div
@@ -513,7 +530,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Connection, DataBoard, MoreFilled, Refresh, Search, Star, StarFilled, Tickets } from '@element-plus/icons-vue';
+import { Connection, DataBoard, MoreFilled, Plus, Refresh, Search, Star, StarFilled, Tickets } from '@element-plus/icons-vue';
+import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
+import { useAuthStore } from '@/stores/auth';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
@@ -543,6 +562,9 @@ import {
 } from '@/modules/data-steward/api/dataSteward';
 
 const router = useRouter();
+const authStore = useAuthStore();
+const isSuperAdmin = computed(() => (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN'));
+const fileManagerOpen = ref(false);
 const loading = ref(false);
 const projects = ref<AssetProject[]>([]);
 const keyword = ref('');
@@ -722,6 +744,7 @@ onBeforeUnmount(() => {
 });
 
 watch(() => router.currentRoute.value.fullPath, closeProjectMenu);
+watch(isSuperAdmin, allowed => { if (!allowed) fileManagerOpen.value = false; });
 
 function openFeishuImportDialog() {
   feishuImportVisible.value = true;
@@ -1127,6 +1150,10 @@ function formatDateOnly(value: string | null | undefined) {
 </script>
 
 <style scoped>
+.project-file-onboarding { padding: 20px; background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 8px; }
+.project-file-onboarding > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.project-file-onboarding h2 { margin: 0 0 8px; font-size: 20px; }
+.project-file-onboarding p { margin: 0; max-width: 65ch; color: var(--el-text-color-secondary); line-height: 1.6; }
 .project-management-page {
   gap: 14px;
   container-type: inline-size;
@@ -1169,6 +1196,9 @@ function formatDateOnly(value: string | null | undefined) {
   gap: 10px;
   align-items: center;
 }
+
+.project-management-search__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.project-management-search__actions :deep(.el-button + .el-button) { margin-left: 0; }
 
 .project-management-kpis {
   display: grid;
