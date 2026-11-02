@@ -2385,7 +2385,8 @@ public class AssetApplicationService {
             file.confidentialityLevel(),
             file.lastSeenAt(),
             file.lifecycleStatus(),
-            file.indexEligibility()
+            file.indexEligibility(),
+            file.contentSafety()
         );
     }
 
