@@ -27,7 +27,7 @@ V114 installs bounded key-guard procedures and insert/update guards for the curr
 
 The guard catalog is explicit and checked against runtime metadata. It includes mobile upload artifacts, file storage locators, delivery provider references and directory manifests as well as direct object IDs. New/unrecognized schema relationships fail closed. No prefix or bucket deletion is exposed.
 
-Cleanup persists its intent and key fence before SDK I/O. The key remains fenced after a crash or uncertain outcome. After confirmed exact-version absence, the old object row is tombstoned, the item is completed and the key is permanently retired. The platform already allocates new random object keys; it must not reuse a deleted key. This conservative key retirement is permitted only when no other ledger row uses that key. Historical ledger and audit rows are not removed.
+Cleanup persists its intent and key fence before SDK I/O. The key remains fenced after a crash or uncertain outcome. After confirmed exact-version absence, the old object row is tombstoned and the item/audit receipt is completed in the same transaction before the key fence reopens. The old object ID and exact physical tuple cannot be resurrected. A new physical version may be registered as a new legitimate object row; raw-key references after retirement require such a live unretired row. The existing NAS mirror key is derived from project/file/checksum/name, so permanently banning the whole key would incorrectly prevent regeneration. Historical ledger and audit rows are not removed.
 
 ## Application Contract
 
