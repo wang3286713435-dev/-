@@ -57,7 +57,7 @@ public final class NasLegacyExecutionFence {
             SELECT legacy_item.id FROM data_objectification_job_items legacy_item
             JOIN data_objectification_jobs legacy_job ON legacy_job.id=legacy_item.job_id
             WHERE legacy_item.project_id=:project AND legacy_item.deleted=0 AND legacy_job.deleted=0
-              AND (legacy_item.item_status='RUNNING' OR legacy_job.worker_lease_until>=CURRENT_TIMESTAMP)
+              AND legacy_item.item_status='RUNNING'
             LIMIT 1 FOR SHARE
             """, parameters, Long.class).isEmpty()) throw conflict("NAS_INITIALIZATION_LEGACY_BUSY");
     }
@@ -107,8 +107,7 @@ public final class NasLegacyExecutionFence {
              OR EXISTS (SELECT 1 FROM data_objectification_job_items legacy_item
                 JOIN data_objectification_jobs legacy_job ON legacy_job.id=legacy_item.job_id
                 WHERE legacy_item.project_id=%1$s AND legacy_item.deleted=0 AND legacy_job.deleted=0
-                  AND (legacy_item.item_status='RUNNING'
-                    OR legacy_job.worker_lease_until>=CURRENT_TIMESTAMP)))
+                  AND legacy_item.item_status='RUNNING'))
             """.formatted(project);
     }
 

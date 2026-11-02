@@ -174,6 +174,26 @@ class NasLegacyIntakeFenceMysqlIntegrationTest {
         return job;
     }
 
+    @Test void anotherProjectsLeaseInAMixedJobDoesNotBlockCurrentIntake() throws Exception {
+        var current = fixture();
+        var other = fixture();
+        long currentFile = executableFile(current), otherFile = executableFile(other);
+        long job = queue(current,currentFile,"OBJECT_STORED");
+        jdbc.update("""
+            INSERT INTO data_objectification_job_items(job_id,project_id,file_id,item_status,size_bytes,source_binding_id,
+              source_snapshot_size_bytes,source_snapshot_mtime_millis,source_snapshot_path_digest,source_snapshot_row_version)
+            SELECT ?,project_id,file_id,'PENDING',size_bytes,id,size_bytes,source_mtime_millis,source_path_digest,row_version
+            FROM data_file_source_bindings WHERE project_id=? AND file_id=?
+            """,job,other.project(),otherFile);
+        var init = initialization();
+        var run = init.start(1,current.handle(),0,"p6-mixed-completed-current","INITIALIZE");
+        var lease = init.claim(1,current.handle(),run.runHandle(),0,"p6-current-worker",60);
+        var selected = ReflectionTestUtils.invokeMethod(legacy(),"leaseNextQueueJob","p6-other-project");
+        assertThat(ReflectionTestUtils.<Long>invokeMethod(selected,"jobId")).isEqualTo(job);
+        String preserved = init.withLease(lease,(root,currentRun) -> currentRun.runHandle());
+        assertThat(preserved).isEqualTo(run.runHandle());
+    }
+
     @Test void cachedPendingItemCannotBecomeRunningAfterIntakeStarts() throws Exception {
         var fixture = fixture();
         long file = executableFile(fixture), jobId = queue(fixture, file, "PENDING");
