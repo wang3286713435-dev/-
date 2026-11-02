@@ -9,6 +9,18 @@ public final class UnifiedFileDtos {
     private UnifiedFileDtos() {
     }
 
+    public enum IntegrityState { VERIFIED, UNKNOWN }
+    public enum ScanState { SAFE, NOT_SCANNED, REJECTED, UNKNOWN }
+
+    public record ContentSafety(IntegrityState integrityState, ScanState scanState, String scannedAt) {
+        public ContentSafety {
+            Objects.requireNonNull(integrityState, "integrityState");
+            Objects.requireNonNull(scanState, "scanState");
+        }
+        public static ContentSafety unknown() { return new ContentSafety(IntegrityState.UNKNOWN, ScanState.UNKNOWN, null); }
+        public boolean blocksSharing() { return scanState == ScanState.NOT_SCANNED || scanState == ScanState.REJECTED; }
+    }
+
     public record ResourceIdentity(
         String directoryId,
         String parentId,
@@ -29,8 +41,22 @@ public final class UnifiedFileDtos {
         String storageState,
         FileAvailabilityReason availabilityReason,
         Set<FileAction> allowedActions,
-        Long rowVersion
+        Long rowVersion,
+        ContentSafety contentSafety
     ) {
+        public ResourceAccess {
+            contentSafety = "DIRECTORY".equalsIgnoreCase(resourceType) ? null
+                : contentSafety == null ? ContentSafety.unknown() : contentSafety;
+            if (contentSafety != null && contentSafety.blocksSharing() && allowedActions != null)
+                allowedActions = allowedActions.stream().filter(action -> action != FileAction.SHARE)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        }
+
+        public ResourceAccess(String projectId, ResourceIdentity identity, String resourceType,
+            String lifecycleState, String storageState, FileAvailabilityReason availabilityReason,
+            Set<FileAction> allowedActions, Long rowVersion) {
+            this(projectId, identity, resourceType, lifecycleState, storageState, availabilityReason, allowedActions, rowVersion, null);
+        }
         public ResourceAccess(
             String projectId,
             ResourceIdentity identity,

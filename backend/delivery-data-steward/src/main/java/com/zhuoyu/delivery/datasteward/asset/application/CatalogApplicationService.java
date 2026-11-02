@@ -50,6 +50,7 @@ import java.util.stream.Collectors;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -58,7 +59,8 @@ public class CatalogApplicationService {
     private static final int MAX_PHYSICAL_DIRECTORY_COUNT = 2_000;
     private static final int MAX_PHYSICAL_DIRECTORY_DEPTH = 4;
     private static final int MAX_DIRECT_CHILD_COUNT = 5_000;
-    private static final String CATALOG_STORAGE_STATE_COLUMNS = """
+    private static final String CATALOG_STORAGE_STATE_COLUMNS =
+        FileContentEvidenceRepository.SUMMARY_COLUMNS + ", " + """
                    CASE
                        WHEN COALESCE(obj.repair_required, 0) = 1 THEN 'OBJECT_REPAIR_REQUIRED'
                        WHEN COALESCE(obj.object_stored, 0) = 1 THEN 'OBJECT_STORED'
@@ -97,7 +99,7 @@ public class CatalogApplicationService {
               ON source_binding.file_id = f.id
              AND source_binding.deleted = 0
              AND source_binding.delete_token = 0
-        """;
+        """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL;
 
     private final BimAssetRepository bimAssetRepository;
     private final AssetPathMappingRepository pathMappingRepository;
@@ -644,7 +646,8 @@ public class CatalogApplicationService {
                     rs.getString("ownership_source"),
                     true,
                     "REGISTERED",
-                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason())
+                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason()),
+                    FileContentEvidenceRepository.readSummary(rs)
             );
         };
     }
@@ -731,7 +734,8 @@ public class CatalogApplicationService {
                     rs.getString("ownership_source"),
                     true,
                     "REGISTERED",
-                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason())
+                    new FileCapabilityResponse(capability.allowedActions(), capability.disabledReason()),
+                    FileContentEvidenceRepository.readSummary(rs)
                 );
             });
         return rows.stream().findFirst().orElse(null);

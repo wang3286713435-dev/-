@@ -29,6 +29,19 @@ import org.springframework.http.HttpStatus;
 
 class UnifiedFileQueryServiceTest {
 
+    @Test
+    void permissionDecorationPreservesNotScannedEvidenceAndInternalActions() {
+        var safety=new UnifiedFileDtos.ContentSafety(UnifiedFileDtos.IntegrityState.VERIFIED,
+            UnifiedFileDtos.ScanState.NOT_SCANNED,null);
+        var access=new UnifiedFileDtos.ResourceAccess("503",null,"FILE","ACTIVE","OBJECT_STORED",
+            com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason.AVAILABLE,
+            Set.of(FileAction.PREVIEW,FileAction.DOWNLOAD,FileAction.SHARE),3L,safety);
+        UnifiedFileDtos.ResourceAccess decorated=org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+            UnifiedFileQueryService.class,"decorateAccess",access,Set.of(FileAction.values()));
+        assertThat(decorated.contentSafety()).isSameAs(safety);
+        assertThat(decorated.allowedActions()).contains(FileAction.PREVIEW,FileAction.DOWNLOAD).doesNotContain(FileAction.SHARE);
+    }
+
     private static final Long PROJECT_ID = 503L;
     private static final String WORKSPACE_TOKEN = "workspace-token";
     private static final ProjectPermission FILE_VIEW =

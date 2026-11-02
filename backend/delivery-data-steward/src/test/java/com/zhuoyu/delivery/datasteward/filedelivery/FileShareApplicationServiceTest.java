@@ -23,6 +23,10 @@ import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryDtos;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryCacheState;
 import com.zhuoyu.delivery.shared.contract.filedelivery.FileDeliveryShareState;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ContentSafety;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.IntegrityState;
+import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ScanState;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -32,14 +36,20 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class FileShareApplicationServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-08-11T00:00:00Z");
 
-    @Test
-    void createsOneFixedRevisionShareWithoutReturningProviderLocation() {
+    @ParameterizedTest
+    @EnumSource(value = ScanState.class, names = {"SAFE", "UNKNOWN"})
+    void createsOneFixedRevisionShareWithoutReturningProviderLocation(ScanState scan) {
         Fixture fixture = new Fixture();
+        when(fixture.evidence.findPublished(503L,6001L,7001L,7101L,7201L,"a".repeat(64),4096L))
+            .thenReturn(new ContentSafety(scan == ScanState.UNKNOWN ? IntegrityState.UNKNOWN : IntegrityState.VERIFIED,
+                scan, scan == ScanState.SAFE ? NOW.toString() : null));
         when(fixture.authorization.isAllowed(
             anyLong(), anyLong(), eq("DATA_STEWARD_FILE_DOWNLOAD"), eq("PROJECT")
         )).thenReturn(true);
@@ -71,6 +81,61 @@ class FileShareApplicationServiceTest {
             42L, 503L, "FILE:SHARE:PROJECT", "PROJECT"
         );
         verify(fixture.shares).replaceActive(any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ScanState.class, names = {"NOT_SCANNED", "REJECTED"})
+    void explicitUnsafeEvidenceBlocksCreateAndResolveBeforePreparingAnyCache(ScanState scan) {
+        Fixture fixture = new Fixture();
+        when(fixture.store.resolveCurrentSource(503L,6001L,7001L)).thenReturn(source());
+        when(fixture.evidence.findPublished(503L,6001L,7001L,7101L,7201L,"a".repeat(64),4096L))
+            .thenReturn(new ContentSafety(IntegrityState.VERIFIED,scan,null));
+        assertThatThrownBy(() -> fixture.service.create(command()))
+            .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo("SHARE_SOURCE_INVALID"));
+        assertThatThrownBy(() -> fixture.service.resolve(resolveCommand()))
+            .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo("SHARE_SOURCE_INVALID"));
+        org.mockito.Mockito.verifyNoInteractions(fixture.coordinator,fixture.cloud);
+        verify(fixture.shares,never()).replaceActive(any());
+        verify(fixture.shares,never()).resolveActive(any(),any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ScanState.class, names = {"NOT_SCANNED", "REJECTED"})
+    void everyPublicOperationRechecksExplicitUnsafeEvidence(ScanState scan) {
+        Fixture fixture = new Fixture();
+        when(fixture.shares.findByPublicTokenDigest(anyString()))
+            .thenReturn(Optional.of(share(UUID.randomUUID(),"c".repeat(64),"ACTIVE","READY")));
+        when(fixture.authorization.isAllowed(anyLong(),anyLong(),anyString(),anyString())).thenReturn(true);
+        when(fixture.store.resolveCurrentSource(503L,6001L,7001L)).thenReturn(source());
+        when(fixture.evidence.findPublished(503L,6001L,7001L,7101L,7201L,"a".repeat(64),4096L))
+            .thenReturn(new ContentSafety(IntegrityState.VERIFIED,scan,null));
+        List<org.assertj.core.api.ThrowableAssert.ThrowingCallable> operations = List.of(
+            () -> fixture.service.publicSummary("p".repeat(43),"test-client"),
+            () -> fixture.service.access("p".repeat(43),"123456","test-client"),
+            () -> fixture.service.createDownload("p".repeat(43),"a".repeat(43),"test-client","test-request")
+        );
+        operations.forEach(operation -> assertThatThrownBy(operation)
+            .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getCode()).isEqualTo("SHARE_SOURCE_INVALID")));
+        org.mockito.Mockito.verify(fixture.evidence,org.mockito.Mockito.times(3))
+            .findPublished(503L,6001L,7001L,7101L,7201L,"a".repeat(64),4096L);
+        org.mockito.Mockito.verifyNoInteractions(fixture.cloud);
+        verify(fixture.shares,never()).createAccessSession(anyLong(),anyString(),anyString(),any());
+        verify(fixture.shares,never()).issueDownload(anyLong(),anyLong(),anyString(),anyString(),anyString(),any(),any());
+    }
+
+    @Test
+    void publicSummaryDoesNotCacheAnEarlierUnknownVerdict() {
+        Fixture fixture=new Fixture();
+        when(fixture.shares.findByPublicTokenDigest(anyString()))
+            .thenReturn(Optional.of(share(UUID.randomUUID(),"c".repeat(64),"ACTIVE","READY")));
+        when(fixture.authorization.isAllowed(anyLong(),anyLong(),anyString(),anyString())).thenReturn(true);
+        when(fixture.store.resolveCurrentSource(503L,6001L,7001L)).thenReturn(source());
+        when(fixture.evidence.findPublished(503L,6001L,7001L,7101L,7201L,"a".repeat(64),4096L))
+            .thenReturn(ContentSafety.unknown(),new ContentSafety(IntegrityState.VERIFIED,ScanState.NOT_SCANNED,null));
+        assertThat(fixture.service.publicSummary("p".repeat(43),"test-client")).isNotNull();
+        assertThatThrownBy(() -> fixture.service.publicSummary("p".repeat(43),"test-client"))
+            .isInstanceOfSatisfying(BusinessException.class,ex -> assertThat(ex.getCode()).isEqualTo("SHARE_SOURCE_INVALID"));
+        org.mockito.Mockito.verifyNoInteractions(fixture.cloud);
     }
 
     @Test
@@ -690,9 +755,12 @@ class FileShareApplicationServiceTest {
         private final AuthorizationGateway authorization = mock(AuthorizationGateway.class);
         private final FileDeliveryProperties properties = new FileDeliveryProperties();
         private final FileDeliveryQuotaService quota = mock(FileDeliveryQuotaService.class);
+        private final FileContentEvidenceRepository evidence = mock(FileContentEvidenceRepository.class);
         private final FileShareApplicationService service;
 
         private Fixture() {
+            when(evidence.findPublished(anyLong(),anyLong(),anyLong(),anyLong(),anyLong(),anyString(),anyLong()))
+                .thenReturn(ContentSafety.unknown());
             properties.setEnabled(true);
             properties.getCos().setEnabled(true);
             properties.setShareSecret("z".repeat(48));
@@ -703,7 +771,7 @@ class FileShareApplicationServiceTest {
             properties.setPublicBaseUrl("https://download.example");
             service = new FileShareApplicationService(
                 store, coordinator, shares, cloud, authorization, properties, quota,
-                Clock.fixed(NOW, ZoneOffset.UTC), new SecureRandom()
+                evidence, Clock.fixed(NOW, ZoneOffset.UTC), new SecureRandom()
             );
         }
     }
