@@ -42,6 +42,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 class NasCopyCleanupReferenceInspectorTest {
+    private static final List<String> RAW_TABLES = List.of("data_file_resources", "mobile_upload_object_artifacts",
+        "data_nas_intake_inventory", "data_file_delivery_cache_entries", "data_file_source_bindings");
     private static final Instant NOW = Instant.parse("2026-11-02T12:00:00Z");
     private static final String OWN = "nci_00000000-0000-0000-0000-000000000001";
     private final NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
@@ -389,12 +391,259 @@ class NasCopyCleanupReferenceInspectorTest {
     }
 
     @Test
-    void boundedRawScanCannotClaimThatAnUnscannedTailHasNoReferences() {
+    void moreThanTenThousandUnrelatedRawRowsCanCompleteTheInspection() {
         var fixture = new Fixture();
-        fixture.references.put("data_file_resources", java.util.Collections.nCopies(10001,
-            Map.of("storage_provider", "NAS", "storage_uri", "nas:///synthetic/other.txt")));
+        fixture.references.put("data_file_resources", java.util.stream.LongStream.rangeClosed(1, 10001)
+            .mapToObj(id -> Map.<String, Object>of("scan_key", id, "storage_provider", "NAS",
+                "storage_uri", "nas:///synthetic/other.txt")).toList());
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+        assertThat(fixture.largestPage).isEqualTo(256);
+        assertThat(fixture.rawPages.get("data_file_resources")).isEqualTo(40);
+    }
+
+    @Test
+    void aMissingRawPrimaryIndexRetainsBeforeReadingBusinessRows() {
+        var fixture = new Fixture();
+        fixture.rawIndexes.removeFirst();
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_RAW_SCAN_CATALOG_CHANGED");
+        assertThat(fixture.sql).allMatch(query -> query.contains("information_schema."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mobile_upload_object_artifacts", "data_nas_intake_inventory",
+        "data_file_delivery_cache_entries", "data_file_source_bindings"})
+    void everyOtherRawOwnerAlsoCompletesPastTenThousandRows(String table) {
+        var fixture = new Fixture();
+        fixture.setRawRows(table, java.util.stream.LongStream.rangeClosed(1, 10001)
+            .mapToObj(id -> rawRow(table, id)).toList());
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+        assertThat(fixture.rawPages.get(table)).isEqualTo(40);
+        assertThat(fixture.largestPage).isEqualTo(256);
+        assertThat(fixture.sql).filteredOn(query -> query.contains(" AS scan_key,"))
+            .allMatch(query -> query.contains("ORDER BY ") && query.contains("LIMIT :pageSize")
+                && !query.contains("OFFSET") && !query.contains("FOR UPDATE"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FILE_URI", "FILE_KEY", "MOBILE", "INVENTORY"})
+    void aReferenceOnTheLastPageRetainsAcrossProjectsAndInactiveHistory(String kind) {
+        var fixture = new Fixture();
+        String table = switch (kind) {
+            case "MOBILE" -> "mobile_upload_object_artifacts";
+            case "INVENTORY" -> "data_nas_intake_inventory";
+            default -> "data_file_resources";
+        };
+        var rows = new ArrayList<>(java.util.stream.LongStream.rangeClosed(1, 10001)
+            .mapToObj(id -> rawRow(table, id)).toList());
+        var last = new HashMap<>(rows.getLast());
+        last.putAll(Map.of("project_id", 88L, "deleted", 1, "active", 0));
+        switch (kind) {
+            case "FILE_URI" -> last.putAll(Map.of("storage_provider", "MINIO", "storage_uri", "minio://private-bucket/目录/中文.txt"));
+            case "FILE_KEY" -> {
+                last.remove("storage_uri");
+                last.putAll(Map.of("storage_provider", "S3_COMPATIBLE", "storage_key", "private-bucket/目录/中文.txt"));
+            }
+            case "MOBILE" -> last.putAll(Map.of("bucket", "private-bucket", "object_key", "目录/中文.txt"));
+            case "INVENTORY" -> last.putAll(Map.of("manifest_bucket", "private-bucket", "manifest_object_key", "目录/中文.txt"));
+            default -> throw new AssertionError();
+        }
+        rows.set(rows.size() - 1, last);
+        fixture.setRawRows(table, rows);
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_RAW_REFERENCE_PRESENT");
+        assertThat(fixture.rawPages.get(table)).isEqualTo(40);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"data_file_resources", "mobile_upload_object_artifacts", "data_nas_intake_inventory",
+        "data_file_delivery_cache_entries", "data_file_source_bindings"})
+    void unknownEncodingOnLaterPagesStillRetains(String table) {
+        var fixture = new Fixture();
+        var rows = new ArrayList<>(java.util.stream.LongStream.rangeClosed(1, 257)
+            .mapToObj(id -> rawRow(table, id)).toList());
+        var last = new HashMap<>(rows.getLast());
+        String field = switch (table) {
+            case "data_file_resources" -> "storage_uri";
+            case "mobile_upload_object_artifacts" -> "object_key";
+            case "data_nas_intake_inventory" -> "manifest_object_key";
+            case "data_file_delivery_cache_entries" -> "provider_object_ref";
+            default -> "source_locator";
+        };
+        last.put(field, "minio://private-bucket/%E4%B8%AD.txt");
+        rows.set(rows.size() - 1, last);
+        fixture.setRawRows(table, rows);
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_RAW_LOCATOR_UNRESOLVED");
+        assertThat(fixture.rawPages.get(table)).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 255, 256, 257, 512, 513})
+    void numericAndAsciiKeysetBoundariesIncludeEveryRowAndExactPageEof(int count) {
+        var fixture = new Fixture();
+        for (String table : List.of("data_file_resources", "data_nas_intake_inventory")) {
+            fixture.setRawRows(table, java.util.stream.LongStream.rangeClosed(1, count)
+                .mapToObj(id -> rawRow(table, id)).toList());
+        }
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+        assertThat(fixture.rawPages.get("data_file_resources")).isEqualTo(count / 256 + 1);
+        assertThat(fixture.rawPages.get("data_nas_intake_inventory")).isEqualTo(count / 256 + 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RENAMED", "NON_UNIQUE", "COMPOSITE", "PREFIX", "EXPRESSION", "INVISIBLE", "HASH",
+        "NULLABLE", "UNSIGNED", "TYPE", "CHARSET", "COLLATION", "LENGTH", "ENGINE", "EXTRA_TABLE", "DUPLICATE"})
+    void unsafeRawPrimaryCatalogIsRejectedBeforeBusinessQueries(String change) {
+        var fixture = new Fixture();
+        int index = List.of("CHARSET", "COLLATION", "LENGTH").contains(change) ? 2 : 0;
+        var row = new HashMap<>(fixture.rawIndexes.get(index));
+        switch (change) {
+            case "RENAMED" -> row.put("column_name", "unknown; DROP TABLE secrets");
+            case "NON_UNIQUE" -> row.put("non_unique", 1);
+            case "COMPOSITE" -> row.put("seq_in_index", 2);
+            case "PREFIX" -> row.put("sub_part", 10);
+            case "EXPRESSION" -> row.put("expression", "lower(run_handle)");
+            case "INVISIBLE" -> row.put("is_visible", "NO");
+            case "HASH" -> row.put("index_type", "HASH");
+            case "NULLABLE" -> row.put("is_nullable", "YES");
+            case "UNSIGNED" -> row.put("column_type", "bigint unsigned");
+            case "TYPE" -> row.put("data_type", "varchar");
+            case "CHARSET" -> row.put("character_set_name", "utf8mb4");
+            case "COLLATION" -> row.put("collation_name", "ascii_general_ci");
+            case "LENGTH" -> row.put("character_maximum_length", 41L);
+            case "ENGINE" -> row.put("engine", "MyISAM");
+            case "EXTRA_TABLE" -> row.put("table_name", "unknown; DROP TABLE secrets");
+            case "DUPLICATE" -> fixture.rawIndexes.add(row);
+            default -> throw new AssertionError();
+        }
+        if (!change.equals("DUPLICATE")) fixture.rawIndexes.set(index, row);
+        var result = inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof());
+        assertThat(result.reasonCode()).isEqualTo("NAS_COPY_RAW_SCAN_CATALOG_CHANGED");
+        assertThat(result.toString()).doesNotContain("unknown", "secrets", "DROP");
+        assertThat(fixture.sql).allMatch(query -> query.contains("information_schema."));
+    }
+
+    @Test
+    void finalRawPrimaryCatalogRereadRejectsDrift() {
+        var fixture = new Fixture();
+        var proof = fixture.proof();
+        doAnswer(invocation -> { fixture.rawIndexes.removeLast(); return null; }).when(proof).requireDatabaseSnapshotCurrent();
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, proof).reasonCode())
+            .isEqualTo("NAS_COPY_RAW_SCAN_CATALOG_CHANGED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DUPLICATE", "BACKWARDS", "MISSING", "FRACTIONAL", "OVERFLOW", "BINARY", "OVERSIZED", "PADDED_ASCII", "NON_ASCII"})
+    void malformedOrNonAdvancingSecondPagesCannotBeReportedComplete(String kind) {
+        var fixture = new Fixture();
+        String table = kind.endsWith("ASCII") ? "data_nas_intake_inventory" : "data_file_resources";
+        fixture.setRawRows(table, java.util.stream.LongStream.rangeClosed(1, 257)
+            .mapToObj(id -> rawRow(table, id)).toList());
+        fixture.pageOverride = (owner, page) -> {
+            if (!owner.equals(table) || fixture.rawPages.get(owner) != 2) return page;
+            var row = new HashMap<>(page.getFirst());
+            switch (kind) {
+                case "DUPLICATE" -> row.put("scan_key", 256L);
+                case "BACKWARDS" -> row.put("scan_key", 1L);
+                case "MISSING" -> row.remove("scan_key");
+                case "FRACTIONAL" -> row.put("scan_key", new java.math.BigDecimal("257.5"));
+                case "OVERFLOW" -> row.put("scan_key", new java.math.BigInteger("9223372036854775808"));
+                case "BINARY" -> row.put("scan_key", new byte[] {1});
+                case "OVERSIZED" -> { return java.util.Collections.nCopies(257, row); }
+                case "PADDED_ASCII" -> row.put("scan_key", " ".repeat(40));
+                case "NON_ASCII" -> row.put("scan_key", "中".repeat(40));
+                default -> throw new AssertionError();
+            }
+            return List.of(row);
+        };
         assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
             .isEqualTo("NAS_COPY_REFERENCE_SCAN_INCOMPLETE");
+    }
+
+    @Test
+    void signedNumericKeysAreNotIncrementedOrTruncatedByTheCursor() {
+        var fixture = new Fixture();
+        fixture.references.put("data_file_resources", List.of(rawRow("data_file_resources", Long.MIN_VALUE),
+            rawRow("data_file_resources", 0), rawRow("data_file_resources", Long.MAX_VALUE)));
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+    }
+
+    @Test
+    void aFailedSecondPageNeverCertifiesTheUnscannedTailOrLeaksItsError() {
+        var fixture = new Fixture();
+        fixture.setRawRows("data_file_resources", java.util.stream.LongStream.rangeClosed(1, 257)
+            .mapToObj(id -> rawRow("data_file_resources", id)).toList());
+        fixture.pageOverride = (table, page) -> {
+            if (table.equals("data_file_resources") && fixture.rawPages.get(table) == 2) {
+                throw new IllegalStateException("private-bucket/目录/中文.txt");
+            }
+            return page;
+        };
+        var result = inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof());
+        assertThat(result.reasonCode()).isEqualTo("NAS_COPY_REFERENCE_INSPECTION_UNAVAILABLE");
+        assertThat(result.toString()).doesNotContain("private-bucket", "目录", "中文");
+    }
+
+    @Test
+    void actualH2KeysetSqlScansAllFiveOwnersThenFindsTheLastPageReference() {
+        var fixture = new Fixture();
+        var source = new DriverManagerDataSource("jdbc:h2:mem:inspector_pages_"
+            + UUID.randomUUID().toString().replace("-", "") + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        var sql = new JdbcTemplate(source);
+        fixture.rawSql = new NamedParameterJdbcTemplate(source);
+        // Only raw-page SQL is real here; MySQL catalogs, FK owners and NAS proof stay mocked.
+        try {
+            sql.execute("CREATE TABLE data_file_resources(id BIGINT PRIMARY KEY,storage_provider VARCHAR(32),storage_uri VARCHAR(512),storage_key VARCHAR(512))");
+            sql.execute("CREATE TABLE mobile_upload_object_artifacts(id BIGINT PRIMARY KEY,provider VARCHAR(32),bucket VARCHAR(255),object_key VARCHAR(1024))");
+            sql.execute("CREATE TABLE data_nas_intake_inventory(run_handle CHAR(40) PRIMARY KEY,manifest_bucket VARCHAR(255),manifest_object_key VARCHAR(1024))");
+            sql.execute("CREATE TABLE data_file_delivery_cache_entries(id BIGINT PRIMARY KEY,cache_provider VARCHAR(32),provider_object_ref VARCHAR(768))");
+            sql.execute("CREATE TABLE data_file_source_bindings(id BIGINT PRIMARY KEY,source_provider VARCHAR(32),source_locator VARCHAR(2048))");
+            var ids = java.util.stream.LongStream.rangeClosed(1, 10001).boxed().toList();
+            for (String table : RAW_TABLES) {
+                String insert = switch (table) {
+                    case "data_file_resources" -> "INSERT INTO data_file_resources VALUES (?,'NAS','nas:///synthetic/other.txt',NULL)";
+                    case "mobile_upload_object_artifacts" -> "INSERT INTO mobile_upload_object_artifacts VALUES (?,'MINIO','unrelated','other.txt')";
+                    case "data_nas_intake_inventory" -> "INSERT INTO data_nas_intake_inventory VALUES (?,'unrelated','other.txt')";
+                    case "data_file_delivery_cache_entries" -> "INSERT INTO data_file_delivery_cache_entries VALUES (?,'TENCENT_COS','cos/v1/other.txt')";
+                    default -> "INSERT INTO data_file_source_bindings VALUES (?,'NAS','nas:///synthetic/other.txt')";
+                };
+                sql.batchUpdate(insert, ids, 256, (statement, id) -> {
+                    if (table.equals("data_nas_intake_inventory")) statement.setString(1, (String) rawRow(table, id).get("scan_key"));
+                    else statement.setLong(1, id);
+                });
+            }
+            assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+                .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+            assertThat(fixture.rawPages.values()).containsOnly(40);
+            assertThat(fixture.largestPage).isEqualTo(256);
+            sql.update("UPDATE data_file_resources SET storage_provider='MINIO',storage_uri=? WHERE id=10001",
+                "minio://private-bucket/目录/中文.txt");
+            assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+                .isEqualTo("NAS_COPY_RAW_REFERENCE_PRESENT");
+        } finally {
+            sql.execute("DROP ALL OBJECTS");
+            sql.execute("SHUTDOWN");
+        }
+    }
+
+    private static Map<String, Object> rawRow(String table, long id) {
+        var row = new HashMap<String, Object>();
+        row.put("scan_key", table.equals("data_nas_intake_inventory")
+            ? "nir_" + String.format(java.util.Locale.ROOT, "%036d", id) : id);
+        switch (table) {
+            case "data_file_resources" -> row.putAll(Map.of("storage_provider", "NAS", "storage_uri", "nas:///synthetic/other.txt"));
+            case "mobile_upload_object_artifacts" -> row.putAll(Map.of("provider", "MINIO", "bucket", "unrelated", "object_key", "other.txt"));
+            case "data_nas_intake_inventory" -> row.putAll(Map.of("manifest_bucket", "unrelated", "manifest_object_key", "other.txt"));
+            case "data_file_delivery_cache_entries" -> row.putAll(Map.of("cache_provider", "TENCENT_COS", "provider_object_ref", "cos/v1/other.txt"));
+            case "data_file_source_bindings" -> row.putAll(Map.of("source_provider", "NAS", "source_locator", "nas:///synthetic/other.txt"));
+            default -> throw new AssertionError();
+        }
+        return row;
     }
 
     @Test
@@ -496,8 +745,13 @@ class NasCopyCleanupReferenceInspectorTest {
         List<Map<String, Object>> otherObjects = List.of();
         List<Map<String, Object>> foreignKeys = new ArrayList<>(catalog());
         List<Map<String, Object>> rawFields = new ArrayList<>(rawColumns());
+        List<Map<String, Object>> rawIndexes = new ArrayList<>(rawIndexes());
         List<Map<String, Object>> cleanupItems = List.of();
         List<Map<String, Object>> rawSources = List.of();
+        final Map<String, Integer> rawPages = new HashMap<>();
+        int largestPage;
+        NamedParameterJdbcTemplate rawSql;
+        java.util.function.BiFunction<String, List<Map<String, Object>>, List<Map<String, Object>>> pageOverride = (table, page) -> page;
         List<Map<String, Object>> sourceBindings = List.of(new HashMap<>(Map.of(
             "id", 13L, "project_id", 7L, "file_id", 9L, "row_version", 2L, "size_bytes", 3L,
             "source_mtime_millis", 1000L, "checksum", "a".repeat(64), "source_path_digest", "c".repeat(64),
@@ -526,10 +780,38 @@ class NasCopyCleanupReferenceInspectorTest {
                 String query = invocation.getArgument(0);
                 sql.add(query);
                 if (query.contains("information_schema.KEY_COLUMN_USAGE")) return foreignKeys;
+                if (query.contains("information_schema.STATISTICS")) return rawIndexes;
                 if (query.contains("information_schema.COLUMNS")) return rawFields;
                 if (query.contains("FROM data_storage_objects WHERE id=")) return List.of(new HashMap<>(object));
                 if (query.contains("FROM data_storage_objects WHERE id<>")) return otherObjects;
                 if (query.contains("FROM data_nas_copy_cleanup_items")) return cleanupItems;
+                if (query.contains(" AS scan_key,")) {
+                    String table = RAW_TABLES.stream().filter(value -> query.contains("FROM " + value + " WHERE"))
+                        .findFirst().orElseThrow();
+                    Map<String, Object> parameters = invocation.getArgument(1);
+                    if (rawSql != null) {
+                        var page = rawSql.queryForList(query, parameters);
+                        rawPages.merge(table, 1, Integer::sum);
+                        largestPage = Math.max(largestPage, page.size());
+                        return pageOverride.apply(table, page);
+                    }
+                    Object after = parameters.get("after");
+                    int limit = ((Number) parameters.get("pageSize")).intValue();
+                    List<Map<String, Object>> rows = table.equals("data_file_source_bindings") ? rawSources
+                        : references.getOrDefault(table, List.of());
+                    var page = java.util.stream.IntStream.range(0, rows.size()).mapToObj(index -> {
+                        var row = new HashMap<>(rows.get(index));
+                        row.computeIfAbsent("scan_key", ignored -> table.equals("data_nas_intake_inventory")
+                            ? "nir_" + String.format(java.util.Locale.ROOT, "%036d", index + 1) : (long) index + 1);
+                        return row;
+                    }).filter(row -> after == null || (after instanceof String text
+                        ? ((String) row.get("scan_key")).compareTo(text) > 0
+                        : ((Number) row.get("scan_key")).longValue() > ((Number) after).longValue()))
+                        .limit(limit).map(row -> (Map<String, Object>) row).toList();
+                    rawPages.merge(table, 1, Integer::sum);
+                    largestPage = Math.max(largestPage, page.size());
+                    return pageOverride.apply(table, page);
+                }
                 if (query.contains("SELECT source_provider,source_locator FROM data_file_source_bindings")) return rawSources;
                 if (query.contains("FROM data_file_source_bindings")) return sourceBindings;
                 for (var entry : associations.entrySet()) {
@@ -558,6 +840,11 @@ class NasCopyCleanupReferenceInspectorTest {
             when(proof.sourceLocatorDigest()).thenReturn("d".repeat(64));
             return proof;
         }
+
+        void setRawRows(String table, List<Map<String, Object>> rows) {
+            if (table.equals("data_file_source_bindings")) rawSources = rows;
+            else references.put(table, rows);
+        }
     }
 
     private static List<Map<String, Object>> rawColumns() {
@@ -571,6 +858,20 @@ class NasCopyCleanupReferenceInspectorTest {
             "data_nas_copy_key_fences.bucket", "data_nas_copy_key_fences.object_key")
             .stream().map(field -> Map.<String, Object>of("table_name", field.split("\\.")[0],
                 "column_name", field.split("\\.")[1])).toList();
+    }
+
+    private static List<Map<String, Object>> rawIndexes() {
+        return RAW_TABLES.stream().map(table -> {
+            boolean textKey = table.equals("data_nas_intake_inventory");
+            var row = new HashMap<String, Object>();
+            row.putAll(Map.of("table_name", table, "column_name", textKey ? "run_handle" : "id",
+                "index_name", "PRIMARY", "non_unique", 0, "seq_in_index", 1, "index_type", "BTREE",
+                "is_visible", "YES", "is_nullable", "NO", "engine", "InnoDB"));
+            row.putAll(Map.of("data_type", textKey ? "char" : "bigint", "column_type", textKey ? "char(40)" : "bigint",
+                "extra", textKey ? "" : "auto_increment"));
+            if (textKey) row.putAll(Map.of("character_set_name", "ascii", "collation_name", "ascii_bin", "character_maximum_length", 40L));
+            return (Map<String, Object>) row;
+        }).toList();
     }
 
     // Independent FK contract, including the read-only real W3 V114 definition; no test DDL fabricates it.

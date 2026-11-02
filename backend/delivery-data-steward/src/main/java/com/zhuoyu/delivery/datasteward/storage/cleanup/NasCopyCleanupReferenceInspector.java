@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  */
 @Component
 final class NasCopyCleanupReferenceInspector {
-    private static final int MAX_SCAN_ROWS = 10000;
+    private static final int MAX_MIGRATION_ROWS = 10000;
+    private static final int RAW_PAGE_SIZE = 256;
+    private static final List<RawScan> RAW_SCANS = List.of(
+        new RawScan("data_file_resources", "id", "storage_provider,storage_uri,storage_key", false),
+        new RawScan("mobile_upload_object_artifacts", "id", "provider,bucket,object_key", false),
+        new RawScan("data_nas_intake_inventory", "run_handle", "manifest_bucket,manifest_object_key", true),
+        new RawScan("data_file_delivery_cache_entries", "id", "cache_provider,provider_object_ref", false),
+        new RawScan("data_file_source_bindings", "id", "source_provider,source_locator", false));
     private static final Set<String> RAW_COLUMNS = Set.of(
         "data_file_resources.storage_uri", "data_file_resources.storage_key", "data_file_resources.storage_provider",
         "data_storage_objects.bucket", "data_storage_objects.object_key",
@@ -90,6 +98,7 @@ final class NasCopyCleanupReferenceInspector {
             if (!Boolean.TRUE.equals(isolated)) return new Inspection("NAS_COPY_READ_COMMITTED_REQUIRED");
             if (!referenceCatalogMatches()) return new Inspection("NAS_COPY_REFERENCE_CATALOG_CHANGED");
             if (!rawCatalogMatches()) return new Inspection("NAS_COPY_RAW_CATALOG_CHANGED");
+            if (!rawScanCatalogMatches()) return new Inspection("NAS_COPY_RAW_SCAN_CATALOG_CHANGED");
             if (projectId <= 0 || fileId <= 0 || target == null || cutoff == null || cutoff.isAfter(clock.instant())) {
                 return new Inspection("NAS_COPY_INSPECTION_SCOPE_INVALID");
             }
@@ -149,6 +158,7 @@ final class NasCopyCleanupReferenceInspector {
                 return new Inspection("NAS_COPY_TARGET_CHANGED");
             }
             if (!referenceCatalogMatches() || !rawCatalogMatches()) return new Inspection("NAS_COPY_REFERENCE_CATALOG_CHANGED");
+            if (!rawScanCatalogMatches()) return new Inspection("NAS_COPY_RAW_SCAN_CATALOG_CHANGED");
             return new Inspection("NAS_COPY_REFERENCES_CLEAR");
         } catch (RuntimeException unavailable) {
             return new Inspection("NAS_COPY_REFERENCE_INSPECTION_UNAVAILABLE");
@@ -218,7 +228,7 @@ final class NasCopyCleanupReferenceInspector {
                 OR source_uri_digest=:uriDigest OR source_path_digest=:pathDigest LIMIT 10001
             """, Map.of("objectId", target.storageObjectId(), "fileId", fileId,
                 "uriDigest", object.get("source_uri_digest"), "pathDigest", object.get("source_path_digest")));
-        if (rows.isEmpty() || rows.size() > MAX_SCAN_ROWS) return false;
+        if (rows.isEmpty() || rows.size() > MAX_MIGRATION_ROWS) return false;
         for (var row : rows) {
             if (!Long.valueOf(projectId).equals(number(row.get("project_id")))
                 || !Long.valueOf(fileId).equals(number(row.get("file_id")))
@@ -297,12 +307,78 @@ final class NasCopyCleanupReferenceInspector {
         return RAW_COLUMNS.equals(found);
     }
 
+    private boolean rawScanCatalogMatches() {
+        String tables = RAW_SCANS.stream().map(scan -> "'" + scan.table() + "'")
+            .collect(java.util.stream.Collectors.joining(","));
+        var rows = jdbc.queryForList("""
+            SELECT s.TABLE_NAME AS table_name,s.COLUMN_NAME AS column_name,s.INDEX_NAME AS index_name,
+                   s.NON_UNIQUE AS non_unique,s.SEQ_IN_INDEX AS seq_in_index,s.SUB_PART AS sub_part,
+                   s.INDEX_TYPE AS index_type,s.IS_VISIBLE AS is_visible,s.EXPRESSION AS expression,
+                   c.DATA_TYPE AS data_type,c.COLUMN_TYPE AS column_type,c.IS_NULLABLE AS is_nullable,
+                   c.CHARACTER_SET_NAME AS character_set_name,c.COLLATION_NAME AS collation_name,
+                   c.CHARACTER_MAXIMUM_LENGTH AS character_maximum_length,c.EXTRA AS extra,t.ENGINE AS engine
+            FROM information_schema.STATISTICS s
+            JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA=s.TABLE_SCHEMA
+                AND c.TABLE_NAME=s.TABLE_NAME AND c.COLUMN_NAME=s.COLUMN_NAME
+            JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=s.TABLE_SCHEMA AND t.TABLE_NAME=s.TABLE_NAME
+            WHERE s.TABLE_SCHEMA=DATABASE() AND s.INDEX_NAME='PRIMARY' AND s.TABLE_NAME IN (
+            """ + tables + ")", Map.of());
+        Set<String> found = new HashSet<>();
+        for (var row : rows) {
+            var scan = RAW_SCANS.stream().filter(value -> value.table().equals(row.get("table_name")))
+                .findFirst().orElse(null);
+            if (scan == null || !found.add(scan.table()) || !scan.key().equals(row.get("column_name"))
+                || !"PRIMARY".equals(row.get("index_name")) || !Long.valueOf(0).equals(number(row.get("non_unique")))
+                || !Long.valueOf(1).equals(number(row.get("seq_in_index"))) || row.get("sub_part") != null
+                || row.get("expression") != null || !"BTREE".equals(row.get("index_type"))
+                || !"YES".equals(row.get("is_visible")) || !"NO".equals(row.get("is_nullable"))
+                || !"InnoDB".equals(row.get("engine"))) return false;
+            if (scan.textKey()) {
+                if (!"char".equals(row.get("data_type")) || !"char(40)".equals(row.get("column_type"))
+                    || !"ascii".equals(row.get("character_set_name")) || !"ascii_bin".equals(row.get("collation_name"))
+                    || !Long.valueOf(40).equals(number(row.get("character_maximum_length")))
+                    || !"".equals(row.get("extra"))) return false;
+            } else if (!"bigint".equals(row.get("data_type"))
+                || !Set.of("bigint", "bigint(20)").contains(text(row, "column_type") == null ? "" : text(row, "column_type"))
+                || !"auto_increment".equals(row.get("extra"))) return false;
+        }
+        return found.size() == RAW_SCANS.size();
+    }
+
     private String rawReferenceReason(NasCopyCleanupObjectPort.Target target) {
-        var files = jdbc.queryForList("""
-            SELECT storage_provider,storage_uri,storage_key FROM data_file_resources WHERE 1=1 LIMIT 10001
-            """, Map.of());
-        if (files.size() > MAX_SCAN_ROWS) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
-        for (var row : files) {
+        // The caller's physical-key fence guards reference writers throughout this SQL-only scan.
+        for (var scan : RAW_SCANS) {
+            Object after = null;
+            while (true) {
+                var parameters = new HashMap<String, Object>();
+                parameters.put("pageSize", RAW_PAGE_SIZE);
+                if (after != null) parameters.put("after", after);
+                // Every identifier is from RAW_SCANS, never from catalog rows or caller input.
+                var page = jdbc.queryForList("SELECT " + scan.key() + " AS scan_key," + scan.projection()
+                    + " FROM " + scan.table() + " WHERE 1=1"
+                    + (after == null ? "" : " AND " + scan.key() + ">:after")
+                    + " ORDER BY " + scan.key() + " LIMIT :pageSize", parameters);
+                if (page.size() > RAW_PAGE_SIZE) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
+                for (var row : page) {
+                    Object key = scan.textKey() ? text(row, "scan_key") : number(row.get("scan_key"));
+                    if (key == null || (scan.textKey() && !((String) key).matches("[!-~]{40}"))
+                        || (after != null && (scan.textKey()
+                            ? ((String) key).compareTo((String) after) <= 0
+                            : ((Long) key).compareTo((Long) after) <= 0))) {
+                        return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
+                    }
+                    after = key;
+                    String reason = rawRowReason(scan.table(), row, target);
+                    if (reason != null) return reason;
+                }
+                if (page.size() < RAW_PAGE_SIZE) break;
+            }
+        }
+        return null;
+    }
+
+    private static String rawRowReason(String table, Map<String, Object> row, NasCopyCleanupObjectPort.Target target) {
+        if ("data_file_resources".equals(table)) {
             if (row.get("storage_uri") == null && row.get("storage_key") == null) return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             String provider = text(row, "storage_provider");
             if (!Set.of("MINIO", "S3_COMPATIBLE", "NAS", "METADATA").contains(provider == null ? "" : provider)) {
@@ -327,47 +403,27 @@ final class NasCopyCleanupReferenceInspector {
                 if (!exactRawKey(bucket, key)) return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
                 if (sameKey(target, bucket, key)) return "NAS_COPY_RAW_REFERENCE_PRESENT";
             }
-        }
-        var mobile = jdbc.queryForList("""
-            SELECT provider,bucket,object_key FROM mobile_upload_object_artifacts WHERE 1=1 LIMIT 10001
-            """, Map.of());
-        if (mobile.size() > MAX_SCAN_ROWS) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
-        for (var row : mobile) {
+        } else if ("mobile_upload_object_artifacts".equals(table)) {
             if (!minioProvider(text(row, "provider")) || !exactRawKey(text(row, "bucket"), text(row, "object_key"))) {
                 return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             }
             if (sameKey(target, text(row, "bucket"), text(row, "object_key"))) return "NAS_COPY_RAW_REFERENCE_PRESENT";
-        }
-        var inventory = jdbc.queryForList("""
-            SELECT manifest_bucket,manifest_object_key FROM data_nas_intake_inventory WHERE 1=1 LIMIT 10001
-            """, Map.of());
-        if (inventory.size() > MAX_SCAN_ROWS) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
-        for (var row : inventory) {
+        } else if ("data_nas_intake_inventory".equals(table)) {
             if (!nullableText(row, "manifest_bucket") || !nullableText(row, "manifest_object_key")) {
                 return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             }
             String bucket = text(row, "manifest_bucket"), key = text(row, "manifest_object_key");
-            if (bucket == null && key == null) continue;
+            if (bucket == null && key == null) return null;
             if (!exactRawKey(bucket, key)) return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             if (sameKey(target, bucket, key)) return "NAS_COPY_RAW_REFERENCE_PRESENT";
-        }
-        var cache = jdbc.queryForList("""
-            SELECT cache_provider,provider_object_ref FROM data_file_delivery_cache_entries WHERE 1=1 LIMIT 10001
-            """, Map.of());
-        if (cache.size() > MAX_SCAN_ROWS) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
-        for (var row : cache) {
+        } else if ("data_file_delivery_cache_entries".equals(table)) {
             if (!nullableText(row, "provider_object_ref")) return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             String ref = text(row, "provider_object_ref");
             if (!"TENCENT_COS".equals(text(row, "cache_provider")) || (ref != null
                 && (!ref.matches("[A-Za-z0-9._/-]+") || ref.contains("..") || ref.indexOf("/v1/") < 1))) {
                 return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
             }
-        }
-        var sources = jdbc.queryForList("""
-            SELECT source_provider,source_locator FROM data_file_source_bindings WHERE 1=1 LIMIT 10001
-            """, Map.of());
-        if (sources.size() > MAX_SCAN_ROWS) return "NAS_COPY_REFERENCE_SCAN_INCOMPLETE";
-        for (var row : sources) {
+        } else if ("data_file_source_bindings".equals(table)) {
             String locator = text(row, "source_locator");
             if (!"NAS".equals(text(row, "source_provider")) || !nasLocator(locator)) return "NAS_COPY_RAW_LOCATOR_UNRESOLVED";
         }
@@ -435,6 +491,7 @@ final class NasCopyCleanupReferenceInspector {
         catch (NumberFormatException | ArithmeticException invalid) { return null; }
     }
     private record Reference(String table, String column, String constraint) { }
+    private record RawScan(String table, String key, String projection, boolean textKey) { }
 
     static final class Inspection {
         private final String reasonCode;
