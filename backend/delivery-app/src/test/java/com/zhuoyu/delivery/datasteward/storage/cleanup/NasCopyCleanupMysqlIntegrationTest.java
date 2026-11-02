@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.storage.cleanup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
@@ -113,6 +114,61 @@ class NasCopyCleanupMysqlIntegrationTest {
             Long.class, fixture.key())).isEqualTo(1);
     }
 
+    @Test @Order(5)
+    void completedAbsenceRetiresOnlyTheOldIdAndExactVersion() {
+        var fixture = fencedObject("retired.txt");
+        completeAbsence(fixture);
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_storage_objects SET deleted=0,delete_token=0 WHERE id=?", fixture.object()))
+            .hasStackTraceContaining("NAS_COPY_OBJECT_RETIRED");
+        assertThatThrownBy(() -> jdbc.update("""
+            INSERT INTO data_storage_objects(provider,bucket,object_key,object_version,source_provider)
+            VALUES ('MINIO','cleanup-fixture',?,'version-one','NAS')
+            """, fixture.key())).hasStackTraceContaining("NAS_COPY_PHYSICAL_VERSION_RETIRED");
+        assertThatCode(() -> jdbc.update("""
+            INSERT INTO data_storage_objects(provider,bucket,object_key,object_version,source_provider)
+            VALUES ('MINIO','cleanup-fixture',?,'version-two','NAS')
+            """, fixture.key())).doesNotThrowAnyException();
+        long newObject = jdbc.queryForObject("SELECT id FROM data_storage_objects WHERE object_key=? AND object_version='version-two'",
+            Long.class, fixture.key());
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_storage_objects SET object_version='version-one' WHERE id=?", newObject))
+            .hasStackTraceContaining("NAS_COPY_PHYSICAL_VERSION_RETIRED");
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO data_file_object_versions(file_id,storage_object_id) VALUES (?,?)",
+            fixture.file(), fixture.object())).hasStackTraceContaining("NAS_COPY_OBJECT_RETIRED");
+    }
+
+    @Test @Order(6)
+    void anAbsenceReceiptCannotBeErasedResetOrRetargeted() {
+        var fixture = fencedObject("immutable-receipt.txt");
+        completeAbsence(fixture);
+        var before = jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item());
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_cleanup_items SET status='READY' WHERE item_handle=?",
+            fixture.item())).hasStackTraceContaining("NAS_COPY_RECEIPT_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_cleanup_items SET physical_version='replacement' WHERE item_handle=?",
+            fixture.item())).hasStackTraceContaining("NAS_COPY_RECEIPT_IMMUTABLE");
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM data_nas_copy_cleanup_items WHERE item_handle=?",
+            fixture.item())).hasStackTraceContaining("NAS_COPY_RECEIPT_IMMUTABLE");
+        assertThat(jdbc.queryForMap("SELECT * FROM data_nas_copy_cleanup_items WHERE item_handle=?", fixture.item())).isEqualTo(before);
+    }
+
+    private static void completeAbsence(Fixture fixture) {
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        assertThatCode(() -> transaction.executeWithoutResult(ignored -> {
+            jdbc.update("UPDATE data_storage_objects SET deleted=1,delete_token=id WHERE id=?", fixture.object());
+            jdbc.update("""
+                INSERT INTO core_audit_logs(project_id,module_code,action_code,target_type,target_id,operator_id,trace_id,details_json)
+                VALUES (?,'nas-copy-cleanup','storage.nas-copy-cleanup.absent-confirmed','NAS_COPY_CLEANUP_ITEM',?,1,?,'{}')
+                """, fixture.project(), fixture.item(), UUID.randomUUID().toString());
+            jdbc.update("""
+                UPDATE data_nas_copy_cleanup_items SET status='ABSENT_CONFIRMED',absence_confirmed_at=UTC_TIMESTAMP(6),
+                  lease_token_digest=NULL,lease_expires_at=NULL,row_version=row_version+1 WHERE item_handle=?
+                """, fixture.item());
+            jdbc.update("UPDATE data_nas_copy_key_fences SET state='OPEN',owner_item_handle=NULL,row_version=row_version+1 WHERE key_digest=?",
+                fixture.keyDigest());
+        })).doesNotThrowAnyException();
+    }
+
     private static Fixture fencedObject(String name) {
         String code = "NCC-" + UUID.randomUUID();
         jdbc.update("INSERT INTO core_projects(code,name,industry_type) VALUES (?,'Cleanup fixture','TEST')", code);
@@ -123,22 +179,26 @@ class NasCopyCleanupMysqlIntegrationTest {
             "/isolated/"+name,null,null,"V1","NAS","TEST",1L);
         String key = "test/" + UUID.randomUUID() + "/" + name;
         jdbc.update("""
-            INSERT INTO data_storage_objects(provider,bucket,object_key,object_version,checksum,size_bytes,source_provider)
-            VALUES ('MINIO','cleanup-fixture',?,'version-one',?,3,'NAS')
+            INSERT INTO data_storage_objects(provider,bucket,object_key,object_version,checksum,size_bytes,source_provider,etag)
+            VALUES ('MINIO','cleanup-fixture',?,'version-one',?,3,'NAS','fixture-etag')
             """, key, "a".repeat(64));
         long object = jdbc.queryForObject("SELECT id FROM data_storage_objects WHERE object_key=?", Long.class, key);
         String plan = "ncp_" + UUID.randomUUID();
         String item = "nci_" + UUID.randomUUID();
         jdbc.update("""
             INSERT INTO data_nas_copy_cleanup_plans(plan_handle,project_id,requested_by,idempotency_digest,
-              request_digest,manifest_digest,cutoff_at,expires_at,max_delete_bytes)
-            VALUES (?,?,1,?,?,?,UTC_TIMESTAMP(6),DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 HOUR),100)
+              request_digest,manifest_digest,cutoff_at,expires_at,max_delete_bytes,status)
+            VALUES (?,?,1,?,?,?,UTC_TIMESTAMP(6),DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 HOUR),100,'RUNNING')
             """, plan, project, "b".repeat(64), "c".repeat(64), "d".repeat(64));
         String digest = NasCopyCleanupPolicy.keyDigest("MINIO", "cleanup-fixture", key);
         jdbc.update("""
-            INSERT INTO data_nas_copy_cleanup_items(item_handle,plan_handle,item_sequence,storage_object_id,
-              snapshot_digest,status,key_digest) VALUES (?,?,1,?,?,'READY',?)
-            """, item, plan, object, "e".repeat(64), digest);
+            INSERT INTO data_nas_copy_cleanup_items(item_handle,plan_handle,item_sequence,storage_object_id,file_id,
+              snapshot_digest,status,key_digest,provider,bucket,object_key,physical_version,etag,checksum,size_bytes,
+              lease_epoch,lease_token_digest,lease_expires_at,intent_digest,physical_digest)
+            VALUES (?,?,1,?,?,?,'DELETE_REQUESTED',?,'MINIO','cleanup-fixture',?,'version-one','fixture-etag',?,3,
+              1,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 120 SECOND),?,?)
+            """, item, plan, object, file, "e".repeat(64), digest, key, "a".repeat(64), "f".repeat(64),
+            "1".repeat(64), NasCopyCleanupPolicy.identityDigest("MINIO", "cleanup-fixture", key, "version-one"));
         jdbc.update("""
             INSERT INTO data_nas_copy_key_fences(key_digest,provider,bucket,object_key,state,owner_item_handle)
             VALUES (?,'MINIO','cleanup-fixture',?,'FENCED',?)

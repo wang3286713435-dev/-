@@ -105,6 +105,17 @@ CREATE TABLE data_nas_copy_key_fences (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DELIMITER $$
+CREATE TRIGGER tr_ncc_receipt_bu BEFORE UPDATE ON data_nas_copy_cleanup_items FOR EACH ROW
+BEGIN
+    IF OLD.status='ABSENT_CONFIRMED' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_RECEIPT_IMMUTABLE';
+    END IF;
+END$$
+CREATE TRIGGER tr_ncc_receipt_bd BEFORE DELETE ON data_nas_copy_cleanup_items FOR EACH ROW
+BEGIN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_RECEIPT_IMMUTABLE';
+END$$
+
 CREATE PROCEDURE nas_copy_assert_key(IN p_provider VARCHAR(32), IN p_bucket VARCHAR(255), IN p_key TEXT)
 guard_key: BEGIN
     DECLARE v_digest CHAR(64);
@@ -333,24 +344,91 @@ BEGIN
     CALL nas_copy_assert_object(NEW.output_glb_object_id);
     CALL nas_copy_assert_object(NEW.thumbnail_object_id);
 END$$
+CREATE PROCEDURE nas_copy_assert_store_insert(IN p_provider VARCHAR(32),IN p_bucket VARCHAR(255),
+    IN p_key TEXT,IN p_version VARCHAR(255))
+guard_insert: BEGIN
+    DECLARE v_digest CHAR(64);
+    DECLARE v_retired CHAR(40) DEFAULT NULL;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_retired=NULL;
+    CALL nas_copy_assert_key(p_provider,p_bucket,p_key);
+    IF p_provider IS NULL OR UPPER(TRIM(p_provider)) NOT IN ('MINIO','S3_COMPATIBLE') THEN
+        LEAVE guard_insert;
+    END IF;
+    SET v_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(p_bucket),':',p_bucket,
+        '|',OCTET_LENGTH(p_key),':',p_key),256);
+    SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
+        WHERE key_digest=v_digest AND status='ABSENT_CONFIRMED' LIMIT 1 FOR SHARE;
+    IF v_retired IS NOT NULL THEN
+        IF p_version IS NULL OR p_version='' OR LOWER(p_version)='null' OR LOWER(LEFT(p_version,5))='etag:' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_RECREATION_VERSION_REQUIRED';
+        END IF;
+        SET v_retired=NULL;
+        SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
+            WHERE key_digest=v_digest AND status='ABSENT_CONFIRMED'
+              AND CAST(physical_version AS BINARY)=CAST(p_version AS BINARY) LIMIT 1 FOR SHARE;
+        IF v_retired IS NOT NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_PHYSICAL_VERSION_RETIRED';
+        END IF;
+    END IF;
+END$$
 CREATE TRIGGER tr_ncc_store_bi BEFORE INSERT ON data_storage_objects FOR EACH ROW
 BEGIN
-    CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+    CALL nas_copy_assert_store_insert(NEW.provider,NEW.bucket,NEW.object_key,NEW.object_version);
 END$$
 CREATE TRIGGER tr_ncc_store_bu BEFORE UPDATE ON data_storage_objects FOR EACH ROW
 BEGIN
     DECLARE v_old_digest CHAR(64);
     DECLARE v_new_digest CHAR(64);
+    DECLARE v_owner CHAR(40) DEFAULT NULL;
+    DECLARE v_allow_tombstone BOOLEAN DEFAULT FALSE;
+    DECLARE v_retired CHAR(40) DEFAULT NULL;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN SET v_owner=NULL; SET v_retired=NULL; END;
     SET v_old_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(OLD.bucket),':',OLD.bucket,
         '|',OCTET_LENGTH(OLD.object_key),':',OLD.object_key),256);
     SET v_new_digest=SHA2(CONCAT('nas-copy-key-v1|5:MINIO|',OCTET_LENGTH(NEW.bucket),':',NEW.bucket,
         '|',OCTET_LENGTH(NEW.object_key),':',NEW.object_key),256);
-    IF CAST(v_old_digest AS BINARY)<=CAST(v_new_digest AS BINARY) THEN
-        CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
-        CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
-    ELSE
-        CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
-        CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
+    IF OLD.deleted=0 AND NEW.deleted=1 AND NEW.delete_token=OLD.id AND NEW.id=OLD.id
+        AND (CAST(OLD.provider AS BINARY)<=>CAST(NEW.provider AS BINARY))
+        AND (CAST(OLD.bucket AS BINARY)<=>CAST(NEW.bucket AS BINARY))
+        AND (CAST(OLD.object_key AS BINARY)<=>CAST(NEW.object_key AS BINARY))
+        AND (CAST(OLD.object_version AS BINARY)<=>CAST(NEW.object_version AS BINARY))
+        AND (CAST(OLD.etag AS BINARY)<=>CAST(NEW.etag AS BINARY))
+        AND (CAST(OLD.checksum AS BINARY)<=>CAST(NEW.checksum AS BINARY))
+        AND (CAST(OLD.content_type AS BINARY)<=>CAST(NEW.content_type AS BINARY))
+        AND (OLD.size_bytes<=>NEW.size_bytes)
+        AND (CAST(OLD.source_provider AS BINARY)<=>CAST(NEW.source_provider AS BINARY))
+        AND (CAST(OLD.source_uri_digest AS BINARY)<=>CAST(NEW.source_uri_digest AS BINARY))
+        AND (CAST(OLD.source_path_digest AS BINARY)<=>CAST(NEW.source_path_digest AS BINARY)) THEN
+        SELECT item.item_handle INTO v_owner
+          FROM data_nas_copy_key_fences fence
+          JOIN data_nas_copy_cleanup_items item ON item.item_handle=fence.owner_item_handle
+          JOIN data_nas_copy_cleanup_plans plan ON plan.plan_handle=item.plan_handle
+          WHERE fence.key_digest=v_old_digest AND fence.state='FENCED' AND item.storage_object_id=OLD.id
+            AND item.status IN ('DELETE_REQUESTED','OUTCOME_UNKNOWN') AND item.intent_digest IS NOT NULL
+            AND item.lease_epoch>0 AND item.lease_token_digest IS NOT NULL
+            AND item.lease_expires_at>UTC_TIMESTAMP(6) AND plan.status IN ('RUNNING','PAUSING')
+            AND CAST(item.provider AS BINARY)=CAST(OLD.provider AS BINARY)
+            AND CAST(item.bucket AS BINARY)=CAST(OLD.bucket AS BINARY)
+            AND CAST(item.object_key AS BINARY)=CAST(OLD.object_key AS BINARY)
+            AND CAST(item.physical_version AS BINARY)=CAST(OLD.object_version AS BINARY)
+            AND CAST(item.checksum AS BINARY)=CAST(OLD.checksum AS BINARY)
+            AND item.size_bytes=OLD.size_bytes LIMIT 1 FOR UPDATE;
+        SET v_allow_tombstone=(v_owner IS NOT NULL);
+    END IF;
+    IF NOT v_allow_tombstone THEN
+        IF CAST(v_old_digest AS BINARY)<=CAST(v_new_digest AS BINARY) THEN
+            CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
+            CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+        ELSE
+            CALL nas_copy_assert_key(NEW.provider,NEW.bucket,NEW.object_key);
+            CALL nas_copy_assert_key(OLD.provider,OLD.bucket,OLD.object_key);
+        END IF;
+        SELECT item_handle INTO v_retired FROM data_nas_copy_cleanup_items
+            WHERE storage_object_id=OLD.id AND status='ABSENT_CONFIRMED' LIMIT 1 FOR SHARE;
+        IF v_retired IS NOT NULL THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_OBJECT_RETIRED';
+        END IF;
+        CALL nas_copy_assert_store_insert(NEW.provider,NEW.bucket,NEW.object_key,NEW.object_version);
     END IF;
 END$$
 DELIMITER ;
