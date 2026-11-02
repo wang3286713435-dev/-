@@ -1,12 +1,17 @@
 package com.zhuoyu.delivery.datasteward.storage.reconciliation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
@@ -14,23 +19,30 @@ import com.zhuoyu.delivery.datasteward.asset.application.DynamicNasSourceBinding
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetScanCandidateRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository;
 import com.zhuoyu.delivery.datasteward.asset.repository.NasSourceStateRepository;
+import com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyFenceTestDatabase;
 import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.jdbc.support.KeyHolder;
-import org.springframework.transaction.support.TransactionTemplate;
 
 class StorageStaleLedgerRetirementApplicationServiceTest {
 
     @TempDir
     Path mappingRoot;
+
+    private NasLegacyFenceTestDatabase database;
+
+    @BeforeEach void database() { database = new NasLegacyFenceTestDatabase(11); }
+    @AfterEach void closeDatabase() { database.close(); }
 
     @Test
     void retiresOnlyLedgerRowsWithoutTouchingNasOrObjectBytes() throws Exception {
@@ -39,6 +51,7 @@ class StorageStaleLedgerRetirementApplicationServiceTest {
         List<String> updateSql = new ArrayList<>();
         List<String> querySql = new ArrayList<>();
         List<SqlParameterSource> updateParameters = new ArrayList<>();
+        stubFenceReads(jdbcTemplate, querySql);
 
         when(jdbcTemplate.query(
             anyString(), any(SqlParameterSource.class), any(RowMapper.class)
@@ -100,7 +113,7 @@ class StorageStaleLedgerRetirementApplicationServiceTest {
                 jdbcTemplate,
                 audit,
                 new ObjectMapper(),
-                mock(TransactionTemplate.class),
+                database.transaction,
                 mock(BimAssetRepository.class),
                 mock(AssetScanCandidateRepository.class),
                 mock(DynamicNasSourceBindingService.class),
@@ -112,10 +125,22 @@ class StorageStaleLedgerRetirementApplicationServiceTest {
                 2048L,
                 "");
 
-        var result = service.applyStaleLedgerRetirement(
-            41L, 7L, 9L, "自动闭环历史空台账");
+        var result = database.transaction.execute(ignored -> service.applyStaleLedgerRetirement(
+            41L, 7L, 9L, "自动闭环历史空台账"));
 
         assertThat(result.action()).isEqualTo("AUTO_RETIRE_STALE_LEDGER");
+        var order = inOrder(jdbcTemplate);
+        order.verify(jdbcTemplate).queryForList(
+            eq("SELECT project_id FROM data_file_source_governance_items WHERE id=:itemId AND deleted=0"),
+            eq(Map.of("itemId", 41L)), eq(Long.class));
+        order.verify(jdbcTemplate).queryForList(eq("SELECT id FROM core_projects WHERE id=:project FOR UPDATE"),
+            eq(Map.of("project", 11L)), eq(Long.class));
+        order.verify(jdbcTemplate).queryForList(
+            eq("SELECT run_handle FROM data_nas_initialization_runs WHERE active_project_id=:project FOR SHARE"),
+            eq(Map.of("project", 11L)), eq(String.class));
+        order.verify(jdbcTemplate).query(org.mockito.ArgumentMatchers.argThat(sql ->
+            sql.contains("FROM data_file_source_governance_items") && sql.contains("FOR UPDATE")),
+            any(SqlParameterSource.class), any(RowMapper.class));
         assertThat(updateSql).anySatisfy(sql -> assertThat(sql)
             .contains("UPDATE data_file_source_bindings")
             .contains("source_state = 'SOURCE_RETIRED'")
@@ -166,6 +191,42 @@ class StorageStaleLedgerRetirementApplicationServiceTest {
             anyString(),
             eq(9L),
             any());
+    }
+
+    @Test void pausedIntakeRejectsRetirementBeforeAnyItemLockOrWrite() {
+        var jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        var audit = mock(AuditLogApplicationService.class);
+        stubFenceReads(jdbcTemplate, new ArrayList<>());
+        database.jdbc.getJdbcTemplate().update(
+            "INSERT INTO data_nas_initialization_runs(run_handle,project_id,status) VALUES ('owned',11,'PAUSED')");
+        var service = new StorageHighConfidenceSourceGovernanceApplicationService(jdbcTemplate, audit,
+            new ObjectMapper(), database.transaction, mock(BimAssetRepository.class), mock(AssetScanCandidateRepository.class),
+            mock(DynamicNasSourceBindingService.class), mock(NasSourceStateRepository.class), false,
+            1024L, 2048L, 1024L, 2048L, "");
+
+        assertThatThrownBy(() -> database.transaction.execute(ignored ->
+            service.applyStaleLedgerRetirement(41L, 7L, 9L, "isolated ownership rejection")))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_PROJECT_BUSY");
+        verify(jdbcTemplate, never()).query(anyString(), any(SqlParameterSource.class), any(RowMapper.class));
+        verify(jdbcTemplate, never()).update(anyString(), any(SqlParameterSource.class));
+        verify(jdbcTemplate, never()).update(anyString(), any(SqlParameterSource.class), any(KeyHolder.class));
+        verifyNoInteractions(audit);
+    }
+
+    private void stubFenceReads(NamedParameterJdbcTemplate jdbcTemplate, List<String> queries) {
+        when(jdbcTemplate.queryForList(anyString(), anyMap(), eq(Long.class))).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            Map<String, ?> parameters = invocation.getArgument(1);
+            queries.add(sql);
+            if (sql.startsWith("SELECT project_id FROM data_file_source_governance_items")) return List.of(11L);
+            return database.jdbc.queryForList(sql, parameters, Long.class);
+        });
+        when(jdbcTemplate.queryForList(anyString(), anyMap(), eq(String.class))).thenAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            Map<String, ?> parameters = invocation.getArgument(1);
+            queries.add(sql);
+            return database.jdbc.queryForList(sql, parameters, String.class);
+        });
     }
 
     private ResultSet governanceItem() throws Exception {
