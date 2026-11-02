@@ -8,13 +8,13 @@
       @click.stop
       @dblclick.stop
     >
-      <Warning aria-hidden="true" />
+      <WarnTriangleFilled aria-hidden="true" />
     </button>
   </el-tooltip>
 </template>
 
 <script setup lang="ts">
-import { Warning } from '@element-plus/icons-vue';
+import { WarnTriangleFilled } from '@element-plus/icons-vue';
 import { hasUnfinishedContentScan } from '../../../../../packages/file-manager-ui/src/content-safety';
 
 defineProps<{ file: unknown }>();
