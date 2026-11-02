@@ -1105,7 +1105,7 @@ public class StorageMigrationApplicationService {
             scan.latestFailureReason(),
             scan.issues(),
             List.of(
-                "对象实体校验使用对象存储 SDK 完成 stat、大小和最小 Range 读取，不读取文件正文。",
+                "对象实体校验使用对象存储 SDK 完成 stat、大小和最小 Range 读取，不代表完整正文安全检查。",
                 "响应只返回脱敏状态，不返回底层对象定位信息或真实路径。"
             )
         );
@@ -5823,8 +5823,9 @@ public class StorageMigrationApplicationService {
     private List<String> objectificationRunWarnings() {
         return new ArrayList<>(List.of(
             "M3G-7R 全项目对象化跑批只复制对象存储副本，不移动、不删除、不重命名、不覆盖 NAS 原文件。",
-            "本轮不读取文件正文，不写语义索引，不触发 Hermes 或 BIM 解析。",
-            "执行受硬上限保护：最多 5 个项目、总 200 个文件、总 2GB、单文件 500MB、连续 3 批。"
+            "对象化会读取 NAS 正文完成安全检查与一致性校验，不写语义索引，不触发 Hermes 或 BIM 解析。",
+            "执行受硬上限保护：最多 5 个项目、总 200 个文件、总 2GB、单文件 500MB、连续 3 批。",
+            "跑批上限不代表扫描能力，超出当前安全检查能力的文件不会发布。"
         ));
     }
 
@@ -5903,43 +5904,19 @@ public class StorageMigrationApplicationService {
             }
             validateLifecycle(file);
             validateSize(file, config.maxFileSizeBytes());
-            String targetBucket = storageService.defaultBucketFor(targetProvider);
-            if (!objectLocationAligned(row, targetProvider, targetBucket) && hasText(row.objectKey())) {
-                StorageService.ObjectProbeResult existingTarget = storageService.probeObject(
-                    targetProvider, targetBucket, row.objectKey(), row.expectedSizeBytes());
-                if (existingTarget.verified()) {
-                    StorageService.ObjectMirrorResult mirror = new StorageService.ObjectMirrorResult(
-                        targetProvider,
-                        targetBucket,
-                        row.objectKey(),
-                        existingTarget.etag(),
-                        hasText(row.checksum()) ? row.checksum() : file.checksum(),
-                        hasText(row.contentType()) ? row.contentType() : "application/octet-stream",
-                        row.expectedSizeBytes(),
-                        hasText(row.sourceProvider()) ? row.sourceProvider() : "NAS",
-                        row.sourceUriDigest(),
-                        row.sourcePathDigest(),
-                        Instant.now()
-                    );
-                    Long objectId = upsertStorageObject(mirror, userId);
-                    Long objectVersionId = upsertFileObjectVersion(
-                        file, objectId, mirror, userId);
-                    projectObjectifiedRevision(file, mirror, userId, objectVersionId);
-                    updateFileChecksum(file.fileId(), mirror.checksum(), userId);
-                    auditMigrationFile(projectId, row.fileId(), userId,
-                        "storage.integrity.repair.completed", "ADOPTED_EXISTING_OBJECT");
-                    return new IntegrityRepairResult(true,
-                        toIntegrityIssue(row, "REPAIRED", "对象实体已在当前 NAS 侧 MinIO 验证并重新挂接。", true));
+            StorageService.ObjectMirrorResult mirror;
+            try (var safety = prepareMirrorContent(file,userId,null,null,true)) {
+                mirror=storageService.mirrorNasFileToObject(file,targetProvider,safety);
+                safety.proof().requireSameMirror(mirror);
+                StorageService.ObjectProbeResult repairedProbe=storageService.probeObject(
+                    mirror.provider(),mirror.bucket(),mirror.objectKey(),mirror.sizeBytes());
+                if(!repairedProbe.verified()) {
+                    throw new BusinessException("STORAGE_INTEGRITY_REPAIR_VERIFY_FAILED",
+                        "修复后对象实体仍不可验证",HttpStatus.PRECONDITION_FAILED);
                 }
+                safety.requireCurrentSource();
             }
-            StorageService.ObjectMirrorResult mirror = storageService.mirrorNasFileToObject(file, targetProvider);
-            Long objectId = publishMirroredObject(file, mirror, userId);
-            StorageService.ObjectProbeResult repairedProbe = storageService.probeObject(
-                mirror.provider(), mirror.bucket(), mirror.objectKey(), mirror.sizeBytes());
-            if (!repairedProbe.verified()) {
-                throw new BusinessException("STORAGE_INTEGRITY_REPAIR_VERIFY_FAILED",
-                    "修复后对象实体仍不可验证", HttpStatus.PRECONDITION_FAILED);
-            }
+            publishMirroredObject(file,mirror,userId);
             auditMigrationFile(projectId, row.fileId(), userId, "storage.integrity.repair.completed", "REPAIRED");
             return new IntegrityRepairResult(true,
                 toIntegrityIssue(row, "REPAIRED", "对象实体已重新复制到当前 NAS 侧 MinIO。", true));
@@ -6598,12 +6575,12 @@ public class StorageMigrationApplicationService {
                 return;
             }
             StorageService.ObjectMirrorResult mirror;
-            try (var safety = verifyRecoveredGeneration(file, userId, batchId, rowId)) {
-                mirror = safety==null?storageService.mirrorNasFileToObject(file,targetProvider)
-                    :storageService.mirrorNasFileToObject(file,targetProvider,safety);
-                if(safety!=null)safety.proof().requireSameMirror(mirror);
+            try (var safety = prepareMirrorContent(file,userId,batchId,rowId,false)) {
+                mirror=storageService.mirrorNasFileToObject(file,targetProvider,safety);
+                safety.proof().requireSameMirror(mirror);
+                safety.requireCurrentSource();
             }
-            Long objectId = publishMirroredObject(file, mirror, userId);
+            Long objectId=publishMirroredObject(file,mirror,userId);
             boolean reused = mirror.reusedStorageObjectId() != null;
             String resultCode = reused ? "REUSED_PROJECT_OBJECT" : "MIRRORED";
             String resultMessage = reused
@@ -6622,24 +6599,24 @@ public class StorageMigrationApplicationService {
         }
     }
 
-    private NasGenerationContentSafetyVerifier.VerifiedContent verifyRecoveredGeneration(
-        FileAssetResponse file, Long userId, Long batchId, Long rowId
+    private NasGenerationContentSafetyVerifier.VerifiedContent prepareMirrorContent(
+        FileAssetResponse file, Long userId, Long batchId, Long rowId, boolean integrityRepair
     ) {
-        Boolean failedHistory = jdbcTemplate.queryForObject("""
-            SELECT EXISTS (SELECT 1 FROM data_object_migration_tasks
-              WHERE project_id=:projectId AND file_id=:fileId AND deleted=0 AND migration_status='FAILED')
-            """,new MapSqlParameterSource("projectId",file.projectId()).addValue("fileId",file.fileId()),Boolean.class);
-        if (!Boolean.TRUE.equals(failedHistory)) return null;
         if (generationContentSafety == null) throw new BusinessException("STORAGE_CONTENT_SCANNER_UNAVAILABLE",
             "源内容安全校验未就绪，本次不会发布新版本。",HttpStatus.PRECONDITION_FAILED);
-        var content = generationContentSafety.prepare(file.projectId(),file.fileId());
+        var content=integrityRepair?generationContentSafety.prepareForRepair(file.projectId(),file.fileId())
+            :generationContentSafety.prepare(file.projectId(),file.fileId());
         var safety = content.proof();
         try {
+        Map<String,Object> details=new LinkedHashMap<>();
+        if(batchId!=null)details.put("taskBatchId",batchId);
+        if(rowId!=null)details.put("taskRowId",rowId);
+        details.put("sourceBindingId",safety.sourceBindingId());details.put("sourceRowVersion",safety.sourceRowVersion());
+        details.put("sizeBytes",safety.sizeBytes());details.put("checksum",safety.checksum());
+        details.put("scanner","CLAMAV");details.put("observedAt",safety.observedAt().toString());
+        details.put("purpose",integrityRepair?"INTEGRITY_REPAIR":"GENERATION");
         auditLogApplicationService.record(file.projectId(),MODULE_CODE,"storage.objectification.content-safety.verified",
-            "FILE",String.valueOf(file.fileId()),userId,Map.of("taskBatchId",batchId,"taskRowId",rowId,
-                "sourceBindingId",safety.sourceBindingId(),"sourceRowVersion",safety.sourceRowVersion(),
-                "sizeBytes",safety.sizeBytes(),"checksum",safety.checksum(),"scanner","CLAMAV",
-                "observedAt",safety.observedAt().toString()));
+            "FILE",String.valueOf(file.fileId()),userId,details);
         return content;
         } catch(RuntimeException failure) {
             try {content.close();}catch(java.io.IOException closeFailure){failure.addSuppressed(closeFailure);}

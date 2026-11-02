@@ -60,6 +60,14 @@ public class NasGenerationContentSafetyVerifier {
     }
 
     public VerifiedContent prepare(long projectId, long fileId) {
+        return prepare(projectId,fileId,false);
+    }
+
+    public VerifiedContent prepareForRepair(long projectId, long fileId) {
+        return prepare(projectId,fileId,true);
+    }
+
+    private VerifiedContent prepare(long projectId, long fileId, boolean integrityRepair) {
         require("CLAMAV".equalsIgnoreCase(scannerProperties.getScannerMode()), "STORAGE_CONTENT_SCANNER_UNAVAILABLE");
         var rows=jdbc.queryForList("""
             SELECT source.id,source.row_version,source.source_locator,source.size_bytes,source.source_mtime_millis,
@@ -74,8 +82,10 @@ public class NasGenerationContentSafetyVerifier {
             WHERE source.file_id=:fileId AND source.project_id=:projectId AND source.deleted=0
               AND source.source_state='SOURCE_ACTIVE' AND source.authority_mode='NAS_SOURCE'
               AND source.source_provider='NAS' AND source.stable_observation_count>=2
-              AND source.content_state IN ('NEW_CONTENT_READY','CONTENT_CHANGE_READY')
-            """,new MapSqlParameterSource("projectId",projectId).addValue("fileId",fileId));
+              AND (source.content_state IN ('NEW_CONTENT_READY','CONTENT_CHANGE_READY')
+                OR (:integrityRepair=TRUE AND source.content_state='IN_SYNC'))
+            """,new MapSqlParameterSource("projectId",projectId).addValue("fileId",fileId)
+                .addValue("integrityRepair",integrityRepair));
         require(rows.size()==1,"STORAGE_CONTENT_SOURCE_NOT_READY");
         Map<String,Object> source=rows.getFirst();
         long size=number(source,"size_bytes");
@@ -142,7 +152,7 @@ public class NasGenerationContentSafetyVerifier {
                 channel.position(0);
                 // Keep only the read-only descriptor; NAS replacement cannot replace this payload.
                 Files.delete(replay);
-                return new VerifiedContent(projectId,fileId,proof,contentType,channel,
+                return new VerifiedContent(projectId,fileId,proof,contentType,integrityRepair,channel,
                     ()->requireCurrentSource(root,file,before,proof));
             } catch(Exception failure) { channel.close();throw failure; }
             } finally { Files.deleteIfExists(replay); }
@@ -187,17 +197,20 @@ public class NasGenerationContentSafetyVerifier {
         private final long fileId;
         private final Proof proof;
         private final String contentType;
+        private final boolean integrityRepair;
         private final FileChannel channel;
         private final Runnable sourceGuard;
         private boolean opened;
 
-        private VerifiedContent(long projectId,long fileId,Proof proof,String contentType,
+        private VerifiedContent(long projectId,long fileId,Proof proof,String contentType,boolean integrityRepair,
             FileChannel channel,Runnable sourceGuard) {
             this.projectId=projectId;this.fileId=fileId;this.proof=proof;this.contentType=contentType;
+            this.integrityRepair=integrityRepair;
             this.channel=channel;this.sourceGuard=sourceGuard;
         }
         public Proof proof(){return proof;}
         public String contentType(){return contentType;}
+        public boolean integrityRepair(){return integrityRepair;}
         public void requireTarget(long projectId,long fileId,long bindingId,long rowVersion,long size,long mtime) {
             require(channel.isOpen() && this.projectId==projectId && this.fileId==fileId
                 && proof.sourceBindingId()==bindingId && proof.sourceRowVersion()==rowVersion

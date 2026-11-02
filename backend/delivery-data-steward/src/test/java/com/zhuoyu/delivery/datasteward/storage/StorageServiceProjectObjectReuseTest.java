@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.FileAssetResponse;
 import io.minio.GetObjectResponse;
@@ -32,6 +33,17 @@ class StorageServiceProjectObjectReuseTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void anUnverifiedMirrorFailsBeforeProviderOrSourceLookup() {
+        var jdbc=mock(NamedParameterJdbcTemplate.class);
+        var service=new StorageService(new StorageProperties(),jdbc);
+        var file=mock(FileAssetResponse.class);
+        assertThatThrownBy(()->service.mirrorNasFileToObject(file,"MINIO"))
+            .isInstanceOfSatisfying(com.zhuoyu.delivery.shared.exception.BusinessException.class,
+                failure->assertThat(failure.getCode()).isEqualTo("STORAGE_CONTENT_SCANNER_UNAVAILABLE"));
+        verifyNoInteractions(jdbc,file);
+    }
 
     @Test
     void recoveryDoesNotOverwriteOrDeleteAnExistingUnverifiedObject() throws Exception {
@@ -67,6 +79,29 @@ class StorageServiceProjectObjectReuseTest {
 
     @Test
     void sameProjectFullShaObjectIsReusedWithoutUploadOrDelete() throws Exception {
+        reuseObject("NEW_CONTENT_READY",false);
+    }
+
+    @Test
+    void anExplicitRepairProofCanReuseTheExactInSyncContent() throws Exception {
+        reuseObject("IN_SYNC",true);
+    }
+
+    @Test
+    void ordinaryProofCannotEnableInSyncRepair() throws Exception {
+        reuseObject("IN_SYNC",false);
+    }
+
+    @Test
+    void repairProofCannotReplaceDifferentLedgerContent() throws Exception {
+        reuseObject("IN_SYNC",true,false);
+    }
+
+    private void reuseObject(String sourceState,boolean integrityRepair) throws Exception {
+        reuseObject(sourceState,integrityRepair,true);
+    }
+
+    private void reuseObject(String sourceState,boolean integrityRepair,boolean matchingLedger) throws Exception {
         byte[] content = "same-object-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         Path source = tempDir.resolve("independent-copy.rvt");
         Files.write(source, content);
@@ -94,7 +129,9 @@ class StorageServiceProjectObjectReuseTest {
             String sql = invocation.getArgument(0);
             RowMapper<?> mapper = invocation.getArgument(2);
             if (sql.contains("FROM data_file_source_bindings binding")) {
-                return List.of(mapper.mapRow(sourceBinding(source, mtime, content.length), 0));
+                var binding=sourceBinding(source,mtime,content.length);
+                when(binding.getString("content_state")).thenReturn(sourceState);
+                return List.of(mapper.mapRow(binding,0));
             }
             if (sql.contains("SELECT DISTINCT object.id")) {
                 return List.of(mapper.mapRow(reusableObject(), 0));
@@ -132,9 +169,27 @@ class StorageServiceProjectObjectReuseTest {
         when(file.fileId()).thenReturn(91L);
         when(file.projectId()).thenReturn(11L);
         when(file.fileName()).thenReturn("independent-copy.rvt");
+        when(file.checksum()).thenReturn(matchingLedger?checksum:"b".repeat(64));
+        when(file.sizeBytes()).thenReturn((long)content.length);
+
+        var verified=mock(com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.VerifiedContent.class);
+        when(verified.proof()).thenReturn(new com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.Proof(
+            71,4,content.length,mtime,checksum,java.time.Instant.now()));
+        when(verified.contentType()).thenReturn("application/octet-stream");
+        when(verified.integrityRepair()).thenReturn(integrityRepair);
+
+        if("IN_SYNC".equals(sourceState) && (!integrityRepair || !matchingLedger)) {
+            String code=integrityRepair?"STORAGE_CONTENT_SOURCE_CHANGED":"STORAGE_SOURCE_NOT_READY";
+            assertThatThrownBy(()->service.mirrorNasFileToObject(file,"MINIO",verified))
+                .isInstanceOfSatisfying(com.zhuoyu.delivery.shared.exception.BusinessException.class,
+                    failure->assertThat(failure.getCode()).isEqualTo(code));
+            verify(client,never()).getObject(any());verify(client,never()).putObject(any());
+            verify(client,never()).removeObject(any());
+            return;
+        }
 
         StorageService.ObjectMirrorResult result =
-            service.mirrorNasFileToObject(file, "MINIO");
+            service.mirrorNasFileToObject(file, "MINIO", verified);
 
         assertThat(result.reusedStorageObjectId()).isEqualTo(81L);
         assertThat(result.checksum()).isEqualTo(checksum);

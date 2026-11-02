@@ -757,29 +757,37 @@ public class StorageService implements ObjectificationReadPort {
 
     public ObjectMirrorResult mirrorNasFileToObject(FileAssetResponse file, String targetProvider,
         com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.VerifiedContent verified) {
+        if (verified == null) {
+            throw new BusinessException("STORAGE_CONTENT_SCANNER_UNAVAILABLE",
+                "缺少源内容安全证明，本次不会建立对象镜像。", HttpStatus.PRECONDITION_FAILED);
+        }
         String providerCode = normalizeTargetProvider(targetProvider);
         ObjectStorageProvider provider = providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
-        NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId());
+        NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId(),verified.integrityRepair());
         StorageReference sourceReference = new StorageReference(
             "NAS", null, null, binding.sourceLocator());
         Path sourcePath = resolveNasPath(sourceReference);
         SourceFileSnapshot before = sourceFileSnapshot(sourcePath);
         assertSourceSnapshotMatches(binding, before);
-        if(verified!=null){
-            verified.requireTarget(file.projectId(),file.fileId(),binding.id(),binding.rowVersion(),
-                binding.sizeBytes(),binding.sourceMtimeMillis());
-            verified.requireCurrentSource();
+        verified.requireTarget(file.projectId(),file.fileId(),binding.id(),binding.rowVersion(),
+            binding.sizeBytes(),binding.sourceMtimeMillis());
+        if("IN_SYNC".equals(binding.contentState()) && verified.integrityRepair()
+            && (file.sizeBytes()==null || file.sizeBytes()!=verified.proof().sizeBytes()
+                || !verified.proof().checksum().equalsIgnoreCase(file.checksum()))) {
+            throw new BusinessException("STORAGE_CONTENT_SOURCE_CHANGED",
+                "修复源与当前文件内容不一致，本次不会建立对象镜像。",HttpStatus.PRECONDITION_FAILED);
         }
-        String checksum = verified==null?sha256File(sourcePath):verified.proof().checksum();
+        verified.requireCurrentSource();
+        String checksum = verified.proof().checksum();
         assertSourceSnapshotUnchanged(sourcePath, before);
         Long sizeBytes = before.sizeBytes();
-        String contentType = verified==null?detectNasContentType(sourcePath, file):verified.contentType();
+        String contentType = verified.contentType();
         ReusableProjectObject reusable = reusableProjectObject(
             file.projectId(), file.fileId(), provider, checksum, sizeBytes);
         if (reusable != null) {
             assertSourceSnapshotUnchanged(sourcePath, before);
-            if(verified!=null)verified.requireCurrentSource();
+            verified.requireCurrentSource();
             return new ObjectMirrorResult(
                 providerCode,
                 reusable.bucket(),
@@ -809,7 +817,7 @@ public class StorageService implements ObjectificationReadPort {
                     provider.client(), bucket, objectKey);
                 assertSourceSnapshotUnchanged(sourcePath, before);
                 if (checksum.equalsIgnoreCase(existingChecksum)) {
-                    if(verified!=null)verified.requireCurrentSource();
+                    verified.requireCurrentSource();
                     return new ObjectMirrorResult(
                         providerCode,
                         bucket,
@@ -829,11 +837,11 @@ public class StorageService implements ObjectificationReadPort {
                     );
                 }
             }
-            if(verified!=null && !existing.missing()) {
+            if(!existing.missing()) {
                 throw new BusinessException("STORAGE_MIGRATION_VERIFY_FAILED",
                     "目标对象已存在但未通过校验，本次不会覆盖或删除。",HttpStatus.PRECONDITION_FAILED);
             }
-            try (InputStream inputStream = verified==null?Files.newInputStream(sourcePath):verified.openUploadStream()) {
+            try (InputStream inputStream = verified.openUploadStream()) {
                 multipartUploadPolicy.upload(
                     provider.client(), bucket, objectKey, contentType, inputStream, sizeBytes);
             }
@@ -854,7 +862,7 @@ public class StorageService implements ObjectificationReadPort {
             }
             verifyMinimalRange(provider.client(), bucket, objectKey, stat.size());
             assertSourceSnapshotUnchanged(sourcePath, before);
-            if(verified!=null)verified.requireCurrentSource();
+            verified.requireCurrentSource();
             Instant verifiedAt = Instant.now();
             return new ObjectMirrorResult(
                 providerCode,
@@ -5052,7 +5060,7 @@ public class StorageService implements ObjectificationReadPort {
         }
     }
 
-    private NasSourceSnapshot requireObjectificationSourceSnapshot(Long fileId) {
+    private NasSourceSnapshot requireObjectificationSourceSnapshot(Long fileId,boolean explicitRepair) {
         NasSourceSnapshot binding = sourceSnapshot(fileId);
         if (binding == null) {
             throw new BusinessException(
@@ -5079,7 +5087,8 @@ public class StorageService implements ObjectificationReadPort {
                 HttpStatus.PRECONDITION_FAILED);
         }
         boolean repairRequired = activeObjectRepairRequired(fileId);
-        if (!repairRequired
+        boolean inSyncRepair=explicitRepair && "IN_SYNC".equals(binding.contentState());
+        if (!repairRequired && !inSyncRepair
             && !List.of("NEW_CONTENT_READY", "CONTENT_CHANGE_READY")
                 .contains(binding.contentState())) {
             throw new BusinessException(
@@ -5857,18 +5866,6 @@ public class StorageService implements ObjectificationReadPort {
             HttpStatus.PRECONDITION_FAILED);
     }
 
-    private String detectNasContentType(Path path, FileAssetResponse file) {
-        try {
-            String probed = Files.probeContentType(path);
-            if (hasText(probed)) {
-                return probed;
-            }
-        } catch (IOException ignored) {
-            // Fall back by extension below.
-        }
-        return contentTypeFrom(null, file);
-    }
-
     private String detectLegacyNasContentType(Path path, String fileName) {
         try {
             String probed = Files.probeContentType(path);
@@ -6143,14 +6140,6 @@ public class StorageService implements ObjectificationReadPort {
                 .build());
         } catch (Exception ignored) {
             // A failed, uncommitted write is never made visible by database metadata.
-        }
-    }
-
-    private String sha256File(Path path) {
-        try (InputStream inputStream = Files.newInputStream(path)) {
-            return sha256Stream(inputStream);
-        } catch (IOException exception) {
-            throw new BusinessException("ASSET_FILE_NOT_READABLE", "文件不存在或不可读取", HttpStatus.PRECONDITION_FAILED);
         }
     }
 
