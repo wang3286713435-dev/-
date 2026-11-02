@@ -11,6 +11,22 @@ import org.junit.jupiter.api.Test;
 
 class NasCopyCleanupObjectPortTest {
     @Test
+    void aLiveAdmissionFailureDoesNotExposeItsPrivateLocatorOrCause() {
+        var target = new NasCopyCleanupObjectPort.Target(1,"MINIO","cleanup-fixture","private/key",
+            "version-one","fixture-etag","a".repeat(64),3);
+        Instant now = Instant.parse("2026-11-02T00:00:00Z");
+        var permit = new NasCopyCleanupObjectPort.DeletePermit(target,now.plusSeconds(30),
+            Clock.fixed(now,ZoneOffset.UTC),() -> {
+                throw new IllegalStateException("private/key?credential=secret",
+                    new IllegalArgumentException("private-source-path"));
+            });
+        assertThatThrownBy(() -> permit.begin(target))
+            .hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_ADMISSION_REJECTED")
+            .hasNoCause()
+            .satisfies(failure -> assertThat(failure.getMessage()).doesNotContain("private", "secret"));
+    }
+
+    @Test
     void deletionCapabilityIsExactSingleUseAndDoesNotSerializeItsLocator() throws Exception {
         var target = new NasCopyCleanupObjectPort.Target(1,"MINIO","cleanup-fixture","private/key",
             "version-one","fixture-etag","a".repeat(64),3);

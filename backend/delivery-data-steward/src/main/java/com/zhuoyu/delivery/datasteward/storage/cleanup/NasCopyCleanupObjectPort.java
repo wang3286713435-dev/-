@@ -64,7 +64,11 @@ public interface NasCopyCleanupObjectPort {
             NasCopyCleanupPolicy.require(!used.get(),"NAS_COPY_DELETE_PERMIT_USED");
             NasCopyCleanupPolicy.require(target.equals(supplied) && clock.instant().isBefore(expiresAt),
                 "NAS_COPY_DELETE_PERMIT_INVALID");
-            liveAdmission.run();
+            try {
+                liveAdmission.run();
+            } catch (RuntimeException rejected) {
+                throw NasCopyCleanupPolicy.rejected("NAS_COPY_DELETE_ADMISSION_REJECTED");
+            }
             NasCopyCleanupPolicy.require(clock.instant().isBefore(expiresAt),"NAS_COPY_DELETE_PERMIT_INVALID");
         }
 
