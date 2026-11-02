@@ -7,6 +7,9 @@ import com.zhuoyu.delivery.datasteward.fieldupload.FieldUploadDocumentTypeDetect
 import com.zhuoyu.delivery.datasteward.nas.intake.content.NasIntakeClamAvScanner;
 import com.zhuoyu.delivery.datasteward.nas.intake.content.NasIntakeScannerProperties;
 import com.zhuoyu.delivery.datasteward.nas.intake.content.NasProjectContentTypeDetector;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.AdmittedRoot;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.Kind;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.ResumableNasInventoryReader.Entry;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.FilterInputStream;
@@ -14,6 +17,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -24,6 +28,7 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -87,7 +92,18 @@ public class NasGenerationContentSafetyVerifier {
         return prepare(projectId,fileId,false,true);
     }
 
+    /** Production Worker entry point: bind every read to this run's admitted root and inventory node. */
+    public VerifiedContent prepareForIntake(long projectId,long fileId,AdmittedRoot admitted,Entry entry) {
+        require(admitted!=null && entry!=null,"STORAGE_CONTENT_SOURCE_CHANGED");
+        return prepare(projectId,fileId,false,true,admitted,entry);
+    }
+
     private VerifiedContent prepare(long projectId, long fileId, boolean integrityRepair, boolean projectIntake) {
+        return prepare(projectId,fileId,integrityRepair,projectIntake,null,null);
+    }
+
+    private VerifiedContent prepare(long projectId,long fileId,boolean integrityRepair,boolean projectIntake,
+        AdmittedRoot admitted,Entry entry) {
         long maximumBytes=MAX_BYTES;
         if(projectIntake) {
             require(intakeScanner!=null && intakeScanner.qualifiedMaxBytes()>0,"STORAGE_CONTENT_SCANNER_UNQUALIFIED");
@@ -121,9 +137,14 @@ public class NasGenerationContentSafetyVerifier {
         Path file=Path.of(source.get("source_locator").toString()).toAbsolutePath().normalize();
         require(file.startsWith(root) && !file.equals(root),"STORAGE_CONTENT_SOURCE_NOT_READY");
         try {
+            FrozenIntakeBinding frozen=admitted==null?null:FrozenIntakeBinding.capture(admitted,entry,root,file);
+            if(frozen!=null) {
+                require(size==entry.sizeBytes() && number(source,"source_mtime_millis")==entry.modifiedAt().toEpochMilli(),
+                    "STORAGE_CONTENT_SOURCE_CHANGED");
+            }
             var store=Files.getFileStore(root);
             SameContentReadRepairVerifier.requireTrustedMount(store.name(),store.type(),storeDigest,allowLocal);
-            var before=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            var before=frozen==null?Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS):frozen.fileAttributes();
             require(before.isRegularFile() && before.fileKey()!=null && before.size()==size
                 && before.lastModifiedTime().toMillis()==number(source,"source_mtime_millis"),"STORAGE_CONTENT_SOURCE_CHANGED");
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
@@ -132,7 +153,7 @@ public class NasGenerationContentSafetyVerifier {
             Files.createDirectories(temporaryDirectory);
             Path replay=Files.createTempFile(temporaryDirectory,"nas-generation-",".bin");
             try {
-            try (var input=new FilterInputStream(openSource(root,file,size,before.lastModifiedTime().toMillis(),maxBytes,projectIntake)) {
+            try (var input=new FilterInputStream(openSource(root,file,size,before.lastModifiedTime().toMillis(),maxBytes,projectIntake,frozen)) {
                 @Override public int read() throws IOException {
                     int value=in.read();
                     if(value>=0){digest.update((byte)value);count[0]++;}
@@ -177,6 +198,7 @@ public class NasGenerationContentSafetyVerifier {
             var after=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
             require(before.fileKey().equals(after.fileKey()) && after.size()==size
                 && before.lastModifiedTime().equals(after.lastModifiedTime()),"STORAGE_CONTENT_SOURCE_CHANGED");
+            if(frozen!=null)frozen.requireCurrent(root,file);
             String checksum=HexFormat.of().formatHex(digest.digest());
             if(projectIntake && "IN_SYNC".equals(source.get("content_state"))) {
                 Object currentChecksum=source.get("current_file_checksum");
@@ -192,28 +214,98 @@ public class NasGenerationContentSafetyVerifier {
                 // Keep only the read-only descriptor; NAS replacement cannot replace this payload.
                 Files.delete(replay);
                 return new VerifiedContent(projectId,fileId,proof,contentType,integrityRepair,projectIntake,archiveOnly,channel,
-                    ()->requireCurrentSource(root,file,before,proof,maxBytes,projectIntake));
+                    ()->requireCurrentSource(root,file,before,proof,maxBytes,projectIntake,frozen));
             } catch(Exception failure) { channel.close();throw failure; }
             } finally { Files.deleteIfExists(replay); }
         } catch(BusinessException failure) { throw failure; }
         catch(Exception failure) { throw unavailable(); }
     }
 
-    private InputStream openSource(Path root,Path file,long size,long mtime,long maxBytes,boolean projectIntake) throws IOException {
+    private InputStream openSource(Path root,Path file,long size,long mtime,long maxBytes,boolean projectIntake,FrozenIntakeBinding frozen) throws IOException {
+        if(frozen!=null)return reader.openForIntake(root,file,size,mtime,maxBytes,frozen.admitted().authority(),
+            frozen.authorityAttributes(),frozen.rootAttributes(),frozen.fileAttributes());
         return projectIntake ? reader.openForIntake(root,file,size,mtime,maxBytes) : reader.open(root,file,size,mtime,maxBytes);
     }
 
-    private void requireCurrentSource(Path root,Path file,BasicFileAttributes expected,Proof proof,long maxBytes,boolean projectIntake) {
+    private void requireCurrentSource(Path root,Path file,BasicFileAttributes expected,Proof proof,long maxBytes,boolean projectIntake,FrozenIntakeBinding frozen) {
         try {
+            if(frozen!=null)frozen.requireCurrent(root,file);
             var store=Files.getFileStore(root);
             SameContentReadRepairVerifier.requireTrustedMount(store.name(),store.type(),storeDigest,allowLocal);
             requireIdentity(file,expected);
-            try(var input=openSource(root,file,proof.sizeBytes(),proof.sourceMtimeMillis(),maxBytes,projectIntake)) {
+            try(var input=openSource(root,file,proof.sizeBytes(),proof.sourceMtimeMillis(),maxBytes,projectIntake,frozen)) {
                 require(proof.checksum().equals(hash(input)),"STORAGE_CONTENT_SOURCE_CHANGED");
             }
             requireIdentity(file,expected);
+            if(frozen!=null)frozen.requireCurrent(root,file);
         } catch(BusinessException failure) { throw failure; }
         catch(Exception failure) { throw unavailable(); }
+    }
+
+    /** Attributes are captured once, checked against frozen identities, and never replaced for native reads. */
+    private record FrozenIntakeBinding(AdmittedRoot admitted,Entry entry,BasicFileAttributes authorityAttributes,
+        BasicFileAttributes rootAttributes,BasicFileAttributes fileAttributes) {
+        static FrozenIntakeBinding capture(AdmittedRoot admitted,Entry entry,Path mapping,Path file) throws IOException {
+            require(admitted!=null && entry!=null && admitted.admissionId()!=null && !admitted.admissionId().isBlank()
+                && digest(admitted.authorityIdentity()) && digest(admitted.rootIdentity())
+                && admitted.storeName()!=null && !admitted.storeName().isBlank()
+                && admitted.storeType()!=null && !admitted.storeType().isBlank()
+                && canonical(admitted.authority()) && canonical(admitted.root())
+                && admitted.root().startsWith(admitted.authority()) && !admitted.root().equals(admitted.authority())
+                && admitted.root().equals(mapping),"STORAGE_CONTENT_SOURCE_CHANGED");
+            String relative=entry.relativePath();
+            require(entry.kind()==Kind.FILE && entry.exclusionReason()==null && entry.modifiedAt()!=null
+                && entry.sizeBytes()>=0 && digest(entry.identity()) && relative!=null && !relative.isEmpty()
+                && !relative.contains("\\") && !relative.contains("\0"),"STORAGE_CONTENT_SOURCE_CHANGED");
+            Path relativePath=Path.of(relative);
+            require(!relativePath.isAbsolute() && relativePath.normalize().equals(relativePath)
+                && relativePath.toString().equals(relative) && !relative.equals(".")
+                && java.util.stream.StreamSupport.stream(relativePath.spliterator(),false)
+                    .noneMatch(segment->segment.toString().equals("..") || segment.toString().equals("."))
+                && admitted.root().resolve(relativePath).equals(file),"STORAGE_CONTENT_SOURCE_CHANGED");
+            var authority=directoryAttributes(admitted.authority());
+            var project=directoryAttributes(admitted.root());
+            var attributes=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            require(attributes.isRegularFile() && !attributes.isSymbolicLink() && attributes.fileKey()!=null
+                && attributes.size()==entry.sizeBytes() && attributes.lastModifiedTime().toInstant().equals(entry.modifiedAt()),
+                "STORAGE_CONTENT_SOURCE_CHANGED");
+            for(Path path:List.of(admitted.authority(),admitted.root(),file)) {
+                var store=Files.getFileStore(path);
+                require(admitted.storeName().equals(store.name()) && admitted.storeType().equals(store.type()),
+                    "STORAGE_CONTENT_SOURCE_CHANGED");
+            }
+            var authorityId=PinnedNasSourceReader.parseIdentity(authority);
+            var rootId=PinnedNasSourceReader.parseIdentity(project);
+            var nodeId=PinnedNasSourceReader.parseIdentity(attributes);
+            require(authorityId.dev().equals(rootId.dev()) && rootId.dev().equals(nodeId.dev()),"STORAGE_CONTENT_SOURCE_CHANGED");
+            String authorityDigest=directoryDigest(admitted.storeName()+"\0"+admitted.storeType(),authority);
+            require(admitted.authorityIdentity().equals(authorityDigest)
+                && admitted.rootIdentity().equals(directoryDigest(authorityDigest,project))
+                && entry.identity().equals(shaText("nas-intake-node-v1\0"+admitted.rootIdentity()+"\0"+nodeId.dev()+"\0"+nodeId.ino())),
+                "STORAGE_CONTENT_SOURCE_CHANGED");
+            return new FrozenIntakeBinding(admitted,entry,authority,project,attributes);
+        }
+        void requireCurrent(Path root,Path file) throws IOException {
+            // Revalidation must not replace this record's original descriptor expectations.
+            capture(admitted,entry,root,file);
+        }
+        private static boolean canonical(Path path) throws IOException {
+            return path!=null && path.isAbsolute() && path.normalize().equals(path) && path.toRealPath().equals(path);
+        }
+        private static BasicFileAttributes directoryAttributes(Path path) throws IOException {
+            var attributes=Files.readAttributes(path,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            require(attributes.isDirectory() && !attributes.isSymbolicLink() && attributes.fileKey()!=null
+                && attributes.creationTime().toInstant().isAfter(Instant.EPOCH),"STORAGE_CONTENT_SOURCE_CHANGED");
+            return attributes;
+        }
+        private static boolean digest(String value){return value!=null && value.matches("[0-9a-f]{64}");}
+        private static String directoryDigest(String parent,BasicFileAttributes attributes) {
+            return shaText("nas-root-v1\0"+parent+"\0"+attributes.fileKey()+"\0"+attributes.creationTime().toInstant());
+        }
+        private static String shaText(String value) {
+            try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
+            catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+        }
     }
 
     private static void requireIdentity(Path file,BasicFileAttributes expected) throws IOException {

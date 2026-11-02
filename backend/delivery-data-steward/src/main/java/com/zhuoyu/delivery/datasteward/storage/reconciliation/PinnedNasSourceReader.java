@@ -6,20 +6,26 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /** Uses POSIX directory descriptors on hosts where Java SecureDirectoryStream is unavailable. */
 @Component
 class PinnedNasSourceReader {
+
+    private static final Pattern UNIX_FILE_KEY = Pattern.compile("\\(dev=([0-9a-fA-F]{1,16}),ino=(0|[1-9][0-9]{0,19})\\)");
+    private static final BigInteger MAX_UNSIGNED_LONG = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
 
     private final ObjectMapper mapper;
     private final String helperPath;
@@ -52,6 +58,62 @@ class PinnedNasSourceReader {
         return open(root, file, size, mtimeMillis, maxBytes, true);
     }
 
+    /** Uses only the caller-validated frozen attributes, never a fresh pathname identity. */
+    InputStream openForIntake(Path root, Path file, long size, long mtimeMillis, long maxBytes,
+        Path authority, BasicFileAttributes authorityAttributes, BasicFileAttributes rootAttributes,
+        BasicFileAttributes fileAttributes) throws IOException {
+        require(root != null && file != null && authority != null
+            && authority.isAbsolute() && authority.normalize().equals(authority)
+            && root.isAbsolute() && root.normalize().equals(root) && root.startsWith(authority)
+            && file.isAbsolute() && file.normalize().equals(file) && file.startsWith(root) && !file.equals(root)
+            && size >= 0 && maxBytes > 0 && size <= maxBytes,
+            "READ_REPAIR_SOURCE_OUTSIDE_MAPPING");
+        require(authorityAttributes != null && authorityAttributes.isDirectory() && !authorityAttributes.isSymbolicLink()
+            && rootAttributes != null && rootAttributes.isDirectory() && !rootAttributes.isSymbolicLink()
+            && fileAttributes != null && fileAttributes.isRegularFile() && !fileAttributes.isSymbolicLink()
+            && fileAttributes.size() == size && fileAttributes.lastModifiedTime().toMillis() == mtimeMillis,
+            "READ_REPAIR_FROZEN_SOURCE_INVALID");
+        DeviceInode authorityIdentity = parseIdentity(authorityAttributes);
+        DeviceInode rootIdentity = parseIdentity(rootAttributes);
+        DeviceInode fileIdentity = parseIdentity(fileAttributes);
+        long mtimeNanos;
+        try {
+            var instant = fileAttributes.lastModifiedTime().toInstant();
+            mtimeNanos = Math.addExact(Math.multiplyExact(instant.getEpochSecond(), 1_000_000_000L), instant.getNano());
+        } catch (ArithmeticException overflow) {
+            throw SameContentReadRepairPolicy.rejected("READ_REPAIR_FROZEN_SOURCE_INVALID");
+        }
+        var request = new LinkedHashMap<String, Object>();
+        request.put("root", root.toString());
+        request.put("path", file.toString());
+        request.put("size", size);
+        request.put("mtimeMillis", mtimeMillis);
+        request.put("rootDev", rootIdentity.dev());
+        request.put("rootIno", rootIdentity.ino());
+        request.put("fileDev", fileIdentity.dev());
+        request.put("fileIno", fileIdentity.ino());
+        request.put("purpose", "PROJECT_INTAKE_FROZEN");
+        request.put("maxBytes", maxBytes);
+        request.put("authority", authority.toString());
+        request.put("authorityDev", authorityIdentity.dev());
+        request.put("authorityIno", authorityIdentity.ino());
+        request.put("mtimeNanos", mtimeNanos);
+        return launch(request, verifiedCode(helperPath, helperSha, false), verifiedCode(pythonPath, pythonSha, true));
+    }
+
+    static DeviceInode parseIdentity(BasicFileAttributes attributes) {
+        require(attributes != null && attributes.fileKey() != null, "READ_REPAIR_FROZEN_IDENTITY_INVALID");
+        var match = UNIX_FILE_KEY.matcher(attributes.fileKey().toString());
+        require(match.matches(), "READ_REPAIR_FROZEN_IDENTITY_INVALID");
+        BigInteger device = new BigInteger(match.group(1), 16);
+        BigInteger inode = new BigInteger(match.group(2), 10);
+        require(device.compareTo(MAX_UNSIGNED_LONG) <= 0 && inode.compareTo(MAX_UNSIGNED_LONG) <= 0,
+            "READ_REPAIR_FROZEN_IDENTITY_INVALID");
+        return new DeviceInode(device, inode);
+    }
+
+    record DeviceInode(BigInteger dev, BigInteger ino) { }
+
     private InputStream open(Path root, Path file, long size, long mtimeMillis, long maxBytes,
         boolean intake) throws IOException {
         Path helper = verifiedCode(helperPath, helperSha, false);
@@ -72,6 +134,10 @@ class PinnedNasSourceReader {
             request.put("purpose", "PROJECT_INTAKE");
             request.put("maxBytes", maxBytes);
         }
+        return launch(request, helper, python);
+    }
+
+    private InputStream launch(LinkedHashMap<String, Object> request, Path helper, Path python) throws IOException {
         byte[] payload = mapper.writeValueAsBytes(request);
         require(payload.length <= 16_384, "READ_REPAIR_SOURCE_SCOPE_TOO_LONG");
         ProcessBuilder builder = new ProcessBuilder(python.toString(), "-I", "-S", helper.toString());

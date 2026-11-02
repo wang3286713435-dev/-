@@ -26,7 +26,71 @@ def request_for(root, file):
                 fileDev=file_stat.st_dev, fileIno=file_stat.st_ino)
 
 
+def frozen_request_for(authority, root, file):
+    request = request_for(root, file)
+    authority_stat = authority.stat()
+    request.update(purpose="PROJECT_INTAKE_FROZEN", maxBytes=max(1, request["size"]),
+                   authority=str(authority), authorityDev=authority_stat.st_dev,
+                   authorityIno=authority_stat.st_ino, mtimeNanos=file.stat().st_mtime_ns)
+    return request
+
+
 class PinnedReadTest(unittest.TestCase):
+    def test_frozen_intake_rejects_replaced_authority_root_or_same_metadata_file(self):
+        helper = load_helper()
+        for target in ("authority", "root", "file"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary).resolve()
+                authority = base / "authority"
+                root = authority / "project"
+                root.mkdir(parents=True)
+                file = root / "file"
+                file.write_bytes(b"abc")
+                request = frozen_request_for(authority, root, file)
+                if target == "authority":
+                    authority.rename(base / "old-authority")
+                    authority.mkdir()
+                    (base / "old-authority" / "project").rename(root)
+                elif target == "root":
+                    root.rename(authority / "old-project")
+                    root.mkdir()
+                    (authority / "old-project" / "file").rename(file)
+                else:
+                    file.rename(root / "old-file")
+                    file.write_bytes(b"xyz")
+                    os.utime(file, ns=(request["mtimeNanos"], request["mtimeNanos"]))
+                with self.assertRaises(ValueError):
+                    helper.open_source(request)
+
+    def test_frozen_intake_checks_exact_nanoseconds(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as temporary:
+            authority = Path(temporary).resolve()
+            root = authority / "project"
+            root.mkdir()
+            file = root / "file"
+            file.write_bytes(b"abc")
+            os.utime(file, ns=(1700000000123456000, 1700000000123456000))
+            request = frozen_request_for(authority, root, file)
+            os.utime(file, ns=(1700000000123456001, 1700000000123456001))
+            self.assertEqual(file.stat().st_mtime_ns // 1_000_000, request["mtimeMillis"])
+            with self.assertRaises(ValueError):
+                helper.open_source(request)
+
+    def test_frozen_intake_supports_empty_large_and_authority_equal_to_root(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for size in (0, 100 * 1024 * 1024 + 1):
+                file = root / str(size)
+                with file.open("wb") as stream:
+                    stream.truncate(size)
+                descriptor = helper.open_source(frozen_request_for(root, root, file))
+                try:
+                    self.assertEqual(os.fstat(descriptor).st_size, size)
+                finally:
+                    os.close(descriptor)
+
     def test_intake_accepts_empty_and_large_files_but_legacy_keeps_its_bound(self):
         helper = load_helper()
         with tempfile.TemporaryDirectory() as temporary:

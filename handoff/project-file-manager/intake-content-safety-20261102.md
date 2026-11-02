@@ -4,7 +4,7 @@
 
 ## 接入 API
 
-`NasGenerationContentSafetyVerifier.prepareForIntake(projectId, fileId)` 返回原有不可由调用方构造的 `VerifiedContent`。调用方必须在 try-with-resources 范围内使用它；保留 `requireTarget(...)`、`requireCurrentSource()` 和一次性 `openUploadStream()`，不能绕过这些检查直接复制 NAS 内容。
+生产 Worker 必须使用 `NasGenerationContentSafetyVerifier.prepareForIntake(projectId, fileId, admittedRoot, inventoryEntry)`，返回原有不可由调用方构造的 `VerifiedContent`。无冻结参数重载仅保留供独立组件验证。调用方必须在 try-with-resources 范围内使用它；保留 `requireTarget(...)`、`requireCurrentSource()` 和一次性 `openUploadStream()`，不能绕过这些检查直接复制 NAS 内容。
 
 新入口支持 0B、无扩展名和未知类型，大小由专用扫描器的已确认容量限制。`prepare()` 和 `prepareForRepair()` 继续采用原有大小及类型规则。`IN_SYNC` 接入仅用于幂等复核：完整 NAS SHA-256 必须与当前 `data_file_resources.checksum` 一致；缺失或不一致均拒绝。
 
@@ -40,6 +40,10 @@
 
 目录相对 FD、O_NOFOLLOW、根/文件身份、读取前后大小与修改时间、完整 hash 及最终源复核保留。native 每次读取的 60 秒 alarm 保留；慢源超时应报告失败/重试，不能伪报成功。发布只持有扫描过且再次比对 hash 的只读 replay 描述符，随后移除临时路径。新 helper 及基础脚本必须作为一组部署并更新 SHA pin，不能只替换其中一个。
 
+冻结入口会核对本 run 的 authority/project root F1 identity、FileStore、source locator 与库存相对路径、size、精确纳秒时间和 `nas-intake-node-v1` 身份。将这一次已验证的 `BasicFileAttributes.fileKey` 解析为 unsigned dev/ino 后交给 native，而非在读取前重新捕捉路径身份。`PROJECT_INTAKE_FROZEN` 请求沿真实目录描述符核验 authority→root→file，并核验精确纳秒时间。后续 `sourceGuard` 重新检查冻结准入，但始终使用最初的预期属性读取；目录被同名目录替换不能成为新的可信源。
+
+冻结实现 helper SHA：base `807690dcf175d21f2c5992940b78e07160099e9da11c3eed812480a9b801ba30`；wrapper `86fb801716259ef6a36d28db2c47dc483c0a699758cf636917240dce26c1f554`。
+
 ## 已完成验证
 
 证据根：`/Users/vc/.zhuoyu-delivery/acceptance/project-file-manager-20261102`。
@@ -50,6 +54,7 @@
 - H1 验证未知无扩展名、0B 空 hash 与可读描述符、100 MiB + 1 完整源复核、IN_SYNC checksum 缺失/错误拒绝、未确认扫描器在 DB/NAS 读取前拒绝。
 - `intake-clamav-scanner/`：独立 JUnit、本地 TCP 假 daemon 验证总截止、写阻塞关闭、资格/版本错误、完整协议及错误分类。这不替代真实 daemon 测试。
 - 引擎版本/病毒库日更策略调整后，独立 scanner JUnit 28/28 通过；证据为 `intake-clamav-scanner/runs/20261102T084127.372192Z/`。此组是更新后的专项结果，不与此前 46 项重复相加。
+- 冻结身份修复后，H1 独立 JUnit 11/11（含新增6例），证据 `intake-frozen-source/runs/20261102T090245.328972Z/`；reader 独立 JUnit 9/9、native Python 11/11，证据 `intake-pinned-reader-frozen/`。包含完成库存后换项目根、换authority、同大小mtime换文件、同毫秒内纳秒变化、路径错配及0B。独立编译未写共享 Maven target。
 
 ## 真实隔离 daemon 验证
 

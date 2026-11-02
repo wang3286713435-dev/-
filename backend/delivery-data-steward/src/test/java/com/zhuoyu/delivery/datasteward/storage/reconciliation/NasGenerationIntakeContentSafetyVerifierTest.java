@@ -9,11 +9,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.datasteward.fieldupload.FieldContentSafetyScanner;
 import com.zhuoyu.delivery.datasteward.fieldupload.FieldUploadScannerProperties;
 import com.zhuoyu.delivery.datasteward.nas.intake.content.NasIntakeClamAvScanner;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.AdmittedRoot;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.Kind;
+import com.zhuoyu.delivery.datasteward.nas.intake.inventory.ResumableNasInventoryReader.Entry;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -121,6 +127,78 @@ class NasGenerationIntakeContentSafetyVerifierTest {
         assertCode(()->verifier().prepare(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
         assertCode(()->verifier().prepareForRepair(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
         assertCode(()->intakeVerifier(size-1).prepareForIntake(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+    }
+
+    private record FrozenSample(AdmittedRoot admission,Entry entry) { }
+
+    private FrozenSample frozenSample(boolean empty) throws Exception {
+        Path authority=root.resolve("authority");Path project=authority.resolve("A");Files.createDirectories(project);
+        Path sourceFile=project.resolve("business-data");Files.write(sourceFile,empty?new byte[0]:"stable-source".getBytes(StandardCharsets.UTF_8));
+        updateSourceFile(sourceFile);source.put("nas_path",project.toString());
+        var store=Files.getFileStore(authority);
+        String authorityId=directoryIdentity(store.name()+"\0"+store.type(),authority);
+        String rootId=directoryIdentity(authorityId,project);
+        var admission=new AdmittedRoot("isolated-admission",authority,project,authorityId,rootId,store.name(),store.type());
+        var attrs=Files.readAttributes(file,BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        String node=sha(("nas-intake-node-v1\0"+rootId+"\0"+Files.getAttribute(file,"unix:dev")+"\0"
+            +Files.getAttribute(file,"unix:ino")).getBytes(StandardCharsets.UTF_8));
+        return new FrozenSample(admission,new Entry("business-data",Kind.FILE,attrs.size(),attrs.lastModifiedTime().toInstant(),node,null));
+    }
+
+    private static String directoryIdentity(String parent,Path path) throws Exception {
+        var attrs=Files.readAttributes(path,BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        return sha(("nas-root-v1\0"+parent+"\0"+attrs.fileKey()+"\0"+attrs.creationTime().toInstant()).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test void frozenEmptySourceRetainsAdmissionThroughProofAndSourceGuard() throws Exception {
+        var frozen=frozenSample(true);
+        try(var content=intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),frozen.entry())) {
+            assertThat(content.proof().checksum()).isEqualTo(sha(new byte[0]));
+            content.requireCurrentSource();assertThat(content.openUploadStream().read()).isEqualTo(-1);
+        }
+    }
+
+    @Test void frozenFileReplacementWithSameBytesSizeAndMtimeIsRejected() throws Exception {
+        var frozen=frozenSample(false);var stamp=Files.getLastModifiedTime(file);byte[] bytes=Files.readAllBytes(file);
+        Files.move(file,file.resolveSibling("original"));Files.write(file,bytes);Files.setLastModifiedTime(file,stamp);
+        assertCode(()->intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),frozen.entry()),
+            "STORAGE_CONTENT_SOURCE_CHANGED");
+    }
+
+    @Test void frozenProjectRootReplacementCannotPublishASecondDirectory() throws Exception {
+        var frozen=frozenSample(false);var stamp=Files.getLastModifiedTime(file);byte[] bytes=Files.readAllBytes(file);
+        Files.move(frozen.admission().root(),root.resolve("original-project"));
+        Files.createDirectory(frozen.admission().root());Files.write(file,bytes);Files.setLastModifiedTime(file,stamp);
+        assertCode(()->intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),frozen.entry()),
+            "STORAGE_CONTENT_SOURCE_CHANGED");
+    }
+
+    @Test void frozenAuthorityReplacementAfterScanIsRejectedByTheRetainedSourceGuard() throws Exception {
+        var frozen=frozenSample(false);var stamp=Files.getLastModifiedTime(file);byte[] bytes=Files.readAllBytes(file);
+        try(var content=intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),frozen.entry())) {
+            content.requireCurrentSource();
+            Files.move(frozen.admission().authority(),root.resolve("original-authority"));
+            Files.createDirectories(frozen.admission().root());Files.write(file,bytes);Files.setLastModifiedTime(file,stamp);
+            assertCode(content::requireCurrentSource,"STORAGE_CONTENT_SOURCE_CHANGED");
+            assertThat(content.openUploadStream().readAllBytes()).isEqualTo(bytes);
+        }
+    }
+
+    @Test void frozenNanosecondChangeWithinSameMillisecondCannotPassTheInventoryBinding() throws Exception {
+        var frozen=frozenSample(false);var original=Files.getLastModifiedTime(file);
+        var instant=original.toInstant();long delta=instant.getNano()%1000000==999999?-1:1;
+        Files.setLastModifiedTime(file,FileTime.from(instant.plusNanos(delta)));
+        assertThat(Files.getLastModifiedTime(file).toMillis()).isEqualTo(original.toMillis());
+        assertThat(Files.getLastModifiedTime(file).toInstant()).isNotEqualTo(instant);
+        assertCode(()->intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),frozen.entry()),
+            "STORAGE_CONTENT_SOURCE_CHANGED");
+    }
+
+    @Test void frozenEntryPathMustMatchTheSourceBindingExactly() throws Exception {
+        var frozen=frozenSample(false);var entry=frozen.entry();
+        var wrong=new Entry("other",entry.kind(),entry.sizeBytes(),entry.modifiedAt(),entry.identity(),null);
+        assertCode(()->intakeVerifier(1000).prepareForIntake(512,103588,frozen.admission(),wrong),
+            "STORAGE_CONTENT_SOURCE_CHANGED");
     }
 
     private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call,String code) {

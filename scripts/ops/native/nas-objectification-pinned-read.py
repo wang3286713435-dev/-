@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 
-BASE_SHA256 = "0b203eb105eb7f6a69f1b7eab4f76dcf905507105fc5fa77d1cde179a069d9ce"
+BASE_SHA256 = "807690dcf175d21f2c5992940b78e07160099e9da11c3eed812480a9b801ba30"
 MAX_BYTES = 100 * 1024 * 1024
 
 
