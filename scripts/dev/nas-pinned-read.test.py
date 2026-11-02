@@ -36,6 +36,23 @@ def frozen_request_for(authority, root, file):
 
 
 class PinnedReadTest(unittest.TestCase):
+    def test_large_intake_deadline_scales_with_size_but_legacy_remains_sixty_seconds(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            file = root / "file"
+            file.write_bytes(b"abc")
+            request = request_for(root, file)
+            self.assertEqual(helper.read_deadline_seconds(request), 60)
+            request.update(purpose="PROJECT_INTAKE", maxBytes=32 * 1024**3,
+                           size=13 * 1024**3)
+            self.assertEqual(helper.read_deadline_seconds(request), 13 * 1024 + 60)
+            request["size"] = request["maxBytes"]
+            self.assertEqual(helper.read_deadline_seconds(request), 6 * 60 * 60)
+            request["maxBytes"] = True
+            with self.assertRaises(ValueError):
+                helper.read_deadline_seconds(request)
+
     def test_frozen_intake_rejects_replaced_authority_root_or_same_metadata_file(self):
         helper = load_helper()
         for target in ("authority", "root", "file"):

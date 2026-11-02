@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -73,10 +75,99 @@ class NasGenerationIntakeContentSafetyVerifierTest {
         source.put("content_state","NEW_CONTENT_READY");
     }
 
-    @Test void intakeRequiresQualifiedScannerBeforeReadingDatabaseOrNas() throws Exception {
-        assertCode(()->verifier().prepareForIntake(512,103588),"STORAGE_CONTENT_SCANNER_UNQUALIFIED");
-        assertCode(()->intakeVerifier(0).prepareForIntake(512,103588),"STORAGE_CONTENT_SCANNER_UNQUALIFIED");
-        verifyNoInteractions(jdbc,legacyScanner);
+    @ParameterizedTest
+    @ValueSource(strings={"NAS_INTAKE_CONTENT_ENCRYPTED","FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED","NAS_INTAKE_SCANNER_UNAVAILABLE","PARTIAL"})
+    void nonMaliciousIncompleteNasScansPublishOnlyNotScanned(String reason) throws Exception {
+        var verifier=verifier();var scanner=mock(NasIntakeClamAvScanner.class);
+        when(scanner.qualifiedMaxBytes()).thenReturn(1000L);
+        when(scanner.scan(any(),any(),any(),any())).thenAnswer(invocation->{
+            if(!"PARTIAL".equals(reason))((InputStream)invocation.getArgument(0)).transferTo(OutputStream.nullOutputStream());
+            return "PARTIAL".equals(reason)?FieldContentSafetyScanner.ScanResult.safe():
+                new FieldContentSafetyScanner.ScanResult(FieldContentSafetyScanner.Decision.UNAVAILABLE,reason,"isolated incomplete scan");
+        });
+        verifier.configureIntakeScanner(scanner);
+        try(var content=verifier.prepareForIntake(512,103588)) {
+            assertThat(content.scanState()).isEqualTo("NOT_SCANNED");assertThat(content.scannedAt()).isNull();
+            assertThat(content.proof().checksum()).isEqualTo(sha(Files.readAllBytes(file)));
+            content.requireCurrentSource();
+            assertThat(content.openUploadStream().readAllBytes()).isEqualTo(Files.readAllBytes(file));
+        }
+    }
+
+    @Test void missingQualificationCannotClaimSafeButDoesNotBlockVerifiedInternalNasIntake() throws Exception {
+        for(var verifier:List.of(verifier(),intakeVerifier(0))) {
+            try(var content=verifier.prepareForIntake(512,103588)) {
+                assertThat(content.scanState()).isEqualTo("NOT_SCANNED");assertThat(content.scannedAt()).isNull();
+                assertThat(content.proof().checksum()).isEqualTo(sha(Files.readAllBytes(file)));
+                assertThat(content.openUploadStream().readAllBytes()).isEqualTo(Files.readAllBytes(file));
+            }
+        }
+        verifyNoInteractions(legacyScanner);
+    }
+
+    @Test void oversizedIntakeHasExactBytesWithoutCreatingAWholeFileReplay() throws Exception {
+        byte[] expected=Files.readAllBytes(file);
+        try(var content=intakeVerifier(8).prepareForIntake(512,103588)) {
+            assertThat(content.proof().checksum()).isEqualTo(sha(expected));
+            assertThat(content.scanState()).isEqualTo("NOT_SCANNED");
+            assertThat(content.scannedAt()).isNull();
+            assertThat(Files.exists(properties.getTemporaryDirectory())).isFalse();
+            try(var input=content.openUploadStream()) {assertThat(input.readAllBytes()).isEqualTo(expected);}
+            content.requireCurrentSource();
+        }
+        verifyNoInteractions(legacyScanner);
+    }
+
+    @Test void oversizedUploadCannotSilentlySkipBytes() throws Exception {
+        try(var content=intakeVerifier(8).prepareForIntake(512,103588)) {
+            var input=content.openUploadStream();
+            assertThat(input.skip(1)).isZero();
+            assertThat(input.readAllBytes()).isEqualTo(Files.readAllBytes(file));
+            input.close();
+        }
+    }
+
+    @Test void changedLargeBytesAreRejectedBeforeTheLastUploadChunkIsReturned() throws Exception {
+        try(var content=intakeVerifier(8).prepareForIntake(512,103588)) {
+            byte[] changed=Files.readAllBytes(file);changed[changed.length-1]^=1;
+            var stamp=Files.getLastModifiedTime(file);
+            Files.write(file,changed);Files.setLastModifiedTime(file,stamp);
+            var input=content.openUploadStream();
+            assertThatThrownBy(()->input.readNBytes(changed.length)).isInstanceOf(java.io.IOException.class);
+            assertThatThrownBy(input::close).isInstanceOf(java.io.IOException.class);
+        }
+    }
+
+    @Test void partialLargeUploadFailsAndReleasesItsSingleLargeFileSlot() throws Exception {
+        try(var content=intakeVerifier(8).prepareForIntake(512,103588)) {
+            var input=content.openUploadStream();assertThat(input.read()).isGreaterThanOrEqualTo(0);
+            assertThatThrownBy(input::close).isInstanceOf(java.io.IOException.class)
+                .hasMessage("NAS_CONTENT_UPLOAD_INCOMPLETE");
+        }
+        try(var next=intakeVerifier(8).prepareForIntake(512,103588)) {
+            assertThat(next.scanState()).isEqualTo("NOT_SCANNED");
+        }
+    }
+
+    @Test void onlyOneLargePayloadIsAdmittedAndCapacityDoesNotChangeLegacyRepair() throws Exception {
+        try(var content=intakeVerifier(8).prepareForIntake(512,103588)) {
+            assertCode(()->intakeVerifier(8).prepareForIntake(512,103588),"NAS_INTAKE_LARGE_FILE_BUSY");
+        }
+        var bounded=intakeVerifier(8);bounded.setIntakeMaximumBytes(8);
+        assertCode(()->bounded.prepareForIntake(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+        assertThatThrownBy(()->bounded.setIntakeMaximumBytes(0)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(legacyScanner);
+    }
+
+    @Test void aCoveredMalwareVerdictStillBlocksPublicationInsteadOfBecomingNotScanned() throws Exception {
+        var verifier=verifier();var scanner=mock(NasIntakeClamAvScanner.class);
+        when(scanner.qualifiedMaxBytes()).thenReturn(1000L);
+        when(scanner.scan(any(),any(),any(),any())).thenAnswer(invocation->{
+            ((InputStream)invocation.getArgument(0)).transferTo(OutputStream.nullOutputStream());
+            return FieldContentSafetyScanner.ScanResult.rejected("MALWARE","isolated known malicious verdict");
+        });
+        verifier.configureIntakeScanner(scanner);
+        assertCode(()->verifier.prepareForIntake(512,103588),"STORAGE_CONTENT_SAFETY_REJECTED");
     }
 
     @Test void emptyFileProducesExactEmptyHashAndUsableZeroByteDescriptor() throws Exception {
@@ -112,7 +203,7 @@ class NasGenerationIntakeContentSafetyVerifierTest {
         assertCode(()->intakeVerifier(1000).prepareForIntake(512,103588),"STORAGE_CONTENT_SOURCE_CHANGED");
     }
 
-    @Test void intakeSupportsAboveLegacyLimitWhileOrdinaryRepairAndQualifiedCapStayBounded() throws Exception {
+    @Test void intakeSupportsAboveLegacyLimitWithoutMislabelingAnUncoveredFileAsScanned() throws Exception {
         Path large=root.resolve("large.binary");
         try(var channel=java.nio.channels.FileChannel.open(large,java.nio.file.StandardOpenOption.CREATE_NEW,
                 java.nio.file.StandardOpenOption.WRITE)) {
@@ -121,12 +212,17 @@ class NasGenerationIntakeContentSafetyVerifierTest {
         }
         updateSourceFile(large);long size=Files.size(file);
         try(var content=intakeVerifier(size).prepareForIntake(512,103588)) {
+            assertThat(content.scanState()).isEqualTo("SAFE");
+            assertThat(content.scannedAt()).isNotNull();
             assertThat(content.proof().sizeBytes()).isEqualTo(size);content.requireCurrentSource();
             assertThat(content.openUploadStream().transferTo(OutputStream.nullOutputStream())).isEqualTo(size);
         }
         assertCode(()->verifier().prepare(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
         assertCode(()->verifier().prepareForRepair(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
-        assertCode(()->intakeVerifier(size-1).prepareForIntake(512,103588),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+        try(var content=intakeVerifier(size-1).prepareForIntake(512,103588)) {
+            assertThat(content.scanState()).isEqualTo("NOT_SCANNED");
+            assertThat(content.scannedAt()).isNull();
+        }
     }
 
     private record FrozenSample(AdmittedRoot admission,Entry entry) { }
@@ -201,7 +297,7 @@ class NasGenerationIntakeContentSafetyVerifierTest {
             "STORAGE_CONTENT_SOURCE_CHANGED");
     }
 
-    @Test void encryptedContentPreservesAnActionableFileReasonWithoutPublishingOrCallingItMalware() throws Exception {
+    @Test void encryptedNasContentIsNotScannedRatherThanMalwareAndKeepsItsExactBytes() throws Exception {
         var frozen=frozenSample(false);var verifier=verifier();var scanner=mock(NasIntakeClamAvScanner.class);
         when(scanner.qualifiedMaxBytes()).thenReturn(1000L);
         when(scanner.scan(any(),any(),any(),any())).thenAnswer(invocation->{
@@ -210,8 +306,10 @@ class NasGenerationIntakeContentSafetyVerifierTest {
                 "NAS_INTAKE_CONTENT_ENCRYPTED","文件已加密，无法完成内容检查");
         });
         verifier.configureIntakeScanner(scanner);
-        assertCode(()->verifier.prepareForIntake(512,103588,frozen.admission(),frozen.entry()),
-            "STORAGE_CONTENT_SCAN_ENCRYPTED");
+        try(var content=verifier.prepareForIntake(512,103588,frozen.admission(),frozen.entry())) {
+            assertThat(content.scanState()).isEqualTo("NOT_SCANNED");assertThat(content.scannedAt()).isNull();
+            content.requireCurrentSource();assertThat(content.openUploadStream().readAllBytes()).isEqualTo(Files.readAllBytes(file));
+        }
         try(var files=Files.list(properties.getTemporaryDirectory())) {assertThat(files.toList()).isEmpty();}
         assertThat(Files.readString(file)).isEqualTo("stable-source");
     }

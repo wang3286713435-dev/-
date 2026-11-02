@@ -40,19 +40,32 @@ public final class NasIntakeClamAvScanner implements FieldContentSafetyScanner {
     private static final Semaphore SLOTS = new Semaphore(4);
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
     private final Configuration configuration;
+    private final Configuration attemptConfiguration;
 
     public NasIntakeClamAvScanner(NasIntakeScannerProperties properties) {
         configuration = Configuration.qualified(properties);
+        attemptConfiguration=configuration==null?Configuration.bestEffort(properties):configuration;
     }
 
-    /** Zero means intake must not read or publish content using this scanner. */
+    /** Zero means this scanner cannot attest SAFE, independently of source integrity. */
     public long qualifiedMaxBytes() {
         return configuration == null ? 0 : configuration.maxBytes();
     }
 
+    public long attemptMaxBytes(){return attemptConfiguration==null?0:attemptConfiguration.maxBytes();}
+
+    public ScanResult scanBestEffort(InputStream input,String fileName,String contentType,Long sizeBytes) {
+        if(configuration!=null)return scan(input,fileName,contentType,sizeBytes);
+        var result=scanWithConfiguration(attemptConfiguration,input,sizeBytes);
+        return result.decision()==Decision.SAFE?unavailable("NAS_INTAKE_SCANNER_NOT_QUALIFIED"):result;
+    }
+
     @Override
     public ScanResult scan(InputStream input, String fileName, String contentType, Long sizeBytes) {
-        Configuration config = configuration;
+        return scanWithConfiguration(configuration,input,sizeBytes);
+    }
+
+    private ScanResult scanWithConfiguration(Configuration config,InputStream input,Long sizeBytes) {
         if (config == null) return unavailable("NAS_INTAKE_SCANNER_NOT_QUALIFIED");
         if (input == null || sizeBytes == null || sizeBytes < 0) return sizeMismatch();
         if (sizeBytes > config.maxBytes()) return ScanResult.coverageExceeded();
@@ -62,7 +75,8 @@ public final class NasIntakeClamAvScanner implements FieldContentSafetyScanner {
                 try (Socket socket = connect(config, deadline)) {
                     socket.getOutputStream().write("zVERSION\0".getBytes(StandardCharsets.US_ASCII));
                     socket.getOutputStream().flush();
-                    if (!config.engineVersion().equals(engineVersion(response(socket.getInputStream())))) {
+                    String actual=engineVersion(response(socket.getInputStream()));
+                    if(actual==null || config.engineVersion()!=null && !config.engineVersion().equals(actual)) {
                         return unavailable("NAS_INTAKE_SCANNER_VERSION_MISMATCH");
                     }
                     deadline.check();
@@ -176,6 +190,20 @@ public final class NasIntakeClamAvScanner implements FieldContentSafetyScanner {
 
     private record Configuration(InetAddress address, int port, String engineVersion, long maxBytes,
                                  int connectTimeoutMillis, int readTimeoutMillis, int totalTimeoutMillis) {
+        static Configuration bestEffort(NasIntakeScannerProperties properties) {
+            if(properties==null || properties.getPort()<1 || properties.getPort()>65535
+                || properties.getConnectTimeoutMillis()<1 || properties.getReadTimeoutMillis()<1
+                || properties.getTotalTimeoutMillis()<1 || properties.getTotalTimeoutMillis()>600000)return null;
+            try {
+                String host=properties.getHost();
+                if(host==null || !(host.matches("[0-9]+(?:\\.[0-9]{1,3}){3}")
+                    || host.contains(":") && host.matches("[0-9a-fA-F:.]+")))return null;
+                long bound=100L*1024*1024;
+                if(properties.getMaxInputBytes()>0)bound=Math.min(bound,properties.getMaxInputBytes());
+                return new Configuration(InetAddress.getByName(host),properties.getPort(),null,bound,
+                    properties.getConnectTimeoutMillis(),properties.getReadTimeoutMillis(),properties.getTotalTimeoutMillis());
+            } catch(IOException invalid){return null;}
+        }
         static Configuration qualified(NasIntakeScannerProperties properties) {
             if (properties == null || !properties.isQualified()
                 || properties.getQualificationReportSha256() == null

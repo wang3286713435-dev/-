@@ -110,12 +110,22 @@ def open_source(request, after_root_open=None):
         os.close(directory)
 
 
+def read_deadline_seconds(request):
+    require_size_scope(request)
+    if set(request) == REQUEST_KEYS or request["size"] <= 100 * 1024**2:
+        return 60
+    # This is a bounded I/O budget, not antivirus qualification. Small/legacy
+    # reads keep the old deadline; a large internal intake can stream for longer.
+    return min(6 * 60 * 60, 60 + (request["size"] + 1024**2 - 1) // 1024**2)
+
+
 def main():
     signal.alarm(60)
     payload = sys.stdin.buffer.read(16_385)
     if len(payload) > 16_384:
         raise ValueError("request size")
     request = json.loads(payload)
+    signal.alarm(read_deadline_seconds(request))
     descriptor = open_source(request)
     try:
         before = os.fstat(descriptor)

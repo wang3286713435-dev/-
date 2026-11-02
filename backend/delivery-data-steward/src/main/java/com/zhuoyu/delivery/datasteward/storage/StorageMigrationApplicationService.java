@@ -195,6 +195,7 @@ public class StorageMigrationApplicationService {
     private final AuditLogApplicationService auditLogApplicationService;
     private final SystemRoleApplicationService systemRoles;
     private final ObjectifiedFileRevisionProjector revisionProjector;
+    private final com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository contentEvidence;
     private final TransactionTemplate transactionTemplate;
     private final StorageObjectificationQueuePolicy queuePolicy = new StorageObjectificationQueuePolicy();
     private final StorageObjectificationQueueCapacityPolicy queueCapacityPolicy =
@@ -236,6 +237,7 @@ public class StorageMigrationApplicationService {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.systemRoles = systemRoles;
         this.revisionProjector = revisionProjector;
+        this.contentEvidence = new com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository(jdbcTemplate);
     }
 
     public StorageMigrationTaskDetailResponse createTask(
@@ -259,7 +261,7 @@ public class StorageMigrationApplicationService {
             var mirror=storageService.mirrorNasFileToObject(file,"MINIO",content);
             content.proof().requireSameMirror(mirror);
             content.requireCurrentSource();
-            return new PreparedIntakeMirror(actor,file,mirror,content.archiveOnly());
+            return new PreparedIntakeMirror(actor,file,mirror,content.archiveOnly(),content.proof(),content.scanState(),content.scannedAt());
         } catch(java.io.IOException failure) {
             throw new BusinessException("STORAGE_CONTENT_VERIFICATION_UNAVAILABLE","内容验证未完成",HttpStatus.PRECONDITION_FAILED);
         }
@@ -286,6 +288,9 @@ public class StorageMigrationApplicationService {
                 .addValue("checksum",prepared.mirror.checksum()).addValue("size",prepared.mirror.sizeBytes())
                 .addValue("processStatus",prepared.archiveOnly?"ARCHIVE_ONLY":"PROCESSED"));
         if(changed!=1) throw new BusinessException("NAS_INTAKE_REVISION_CHANGED","当前文件版本已变化",HttpStatus.CONFLICT);
+        contentEvidence.recordPublished(prepared.file.projectId(),prepared.file.fileId(),prepared.mirror.checksum(),
+            prepared.mirror.sizeBytes(),prepared.proof.sourceBindingId(),prepared.proof.sourceRowVersion(),
+            prepared.scanState,prepared.proof.observedAt(),prepared.scannedAt);
         auditMigrationFile(prepared.file.projectId(),prepared.file.fileId(),prepared.actor,"nas.intake.file.published","VERIFIED");
     }
 
@@ -294,8 +299,13 @@ public class StorageMigrationApplicationService {
         private final FileAssetResponse file;
         private final StorageService.ObjectMirrorResult mirror;
         private final boolean archiveOnly;
-        private PreparedIntakeMirror(long actor,FileAssetResponse file,StorageService.ObjectMirrorResult mirror,boolean archiveOnly) {
+        private final NasGenerationContentSafetyVerifier.Proof proof;
+        private final String scanState;
+        private final Instant scannedAt;
+        private PreparedIntakeMirror(long actor,FileAssetResponse file,StorageService.ObjectMirrorResult mirror,boolean archiveOnly,
+            NasGenerationContentSafetyVerifier.Proof proof,String scanState,Instant scannedAt) {
             this.actor=actor;this.file=file;this.mirror=mirror;this.archiveOnly=archiveOnly;
+            this.proof=proof;this.scanState=scanState;this.scannedAt=scannedAt;
         }
         public long sizeBytes(){return mirror.sizeBytes();}
         public String checksum(){return mirror.checksum();}

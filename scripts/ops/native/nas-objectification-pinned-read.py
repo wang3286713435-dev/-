@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Keep the 100 MiB recovery bound; intake uses its explicit qualified limit."""
+"""Keep the 100 MiB recovery bound; intake uses its explicit integrity capacity."""
 
 import hashlib
 from pathlib import Path
 import sys
 
 
-BASE_SHA256 = "807690dcf175d21f2c5992940b78e07160099e9da11c3eed812480a9b801ba30"
+BASE_SHA256 = "b5855f6754fdb4ef596dbea9e0bb1756707a5e75ab1feea0f80f27e18debba26"
 MAX_BYTES = 100 * 1024 * 1024
 
 
