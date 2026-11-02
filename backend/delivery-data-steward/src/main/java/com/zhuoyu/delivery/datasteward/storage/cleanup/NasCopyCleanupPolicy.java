@@ -22,8 +22,7 @@ final class NasCopyCleanupPolicy {
     }
 
     static String identityDigest(String provider, String bucket, String key, String version) {
-        require("MINIO".equals(provider) && bucket != null && !bucket.isBlank()
-            && key != null && !key.isBlank(), "NAS_COPY_IDENTITY_INVALID");
+        requireTuple(provider, bucket, key);
         requireExactVersion(version);
         try {
             byte[] canonical = new ObjectMapper().writeValueAsBytes(List.of(provider, bucket, key, version));
@@ -34,9 +33,7 @@ final class NasCopyCleanupPolicy {
     }
 
     static String keyDigest(String provider, String bucket, String key) {
-        require("MINIO".equals(provider) && bucket != null && !bucket.isBlank() && bucket.length() <= 255
-            && key != null && !key.isBlank() && key.length() <= 1024
-            && StandardCharsets.UTF_8.newEncoder().canEncode(key), "NAS_COPY_IDENTITY_INVALID");
+        requireTuple(provider, bucket, key);
         String tuple = "nas-copy-key-v1|" + utf8Length(provider) + ":" + provider
             + "|" + utf8Length(bucket) + ":" + bucket + "|" + utf8Length(key) + ":" + key;
         try {
@@ -48,6 +45,14 @@ final class NasCopyCleanupPolicy {
     }
 
     private static int utf8Length(String value) { return value.getBytes(StandardCharsets.UTF_8).length; }
+
+    private static void requireTuple(String provider, String bucket, String key) {
+        require("MINIO".equals(provider) && bucket != null
+            && bucket.matches("[A-Za-z0-9][A-Za-z0-9.-]{0,254}")
+            && key != null && !key.isBlank() && key.length() <= 1024
+            && StandardCharsets.UTF_8.newEncoder().canEncode(key)
+            && utf8Length(key) <= 1024, "NAS_COPY_IDENTITY_INVALID");
+    }
 
     static ItemState afterDeleteReply(ItemState previous, boolean exactAbsenceConfirmed) {
         require(previous == ItemState.DELETE_REQUESTED || previous == ItemState.OUTCOME_UNKNOWN,
