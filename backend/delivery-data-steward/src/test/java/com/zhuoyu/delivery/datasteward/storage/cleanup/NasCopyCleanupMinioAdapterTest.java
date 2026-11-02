@@ -231,11 +231,11 @@ class NasCopyCleanupMinioAdapterTest {
         for(int stage:List.of(1,2)) {
             var calls=new java.util.concurrent.atomic.AtomicInteger();
             var permit=permit(t,()-> { if(calls.incrementAndGet()==stage) throw new IllegalStateException("private/key version-one"); });
-            assertThatThrownBy(()->adapter.deleteExact(t,permit)).hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_PRECONDITION_FAILED")
+            assertThatThrownBy(()->adapter.deleteExact(t,permit)).hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_ADMISSION_REJECTED")
                 .hasMessageNotContaining("private/key").hasCause(null);
         }
         var unsafe=permit(t,()-> { throw new com.zhuoyu.delivery.shared.exception.BusinessException("private/key", "locator", org.springframework.http.HttpStatus.CONFLICT); });
-        assertThatThrownBy(()->adapter.deleteExact(t,unsafe)).hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_PRECONDITION_FAILED").hasCause(null);
+        assertThatThrownBy(()->adapter.deleteExact(t,unsafe)).hasFieldOrPropertyWithValue("code","NAS_COPY_DELETE_ADMISSION_REJECTED").hasCause(null);
         verify(client,never()).removeObject(any());
     }
 
