@@ -63,3 +63,15 @@ The persistent QUEUED run is not yet consumed by a production project intake Wor
 ## Formal Service Recovery Is Separate
 
 The user separately approved recovery of the existing V109 service. Its evidence is `/Users/vc/.zhuoyu-delivery/maintenance/v109-single-service-20261102/recovery-report.md`. Formal PID 39371 uses the existing V109 JAR SHA `b350cc3422a399f6fdee8c51c0d933165dc9e77838517a1dee379669aa873b70`, Flyway V109/0 failed. It does not run this F1 candidate. No new SQL, F1 frontend or Worker was published.
+
+## F2 Continuation After This Artifact
+
+The following later commits are not contained in the sealed F1 JAR above:
+
+- `da4e955`: equivalent of inventory reader `8af3f22`; bounded DFS, private resumable checkpoint, all ordinary file types/0B/empty directories, two-pass metadata comparison.
+- `636b95c`: equivalent of owned H1 archive `4298305`; the seven previously uncommitted safety files are now committed and integrated. Both source and integration checkouts are clean.
+- `89af1ab`: equivalent of native adapter `db36919`; pinned Python directory descriptors, full existing admission-identity checks, bounded process lifetime and two concurrent read slots.
+
+Main integration focused tests: 60/60, failures/errors/skips 0, covering H1 plus reader and actual native adapter. Main Python real local-filesystem tests: 12/12. Logs: `/private/tmp/nas-project-intake-f2-native-content-20261102.log` and `/private/tmp/nas-project-intake-f2-native-python-20261102.log`.
+
+These are not a second complete backend/package or a real NAS/MinIO/Collab Worker acceptance result. Production persistent consumption, atomic page/checkpoint persistence, shared canonical publication, zero-byte publication, large-file scanning and true end-to-end availability remain next. Do not use the old F1 JAR as if it contained F2.
