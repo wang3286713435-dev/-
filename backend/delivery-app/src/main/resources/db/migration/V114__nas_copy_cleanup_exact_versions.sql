@@ -147,6 +147,9 @@ BEGIN
         OR NOT (CAST(OLD.object_key AS BINARY)<=>CAST(NEW.object_key AS BINARY)) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_FENCE_IMMUTABLE';
     END IF;
+    IF OLD.state='FENCED' AND NEW.state='FENCED' AND NOT (OLD.owner_item_handle<=>NEW.owner_item_handle) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='NAS_COPY_FENCE_OWNER_IMMUTABLE';
+    END IF;
     IF OLD.state='FENCED' AND NEW.state='OPEN' THEN
         SELECT item.item_handle INTO v_receipt FROM data_nas_copy_cleanup_items item
             JOIN data_storage_objects object ON object.id=item.storage_object_id

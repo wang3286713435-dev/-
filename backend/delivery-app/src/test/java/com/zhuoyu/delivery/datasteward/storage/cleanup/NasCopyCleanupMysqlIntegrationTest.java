@@ -196,6 +196,16 @@ class NasCopyCleanupMysqlIntegrationTest {
             String.class, fixture.keyDigest())).isEqualTo(fixture.key());
     }
 
+    @Test @Order(11)
+    void anUnresolvedKeyFenceCannotBeTransferredToAnotherItem() {
+        var fixture = fencedObject("first-owner.txt");
+        var other = fencedObject("second-owner.txt");
+        assertThatThrownBy(() -> jdbc.update("UPDATE data_nas_copy_key_fences SET owner_item_handle=? WHERE key_digest=?",
+            other.item(),fixture.keyDigest())).hasStackTraceContaining("NAS_COPY_FENCE_OWNER_IMMUTABLE");
+        assertThat(jdbc.queryForObject("SELECT owner_item_handle FROM data_nas_copy_key_fences WHERE key_digest=?",
+            String.class,fixture.keyDigest())).isEqualTo(fixture.item());
+    }
+
     private static void completeAbsence(Fixture fixture) {
         var transaction = new org.springframework.transaction.support.TransactionTemplate(
             new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
