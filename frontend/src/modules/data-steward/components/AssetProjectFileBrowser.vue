@@ -258,7 +258,10 @@
                   <component :is="row.kind === 'DIRECTORY' ? Folder : Document" />
                 </el-icon>
                 <div>
-                  <strong>{{ row.name }}</strong>
+                  <div class="file-browser__filename">
+                    <strong>{{ row.name }}</strong>
+                    <FileScanIndicator v-if="row.kind !== 'DIRECTORY'" :file="row.file" />
+                  </div>
                   <span v-if="row.kind === 'DIRECTORY'">{{ row.path || '项目根目录' }}</span>
                   <span v-else-if="hasKeyword">所在位置：{{ fileLocationLabel(row.file) }}</span>
                 </div>
@@ -679,6 +682,7 @@
 </template>
 
 <script setup lang="ts">
+import FileScanIndicator from './FileScanIndicator.vue';
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowDown, Document, Folder, FolderAdd, MoreFilled, Refresh, Search, Upload } from '@element-plus/icons-vue';
@@ -4908,6 +4912,12 @@ function formatDate(value: string | null | undefined) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file-browser__filename {
+  align-items: center;
+  display: flex;
+  min-width: 0;
 }
 
 .file-browser__name-cell strong {

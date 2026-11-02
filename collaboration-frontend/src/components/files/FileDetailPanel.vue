@@ -34,7 +34,7 @@
 
       <div class="file-detail-identity">
         <span><FileManagerIcon name="file" /></span>
-        <h2>{{ file.name }}</h2>
+        <h2>{{ file.name }}<FileScanIndicator :file="file" /></h2>
         <p>{{ availabilityLabel(file) }}</p>
       </div>
 
@@ -135,6 +135,7 @@
 </template>
 
 <script setup lang="ts">
+import FileScanIndicator from './FileScanIndicator.vue';
 import type {
   FileAction,
   UnifiedFileFileVersion,

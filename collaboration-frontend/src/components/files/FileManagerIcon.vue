@@ -10,7 +10,11 @@
     aria-hidden="true"
     focusable="false"
   >
-    <template v-if="name === 'arrow-left'">
+    <template v-if="name === 'scan-pending'">
+      <path d="m12 3 10 18H2L12 3Z" />
+      <path d="M12 9v4m0 4h.01" />
+    </template>
+    <template v-else-if="name === 'arrow-left'">
       <path d="m12 19-7-7 7-7" />
       <path d="M19 12H5" />
     </template>
@@ -76,6 +80,7 @@
 <script setup lang="ts">
 defineProps<{
   name:
+    | 'scan-pending'
     | 'arrow-left'
     | 'arrow-right'
     | 'chevron-right'

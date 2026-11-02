@@ -97,31 +97,34 @@
             @click.stop="toggleSelection(file, $event)"
           />
         </label>
-        <button
-          class="file-browser-name"
-          type="button"
-          :aria-label="`查看文件详情 ${file.name}`"
-          @click="openResource(file, $event)"
-          @dblclick="activateResource(file)"
-          @keydown="handleResourceKeydown(file, $event)"
-        >
-          <span class="file-browser-kind-icon">
-            <FileManagerIcon name="file" />
-          </span>
-          <span class="file-browser-name__text">
-            <strong>{{ file.name }}</strong>
-            <small
-              v-if="file.searchMatch && file.locationLabel"
-              class="file-browser-search-location"
-              :title="file.locationLabel"
-            >{{ file.locationLabel }}</small>
-            <small
-              v-if="file.searchMatch"
-              class="file-browser-search-match"
-            >{{ searchMatchLabel(file) }}</small>
-            <small v-else>{{ file.mimeType || '类型待识别' }}</small>
-          </span>
-        </button>
+        <div class="file-browser-name-cell">
+          <button
+            class="file-browser-name"
+            type="button"
+            :aria-label="`查看文件详情 ${file.name}`"
+            @click="openResource(file, $event)"
+            @dblclick="activateResource(file)"
+            @keydown="handleResourceKeydown(file, $event)"
+          >
+            <span class="file-browser-kind-icon">
+              <FileManagerIcon name="file" />
+            </span>
+            <span class="file-browser-name__text">
+              <strong>{{ file.name }}</strong>
+              <small
+                v-if="file.searchMatch && file.locationLabel"
+                class="file-browser-search-location"
+                :title="file.locationLabel"
+              >{{ file.locationLabel }}</small>
+              <small
+                v-if="file.searchMatch"
+                class="file-browser-search-match"
+              >{{ searchMatchLabel(file) }}</small>
+              <small v-else>{{ file.mimeType || '类型待识别' }}</small>
+            </span>
+          </button>
+          <FileScanIndicator :file="file" />
+        </div>
         <span class="file-browser-fact" data-label="类型">
           {{ fileKindLabel(file.fileKind) }}
         </span>
@@ -194,6 +197,7 @@
 </template>
 
 <script setup lang="ts">
+import FileScanIndicator from './FileScanIndicator.vue';
 import {
   computed,
   nextTick,
@@ -602,6 +606,12 @@ function searchMatchLabel(file: FileBrowserFile): string {
 .file-browser-row.is-unavailable .file-browser-name,
 .file-browser-row.is-unavailable .file-browser-kind-icon {
   color: #8793a3;
+}
+
+.file-browser-name-cell {
+  align-items: center;
+  display: flex;
+  min-width: 0;
 }
 
 .file-browser-name {
