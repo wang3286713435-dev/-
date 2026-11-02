@@ -45,12 +45,12 @@ for (const path of paths) {
         props: ['trigger', 'content', 'placement', 'showAfter'],
         setup(props, { slots }) {
           assert.deepEqual(props.trigger, ['hover', 'focus']);
-          assert.equal(props.content, '未完成安全扫描');
+          assert.equal(props.content, '未完成安全扫描，请注意文件安全');
           return () => slots.default?.();
         }
       });
       const html = await renderToString(app);
-      assert.equal(html.includes('aria-label="未完成安全扫描"'), state === 'NOT_SCANNED');
+      assert.equal(html.includes('aria-label="未完成安全扫描，请注意文件安全"'), state === 'NOT_SCANNED');
       assert.doesNotMatch(html, /disabled|role="alert"/);
       if (state === 'NOT_SCANNED') {
         assert.match(html, /<button[^>]*type="button"/);
@@ -95,7 +95,7 @@ test('collaboration reminder supports focus, Escape dismissal, and does not acti
   assert.equal(tooltip(), undefined);
   button.props.onFocus();
   await vue.nextTick();
-  assert.equal(tooltip()?.text, '未完成安全扫描');
+  assert.equal(tooltip()?.text, '未完成安全扫描，请注意文件安全');
   const source = readFileSync(resolve(root, paths[1]), 'utf8');
   assert.match(source, /:focus-within\s+\.file-scan-tooltip/);
   assert.match(source, /:focus-visible/);

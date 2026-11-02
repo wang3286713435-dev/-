@@ -3,7 +3,7 @@
     <button
       type="button"
       class="file-scan-indicator"
-      aria-label="未完成安全扫描"
+      aria-label="未完成安全扫描，请注意文件安全"
       @mouseenter="dismissed = false"
       @focus="dismissed = false"
       @keydown.esc.stop="dismissed = true"
@@ -13,7 +13,7 @@
     >
       <FileManagerIcon name="scan-pending" />
     </button>
-    <span v-if="!dismissed" class="file-scan-tooltip" aria-hidden="true">未完成安全扫描</span>
+    <span v-if="!dismissed" class="file-scan-tooltip" aria-hidden="true">未完成安全扫描，请注意文件安全</span>
   </span>
 </template>
 

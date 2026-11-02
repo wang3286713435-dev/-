@@ -1,9 +1,9 @@
 <template>
-  <el-tooltip v-if="hasUnfinishedContentScan(file)" content="未完成安全扫描" placement="top" :trigger="['hover', 'focus']" :show-after="200">
+  <el-tooltip v-if="hasUnfinishedContentScan(file)" content="未完成安全扫描，请注意文件安全" placement="top" :trigger="['hover', 'focus']" :show-after="200">
     <button
       type="button"
       class="file-scan-indicator"
-      aria-label="未完成安全扫描"
+      aria-label="未完成安全扫描，请注意文件安全"
       @pointerdown.stop
       @click.stop
       @dblclick.stop
