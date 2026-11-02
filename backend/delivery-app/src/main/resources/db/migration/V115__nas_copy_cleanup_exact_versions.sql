@@ -14,12 +14,19 @@ CREATE TABLE data_nas_copy_cleanup_plans (
     max_delete_bytes BIGINT UNSIGNED NOT NULL,
     status VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'DRAFT',
     row_version BIGINT UNSIGNED NOT NULL DEFAULT 1,
+    execution_command_id BIGINT NULL,
+    execution_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    execution_token_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    execution_lease_expires_at TIMESTAMP(6) NULL,
     created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     UNIQUE KEY uk_nas_copy_plan_request (project_id,requested_by,idempotency_digest),
     CONSTRAINT fk_nas_copy_plan_project FOREIGN KEY (project_id) REFERENCES core_projects(id),
     CONSTRAINT fk_nas_copy_plan_actor FOREIGN KEY (requested_by) REFERENCES core_users(id),
     CONSTRAINT ck_nas_copy_plan_bytes CHECK (max_delete_bytes>0),
+    CONSTRAINT ck_nas_copy_plan_execution CHECK (
+        (execution_command_id IS NULL AND execution_token_digest IS NULL AND execution_lease_expires_at IS NULL)
+        OR (execution_command_id IS NOT NULL AND execution_token_digest IS NOT NULL AND execution_lease_expires_at IS NOT NULL)),
     CONSTRAINT ck_nas_copy_plan_status CHECK (status IN ('DRAFT','RUNNING','PAUSING','PAUSED','COMPLETED','COMPLETED_WITH_ISSUES'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -87,11 +94,15 @@ CREATE TABLE data_nas_copy_cleanup_commands (
     created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     completed_at TIMESTAMP(6) NULL,
     UNIQUE KEY uk_nas_copy_command_request (plan_handle,requested_by,idempotency_digest),
+    UNIQUE KEY uk_nas_copy_command_plan (id,plan_handle),
     CONSTRAINT fk_nas_copy_command_plan FOREIGN KEY (plan_handle) REFERENCES data_nas_copy_cleanup_plans(plan_handle),
     CONSTRAINT fk_nas_copy_command_actor FOREIGN KEY (requested_by) REFERENCES core_users(id),
     CONSTRAINT ck_nas_copy_command_operation CHECK (operation IN ('EXECUTE','PAUSE','RETRY')),
     CONSTRAINT ck_nas_copy_command_status CHECK (status IN ('RECEIVED','RUNNING','COMPLETED','FAILED'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE data_nas_copy_cleanup_plans ADD CONSTRAINT fk_nas_copy_plan_execution
+    FOREIGN KEY (execution_command_id,plan_handle) REFERENCES data_nas_copy_cleanup_commands(id,plan_handle);
 
 CREATE TABLE data_nas_copy_key_fences (
     key_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,

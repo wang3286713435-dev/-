@@ -524,6 +524,101 @@ class NasCopyCleanupMysqlIntegrationTest {
         })).doesNotThrowAnyException();
     }
 
+    @Test @Order(33)
+    void tenConnectionReplaysAdmitExactlyOneDurableCommand() throws Exception {
+        var fixture = cleanupObject("command-replay.txt", false);
+        jdbc.update("UPDATE data_nas_copy_cleanup_plans SET status='DRAFT' WHERE plan_handle=?", fixture.plan());
+        var ledger = new JdbcNasCopyCleanupCommandLedger(
+            new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(source), java.time.Clock.systemUTC());
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(10);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<JdbcNasCopyCleanupCommandLedger.Admission>>();
+            for (int index = 0; index < 10; index++) tasks.add(executor.submit(() -> {
+                start.await();
+                var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+                transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+                transaction.setTimeout(15);
+                return transaction.execute(status -> ledger.begin(fixture.plan(), 1L, "e".repeat(64), "f".repeat(64),
+                    "d".repeat(64), 1L, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+            }));
+            start.countDown();
+            var results = new java.util.ArrayList<JdbcNasCopyCleanupCommandLedger.Admission>();
+            for (var task : tasks) results.add(task.get(20, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(results.stream().filter(value -> !value.replayed())).hasSize(1);
+            assertThat(results.stream().map(JdbcNasCopyCleanupCommandLedger.Admission::commandId).distinct()).hasSize(1);
+            assertThat(results.stream().filter(JdbcNasCopyCleanupCommandLedger.Admission::replayed))
+                .allSatisfy(value -> assertThat(value.lease()).isNull());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_copy_cleanup_commands WHERE plan_handle=?",
+                Long.class, fixture.plan())).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT execution_epoch FROM data_nas_copy_cleanup_plans WHERE plan_handle=?",
+                Long.class, fixture.plan())).isEqualTo(1);
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test @Order(34)
+    void rolledBackAdmissionLeavesNoAuthorityEvenIfTheCallerKeptTheLeaseObject() {
+        var fixture = cleanupObject("command-rollback.txt", false);
+        jdbc.update("UPDATE data_nas_copy_cleanup_plans SET status='DRAFT' WHERE plan_handle=?", fixture.plan());
+        var ledger = new JdbcNasCopyCleanupCommandLedger(
+            new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(source), java.time.Clock.systemUTC());
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var admitted = transaction.execute(status -> {
+            var result = ledger.begin(fixture.plan(), 1L, "e".repeat(64), "f".repeat(64), "d".repeat(64), 1L,
+                JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1);
+            status.setRollbackOnly();
+            return result;
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_nas_copy_cleanup_commands WHERE plan_handle=?",
+            Long.class, fixture.plan())).isZero();
+        assertThatThrownBy(() -> transaction.executeWithoutResult(status -> ledger.requireOwned(admitted.lease())))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_COMMAND_LEASE_LOST");
+    }
+
+    @Test @Order(35)
+    void pauseStoresASafeJsonObjectWithoutClaimingAnObject() {
+        var fixture = cleanupObject("command-pause.txt", false);
+        jdbc.update("UPDATE data_nas_copy_cleanup_plans SET status='DRAFT' WHERE plan_handle=?", fixture.plan());
+        var ledger = new JdbcNasCopyCleanupCommandLedger(
+            new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(source), java.time.Clock.systemUTC());
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var paused = transaction.execute(status -> ledger.begin(fixture.plan(), 1L, "e".repeat(64), "f".repeat(64),
+            "d".repeat(64), 1L, JdbcNasCopyCleanupCommandLedger.Operation.PAUSE, 0));
+        assertThat(paused.lease()).isNull();
+        assertThat(jdbc.queryForObject("""
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(safe_receipt_json,'$.planStatus'))
+            FROM data_nas_copy_cleanup_commands WHERE id=?
+            """, String.class, paused.commandId())).isEqualTo("PAUSED");
+        assertThat(jdbc.queryForObject("SELECT status FROM data_nas_copy_cleanup_items WHERE item_handle=?",
+            String.class, fixture.item())).isEqualTo("DELETE_REQUESTED");
+    }
+
+    @Test @Order(36)
+    void aPlanCannotBorrowAnotherPlansExecutionCommand() {
+        var first = cleanupObject("command-parent.txt", false);
+        var other = cleanupObject("command-other.txt", false);
+        jdbc.update("UPDATE data_nas_copy_cleanup_plans SET status='DRAFT' WHERE plan_handle=?", first.plan());
+        var ledger = new JdbcNasCopyCleanupCommandLedger(
+            new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(source), java.time.Clock.systemUTC());
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        transaction.execute(status -> ledger.begin(first.plan(), 1L, "e".repeat(64), "f".repeat(64),
+            "d".repeat(64), 1L, JdbcNasCopyCleanupCommandLedger.Operation.EXECUTE, 1));
+        assertThatThrownBy(() -> jdbc.update("""
+            UPDATE data_nas_copy_cleanup_plans destination JOIN data_nas_copy_cleanup_plans origin ON origin.plan_handle=?
+            SET destination.execution_command_id=origin.execution_command_id,
+              destination.execution_epoch=origin.execution_epoch,destination.execution_token_digest=origin.execution_token_digest,
+              destination.execution_lease_expires_at=origin.execution_lease_expires_at
+            WHERE destination.plan_handle=?
+            """, first.plan(), other.plan())).hasStackTraceContaining("fk_nas_copy_plan_execution");
+    }
+
     private static Fixture fencedObject(String name) {
         return cleanupObject(name, true);
     }
@@ -569,7 +664,8 @@ class NasCopyCleanupMysqlIntegrationTest {
     private record Fixture(long project,long file,long object,String plan,String item,String key,String keyDigest) { }
 
     private static int migrate(String target) {
-        return Flyway.configure().dataSource(source).locations("classpath:db/migration")
+        return Flyway.configure().dataSource(source).locations(
+            System.getProperty("nas.copy.test.migration-location", "classpath:db/migration"))
             .target(target).load().migrate().migrationsExecuted;
     }
 }
