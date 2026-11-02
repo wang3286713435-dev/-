@@ -47,7 +47,10 @@ public final class UnifiedFileDtos {
         public ResourceAccess {
             contentSafety = "DIRECTORY".equalsIgnoreCase(resourceType) ? null
                 : contentSafety == null ? ContentSafety.unknown() : contentSafety;
-            if (contentSafety != null && contentSafety.blocksSharing() && allowedActions != null)
+            if(contentSafety!=null && contentSafety.scanState()==ScanState.REJECTED && allowedActions!=null)
+                allowedActions=allowedActions.stream().filter(action->action==FileAction.VIEW)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            else if (contentSafety != null && contentSafety.blocksSharing() && allowedActions != null)
                 allowedActions = allowedActions.stream().filter(action -> action != FileAction.SHARE)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
         }

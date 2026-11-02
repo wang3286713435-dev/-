@@ -338,8 +338,7 @@ public class UnifiedFileContractOpenApiConfiguration {
             "storageState",
             "availabilityReason",
             "allowedActions",
-            "rowVersion",
-            "contentSafety"
+            "rowVersion"
         ));
         return schema;
     }

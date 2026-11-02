@@ -408,6 +408,7 @@ const CONTRACT_SCHEMA_NAMES = [
   'UnifiedFileErrorCode',
   'UnifiedFileResourceIdentity',
   'UnifiedFileResourceAccess',
+  'UnifiedFileContentSafety',
   'FileSearchScope',
   'FileSearchMatchType',
   'FileDirectoryIdentityMode',

@@ -104,9 +104,9 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "storageState",
             "availabilityReason",
             "allowedActions",
-            "rowVersion",
-            "contentSafety"
+            "rowVersion"
         );
+        assertThat(access.getRequired()).doesNotContain("contentSafety");
         assertThat(access.getProperties().get("rowVersion").getFormat()).isEqualTo("int64");
         assertThat(access.getProperties().get("contentSafety").get$ref()).isEqualTo("#/components/schemas/UnifiedFileContentSafety");
         assertThat(access.getProperties().get("contentSafety").getNullable()).isTrue();
