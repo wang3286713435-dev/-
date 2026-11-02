@@ -147,6 +147,16 @@ public class StorageService implements ObjectificationReadPort {
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate durableLedgerTransaction;
     private final ExactSourceGrantValidator exactSourceGrantValidator;
+    private com.zhuoyu.delivery.datasteward.storage.cleanup.NasCopyCleanupKeyRetirementPort keyRetirement =
+        (provider,bucket,key) -> false;
+
+    @Autowired(required = false)
+    public void setNasCopyCleanupKeyRetirementPort(
+        com.zhuoyu.delivery.datasteward.storage.cleanup.NasCopyCleanupKeyRetirementPort keyRetirement
+    ) {
+        this.keyRetirement = Objects.requireNonNull(keyRetirement);
+    }
+
     private final StorageMultipartUploadPolicy multipartUploadPolicy = new StorageMultipartUploadPolicy();
 
     public StorageService(StorageProperties storageProperties, NamedParameterJdbcTemplate jdbcTemplate) {
@@ -813,8 +823,9 @@ public class StorageService implements ObjectificationReadPort {
         assertSourceSnapshotUnchanged(sourcePath, before);
         Long sizeBytes = before.sizeBytes();
         String contentType = verified.contentType();
+        boolean[] retiredCandidate = { false };
         ReusableProjectObject reusable = reusableProjectObject(
-            file.projectId(), file.fileId(), provider, checksum, sizeBytes);
+            file.projectId(), file.fileId(), provider, checksum, sizeBytes, retiredCandidate);
         if (reusable != null) {
             assertSourceSnapshotUnchanged(sourcePath, before);
             verified.requireCurrentSource();
@@ -836,17 +847,24 @@ public class StorageService implements ObjectificationReadPort {
                 reusable.storageObjectId()
             );
         }
-        String objectKey = stableObjectKey(file, checksum);
+        String objectKey = unretiredMirrorKey(providerCode, bucket,
+            retiredCandidate[0] ? ObjectPrimaryObjectKey.create() : stableObjectKey(file, checksum));
         boolean uploaded = false;
         try {
             ensureBucket(provider.client(), bucket);
+            objectKey = unretiredMirrorKey(providerCode, bucket, objectKey);
             ObjectProbeResult existing = probeObject(
                 providerCode, bucket, objectKey, sizeBytes);
+            if (mirrorKeyRetired(providerCode, bucket, objectKey)) {
+                objectKey = unretiredMirrorKey(providerCode, bucket, ObjectPrimaryObjectKey.create());
+                existing = new ObjectProbeResult(false, false, true, null, null, "MISSING");
+            }
             if (existing.verified()) {
                 String existingChecksum = sha256Object(
                     provider.client(), bucket, objectKey);
                 assertSourceSnapshotUnchanged(sourcePath, before);
-                if (checksum.equalsIgnoreCase(existingChecksum)) {
+                if (checksum.equalsIgnoreCase(existingChecksum)
+                    && !mirrorKeyRetired(providerCode, bucket, objectKey)) {
                     verified.requireCurrentSource();
                     return new ObjectMirrorResult(
                         providerCode,
@@ -867,11 +885,16 @@ public class StorageService implements ObjectificationReadPort {
                     );
                 }
             }
+            if (mirrorKeyRetired(providerCode, bucket, objectKey)) {
+                objectKey = unretiredMirrorKey(providerCode, bucket, ObjectPrimaryObjectKey.create());
+                existing = new ObjectProbeResult(false, false, true, null, null, "MISSING");
+            }
             if(!existing.missing()) {
                 throw new BusinessException("STORAGE_MIGRATION_VERIFY_FAILED",
                     "目标对象已存在但未通过校验，本次不会覆盖或删除。",HttpStatus.PRECONDITION_FAILED);
             }
             try (InputStream inputStream = verified.openUploadStream()) {
+                objectKey = unretiredMirrorKey(providerCode, bucket, objectKey);
                 multipartUploadPolicy.upload(
                     provider.client(), bucket, objectKey, contentType, inputStream, sizeBytes);
             }
@@ -5032,6 +5055,10 @@ public class StorageService implements ObjectificationReadPort {
     }
 
     MinioClient minioClient(StorageProperties.ObjectStorageProvider config) {
+        return minioClient(config, BIM_ARTIFACT_REMOTE_CALL_TIMEOUT);
+    }
+
+    MinioClient minioClient(StorageProperties.ObjectStorageProvider config, Duration callTimeout) {
         return MinioClient.builder()
             .endpoint(config.getEndpoint())
             .credentials(config.getAccessKey(), config.getSecretKey())
@@ -5039,7 +5066,7 @@ public class StorageService implements ObjectificationReadPort {
                 .connectTimeout(Duration.ofSeconds(3))
                 .readTimeout(Duration.ofMinutes(5))
                 .writeTimeout(Duration.ofMinutes(10))
-                .callTimeout(BIM_ARTIFACT_REMOTE_CALL_TIMEOUT)
+                .callTimeout(callTimeout)
                 .build())
             .build();
     }
@@ -5998,7 +6025,8 @@ public class StorageService implements ObjectificationReadPort {
         Long sourceFileId,
         ObjectStorageProvider provider,
         String checksum,
-        Long sizeBytes
+        Long sizeBytes,
+        boolean[] retiredCandidate
     ) {
         if (projectId == null || sourceFileId == null || normalizeSha256(checksum) == null
             || sizeBytes == null || sizeBytes < 0) {
@@ -6048,6 +6076,12 @@ public class StorageService implements ObjectificationReadPort {
             rs.getString("etag"),
             rs.getString("content_type")));
         for (ReusableProjectObject candidate : candidates) {
+            // Resolver failures propagate before I/O; a missing retirement ledger is not permission.
+            if (mirrorKeyRetired(provider.providerCode(), candidate.bucket(), candidate.objectKey())) {
+                retiredCandidate[0] = true;
+                return null;
+            }
+            ReusableProjectObject verifiedCandidate = null;
             try {
                 StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                     .bucket(candidate.bucket())
@@ -6061,7 +6095,7 @@ public class StorageService implements ObjectificationReadPort {
                 String objectChecksum = sha256Object(
                     provider.client(), candidate.bucket(), candidate.objectKey());
                 if (checksum.equalsIgnoreCase(objectChecksum)) {
-                    return new ReusableProjectObject(
+                    verifiedCandidate = new ReusableProjectObject(
                         candidate.storageObjectId(),
                         candidate.provider(),
                         candidate.bucket(),
@@ -6072,6 +6106,13 @@ public class StorageService implements ObjectificationReadPort {
                 }
             } catch (Exception ignored) {
                 // A stale candidate is skipped; upload remains the safe fallback.
+            }
+            if (verifiedCandidate != null) {
+                if (mirrorKeyRetired(provider.providerCode(), candidate.bucket(), candidate.objectKey())) {
+                    retiredCandidate[0] = true;
+                    return null;
+                }
+                return verifiedCandidate;
             }
         }
         return null;
@@ -6153,6 +6194,19 @@ public class StorageService implements ObjectificationReadPort {
         if (fileName == null) return "";
         int dot = fileName.lastIndexOf('.');
         return dot < 0 ? "" : fileName.substring(dot).toLowerCase(Locale.ROOT);
+    }
+
+    private boolean mirrorKeyRetired(String provider, String bucket, String key) {
+        return "MINIO".equals(provider) && keyRetirement.retired(provider, bucket, key);
+    }
+
+    private String unretiredMirrorKey(String provider, String bucket, String candidate) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (!mirrorKeyRetired(provider, bucket, candidate)) return candidate;
+            candidate = ObjectPrimaryObjectKey.create();
+        }
+        throw new BusinessException("NAS_COPY_REPLACEMENT_KEY_UNAVAILABLE",
+            "对象键已退休，暂时无法安全分配新对象键。", HttpStatus.CONFLICT);
     }
 
     private String stableObjectKey(FileAssetResponse file, String checksum) {

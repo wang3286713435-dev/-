@@ -101,7 +101,27 @@ class StorageServiceProjectObjectReuseTest {
         reuseObject(sourceState,integrityRepair,true);
     }
 
+    @Test
+    void retiredReuseAndStableKeysAreReplacedBeforeAnyObjectIo() throws Exception {
+        reuseObject("NEW_CONTENT_READY", false, true, RetirementCase.CANDIDATE);
+    }
+
+    enum RetirementCase { NONE, CANDIDATE, STABLE_UPLOAD, UNAVAILABLE }
+
+    @Test void retiredStableKeyIsReplacedBeforeProbeAndPut() throws Exception {
+        reuseObject("NEW_CONTENT_READY", false, true, RetirementCase.STABLE_UPLOAD);
+    }
+
+    @Test void unavailableRetirementHistoryStopsBeforeObjectIo() throws Exception {
+        reuseObject("NEW_CONTENT_READY", false, true, RetirementCase.UNAVAILABLE);
+    }
+
     private void reuseObject(String sourceState,boolean integrityRepair,boolean matchingLedger) throws Exception {
+        reuseObject(sourceState, integrityRepair, matchingLedger, RetirementCase.NONE);
+    }
+
+    private void reuseObject(String sourceState,boolean integrityRepair,boolean matchingLedger,RetirementCase retirement) throws Exception {
+        boolean retired = retirement != RetirementCase.NONE;
         byte[] content = "same-object-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         Path source = tempDir.resolve("independent-copy.rvt");
         Files.write(source, content);
@@ -134,6 +154,7 @@ class StorageServiceProjectObjectReuseTest {
                 return List.of(mapper.mapRow(binding,0));
             }
             if (sql.contains("SELECT DISTINCT object.id")) {
+                if (retirement == RetirementCase.STABLE_UPLOAD) return List.of();
                 return List.of(mapper.mapRow(reusableObject(), 0));
             }
             return List.of();
@@ -165,6 +186,24 @@ class StorageServiceProjectObjectReuseTest {
                 return client;
             }
         };
+        if (retired) {
+            service.setNasCopyCleanupKeyRetirementPort((provider,bucket,key) -> {
+                if (retirement == RetirementCase.UNAVAILABLE) throw new IllegalStateException("retirement lookup unavailable");
+                return key.equals("reused/object") || key.startsWith("projects/");
+            });
+            when(client.bucketExists(any())).thenReturn(true);
+            var probes=new java.util.concurrent.atomic.AtomicInteger();
+            when(client.statObject(any())).thenAnswer(inv -> {
+                io.minio.StatObjectArgs args = inv.getArgument(0);
+                assertThat(args.object()).matches("objects/[0-9a-f]{2}/[0-9a-f]{32}");
+                if (retirement == RetirementCase.STABLE_UPLOAD && probes.incrementAndGet() == 1) {
+                    var response=new okhttp3.Response.Builder().request(new okhttp3.Request.Builder().url("http://127.0.0.1:1").build())
+                        .protocol(okhttp3.Protocol.HTTP_1_1).code(404).message("missing").build();
+                    throw new io.minio.errors.ErrorResponseException(new io.minio.messages.ErrorResponse("NoSuchKey","fixture",null,null,null,null,null),response,null);
+                }
+                return new StatObjectResponse(headers,"isolated",null,args.object());
+            });
+        }
         FileAssetResponse file = mock(FileAssetResponse.class);
         when(file.fileId()).thenReturn(91L);
         when(file.projectId()).thenReturn(11L);
@@ -178,6 +217,12 @@ class StorageServiceProjectObjectReuseTest {
         when(verified.contentType()).thenReturn("application/octet-stream");
         when(verified.integrityRepair()).thenReturn(integrityRepair);
         when(verified.allowsInSync()).thenReturn(integrityRepair);
+        when(verified.openUploadStream()).thenAnswer(inv -> new ByteArrayInputStream(content));
+        if (retirement == RetirementCase.UNAVAILABLE) {
+            assertThatThrownBy(() -> service.mirrorNasFileToObject(file,"MINIO",verified)).isInstanceOf(IllegalStateException.class);
+            verifyNoInteractions(client);
+            return;
+        }
 
         if("IN_SYNC".equals(sourceState) && (!integrityRepair || !matchingLedger)) {
             String code=integrityRepair?"STORAGE_CONTENT_SOURCE_CHANGED":"STORAGE_SOURCE_NOT_READY";
@@ -192,9 +237,14 @@ class StorageServiceProjectObjectReuseTest {
         StorageService.ObjectMirrorResult result =
             service.mirrorNasFileToObject(file, "MINIO", verified);
 
-        assertThat(result.reusedStorageObjectId()).isEqualTo(81L);
+        assertThat(result.reusedStorageObjectId()).isEqualTo(retired ? null : 81L);
         assertThat(result.checksum()).isEqualTo(checksum);
-        assertThat(result.objectKey()).isEqualTo("reused/object");
+        if (retired) {
+            assertThat(result.objectKey()).matches("objects/[0-9a-f]{2}/[0-9a-f]{32}");
+            var gets=ArgumentCaptor.forClass(io.minio.GetObjectArgs.class);
+            verify(client,org.mockito.Mockito.atLeastOnce()).getObject(gets.capture());
+            assertThat(gets.getAllValues()).allSatisfy(args -> assertThat(args.object()).isEqualTo(result.objectKey()));
+        } else assertThat(result.objectKey()).isEqualTo("reused/object");
         assertThat(querySql.getAllValues()).anySatisfy(sql -> {
             assertThat(sql).contains(
                 "object.last_verified_at",
@@ -203,7 +253,11 @@ class StorageServiceProjectObjectReuseTest {
             assertThat(sql.indexOf("object.last_verified_at"))
                 .isLessThan(sql.indexOf("FROM data_storage_objects"));
         });
-        verify(client, never()).putObject(any());
+        if (retirement == RetirementCase.STABLE_UPLOAD) {
+            var put=ArgumentCaptor.forClass(io.minio.PutObjectArgs.class);
+            verify(client).putObject(put.capture());
+            assertThat(put.getValue().object()).isEqualTo(result.objectKey());
+        } else verify(client, never()).putObject(any());
         verify(client, never()).removeObject(any());
         verify(client, never()).makeBucket(any());
     }
