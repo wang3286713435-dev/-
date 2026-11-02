@@ -16,6 +16,7 @@ final class NasCopyCleanupPolicy {
     static String requireExactVersion(String version) {
         require(version != null && !version.isBlank() && version.length() <= 128
             && !version.equalsIgnoreCase("null")
+            && !version.regionMatches(true, 0, "etag:", 0, 5)
             && version.chars().allMatch(value -> value >= 33 && value <= 126),
             "NAS_COPY_EXACT_VERSION_REQUIRED");
         return version;

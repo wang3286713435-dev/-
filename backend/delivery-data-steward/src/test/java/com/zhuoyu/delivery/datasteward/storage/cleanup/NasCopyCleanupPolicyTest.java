@@ -58,4 +58,10 @@ class NasCopyCleanupPolicyTest {
         assertThatThrownBy(() -> NasCopyCleanupPolicy.identityDigest("MINIO", "bucket", boundary + "x", "v1"))
             .hasFieldOrPropertyWithValue("code", "NAS_COPY_IDENTITY_INVALID");
     }
+
+    @Test
+    void aLegacyEtagPinIsNotAPhysicalVersionId() {
+        assertThatThrownBy(() -> NasCopyCleanupPolicy.requireExactVersion("etag:0123456789abcdef"))
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_EXACT_VERSION_REQUIRED");
+    }
 }
