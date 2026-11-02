@@ -177,6 +177,7 @@ class StorageServiceProjectObjectReuseTest {
             71,4,content.length,mtime,checksum,java.time.Instant.now()));
         when(verified.contentType()).thenReturn("application/octet-stream");
         when(verified.integrityRepair()).thenReturn(integrityRepair);
+        when(verified.allowsInSync()).thenReturn(integrityRepair);
 
         if("IN_SYNC".equals(sourceState) && (!integrityRepair || !matchingLedger)) {
             String code=integrityRepair?"STORAGE_CONTENT_SOURCE_CHANGED":"STORAGE_SOURCE_NOT_READY";

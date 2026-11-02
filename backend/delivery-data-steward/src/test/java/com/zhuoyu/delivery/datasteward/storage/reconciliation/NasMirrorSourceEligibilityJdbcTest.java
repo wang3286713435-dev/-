@@ -37,7 +37,7 @@ class NasMirrorSourceEligibilityJdbcTest {
         database=new EmbeddedDatabaseBuilder().generateUniqueName(true).setType(EmbeddedDatabaseType.H2).build();
         jdbc=new JdbcTemplate(database);
         jdbc.execute("CREATE TABLE core_projects(id BIGINT PRIMARY KEY,deleted INT,status VARCHAR(32))");
-        jdbc.execute("CREATE TABLE data_file_resources(id BIGINT PRIMARY KEY,project_id BIGINT,deleted INT,logical_quarantine_record_id BIGINT)");
+        jdbc.execute("CREATE TABLE data_file_resources(id BIGINT PRIMARY KEY,project_id BIGINT,deleted INT,logical_quarantine_record_id BIGINT,checksum VARCHAR(64))");
         jdbc.execute("CREATE TABLE data_asset_project_path_mappings(id BIGINT PRIMARY KEY,project_id BIGINT,deleted INT,enabled INT,provider_code VARCHAR(32),nas_path VARCHAR(2048))");
         jdbc.execute("""
             CREATE TABLE data_file_source_bindings(id BIGINT PRIMARY KEY,file_id BIGINT,project_id BIGINT,
@@ -47,7 +47,7 @@ class NasMirrorSourceEligibilityJdbcTest {
             """);
         Path file=root.resolve("current.pdf");Files.writeString(file,"%PDF-1.4\nisolated source\n%%EOF\n");
         jdbc.update("INSERT INTO core_projects VALUES(51,0,'ACTIVE')");
-        jdbc.update("INSERT INTO data_file_resources VALUES(81,51,0,NULL)");
+        jdbc.update("INSERT INTO data_file_resources VALUES(81,51,0,NULL,?)",sha(file));
         jdbc.update("INSERT INTO data_asset_project_path_mappings VALUES(91,51,0,1,'NAS',?)",root.toString());
         jdbc.update("""
             INSERT INTO data_file_source_bindings VALUES(71,81,51,91,3,?,?,?,0,
