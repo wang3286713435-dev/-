@@ -194,6 +194,20 @@ class NasLegacyIntakeFenceMysqlIntegrationTest {
         assertThat(preserved).isEqualTo(run.runHandle());
     }
 
+    @Test void aLateWholeJobCallbackCannotClearTheReplacementWorkersLease() throws Exception {
+        var fixture = fixture();
+        long file = executableFile(fixture), job = queue(fixture,file,"PENDING");
+        var service = legacy();
+        var oldLease = ReflectionTestUtils.invokeMethod(service,"leaseNextQueueJob","p6-old-whole-tick");
+        assertThat(ReflectionTestUtils.<Long>invokeMethod(oldLease,"jobId")).isEqualTo(job);
+        jdbc.update("UPDATE data_objectification_jobs SET worker_lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP) WHERE id=?",job);
+        var replacement = ReflectionTestUtils.invokeMethod(service,"leaseNextQueueJob","p6-new-whole-tick");
+        assertThat(ReflectionTestUtils.<Long>invokeMethod(replacement,"jobId")).isEqualTo(job);
+        var before = jdbc.queryForMap("SELECT * FROM data_objectification_jobs WHERE id=?",job);
+        ReflectionTestUtils.invokeMethod(service,"processQueueJob",oldLease);
+        assertThat(jdbc.queryForMap("SELECT * FROM data_objectification_jobs WHERE id=?",job)).isEqualTo(before);
+    }
+
     @Test void cachedPendingItemCannotBecomeRunningAfterIntakeStarts() throws Exception {
         var fixture = fixture();
         long file = executableFile(fixture), jobId = queue(fixture, file, "PENDING");

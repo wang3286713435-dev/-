@@ -2979,7 +2979,7 @@ public class StorageMigrationApplicationService {
     private void processQueueJob(QueueJobWorkRow job) {
         List<QueueItemWorkRow> items = pendingQueueItems(job);
         if (items.isEmpty()) {
-            finalizeQueueJobIfDone(job.jobId());
+            finalizeQueueJobIfDone(job.jobId(), job.workerLeaseOwner());
             return;
         }
         for (QueueItemWorkRow item : items) {
@@ -2988,8 +2988,9 @@ public class StorageMigrationApplicationService {
             }
             processQueueItem(job, item);
         }
-        refreshQueueJobProgress(job.jobId(), null);
-        finalizeQueueJobIfDone(job.jobId());
+        if (refreshOwnedQueueJobProgress(job)) {
+            finalizeQueueJobIfDone(job.jobId(), job.workerLeaseOwner());
+        }
     }
 
     private List<QueueItemWorkRow> pendingQueueItems(QueueJobWorkRow job) {
@@ -3442,7 +3443,19 @@ public class StorageMigrationApplicationService {
             .addValue("status", status));
     }
 
-    private void finalizeQueueJobIfDone(Long jobId) {
+    private boolean refreshOwnedQueueJobProgress(QueueJobWorkRow job) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(ignored -> {
+            var current = jdbcTemplate.queryForList("""
+                SELECT id FROM data_objectification_jobs WHERE id=:jobId AND deleted=0 AND job_status='RUNNING'
+                  AND worker_lease_owner=:owner AND worker_lease_until>=CURRENT_TIMESTAMP FOR UPDATE
+                """, Map.of("jobId",job.jobId(),"owner",job.workerLeaseOwner()), Long.class);
+            if (current.size()!=1) return false;
+            refreshQueueJobProgress(job.jobId(),null);
+            return true;
+        }));
+    }
+
+    private void finalizeQueueJobIfDone(Long jobId, String leaseOwner) {
         QueueItemCounts counts = queueItemCounts(jobId);
         if (counts.pendingFiles() > 0 || counts.runningFiles() > 0 || counts.retryWaitFiles() > 0) {
             jdbcTemplate.update("""
@@ -3454,8 +3467,11 @@ public class StorageMigrationApplicationService {
                 WHERE id = :jobId
                   AND deleted = 0
                   AND job_status = 'RUNNING'
+                  AND worker_lease_owner = :leaseOwner
+                  AND worker_lease_until >= CURRENT_TIMESTAMP
                 """, new MapSqlParameterSource()
                 .addValue("jobId", jobId)
+                .addValue("leaseOwner", leaseOwner)
                 .addValue("retryWaitFiles", counts.retryWaitFiles()));
             return;
         }
@@ -3490,7 +3506,7 @@ public class StorageMigrationApplicationService {
                 terminalReason = circuit.reason();
             }
         }
-        jdbcTemplate.update("""
+        int finalized = jdbcTemplate.update("""
             UPDATE data_objectification_jobs
             SET job_status = :status,
                 processed_files = :processedFiles,
@@ -3508,9 +3524,12 @@ public class StorageMigrationApplicationService {
                 finished_at = CURRENT_TIMESTAMP
             WHERE id = :jobId
               AND deleted = 0
-              AND job_status IN ('QUEUED', 'RUNNING')
+              AND job_status = 'RUNNING'
+              AND worker_lease_owner = :leaseOwner
+              AND worker_lease_until >= CURRENT_TIMESTAMP
             """, new MapSqlParameterSource()
             .addValue("jobId", jobId)
+            .addValue("leaseOwner", leaseOwner)
             .addValue("status", status)
             .addValue("processedFiles", counts.processedFiles())
             .addValue("successFiles", counts.successFiles())
@@ -3521,6 +3540,7 @@ public class StorageMigrationApplicationService {
             .addValue("dominantFailureCategory", dominantFailureCategory)
             .addValue("circuitState", circuitState)
             .addValue("terminalReason", terminalReason));
+        if (finalized!=1) return;
         autoContinueProjectQueueIfNeeded(jobId, status);
         if (source.autopilotManaged()) {
             runObjectificationAutopilotTick("QUEUE_TERMINAL");
