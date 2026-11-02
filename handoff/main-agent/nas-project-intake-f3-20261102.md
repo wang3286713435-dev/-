@@ -67,6 +67,9 @@ Consumer-only contract order remains `ceb8c67 -> bf5f982 -> 5973fdf`. F3 does no
 Evidence root: `/Users/vc/.zhuoyu-delivery/acceptance/project-file-manager-20261102` (called H below). Backend artifact root: `/Users/vc/.zhuoyu-delivery/acceptance/nas-project-intake-20261102-f3`.
 
 - Final backend clean package: 3,759 tests, failures 0, errors 0, 239 conditional skips. Log: `/private/tmp/nas-intake-f3-full-package-r4.log`.
+- Final complete frontend package test entry point `corepack pnpm test`: 249/249, failures/skips 0. DataHub-only subset is 170/170 and the feature-related subset is 46/46; these overlapping counts are not summed. Log: artifact root `frontend-all-tests.log`.
+- Focused `tsconfig.project-file-manager.json` typecheck passed. Vite build passed, 124 files / 12,972,748 bytes; dist manifest SHA `77f64db1b79ed848ae0c2d15d711e71f3c5e735ccdb84317175b7f2ca64b6d9a`, index SHA `0464e7fa6c2d70f5e867b0449adaae3d62cde6c07f965df133b143c76f0cafee`. Evidence: `H/http-e2e/final-frontend-a088ca3/`.
+- The default `vue-tsc --noEmit` exits 0 against an empty root files/reference configuration; it is not full-app proof. Explicit `vue-tsc --noEmit -p tsconfig.app.json` reports 176 diagnostics (including Node test typing and other modules). Full-app typecheck remains NOT green and is not hidden by the focused pass or Vite build.
 - Final real MySQL 8.0.39 and 8.4: 87 tests per version, failures/errors/skips 0. Fresh and consecutive candidate upgrades, fencing, transactions, shared publication and duplicate-grant pagination exercised. Disposable schemas and test containers cleaned by the script. Evidence copied into the artifact root `mysql-final/` from `T/zhuoyu-nas-p2.T2OpRG`.
 - Qualification of the separate isolated ClamAV: raw 9/9, final Java 6/6, report SHA `c7a912031b24589e3a9e965345949959d755060a79a494f928412b202ee2c043`. Formal ClamAV is not qualified by this result.
 - Native/local filesystem fixtures include 0B, unknown/no-extension, Chinese paths, `.bak`, `.db`, OSGB, 100 MiB + 1 byte, empty directories and intentional exclusions. No synthetic source was represented as real SMB NAS.
@@ -99,6 +102,7 @@ The user-approved unique V109 recovery is complete. Final read-only check at 202
 - Flyway V109, successful versioned rows 106, failed 0.
 - BIM jobs/attempts/artifact sets/READY = 4/11/4/4.
 - Receipt: artifact root `formal-final-readonly.json`. Recovery configuration/JAR backup and rollback are under `/Users/vc/.zhuoyu-delivery/maintenance/v109-single-service-20261102/`.
+- Public DataHub and Collab entry GETs returned HTTP 200. One initial DataHub CLI TLS connection failed; both the subsequent direct retry and the existing configured local-proxy route returned 200. This is recorded as a transient connection result, not a persistent backend failure or a reason to change proxy/server configuration.
 
 This batch did not migrate the formal database, initialize a real NAS project, delete formal objects or start a BIM Worker. Normal existing background processes are not represented as whole-database zero writes.
 
