@@ -108,7 +108,10 @@ class UnifiedFileContractOpenApiConfigurationTest {
         );
         assertThat(access.getRequired()).doesNotContain("contentSafety");
         assertThat(access.getProperties().get("rowVersion").getFormat()).isEqualTo("int64");
-        assertThat(access.getProperties().get("contentSafety").get$ref()).isEqualTo("#/components/schemas/UnifiedFileContentSafety");
+        assertThat(access.getProperties().get("contentSafety").getAllOf()).isNotNull();
+        assertThat(access.getProperties().get("contentSafety").getAllOf()).hasSize(1);
+        assertThat(((Schema<?>)access.getProperties().get("contentSafety").getAllOf().getFirst()).get$ref())
+            .isEqualTo("#/components/schemas/UnifiedFileContentSafety");
         assertThat(access.getProperties().get("contentSafety").getNullable()).isTrue();
         Schema<?> contentSafety=components.getSchemas().get("UnifiedFileContentSafety");
         assertThat(contentSafety.getProperties().get("integrityState").getEnum()).containsExactly("VERIFIED","UNKNOWN");

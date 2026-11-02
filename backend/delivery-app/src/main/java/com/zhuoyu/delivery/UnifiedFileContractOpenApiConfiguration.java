@@ -329,7 +329,7 @@ public class UnifiedFileContractOpenApiConfiguration {
             new ArraySchema().items(new Schema<>().$ref("#/components/schemas/FileAction"))
         );
         schema.addProperty("rowVersion", new IntegerSchema().format("int64").nullable(true));
-        schema.addProperty("contentSafety", ref("UnifiedFileContentSafety").nullable(true));
+        schema.addProperty("contentSafety",new ComposedSchema().addAllOfItem(ref("UnifiedFileContentSafety")).nullable(true));
         schema.setRequired(List.of(
             "projectId",
             "identity",
