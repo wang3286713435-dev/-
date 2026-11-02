@@ -29,6 +29,13 @@ export interface UnifiedFileResourceAccess {
   availabilityReason: FileAvailabilityReason;
   allowedActions: FileAction[];
   rowVersion: number | null;
+  contentSafety?: UnifiedFileContentSafety | null;
+}
+
+export interface UnifiedFileContentSafety {
+  integrityState: 'VERIFIED' | 'UNKNOWN';
+  scanState: 'SAFE' | 'NOT_SCANNED' | 'REJECTED' | 'UNKNOWN';
+  scannedAt: string | null;
 }
 
 export const FILE_SEARCH_SCOPES = ['CURRENT_DIRECTORY', 'DESCENDANTS', 'PROJECT'] as const;
