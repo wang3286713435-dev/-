@@ -27,6 +27,7 @@ final class UnifiedFileAvailabilityPolicy {
             return FileAvailabilityReason.AVAILABLE;
         }
         if ("OBJECT_STORED".equalsIgnoreCase(storageState)) {
+            if ("ARCHIVE_ONLY".equalsIgnoreCase(processStatus)) return FileAvailabilityReason.UNSUPPORTED_PREVIEW;
             return supportsNativePreview(fileName, mimeType)
                 ? FileAvailabilityReason.AVAILABLE
                 : FileAvailabilityReason.UNSUPPORTED_PREVIEW;

@@ -755,6 +755,36 @@ public class StorageService implements ObjectificationReadPort {
         return mirrorNasFileToObject(file,targetProvider,null);
     }
 
+    public NasDirectoryManifest storeNasDirectoryManifest(long project,String run,long generation,
+                                                         java.nio.file.Path payload,long size,String checksum) {
+        if(project<1 || generation<1 || run==null || !run.matches("nsr_[a-f0-9-]{36}")
+            || size<1 || size>128L*1024*1024 || checksum==null || !checksum.matches("[a-f0-9]{64}"))
+            throw new BusinessException("NAS_INTAKE_MANIFEST_INVALID","目录清单无效",HttpStatus.CONFLICT);
+        var provider=providerFor("MINIO");
+        String bucket=defaultBucket("MINIO");
+        String key="nas-directory-manifests/"+project+"/"+generation+"/"+run+"/"+checksum+".jsonl";
+        try {
+            ensureBucket(provider.client(),bucket);
+            var existing=probeObject("MINIO",bucket,key,size);
+            if(!existing.verified()) {
+                if(!existing.missing()) throw new BusinessException("NAS_INTAKE_MANIFEST_CONFLICT","目录清单对象不一致",HttpStatus.CONFLICT);
+                try(var input=java.nio.file.Files.newInputStream(payload)) {
+                    multipartUploadPolicy.upload(provider.client(),bucket,key,"application/x-ndjson",input,size);
+                }
+            }
+            var stat=provider.client().statObject(StatObjectArgs.builder().bucket(bucket).object(key).build());
+            if(stat.size()!=size || !checksum.equals(sha256Object(provider.client(),bucket,key)))
+                throw new BusinessException("NAS_INTAKE_MANIFEST_CONFLICT","目录清单对象验证失败",HttpStatus.CONFLICT);
+            verifyMinimalRange(provider.client(),bucket,key,size);
+            return new NasDirectoryManifest(bucket,key,checksum,size);
+        } catch(BusinessException failure) {throw failure;}
+        catch(Exception failure) {throw new BusinessException("NAS_INTAKE_MANIFEST_UNAVAILABLE","目录清单保存暂时不可用",HttpStatus.SERVICE_UNAVAILABLE);}
+    }
+
+    public record NasDirectoryManifest(String bucket,String objectKey,String checksum,long sizeBytes) {
+        @Override public String toString(){return "NasDirectoryManifest[private]";}
+    }
+
     public ObjectMirrorResult mirrorNasFileToObject(FileAssetResponse file, String targetProvider,
         com.zhuoyu.delivery.datasteward.storage.reconciliation.NasGenerationContentSafetyVerifier.VerifiedContent verified) {
         if (verified == null) {
@@ -764,7 +794,7 @@ public class StorageService implements ObjectificationReadPort {
         String providerCode = normalizeTargetProvider(targetProvider);
         ObjectStorageProvider provider = providerFor(providerCode);
         String bucket = defaultBucket(providerCode);
-        NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId(),verified.integrityRepair());
+        NasSourceSnapshot binding = requireObjectificationSourceSnapshot(file.fileId(),verified.allowsInSync());
         StorageReference sourceReference = new StorageReference(
             "NAS", null, null, binding.sourceLocator());
         Path sourcePath = resolveNasPath(sourceReference);
@@ -772,7 +802,7 @@ public class StorageService implements ObjectificationReadPort {
         assertSourceSnapshotMatches(binding, before);
         verified.requireTarget(file.projectId(),file.fileId(),binding.id(),binding.rowVersion(),
             binding.sizeBytes(),binding.sourceMtimeMillis());
-        if("IN_SYNC".equals(binding.contentState()) && verified.integrityRepair()
+        if("IN_SYNC".equals(binding.contentState()) && verified.allowsInSync()
             && (file.sizeBytes()==null || file.sizeBytes()!=verified.proof().sizeBytes()
                 || !verified.proof().checksum().equalsIgnoreCase(file.checksum()))) {
             throw new BusinessException("STORAGE_CONTENT_SOURCE_CHANGED",
@@ -794,7 +824,7 @@ public class StorageService implements ObjectificationReadPort {
                 reusable.objectKey(),
                 reusable.etag(),
                 checksum,
-                hasText(reusable.contentType()) ? reusable.contentType() : contentType,
+                contentType,
                 sizeBytes,
                 "NAS",
                 sha256Text(sourceReference.rawReference()),

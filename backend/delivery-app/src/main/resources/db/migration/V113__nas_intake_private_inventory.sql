@@ -1,0 +1,55 @@
+-- Private resumable preparation data, not another file/version/object ledger.
+ALTER TABLE data_nas_initialization_runs ADD COLUMN next_poll_at TIMESTAMP(6) NULL;
+
+CREATE TABLE data_nas_intake_inventory (
+    run_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+    scan_epoch BIGINT UNSIGNED NOT NULL DEFAULT 1,
+    page_sequence BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    checkpoint_payload MEDIUMBLOB NOT NULL,
+    checkpoint_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    inventory_pass VARCHAR(16) NOT NULL,
+    inventory_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    restart_count INT UNSIGNED NOT NULL DEFAULT 0,
+    last_failure_code VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    retry_after TIMESTAMP(6) NULL,
+    manifest_bucket VARCHAR(255) NULL,
+    manifest_object_key VARCHAR(1024) NULL,
+    manifest_checksum CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    manifest_size_bytes BIGINT UNSIGNED NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    CONSTRAINT fk_nas_intake_inventory_run FOREIGN KEY (run_handle) REFERENCES data_nas_initialization_runs(run_handle),
+    CONSTRAINT ck_nas_intake_inventory_payload CHECK (OCTET_LENGTH(checkpoint_payload) BETWEEN 1 AND 2097152),
+    CONSTRAINT ck_nas_intake_inventory_pass CHECK (inventory_pass IN ('ENUMERATE','VERIFY','COMPLETE')),
+    CONSTRAINT ck_nas_intake_inventory_digest CHECK ((inventory_pass='COMPLETE')=(inventory_digest IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE data_nas_intake_entries (
+    run_handle CHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    scan_epoch BIGINT UNSIGNED NOT NULL,
+    entry_sequence BIGINT UNSIGNED NOT NULL,
+    path_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    relative_path VARCHAR(2048) COLLATE utf8mb4_bin NOT NULL,
+    entry_kind VARCHAR(16) NOT NULL,
+    size_bytes BIGINT UNSIGNED NOT NULL,
+    modified_epoch_second BIGINT NOT NULL,
+    modified_nano INT UNSIGNED NOT NULL,
+    source_identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    exclusion_reason VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    publication_state VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    file_id BIGINT NULL,
+    failure_code VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    effective_failures INT UNSIGNED NOT NULL DEFAULT 0,
+    retry_after TIMESTAMP(6) NULL,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (run_handle,scan_epoch,path_digest),
+    UNIQUE KEY uk_nas_intake_entry_sequence (run_handle,scan_epoch,entry_sequence),
+    KEY idx_nas_intake_entry_work (run_handle,scan_epoch,publication_state,entry_sequence),
+    CONSTRAINT fk_nas_intake_entry_run FOREIGN KEY (run_handle) REFERENCES data_nas_initialization_runs(run_handle),
+    CONSTRAINT fk_nas_intake_entry_file FOREIGN KEY (file_id) REFERENCES data_file_resources(id),
+    CONSTRAINT ck_nas_intake_entry_kind CHECK (entry_kind IN ('FILE','DIRECTORY','SYMBOLIC_LINK','SPECIAL')),
+    CONSTRAINT ck_nas_intake_entry_nano CHECK (modified_nano<1000000000),
+    CONSTRAINT ck_nas_intake_entry_publication CHECK (publication_state IN ('PENDING','REGISTERED','VERIFIED','EXCLUDED','WAITING','FAILED','SECURITY_BLOCKED')),
+    CONSTRAINT ck_nas_intake_entry_binding CHECK (file_id IS NULL OR (entry_kind='FILE' AND exclusion_reason IS NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

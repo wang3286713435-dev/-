@@ -2692,6 +2692,7 @@ public class AssetApplicationService {
     }
 
     private boolean isBrowserNativePreview(FileAssetResponse file) {
+        if ("ARCHIVE_ONLY".equalsIgnoreCase(file.processStatus())) return false;
         if (!FilePreviewPolicy.isBrowserNative(normalizePreviewExt(file.fileExt(), file.fileName()))) {
             return false;
         }
@@ -2707,7 +2708,7 @@ public class AssetApplicationService {
         String lifecycleStatus = file.lifecycleStatus() == null ? "" : file.lifecycleStatus().toUpperCase();
         String processStatus = file.processStatus() == null ? "" : file.processStatus().toUpperCase();
         if (List.of("DELETED", "QUARANTINED", "DELETED_CANDIDATE").contains(lifecycleStatus)
-            || List.of("DELETE_REQUESTED", "DELETED", "PENDING_DELETE", "QUARANTINED").contains(processStatus)) {
+            || List.of("DELETE_REQUESTED", "DELETED", "PENDING_DELETE", "QUARANTINED", "CONTENT_VERIFICATION_PENDING").contains(processStatus)) {
             throw new BusinessException("ASSET_FILE_ACCESS_BLOCKED", "文件已停用或处于隔离状态，不能访问。", HttpStatus.PRECONDITION_FAILED);
         }
     }

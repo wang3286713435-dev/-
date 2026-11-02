@@ -183,6 +183,19 @@ class FileRevisionApplicationServiceTest {
     }
 
     @Test
+    void onlyProvenObjectificationMayPublishTheEmptyFileDigest() {
+        var empty=new FileRevisionApplicationService.FinalizeRevisionCommand(503L,900L,701L,"empty-proof","zero.bin",
+            "application/octet-stream",0,"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            null,"READY",1L,Instant.now());
+        assertThatThrownBy(()->service.finalizeRevision(empty)).hasFieldOrPropertyWithValue("code","REVISION_SIZE_INVALID");
+        when(revisions.lockFile(503L,900L)).thenReturn(null);
+        assertThatThrownBy(()->service.finalizeObjectifiedRevision(empty)).hasFieldOrPropertyWithValue("code","DATA_FILE_NOT_FOUND");
+        var forged=new FileRevisionApplicationService.FinalizeRevisionCommand(503L,900L,701L,"forged","zero.bin",
+            "application/octet-stream",0,"a".repeat(64),null,"READY",1L,Instant.now());
+        assertThatThrownBy(()->service.finalizeObjectifiedRevision(forged)).hasFieldOrPropertyWithValue("code","REVISION_SIZE_INVALID");
+    }
+
+    @Test
     void repeatedFinalizeWithDifferentDigestFailsWithConflict() {
         when(revisions.findBySourceUploadSession("session-1"))
             .thenReturn(Optional.of(revision(31L, 2, "READY")));

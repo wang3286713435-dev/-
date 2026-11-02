@@ -118,8 +118,10 @@ public class NasInitializationRepository {
 
     String requireMapping(long project, long mapping) {
         var rows = jdbc.queryForList("""
-            SELECT SHA2(nas_path,256) FROM data_asset_project_path_mappings
-            WHERE id=:mapping AND project_id=:project AND deleted=0 AND enabled=1 AND provider_code='NAS'
+            SELECT SHA2(mapping.nas_path,256) FROM data_asset_project_path_mappings mapping
+            JOIN core_projects project ON project.id=mapping.project_id AND project.deleted=0 AND project.status='ACTIVE'
+              AND COALESCE(project.asset_status,'ACTIVE')<>'ARCHIVED'
+            WHERE mapping.id=:mapping AND mapping.project_id=:project AND mapping.deleted=0 AND mapping.enabled=1 AND mapping.provider_code='NAS'
             FOR SHARE
             """, Map.of("mapping", mapping, "project", project), String.class);
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
@@ -201,7 +203,7 @@ public class NasInitializationRepository {
                 || status == NasInitializationStatus.PAUSING || status == NasInitializationStatus.PAUSED),
             latest && (status == NasInitializationStatus.CANCELLED || status == NasInitializationStatus.FAILED || status == NasInitializationStatus.PAUSED),
             latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING)
-                && NasInitializationPhase.valueOf(rs.getString("phase")).ordinal() <= NasInitializationPhase.STABILIZE.ordinal(),
+                && NasInitializationPhase.valueOf(rs.getString("phase")).ordinal() <= NasInitializationPhase.VERIFY.ordinal(),
             latest && status == NasInitializationStatus.FAILED,
             "/data-steward/assets/" + root.projectId());
     }
@@ -258,7 +260,7 @@ public class NasInitializationRepository {
             UPDATE data_nas_initialization_runs SET status='PAUSED',lease_epoch=lease_epoch+1,
                 lease_token_digest=NULL,lease_expires_at=NULL,worker_handle=NULL,row_version=row_version+1
             WHERE run_handle=:handle AND project_id=:project AND row_version=:expected
-                AND status IN ('QUEUED','RUNNING') AND phase IN ('DISCOVER','INVENTORY','STABILIZE')
+                AND status IN ('QUEUED','RUNNING') AND phase IN ('DISCOVER','INVENTORY','STABILIZE','RECONCILE','OBJECTIFY','VERIFY')
             """, Map.of("handle", handle, "project", root.projectId(), "expected", expected));
         if (changed != 1) throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
         event(handle, expected + 1, "PAUSED", actor);
@@ -342,6 +344,117 @@ public class NasInitializationRepository {
         event(lease.runHandle(), lease.rowVersion() + 1, "CHECKPOINT", lease.actorId());
         return new NasInitializationLease(root.handle(), lease.runHandle(), lease.actorId(), lease.epoch(), lease.rowVersion() + 1, lease.token());
     }
+
+    NasInitializationRun requireLease(Root root, NasInitializationLease lease) {
+        var current = run(root, lease.runHandle());
+        requireLatest(root, current);
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM data_nas_initialization_runs
+              WHERE run_handle=:handle AND project_id=:project AND requested_by=:actor
+                AND status='RUNNING' AND lease_epoch=:epoch AND row_version=:version
+                AND lease_token_digest=:token AND lease_expires_at>CURRENT_TIMESTAMP(6))
+            """, new MapSqlParameterSource("handle", lease.runHandle()).addValue("project", root.projectId())
+                .addValue("actor", lease.actorId()).addValue("epoch", lease.epoch()).addValue("version", lease.rowVersion())
+                .addValue("token", NasInitializationApplicationService.digest(lease.token())), Boolean.class))) {
+            throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+        }
+        return current;
+    }
+
+    java.util.List<Claimable> claimable() {
+        return jdbc.query("""
+            SELECT root.project_handle,run.run_handle,run.requested_by,run.row_version
+            FROM data_nas_initialization_runs run
+            JOIN data_nas_initialization_roots root ON root.project_id=run.project_id AND root.latest_generation=run.generation
+            JOIN core_projects project ON project.id=run.project_id AND project.deleted=0 AND project.status='ACTIVE'
+            JOIN core_users actor ON actor.id=run.requested_by AND actor.deleted=0 AND actor.status='ACTIVE'
+            LEFT JOIN data_nas_intake_inventory inventory ON inventory.run_handle=run.run_handle
+            WHERE (run.status='QUEUED' OR (run.status='RUNNING' AND run.lease_expires_at<=CURRENT_TIMESTAMP(6)))
+              AND (run.next_poll_at IS NULL OR run.next_poll_at<=CURRENT_TIMESTAMP(6))
+              AND (inventory.retry_after IS NULL OR inventory.retry_after<=CURRENT_TIMESTAMP(6))
+              AND EXISTS(SELECT 1 FROM core_user_system_roles assignment JOIN core_system_roles role
+                  ON role.id=assignment.system_role_id AND role.deleted=0 AND role.code='SUPER_ADMIN'
+                  WHERE assignment.user_id=run.requested_by AND assignment.deleted=0)
+            ORDER BY run.updated_at,run.run_handle LIMIT 16
+            """,Map.of(),(rs,i)->new Claimable(rs.getString(1),rs.getString(2),rs.getLong(3),rs.getLong(4)));
+    }
+
+    void renew(NasInitializationLease lease) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET lease_expires_at=TIMESTAMPADD(SECOND,120,CURRENT_TIMESTAMP(6))
+            WHERE run_handle=:run AND status='RUNNING' AND row_version=:version AND lease_epoch=:epoch
+              AND lease_token_digest=:token AND lease_expires_at>CURRENT_TIMESTAMP(6)
+            """,new MapSqlParameterSource("run",lease.runHandle()).addValue("version",lease.rowVersion()).addValue("epoch",lease.epoch())
+                .addValue("token",NasInitializationApplicationService.digest(lease.token())));
+        if(changed!=1) throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+    }
+
+    void yield(NasInitializationLease lease) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET status='QUEUED',lease_token_digest=NULL,lease_expires_at=NULL,
+                worker_handle=NULL,row_version=row_version+1
+            WHERE run_handle=:run AND status='RUNNING' AND row_version=:version AND lease_epoch=:epoch AND lease_token_digest=:token
+            """,new MapSqlParameterSource("run",lease.runHandle()).addValue("version",lease.rowVersion()).addValue("epoch",lease.epoch())
+                .addValue("token",NasInitializationApplicationService.digest(lease.token())));
+        if(changed!=1) throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+        event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
+    }
+
+    void delay(NasInitializationLease lease,int seconds) {
+        jdbc.update("UPDATE data_nas_initialization_runs SET next_poll_at=TIMESTAMPADD(SECOND,:seconds,CURRENT_TIMESTAMP(6)) WHERE run_handle=:run AND row_version=:version",
+            Map.of("run",lease.runHandle(),"version",lease.rowVersion(),"seconds",seconds));
+    }
+
+    void resetIntakeRetries(String handle) {
+        jdbc.update("""
+            UPDATE data_nas_intake_entries entry JOIN data_nas_intake_inventory inventory
+              ON inventory.run_handle=entry.run_handle AND inventory.scan_epoch=entry.scan_epoch
+            SET entry.publication_state='REGISTERED',entry.effective_failures=0,entry.retry_after=NULL,entry.failure_code=NULL
+            WHERE entry.run_handle=:run AND entry.file_id IS NOT NULL AND entry.publication_state IN ('FAILED','WAITING')
+            """,Map.of("run",handle));
+        jdbc.update("UPDATE data_nas_intake_inventory SET restart_count=0,retry_after=NULL WHERE run_handle=:run",Map.of("run",handle));
+        jdbc.update("UPDATE data_nas_initialization_runs SET next_poll_at=NULL,problem_count=0 WHERE run_handle=:run",Map.of("run",handle));
+    }
+
+    NasInitializationLease resetUnfrozenInventory(Root root,NasInitializationLease lease) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET phase='INVENTORY',observed_count=0,eligible_count=0,excluded_count=0,
+              observed_bytes=0,waiting_count=0,row_version=row_version+1
+            WHERE run_handle=:run AND row_version=:version AND status='RUNNING' AND phase IN ('DISCOVER','INVENTORY')
+              AND inventory_complete=0 AND verified_count=0 AND objectified_count=0
+            """,Map.of("run",lease.runHandle(),"version",lease.rowVersion()));
+        if(changed!=1) throw conflict("NAS_INTAKE_INVENTORY_ALREADY_FROZEN");
+        event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
+        return new NasInitializationLease(root.handle(),lease.runHandle(),lease.actorId(),lease.epoch(),lease.rowVersion()+1,lease.token());
+    }
+
+    void fail(NasInitializationLease lease) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET status='FAILED',lease_epoch=lease_epoch+1,lease_token_digest=NULL,
+                lease_expires_at=NULL,worker_handle=NULL,row_version=row_version+1
+            WHERE run_handle=:run AND status='RUNNING' AND row_version=:version AND lease_epoch=:epoch AND lease_token_digest=:token
+            """,new MapSqlParameterSource("run",lease.runHandle()).addValue("version",lease.rowVersion()).addValue("epoch",lease.epoch())
+                .addValue("token",NasInitializationApplicationService.digest(lease.token())));
+        if(changed!=1) throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+        event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
+    }
+
+    void finish(Root root,NasInitializationLease lease,String manifestDigest) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET status='COMPLETED',phase='HEALTHY',directory_manifest_digest=:digest,
+              lease_token_digest=NULL,lease_expires_at=NULL,worker_handle=NULL,row_version=row_version+1
+            WHERE run_handle=:run AND row_version=:version AND status='RUNNING' AND phase='VERIFY'
+              AND inventory_complete=1 AND verified_count=total_file_count AND verified_bytes=total_size_bytes AND problem_count=0
+            """,Map.of("run",lease.runHandle(),"version",lease.rowVersion(),"digest",manifestDigest));
+        if(changed!=1) throw conflict("NAS_INTAKE_NOT_VERIFIED");
+        changed=jdbc.update("""
+            UPDATE data_nas_initialization_roots SET published_generation=latest_generation,row_version=row_version+1
+            WHERE project_id=:project AND latest_generation=:generation AND row_version=:version
+            """,Map.of("project",root.projectId(),"generation",root.latestGeneration(),"version",root.rowVersion()));
+        if(changed!=1) throw conflict("NAS_INITIALIZATION_GENERATION_STALE");
+        event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
+    }
+    record Claimable(String projectHandle,String runHandle,long actor,long rowVersion) {}
 
     private void requireLatest(Root root, NasInitializationRun run) {
         if (run.generation() != root.latestGeneration() || root.publishedGeneration() >= run.generation()) {

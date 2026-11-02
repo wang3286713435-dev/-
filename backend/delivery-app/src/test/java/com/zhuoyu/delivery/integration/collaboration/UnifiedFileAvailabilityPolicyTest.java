@@ -7,6 +7,11 @@ import org.junit.jupiter.api.Test;
 
 class UnifiedFileAvailabilityPolicyTest {
 
+    @Test void archiveOnlyContentCannotBecomePreviewableThroughALegacyMimeLabel() {
+        assertThat(resolve("SOURCE_ACTIVE","ARCHIVE_ONLY","OBJECT_STORED",0,"script.pdf","application/pdf"))
+            .isEqualTo(FileAvailabilityReason.UNSUPPORTED_PREVIEW);
+    }
+
     @Test
     void uses_authoritative_source_and_object_states_without_file_specific_overrides() {
         assertThat(resolve("SOURCE_MISSING_CONFIRMED", "ACTIVE", "NAS_ONLY", 0, "缺失.pdf"))

@@ -44,7 +44,7 @@ public class FileRevisionApplicationService {
         FinalizeRevisionCommand command,
         String bindingType
     ) {
-        validate(command);
+        validate(command, "OBJECTIFICATION_PROVEN".equals(bindingType));
         FileRevisionRepository.RevisionRecord existing = revisions
             .findBySourceUploadSession(command.sourceUploadSessionId())
             .orElse(null);
@@ -240,7 +240,7 @@ public class FileRevisionApplicationService {
         return existing;
     }
 
-    private static void validate(FinalizeRevisionCommand command) {
+    private static void validate(FinalizeRevisionCommand command, boolean provenObjectification) {
         if (command == null) {
             throw new BusinessException("REVISION_FINALIZE_REQUIRED", "版本完成请求不能为空", HttpStatus.BAD_REQUEST);
         }
@@ -251,7 +251,8 @@ public class FileRevisionApplicationService {
         requireText(command.sourceUploadSessionId(), "REVISION_UPLOAD_SESSION_REQUIRED", "上传会话不能为空");
         requireText(command.originalName(), "REVISION_FILE_NAME_REQUIRED", "文件名不能为空");
         requireText(command.checksum(), "REVISION_CHECKSUM_REQUIRED", "版本校验值不能为空");
-        if (command.sizeBytes() <= 0) {
+        if (command.sizeBytes() < 0 || command.sizeBytes() == 0 && (!provenObjectification
+            || !"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".equals(normalizeChecksum(command.checksum())))) {
             throw new BusinessException("REVISION_SIZE_INVALID", "文件大小必须大于 0", HttpStatus.BAD_REQUEST);
         }
     }

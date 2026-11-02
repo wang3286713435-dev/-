@@ -76,6 +76,37 @@ public class NasProjectRootScanner implements AutoCloseable {
         }
     }
 
+    com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.AdmittedRoot admitWorkerRoot(
+        Path expectedPath,String expectedIdentity,String admissionId) {
+        if(!enabled || authorityPath==null || authorityPath.isBlank() || readTimeoutMs<1 || readTimeoutMs>5000)
+            throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_NOT_CONFIGURED");
+        java.util.concurrent.Future<com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.AdmittedRoot> read;
+        try {read=reads.submit(()-> {
+            Path authority=Path.of(authorityPath);
+            if(!expectedPath.isAbsolute() || !expectedPath.normalize().equals(expectedPath) || !authority.equals(expectedPath.getParent())
+                || !files.canonical(authority).equals(authority) || !files.canonical(expectedPath).equals(expectedPath))
+                throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            var store=files.store(authority);
+            var authorityStat=files.stat(authority);var projectStat=files.stat(expectedPath);
+            if(!storeName.equals(store.name()) || !storeType.equals(store.type()) || !files.store(expectedPath).equals(store)
+                || !authorityStat.directory() || authorityStat.symbolicLink() || !projectStat.directory() || projectStat.symbolicLink()
+                || !hasIdentity(authorityStat) || !hasIdentity(projectStat))
+                throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            String authorityIdentity=identity(store.name()+"\0"+store.type(),authorityStat);
+            if(!expectedIdentity.equals(identity(authorityIdentity,projectStat)))
+                throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_CHANGED");
+            return new com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.AdmittedRoot(
+                admissionId,authority,expectedPath,authorityIdentity,expectedIdentity,storeName,storeType);
+        });} catch(RejectedExecutionException busy) {throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_BUSY");}
+        try {return read.get(readTimeoutMs,TimeUnit.MILLISECONDS);}
+        catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_UNAVAILABLE");}
+        catch(TimeoutException timeout){throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_TIMEOUT");}
+        catch(ExecutionException failure){
+            if(failure.getCause() instanceof BusinessException business) throw business;
+            throw NasInitializationRepository.conflict("NAS_INITIALIZATION_SOURCE_UNAVAILABLE");
+        } finally {if(!read.isDone()) read.cancel(true);}
+    }
+
     @PreDestroy
     @Override public void close() { reads.shutdownNow(); }
 

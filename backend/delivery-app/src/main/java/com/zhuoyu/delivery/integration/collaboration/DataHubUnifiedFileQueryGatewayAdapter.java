@@ -224,7 +224,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         AND f.deleted = 0
         AND f.delete_token = 0
         AND UPPER(COALESCE(f.process_status, 'ACTIVE')) NOT IN (
-            'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE'
+            'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE', 'CONTENT_VERIFICATION_PENDING'
         )
         AND f.logical_quarantine_record_id IS NULL
         """;

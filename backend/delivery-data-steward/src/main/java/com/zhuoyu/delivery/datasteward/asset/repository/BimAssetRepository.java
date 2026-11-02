@@ -348,6 +348,27 @@ public class BimAssetRepository {
         }
     }
 
+    public void bindNasInventoryDirectory(long projectId, long fileId, long directoryId, String relativePath, long actor) {
+        int changed=jdbcTemplate.update("""
+            UPDATE data_file_resources file JOIN data_nas_directory_records directory
+              ON directory.id=:directory AND directory.project_id=file.project_id AND directory.deleted=0 AND directory.status='ACTIVE'
+            SET file.logical_directory_id=directory.id,file.logical_path=:path,file.updated_by=:actor
+            WHERE file.id=:file AND file.project_id=:project AND file.deleted=0 AND file.logical_quarantine_record_id IS NULL
+            """,new MapSqlParameterSource("project",projectId).addValue("file",fileId).addValue("directory",directoryId)
+                .addValue("path",relativePath).addValue("actor",actor));
+        if(changed!=1) throw new com.zhuoyu.delivery.shared.exception.BusinessException("NAS_INTAKE_FILE_CHANGED",
+            "文件或目录状态已变化",org.springframework.http.HttpStatus.CONFLICT);
+    }
+
+    public void markNasInventoryDraft(long project,long file,long actor) {
+        int changed=jdbcTemplate.update("""
+            UPDATE data_file_resources SET process_status='CONTENT_VERIFICATION_PENDING',updated_by=:actor
+            WHERE id=:file AND project_id=:project AND current_revision_id IS NULL AND deleted=0
+            """,new MapSqlParameterSource("project",project).addValue("file",file).addValue("actor",actor));
+        if(changed!=1) throw new com.zhuoyu.delivery.shared.exception.BusinessException("NAS_INTAKE_FILE_CHANGED",
+            "文件状态已变化",org.springframework.http.HttpStatus.CONFLICT);
+    }
+
     public Long upsertFileAsset(
         Long projectId,
         String originalName,

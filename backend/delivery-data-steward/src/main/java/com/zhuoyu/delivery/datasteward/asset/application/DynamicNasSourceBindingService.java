@@ -35,6 +35,46 @@ public class DynamicNasSourceBindingService {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /** Internal bridge from a completed, pinned two-pass inventory. No content/safety claim is made here. */
+    @Transactional
+    public Observation bindInventory(PathMappingResponse mapping, Path source, long size, long mtime,
+                                     String identity, java.util.function.Supplier<InventoryFile> create, long actor) {
+        Path root=Path.of(mapping.nasPath()).toAbsolutePath().normalize();
+        Path path=source.toAbsolutePath().normalize();
+        if(!path.startsWith(root) || path.equals(root) || size<0 || identity==null || !identity.matches("[a-f0-9]{64}"))
+            throw new BusinessException("NAS_INTAKE_SOURCE_INVALID","来源清单无效",HttpStatus.CONFLICT);
+        String locator=path.toString(), digest=sha256Text(locator);
+        var existing=findExact(mapping.projectId(),mapping.id(),digest);
+        if(existing==null) {
+            var file=create.get();
+            jdbcTemplate.update("""
+                INSERT INTO data_file_source_bindings(file_id,asset_uuid,project_id,mapping_id,source_provider,source_locator,
+                  source_path_digest,source_file_key_digest,size_bytes,source_mtime_millis,quick_fingerprint,checksum,
+                  source_state,authority_mode,content_state,stable_observation_count,first_seen_at,last_seen_at,missing_count,created_by,updated_by)
+                VALUES(:fileId,:assetUuid,:projectId,:mappingId,'NAS',:sourceLocator,:pathDigest,:fileKeyDigest,:sizeBytes,:sourceMtimeMillis,
+                  NULL,NULL,'SOURCE_ACTIVE','NAS_SOURCE','NEW_CONTENT_READY',2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0,:operatorId,:operatorId)
+                """,parameters(file.fileId(),file.assetUuid(),mapping,locator,digest,identity,size,mtime,null,null,"NEW_CONTENT_READY",2,actor));
+            return new Observation("NEW_BOUND",file.fileId(),file.assetUuid(),digest,identity,null,null,2,"NEW_CONTENT_READY");
+        }
+        if(!"NAS_SOURCE".equals(existing.authorityMode()))
+            throw new BusinessException("NAS_INTAKE_AUTHORITY_CONFLICT","文件来源需复核",HttpStatus.CONFLICT);
+        String state=policy.contentState("NAS_SOURCE",2,size,mtime,existing.objectifiedSizeBytes(),existing.objectifiedSourceMtimeMillis());
+        boolean same=existing.sizeBytes()==size && existing.sourceMtimeMillis()==mtime;
+        String checksum=same?existing.checksum():null;
+        int changed=jdbcTemplate.update("""
+            UPDATE data_file_source_bindings SET source_file_key_digest=:identity,size_bytes=:size,source_mtime_millis=:mtime,
+                checksum=:checksum,content_state=:state,stable_observation_count=GREATEST(stable_observation_count,2),
+                source_state='SOURCE_ACTIVE',missing_count=0,last_seen_at=CURRENT_TIMESTAMP,row_version=row_version+1,updated_by=:actor
+            WHERE id=:id AND row_version=:version AND source_state<>'SOURCE_RETIRED' AND deleted=0
+            """,new MapSqlParameterSource("id",existing.id()).addValue("version",existing.rowVersion()).addValue("identity",identity)
+                .addValue("size",size).addValue("mtime",mtime).addValue("checksum",checksum).addValue("state",state).addValue("actor",actor));
+        if(changed!=1) throw new BusinessException("NAS_SOURCE_BINDING_CONCURRENT_UPDATE","来源绑定已变化",HttpStatus.CONFLICT);
+        // The old current revision remains readable until the newly verified object is published.
+        return new Observation("EXISTING",existing.fileId(),existing.assetUuid(),digest,identity,null,checksum,2,state);
+    }
+
+    public record InventoryFile(long fileId,String assetUuid) {}
+
     @Transactional
     public Observation observe(
         PathMappingResponse mapping,

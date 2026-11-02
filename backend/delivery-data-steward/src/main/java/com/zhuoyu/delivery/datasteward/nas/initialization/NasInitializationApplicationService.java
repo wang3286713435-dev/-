@@ -150,6 +150,8 @@ public class NasInitializationApplicationService {
                 && before.status() != com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.QUEUED)
                 throw conflict("NAS_INITIALIZATION_STATE_INVALID");
             var after = repository.transition(root, runHandle, expected, true, actor);
+            if (before.rowVersion()!=after.rowVersion() && before.phase().ordinal()>=NasInitializationPhase.OBJECTIFY.ordinal())
+                repository.resetIntakeRetries(runHandle);
             if (before.rowVersion() != after.rowVersion()) audit.record(root.projectId(), "data-steward",
                 "nas.initialization.retry-failed", "NAS_INITIALIZATION_RUN", runHandle, actor,
                 Map.of("generation", after.generation(), "rowVersion", after.rowVersion()));
@@ -183,6 +185,17 @@ public class NasInitializationApplicationService {
         requireRunHandle(lease.runHandle());
         requireText(cursor, "[A-Za-z0-9_-]{0,2048}");
         return inTransaction(() -> repository.checkpoint(scope(lease.actorId(), lease.projectHandle()), lease, phase, progress, cursor));
+    }
+
+    // Internal worker capability. Authorization/root locks precede every run or staging lock.
+    <T> T withLease(NasInitializationLease lease,
+                    java.util.function.BiFunction<NasInitializationRepository.Root, NasInitializationRun, T> operation) {
+        if (lease == null || lease.token() == null) throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+        return inTransaction(() -> {
+            var root = scope(lease.actorId(), lease.projectHandle());
+            var run = repository.requireLease(root, lease);
+            return operation.apply(root, run);
+        });
     }
 
     private static void requireRunHandle(String handle) { requireText(handle, "nsr_[a-f0-9-]{36}"); }

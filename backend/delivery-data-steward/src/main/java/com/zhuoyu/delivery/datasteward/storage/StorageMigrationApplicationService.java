@@ -243,6 +243,61 @@ public class StorageMigrationApplicationService {
         return createTask(userId, projectId, request, DEFAULT_MAX_FILES, DEFAULT_MAX_FILE_SIZE_BYTES);
     }
 
+    /** I/O only; the initialization owner must fence publication inside its own transaction. */
+    public PreparedIntakeMirror prepareProjectIntakeMirror(long actor, long project, long fileId,
+        NasGenerationContentSafetyVerifier.VerifiedContent content) {
+        if(content==null || !content.projectIntake()) throw new BusinessException("NAS_INTAKE_CONTENT_PROOF_REQUIRED",
+            "缺少本次初始化的内容证明",HttpStatus.PRECONDITION_FAILED);
+        try(content) {
+            ensureProjectAccess(actor,project);
+            var file=assetApplicationService.getFileById(actor,fileId);
+            if(!Long.valueOf(project).equals(file.projectId())) throw new BusinessException("NAS_INTAKE_FILE_CHANGED","文件归属已变化",HttpStatus.CONFLICT);
+            validateLifecycle(file);
+            var mirror=storageService.mirrorNasFileToObject(file,"MINIO",content);
+            content.proof().requireSameMirror(mirror);
+            content.requireCurrentSource();
+            return new PreparedIntakeMirror(actor,file,mirror,content.archiveOnly());
+        } catch(java.io.IOException failure) {
+            throw new BusinessException("STORAGE_CONTENT_VERIFICATION_UNAVAILABLE","内容验证未完成",HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    /** Joins the caller's READ_COMMITTED transaction so lease, revision and progress commit together. */
+    public void publishProjectIntakeMirror(PreparedIntakeMirror prepared) {
+        if(prepared==null || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+            || org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+            || !Integer.valueOf(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED).equals(
+                org.springframework.transaction.support.TransactionSynchronizationManager.getCurrentTransactionIsolationLevel()))
+            throw new BusinessException("NAS_INTAKE_TRANSACTION_REQUIRED","初始化发布事务无效",HttpStatus.CONFLICT);
+        ensureProjectAccess(prepared.actor,prepared.file.projectId());
+        publishMirroredObject(prepared.file,prepared.mirror,prepared.actor);
+        int changed=jdbcTemplate.update("""
+            UPDATE data_file_resources file JOIN data_file_revisions revision
+              ON revision.id=file.current_revision_id AND revision.file_id=file.id AND revision.project_id=file.project_id
+            SET file.size_bytes=revision.size_bytes,file.mime_type=revision.mime_type,file.checksum=revision.checksum,
+                file.process_status=:processStatus
+            WHERE file.id=:file AND file.project_id=:project AND file.deleted=0 AND revision.status='READY'
+                AND revision.checksum=:checksum AND revision.size_bytes=:size
+            """,new MapSqlParameterSource("file",prepared.file.fileId()).addValue("project",prepared.file.projectId())
+                .addValue("checksum",prepared.mirror.checksum()).addValue("size",prepared.mirror.sizeBytes())
+                .addValue("processStatus",prepared.archiveOnly?"ARCHIVE_ONLY":"PROCESSED"));
+        if(changed!=1) throw new BusinessException("NAS_INTAKE_REVISION_CHANGED","当前文件版本已变化",HttpStatus.CONFLICT);
+        auditMigrationFile(prepared.file.projectId(),prepared.file.fileId(),prepared.actor,"nas.intake.file.published","VERIFIED");
+    }
+
+    public static final class PreparedIntakeMirror {
+        private final long actor;
+        private final FileAssetResponse file;
+        private final StorageService.ObjectMirrorResult mirror;
+        private final boolean archiveOnly;
+        private PreparedIntakeMirror(long actor,FileAssetResponse file,StorageService.ObjectMirrorResult mirror,boolean archiveOnly) {
+            this.actor=actor;this.file=file;this.mirror=mirror;this.archiveOnly=archiveOnly;
+        }
+        public long sizeBytes(){return mirror.sizeBytes();}
+        public String checksum(){return mirror.checksum();}
+        @Override public String toString(){return "PreparedIntakeMirror[private]";}
+    }
+
     private StorageMigrationTaskDetailResponse createTask(
         Long userId,
         Long projectId,
