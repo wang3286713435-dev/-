@@ -395,6 +395,27 @@ class NasInitializationMysqlIntegrationTest {
             .isEqualTo(1);
     }
 
+    @Test
+    @Order(15)
+    void pausingRetainsTheActiveProjectSlotAndPartialCompletionIsNotReportedAsFullCompletion() {
+        var seed = seed();
+        var service = service();
+        var root = service.register(1, seed.projectId(), seed.mappingId(), "8".repeat(64), "nas-rules-v1");
+        var run = service.start(1, root.projectHandle(), 0, "partial-status-fixture", "INITIALIZE");
+        jdbc.update("UPDATE data_nas_initialization_runs SET status='PAUSING' WHERE run_handle=?", run.runHandle());
+        var pausing = service.get(1, root.projectHandle(), run.runHandle());
+        assertThat(pausing.status()).isEqualTo(com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.PAUSING);
+        assertThat(pausing.canCancel()).isTrue();
+        assertThatThrownBy(() -> service.start(1, root.projectHandle(), 1, "competing-status-fixture", "REBUILD"))
+            .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_PROJECT_BUSY");
+        jdbc.update("UPDATE data_nas_initialization_runs SET status='COMPLETED_WITH_ISSUES' WHERE run_handle=?", run.runHandle());
+        var partial = service.get(1, root.projectHandle(), run.runHandle());
+        assertThat(partial.status()).isEqualTo(com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.COMPLETED_WITH_ISSUES);
+        assertThat(partial.progress().inventoryComplete()).isFalse();
+        assertThat(partial.progress().totalFiles()).isNull();
+        assertThat(partial.progress().verified()).isZero();
+    }
+
     private static int migrate(String target) {
         return Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")
             .target(target).cleanDisabled(true).load().migrate().migrationsExecuted;

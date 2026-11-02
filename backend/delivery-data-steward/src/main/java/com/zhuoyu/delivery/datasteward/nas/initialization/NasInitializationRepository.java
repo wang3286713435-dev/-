@@ -197,7 +197,8 @@ public class NasInitializationRepository {
         return new NasInitializationRun(root.handle(), rs.getString("run_handle"), rs.getLong("generation"), rs.getLong("row_version"),
             rs.getString("mode"), status, NasInitializationPhase.valueOf(rs.getString("phase")), progress(rs),
             rs.getTimestamp("updated_at").toInstant(),
-            latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING || status == NasInitializationStatus.PAUSED),
+            latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING
+                || status == NasInitializationStatus.PAUSING || status == NasInitializationStatus.PAUSED),
             latest && (status == NasInitializationStatus.CANCELLED || status == NasInitializationStatus.FAILED || status == NasInitializationStatus.PAUSED),
             latest && (status == NasInitializationStatus.QUEUED || status == NasInitializationStatus.RUNNING)
                 && NasInitializationPhase.valueOf(rs.getString("phase")).ordinal() <= NasInitializationPhase.STABILIZE.ordinal(),

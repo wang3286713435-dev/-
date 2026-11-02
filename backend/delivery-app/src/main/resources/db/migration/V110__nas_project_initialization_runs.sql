@@ -22,7 +22,7 @@ CREATE TABLE data_nas_initialization_runs (
     project_id BIGINT NOT NULL,
     generation BIGINT UNSIGNED NOT NULL,
     mode VARCHAR(16) NOT NULL,
-    status VARCHAR(16) NOT NULL DEFAULT 'QUEUED',
+    status VARCHAR(24) NOT NULL DEFAULT 'QUEUED',
     phase VARCHAR(16) NOT NULL DEFAULT 'DISCOVER',
     root_identity_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     rule_version VARCHAR(64) NOT NULL,
@@ -50,7 +50,7 @@ CREATE TABLE data_nas_initialization_runs (
     worker_handle VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
     row_version BIGINT UNSIGNED NOT NULL DEFAULT 0,
     active_project_id BIGINT GENERATED ALWAYS AS (
-        CASE WHEN status IN ('QUEUED','RUNNING','PAUSED') THEN project_id ELSE NULL END
+        CASE WHEN status IN ('QUEUED','RUNNING','PAUSING','PAUSED') THEN project_id ELSE NULL END
     ) VIRTUAL,
     created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -61,7 +61,7 @@ CREATE TABLE data_nas_initialization_runs (
     CONSTRAINT fk_nas_initialization_run_project FOREIGN KEY (project_id) REFERENCES data_nas_initialization_roots(project_id),
     CONSTRAINT fk_nas_initialization_run_operator FOREIGN KEY (requested_by) REFERENCES core_users(id),
     CONSTRAINT ck_nas_initialization_mode CHECK (mode IN ('INITIALIZE','REBUILD','RECONCILE')),
-    CONSTRAINT ck_nas_initialization_status CHECK (status IN ('QUEUED','RUNNING','PAUSED','CANCELLED','FAILED','COMPLETED')),
+    CONSTRAINT ck_nas_initialization_status CHECK (status IN ('QUEUED','RUNNING','PAUSING','PAUSED','CANCELLED','FAILED','COMPLETED','COMPLETED_WITH_ISSUES')),
     CONSTRAINT ck_nas_initialization_phase CHECK (phase IN ('DISCOVER','INVENTORY','STABILIZE','RECONCILE','OBJECTIFY','VERIFY','SWITCH','HEALTHY')),
     CONSTRAINT ck_nas_initialization_counts CHECK (
         eligible_count <= observed_count AND objectified_count <= eligible_count
@@ -77,7 +77,7 @@ CREATE TABLE data_nas_initialization_runs (
     ),
     CONSTRAINT ck_nas_initialization_lease CHECK (
         (lease_token_digest IS NULL AND lease_expires_at IS NULL AND worker_handle IS NULL)
-        OR (status='RUNNING' AND lease_token_digest IS NOT NULL AND lease_expires_at IS NOT NULL AND worker_handle IS NOT NULL)
+        OR (status IN ('RUNNING','PAUSING') AND lease_token_digest IS NOT NULL AND lease_expires_at IS NOT NULL AND worker_handle IS NOT NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
