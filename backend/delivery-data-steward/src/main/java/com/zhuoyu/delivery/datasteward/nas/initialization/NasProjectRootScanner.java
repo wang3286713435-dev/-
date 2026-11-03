@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.nas.initialization;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -10,6 +11,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -30,25 +32,27 @@ public class NasProjectRootScanner implements AutoCloseable {
     private final String storeName;
     private final String storeType;
     private final long readTimeoutMs;
-    private final ThreadPoolExecutor reads = new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS,
-        new SynchronousQueue<>(), task -> {
-            var thread = new Thread(task, "nas-project-root-probe-" + THREAD_IDS.incrementAndGet());
-            thread.setDaemon(true);
-            return thread;
-        }, new ThreadPoolExecutor.AbortPolicy());
+    private final ExecutorService reads;
 
     public NasProjectRootScanner(NasRootFileSystem files,
         @Value("${delivery.nas.initialization.enabled:false}") boolean enabled,
         @Value("${delivery.nas.initialization.authority-root:}") String authorityPath,
         @Value("${delivery.nas.initialization.expected-store-name:}") String storeName,
         @Value("${delivery.nas.initialization.expected-store-type:}") String storeType,
-        @Value("${delivery.nas.initialization.read-timeout-ms:5000}") long readTimeoutMs) {
+        @Value("${delivery.nas.initialization.read-timeout-ms:5000}") long readTimeoutMs,
+        FileWorkGate gate) {
         this.files = files;
         this.enabled = enabled;
         this.authorityPath = authorityPath;
         this.storeName = storeName;
         this.storeType = storeType;
         this.readTimeoutMs = readTimeoutMs;
+        this.reads = java.util.Objects.requireNonNull(gate).trackedExecutor(
+            new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
+                var thread = new Thread(task, "nas-project-root-probe-" + THREAD_IDS.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.AbortPolicy()), FileWorkGate.Kind.SOURCE_IO);
     }
 
     public Snapshot scan() {

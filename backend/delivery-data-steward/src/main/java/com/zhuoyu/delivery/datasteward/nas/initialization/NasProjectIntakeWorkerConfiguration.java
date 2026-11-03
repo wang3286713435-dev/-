@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.datasteward.nas.initialization;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import com.zhuoyu.delivery.datasteward.nas.intake.inventory.*;
 import com.zhuoyu.delivery.datasteward.storage.StorageMigrationApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
@@ -20,7 +21,7 @@ public class NasProjectIntakeWorkerConfiguration {
     @Bean NasProjectIntakeProcessor nasProjectIntakeProcessor(NasInitializationApplicationService initialization,
         NasInitializationRepository runs,NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,
         NasProjectRootScanner scanner,NasIntakeCanonicalPublisher publisher,NasGenerationContentSafetyVerifier safety,
-        StorageMigrationApplicationService objects,StorageService storage,ObjectMapper mapper,
+        StorageMigrationApplicationService objects,StorageService storage,ObjectMapper mapper,FileWorkGate gate,
         @Value("${delivery.nas.initialization.inventory.helper:}") String helper,
         @Value("${delivery.nas.initialization.inventory.helper-sha256:}") String helperSha,
         @Value("${delivery.nas.initialization.inventory.python:}") String python,
@@ -28,9 +29,9 @@ public class NasProjectIntakeWorkerConfiguration {
         @Value("${delivery.nas.initialization.inventory.timeout-ms:5000}") long timeout,
         @Value("${delivery.nas.initialization.worker.page-size:100}") int page,
         @Value("${delivery.nas.initialization.worker.temporary-directory:${java.io.tmpdir}/zhuoyu-nas-intake}") String temporary) {
-        var port=new PythonPinnedDirectoryPort(mapper,Path.of(helper),helperSha,Path.of(python),pythonSha,Duration.ofMillis(timeout));
+        var port=new PythonPinnedDirectoryPort(mapper,Path.of(helper),helperSha,Path.of(python),pythonSha,Duration.ofMillis(timeout),gate);
         return new NasProjectIntakeProcessor(initialization,runs,inventory,mappings,scanner,
-            new ResumableNasInventoryReader(port,ResumableNasInventoryReader.Limits.defaults()),publisher,safety,objects,storage,mapper,Path.of(temporary),page);
+            new ResumableNasInventoryReader(port,ResumableNasInventoryReader.Limits.defaults()),publisher,safety,objects,storage,mapper,Path.of(temporary),page,gate);
     }
     @Bean(destroyMethod="close") IntakePoller nasProjectIntakePoller(NasProjectIntakeProcessor processor) {return new IntakePoller(processor);}
 

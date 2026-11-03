@@ -7,6 +7,7 @@ import java.util.UUID;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.audit.repository.AuditLogRepository;
 import com.zhuoyu.delivery.core.auth.application.AuthorizationMutationLockService;
@@ -31,6 +32,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 @EnabledIfEnvironmentVariable(named = "NAS_P2B_MYSQL_URL", matches = ".+")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class NasRootAdmissionMysqlIntegrationTest {
+    private static final FileWorkGate GATE = new FileWorkGate(FileWorkGate.Mode.OPEN);
     private static JdbcTemplate admin;
     private static JdbcTemplate jdbc;
     private static DriverManagerDataSource dataSource;
@@ -287,7 +289,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         var store = Files.getFileStore(fixture.authority());
         var release = new java.util.concurrent.CountDownLatch(1);
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        try (var scanner = new NasProjectRootScanner(files, true, fixture.authority().toString(), store.name(), store.type(), 100)) {
+        try (var scanner = new NasProjectRootScanner(files, true, fixture.authority().toString(), store.name(), store.type(), 100, GATE)) {
             var named = new NamedParameterJdbcTemplate(dataSource);
             var service = service(scanner, new AuditLogApplicationService(new AuditLogRepository(named), new ObjectMapper()));
             var candidate = service.discover(1L).projects().getFirst();
@@ -318,7 +320,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         var named = new NamedParameterJdbcTemplate(dataSource);
         var audit = new AuditLogApplicationService(new AuditLogRepository(named), new ObjectMapper());
         var store = Files.getFileStore(fixture.authority());
-        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000, GATE)) {
             var service = service(scanner, audit, provisioner);
             var candidate = service.discover(1L).projects().getFirst();
             var request = new com.zhuoyu.delivery.shared.contract.nas.NasInitializationStartRequest(0L, 0L,
@@ -341,7 +343,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         org.mockito.Mockito.doThrow(new IllegalStateException("isolated space failure")).when(provisioner)
             .ensureInfrastructure(1L, fixture.project());
         var store = Files.getFileStore(fixture.authority());
-        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000, GATE)) {
             var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
             var service = service(scanner, audit, provisioner);
             var candidate = service.discover(1L).projects().getFirst();
@@ -364,7 +366,7 @@ class NasRootAdmissionMysqlIntegrationTest {
             return null;
         }).when(provisioner).ensureInfrastructure(1L, fixture.project());
         var store = Files.getFileStore(fixture.authority());
-        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000)) {
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000, GATE)) {
             var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
             var service = service(scanner, audit, provisioner);
             var candidate = service.discover(1L).projects().getFirst();
@@ -382,7 +384,7 @@ class NasRootAdmissionMysqlIntegrationTest {
         var fixture = fixture("concurrent-initialize");
         var provisioner = org.mockito.Mockito.mock(NasProjectProvisioningPort.class);
         var store = Files.getFileStore(fixture.authority());
-        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000);
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, fixture.authority().toString(), store.name(), store.type(), 5000, GATE);
              var executor = java.util.concurrent.Executors.newFixedThreadPool(10)) {
             var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
             var service = service(scanner, audit, provisioner);
@@ -421,7 +423,7 @@ class NasRootAdmissionMysqlIntegrationTest {
             return new NasProjectProvisioningPort.PreparedProject(project, mapping);
         });
         var store = Files.getFileStore(authority);
-        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000)) {
+        try (var scanner = new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000, GATE)) {
             var audit = new AuditLogApplicationService(new AuditLogRepository(new NamedParameterJdbcTemplate(dataSource)), new ObjectMapper());
             var service = service(scanner, audit, provisioner);
             var candidate = service.discover(1L).projects().getFirst();
@@ -536,7 +538,7 @@ class NasRootAdmissionMysqlIntegrationTest {
 
     private static NasRootAdmissionService service(Path authority, AuditLogApplicationService audit) throws Exception {
         var store = Files.getFileStore(authority);
-        return service(new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000), audit);
+        return service(new NasProjectRootScanner(new NioNasRootFileSystem(), true, authority.toString(), store.name(), store.type(), 5000, GATE), audit);
     }
 
     private static NasRootAdmissionService service(NasProjectRootScanner scanner, AuditLogApplicationService audit) {

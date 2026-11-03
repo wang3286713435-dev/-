@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -56,23 +58,24 @@ public final class PythonPinnedDirectoryPort implements PinnedDirectoryPort {
     private final Duration timeout;
     private final Runnable beforeAdmission;
     private final ProcessStarter processStarter;
+    private final ExecutorService reads;
     @FunctionalInterface interface ProcessStarter { Process start(ProcessBuilder builder) throws IOException; }
 
     public PythonPinnedDirectoryPort(ObjectMapper mapper, Path helper, String helperSha256,
-                                     Path python, String pythonSha256, Duration timeout) {
-        this(mapper, helper, helperSha256, python, pythonSha256, timeout, () -> { });
+                                     Path python, String pythonSha256, Duration timeout, FileWorkGate gate) {
+        this(mapper, helper, helperSha256, python, pythonSha256, timeout, () -> { }, gate);
     }
 
     // Isolated tests can model an uninterruptible filesystem call; the hook never
     // replaces or bypasses the mandatory admission verification.
     PythonPinnedDirectoryPort(ObjectMapper mapper, Path helper, String helperSha256,
-                              Path python, String pythonSha256, Duration timeout, Runnable beforeAdmission) {
-        this(mapper, helper, helperSha256, python, pythonSha256, timeout, beforeAdmission, ProcessBuilder::start);
+                              Path python, String pythonSha256, Duration timeout, Runnable beforeAdmission, FileWorkGate gate) {
+        this(mapper, helper, helperSha256, python, pythonSha256, timeout, beforeAdmission, ProcessBuilder::start, gate);
     }
 
     PythonPinnedDirectoryPort(ObjectMapper mapper, Path helper, String helperSha256,
                               Path python, String pythonSha256, Duration timeout, Runnable beforeAdmission,
-                              ProcessStarter processStarter) {
+                              ProcessStarter processStarter, FileWorkGate gate) {
         this.mapper = mapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
         this.helper = helper;
         this.helperSha = helperSha256;
@@ -81,6 +84,7 @@ public final class PythonPinnedDirectoryPort implements PinnedDirectoryPort {
         this.timeout = timeout;
         this.beforeAdmission = java.util.Objects.requireNonNull(beforeAdmission);
         this.processStarter = java.util.Objects.requireNonNull(processStarter);
+        this.reads = java.util.Objects.requireNonNull(gate).trackedExecutor(READS, FileWorkGate.Kind.SOURCE_IO);
     }
 
     @Override public DirectoryPage read(AdmittedRoot root, String relative, List<Ancestor> ancestors,
@@ -93,7 +97,7 @@ public final class PythonPinnedDirectoryPort implements PinnedDirectoryPort {
         try { fixedAncestors = List.copyOf(ancestors); }
         catch (RuntimeException invalid) { throw new ReadFailure(Failure.INVALID_CHECKPOINT); }
         java.util.concurrent.Future<DirectoryPage> work;
-        try { work = READS.submit(() -> performRead(root, relative, fixedAncestors, after, limit, maxChildren)); }
+        try { work = reads.submit(() -> performRead(root, relative, fixedAncestors, after, limit, maxChildren)); }
         catch (RejectedExecutionException busy) { throw new ReadFailure(Failure.SOURCE_UNAVAILABLE); }
         try {
             return work.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
@@ -185,21 +189,29 @@ public final class PythonPinnedDirectoryPort implements PinnedDirectoryPort {
             if (failure.getCause() instanceof ReadFailure rejected) throw rejected;
             throw new ReadFailure(Failure.SOURCE_UNAVAILABLE);
         } finally {
-            if (process.isAlive()) process.destroyForcibly();
-            io.cancel(true);
-            reader.interrupt();
             // SIGKILL is a request, not proof of exit (a NAS kernel read may be stuck).
             // The outer caller already has its deadline. Keep this bounded execution
             // slot until the child really exits; otherwise repeated timeouts can fork
             // an unbounded number of still-alive native readers.
             boolean interrupted = Thread.interrupted();
-            while (process.isAlive()) {
-                try { process.waitFor(); }
-                catch (InterruptedException ignored) { interrupted = true; }
+            try {
+                if (process.isAlive()) process.destroyForcibly();
+                io.cancel(true);
+                reader.interrupt();
+                while (process.isAlive()) {
+                    try { process.waitFor(); }
+                    catch (InterruptedException ignored) { interrupted = true; }
+                }
+                try { process.getOutputStream().close(); } catch (IOException ignored) { }
+                try { process.getInputStream().close(); } catch (IOException ignored) { }
+            } finally {
+                // Future cancellation and process exit do not prove the Java reader exited.
+                while (reader.isAlive()) {
+                    try { reader.join(); }
+                    catch (InterruptedException ignored) { interrupted = true; }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
             }
-            try { process.getOutputStream().close(); } catch (IOException ignored) { }
-            try { process.getInputStream().close(); } catch (IOException ignored) { }
-            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

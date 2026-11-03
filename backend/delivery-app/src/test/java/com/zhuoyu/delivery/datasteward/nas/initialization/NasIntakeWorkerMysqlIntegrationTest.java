@@ -157,7 +157,9 @@ class NasIntakeWorkerMysqlIntegrationTest {
                 var repository=new NasInitializationRepository(named);
                 var processor=new NasProjectIntakeProcessor(init,repository,new NasIntakeInventoryRepository(named,repository),new AssetPathMappingRepository(named),scanner,reader,
                     new NasIntakeCanonicalPublisher(new com.zhuoyu.delivery.datasteward.asset.repository.BimAssetRepository(named),new com.zhuoyu.delivery.datasteward.asset.application.DynamicNasSourceBindingService(named),directories,new com.zhuoyu.delivery.datasteward.change.ProjectChangeRepository(named)),
-                    null,null,store,new ObjectMapper(),temporary,1);
+                    null,null,store,new ObjectMapper(),temporary,1,
+                    new com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate(
+                        com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate.Mode.OPEN));
                 // Claim selection also contains earlier fixtures: only this newly started run is eligible.
                 jdbc.update("UPDATE data_nas_initialization_runs SET status='CANCELLED',lease_token_digest=NULL,lease_expires_at=NULL,worker_handle=NULL WHERE run_handle<>? AND status IN ('QUEUED','RUNNING')",run.runHandle());
                 assertThat(processor.runOne("new-process-"+step)).isTrue();

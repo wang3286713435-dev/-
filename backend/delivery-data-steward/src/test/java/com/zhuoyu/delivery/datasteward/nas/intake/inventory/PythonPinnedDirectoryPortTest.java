@@ -2,8 +2,10 @@ package com.zhuoyu.delivery.datasteward.nas.intake.inventory;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.*;
+import static org.awaitility.Awaitility.await;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -22,6 +24,108 @@ import org.junit.jupiter.api.io.TempDir;
 
 class PythonPinnedDirectoryPortTest {
     @TempDir Path temporary;
+    private final FileWorkGate gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
+
+    @Test void closedGateRejectsBeforeAnyAdmissionOrProcessWork() {
+        for (var mode : List.of(FileWorkGate.Mode.QUIESCENT, FileWorkGate.Mode.DRAINING, FileWorkGate.Mode.RECOVERY_REQUIRED)) {
+            var closed = new FileWorkGate(mode);
+            var calls = new AtomicInteger();
+            var port = new PythonPinnedDirectoryPort(new ObjectMapper(), Path.of("/unread/helper"), "0".repeat(64),
+                Path.of("/unread/python"), "0".repeat(64), Duration.ofSeconds(1), calls::incrementAndGet,
+                builder -> { calls.incrementAndGet(); throw new java.io.IOException("must not execute"); }, closed);
+            var rejected = assertThrows(com.zhuoyu.delivery.shared.exception.BusinessException.class,
+                () -> port.read(null, "", List.of(), null, 1, 100));
+            assertEquals("PLATFORM_FILE_MAINTENANCE", rejected.getCode());
+            assertEquals(0, calls.get());assertEquals(0, closed.snapshot().activeWork());
+        }
+    }
+
+    @Test void admittedParentMayCompleteNativeReadDuringOrdinaryDrain() throws Exception {
+        var root = root();
+        try (var parent = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+            gate.drain();
+            assertTrue(adapter(helper(), Duration.ofSeconds(5)).read(root, "", List.of(), null, 1, 100).exhausted());
+            assertEquals(FileWorkGate.Mode.DRAINING, gate.snapshot().mode());
+        }
+        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(0, gate.snapshot().activeWork()));
+        assertEquals(FileWorkGate.Mode.QUIESCENT, gate.snapshot().mode());
+    }
+
+    @Test void exitedProcessAndCancelledFutureCannotHideAStillRunningVirtualReader() throws Exception {
+        var root = root();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var cleanup = new CountDownLatch(1);
+        var actualReader = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var output = new java.io.InputStream() {
+            @Override public int read() {
+                actualReader.set(Thread.currentThread()); entered.countDown(); gate.drain();
+                boolean interrupted = false;
+                while (release.getCount() != 0) {
+                    try { release.await(); } catch (InterruptedException ignored) { interrupted = true; }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+                return -1;
+            }
+            @Override public void close() { cleanup.countDown(); }
+        };
+        PythonPinnedDirectoryPort.ProcessStarter starter = builder -> new Process() {
+            @Override public java.io.OutputStream getOutputStream() { return java.io.OutputStream.nullOutputStream(); }
+            @Override public java.io.InputStream getInputStream() { return output; }
+            @Override public java.io.InputStream getErrorStream() { return java.io.InputStream.nullInputStream(); }
+            @Override public int waitFor() { return 2; }
+            @Override public int exitValue() { return 2; }
+            @Override public boolean isAlive() { return false; }
+            @Override public void destroy() { }
+        };
+        var port = new PythonPinnedDirectoryPort(new ObjectMapper(), helper(), hash(Files.readAllBytes(helper())),
+            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(200), () -> { }, starter, gate);
+        try {
+            try (var parent = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+                assertThrows(ReadFailure.class, () -> port.read(root, "", List.of(), null, 1, 100));
+            }
+            assertTrue(entered.await(1, TimeUnit.SECONDS));
+            assertTrue(cleanup.await(1, TimeUnit.SECONDS));
+            assertTrue(actualReader.get().isAlive());
+            await().during(Duration.ofMillis(100)).atMost(Duration.ofSeconds(1)).untilAsserted(() -> {
+                assertEquals(FileWorkGate.Mode.DRAINING, gate.snapshot().mode());
+                assertEquals(1, gate.snapshot().activeWork());
+            });
+        } finally {
+            release.countDown();
+            await().atMost(Duration.ofSeconds(3)).until(() -> actualReader.get() == null || !actualReader.get().isAlive());
+            await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(0, gate.snapshot().activeWork()));
+        }
+        assertEquals(FileWorkGate.Mode.QUIESCENT, gate.snapshot().mode());
+    }
+
+    @Test void callerTimeoutRetainsTheActualBlockedAdmissionChild() throws Exception {
+        var root = root();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Runnable blocked = () -> {
+            entered.countDown(); gate.drain();
+            boolean interrupted = false;
+            while (release.getCount() != 0) {
+                try { release.await(); } catch (InterruptedException ignored) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        };
+        var port = new PythonPinnedDirectoryPort(new ObjectMapper(), helper(), hash(Files.readAllBytes(helper())),
+            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(200), blocked, gate);
+        try {
+            try (var parent = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+                assertEquals(Failure.SOURCE_UNAVAILABLE, assertThrows(ReadFailure.class, () -> port.read(root, "", List.of(), null, 1, 100)).reason());
+            }
+            assertTrue(entered.await(1, TimeUnit.SECONDS));
+            assertEquals(FileWorkGate.Mode.DRAINING, gate.snapshot().mode());
+            assertEquals(1, gate.snapshot().activeWork());
+        } finally {
+            release.countDown();
+            await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(0, gate.snapshot().activeWork()));
+        }
+        assertEquals(FileWorkGate.Mode.QUIESCENT, gate.snapshot().mode());
+    }
     private Path helper() throws Exception {
         String configured = System.getProperty("native.inventory.helper");
         if (configured != null) return Path.of(configured).toRealPath();
@@ -38,7 +142,7 @@ class PythonPinnedDirectoryPortTest {
     }
     private PythonPinnedDirectoryPort adapter(Path code, Duration timeout) throws Exception {
         return new PythonPinnedDirectoryPort(new ObjectMapper(), code, hash(Files.readAllBytes(code)),
-            python(), hash(Files.readAllBytes(python())), timeout);
+            python(), hash(Files.readAllBytes(python())), timeout, gate);
     }
     private AdmittedRoot root() throws Exception {
         Path authority = temporary.toRealPath();
@@ -101,7 +205,7 @@ class PythonPinnedDirectoryPortTest {
         assertEquals(Failure.SOURCE_CHANGED, assertThrows(ReadFailure.class,
             () -> port.read(falseIdentity, "", List.of(), null, 10, 100)).reason());
         var wrongCode = new PythonPinnedDirectoryPort(new ObjectMapper(), helper(), "0".repeat(64), python(),
-            hash(Files.readAllBytes(python())), Duration.ofSeconds(5));
+            hash(Files.readAllBytes(python())), Duration.ofSeconds(5), gate);
         assertEquals(Failure.PINNING_UNSUPPORTED, assertThrows(ReadFailure.class,
             () -> wrongCode.read(root, "", List.of(), null, 10, 100)).reason());
     }
@@ -174,7 +278,7 @@ class PythonPinnedDirectoryPortTest {
             if (interrupted) Thread.currentThread().interrupt();
         };
         var port = new PythonPinnedDirectoryPort(new ObjectMapper(), helper(), hash(Files.readAllBytes(helper())),
-            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(400), stuckFilesystem);
+            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(400), stuckFilesystem, gate);
         try (var callers = Executors.newFixedThreadPool(2)) {
             try {
                 var first = callers.submit(() -> assertThrows(ReadFailure.class, () -> port.read(root, "", List.of(), null, 1, 100)));
@@ -261,7 +365,7 @@ class PythonPinnedDirectoryPortTest {
             };
         };
         var port = new PythonPinnedDirectoryPort(new ObjectMapper(), helper(), hash(Files.readAllBytes(helper())),
-            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(400), () -> { }, starter);
+            python(), hash(Files.readAllBytes(python())), Duration.ofMillis(400), () -> { }, starter, gate);
         try (var callers = Executors.newFixedThreadPool(2)) {
             try {
                 var first = callers.submit(() -> assertThrows(ReadFailure.class, () -> port.read(root, "", List.of(), null, 1, 100)));
