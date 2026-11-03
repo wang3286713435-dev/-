@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import com.zhuoyu.delivery.datasteward.storage.cleanup.NasCopyCleanupObjectPort;
 import com.zhuoyu.delivery.datasteward.storage.cleanup.NasCopyCleanupProperties;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -23,12 +24,14 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
     private final StorageProperties storage;
     private final NasCopyCleanupProperties properties;
     private final StorageService storageService;
+    private final FileWorkGate gate;
 
     public NasCopyCleanupMinioAdapter(StorageProperties storage, NasCopyCleanupProperties properties,
-                                      StorageService storageService) {
+                                      StorageService storageService, FileWorkGate gate) {
         this.storage = Objects.requireNonNull(storage);
         this.properties = Objects.requireNonNull(properties);
         this.storageService = Objects.requireNonNull(storageService);
+        this.gate = Objects.requireNonNull(gate);
     }
 
     @Override public String configurationDigest() {
@@ -45,39 +48,45 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
     }
 
     @Override public Observation inspect(Target target) {
-        String digest = configurationDigest();
-        try {
-            MinioClient client = admittedClient(target, digest);
-            State state = inspect(client, target, deadline());
-            unchanged(digest);
-            return new Observation(target, state, digest, Instant.now());
-        } catch (BusinessException rejected) { throw sanitized(rejected); }
-        catch (Exception rejected) { throw failure("NAS_COPY_OBJECT_INSPECTION_FAILED"); }
+        try (var operation = gate.open(FileWorkGate.Kind.CLEANUP)) {
+            String digest = configurationDigest();
+            try (var sdk = gate.open(FileWorkGate.Kind.SOURCE_IO)) {
+                MinioClient client = admittedClient(target, digest);
+                State state = inspect(client, target, deadline());
+                unchanged(digest);
+                return new Observation(target, state, digest, Instant.now());
+            } catch (BusinessException rejected) { throw sanitized(rejected); }
+            catch (Exception rejected) { throw failure("NAS_COPY_OBJECT_INSPECTION_FAILED"); }
+        }
     }
 
     @Override public void deleteExact(Target target, DeletePermit permit) {
-        String digest = configurationDigest();
-        try {
-            if (permit == null) throw failure("NAS_COPY_DELETE_PERMIT_INVALID");
-            permit.check(target);
-            unchanged(digest);
-            MinioClient client = admittedClient(target, digest);
-            // Reprove the exact bytes. Absence is observed through inspect, never called a delete success.
-            if (inspect(client, target, deadline()) != State.PRESENT_EXACT)
-                throw failure("NAS_COPY_OBJECT_ALREADY_ABSENT");
-            unchanged(digest);
-            RemoveObjectArgs args = RemoveObjectArgs.builder().bucket(target.bucket())
-                .object(target.objectKey()).versionId(target.versionId()).build();
-            // The final live admission consumes the permit even when the subsequent reply is lost.
-            permit.begin(target);
-            unchanged(digest);
-            // Live admission is application-owned and can change thread transaction state.
-            if (TransactionSynchronizationManager.isActualTransactionActive())
-                throw failure("NAS_COPY_IO_TRANSACTION_FORBIDDEN");
-            try { client.removeObject(args); }
-            catch (Exception uncertain) { throw failure("NAS_COPY_DELETE_OUTCOME_UNKNOWN"); }
-        } catch (BusinessException rejected) { throw sanitized(rejected); }
-        catch (Exception rejected) { throw failure("NAS_COPY_DELETE_PRECONDITION_FAILED"); }
+        try (var operation = gate.open(FileWorkGate.Kind.CLEANUP)) {
+            String digest = configurationDigest();
+            try (var sdk = gate.open(FileWorkGate.Kind.SOURCE_IO)) {
+                if (permit == null) throw failure("NAS_COPY_DELETE_PERMIT_INVALID");
+                permit.check(target);
+                unchanged(digest);
+                MinioClient client = admittedClient(target, digest);
+                // Reprove the exact bytes. Absence is observed through inspect, never called a delete success.
+                if (inspect(client, target, deadline()) != State.PRESENT_EXACT)
+                    throw failure("NAS_COPY_OBJECT_ALREADY_ABSENT");
+                unchanged(digest);
+                RemoveObjectArgs args = RemoveObjectArgs.builder().bucket(target.bucket())
+                    .object(target.objectKey()).versionId(target.versionId()).build();
+                // The final live admission consumes the permit even when the subsequent reply is lost.
+                permit.begin(target);
+                unchanged(digest);
+                // Live admission is application-owned and can change thread transaction state.
+                if (TransactionSynchronizationManager.isActualTransactionActive())
+                    throw failure("NAS_COPY_IO_TRANSACTION_FORBIDDEN");
+                try (var deletion = gate.open(FileWorkGate.Kind.SOURCE_IO)) {
+                    try { client.removeObject(args); }
+                    catch (Exception uncertain) { throw failure("NAS_COPY_DELETE_OUTCOME_UNKNOWN"); }
+                }
+            } catch (BusinessException rejected) { throw sanitized(rejected); }
+            catch (Exception rejected) { throw failure("NAS_COPY_DELETE_PRECONDITION_FAILED"); }
+        }
     }
 
     private MinioClient admittedClient(Target target, String digest) throws Exception {
@@ -155,15 +164,9 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
                 throw failure("NAS_COPY_OBJECT_IDENTITY_CHANGED");
             // Socket idle timeouts alone do not bound a peer that continuously drips bytes.
             // Closing the SDK response at this absolute deadline cancels the full-body read.
-            var watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
-                Thread thread = new Thread(task, "nas-copy-sha-deadline");
-                thread.setDaemon(true);
-                return thread;
-            });
-            var timeout = watchdog.schedule(() -> {
+            try (var timeout = NasCopyCleanupDeadlineCloser.schedule(gate, () -> {
                 try { stream.close(); } catch (Exception ignored) { }
-            }, Math.max(0, deadline - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
-            try {
+            }, deadline)) {
                 long size = 0;
                 byte[] buffer = new byte[8192];
                 while (true) {
@@ -182,9 +185,6 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
                 timeRemaining(deadline);
                 if (size != target.sizeBytes() || !target.checksum().equals(HexFormat.of().formatHex(sha.digest())))
                     throw failure("NAS_COPY_OBJECT_IDENTITY_CHANGED");
-            } finally {
-                timeout.cancel(false);
-                watchdog.shutdownNow();
             }
         }
         return State.PRESENT_EXACT;
@@ -211,6 +211,7 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
             ? value.substring(1, value.length() - 1) : value;
     }
     private static final java.util.Set<String> SAFE_CODES = java.util.Set.of(
+        "PLATFORM_FILE_MAINTENANCE",
         "NAS_COPY_BUCKET_EXPIRATION_FORBIDDEN",
         "NAS_COPY_BUCKET_NOT_ALLOWED",
         "NAS_COPY_BUCKET_NOT_PRIVATE",
@@ -234,6 +235,7 @@ public class NasCopyCleanupMinioAdapter implements NasCopyCleanupObjectPort {
         return failure(exception.getCode() != null && SAFE_CODES.contains(exception.getCode()) ? exception.getCode() : "NAS_COPY_DELETE_PRECONDITION_FAILED");
     }
     private static BusinessException failure(String code) {
-        return new BusinessException(code, "副本清理条件未满足或结果尚未确认，本次保留待复核状态。", HttpStatus.CONFLICT);
+        return new BusinessException(code, "副本清理条件未满足或结果尚未确认，本次保留待复核状态。",
+            "PLATFORM_FILE_MAINTENANCE".equals(code) ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.CONFLICT);
     }
 }

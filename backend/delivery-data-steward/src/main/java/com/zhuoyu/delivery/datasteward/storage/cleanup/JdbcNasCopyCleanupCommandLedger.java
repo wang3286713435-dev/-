@@ -278,6 +278,15 @@ final class JdbcNasCopyCleanupCommandLedger {
             this.limit = limit;
         }
 
+        String plan() { return plan; }
+        long commandId() { return commandId; }
+        long actor() { return actor; }
+        long epoch() { return epoch; }
+        String token() { return token; }
+        Instant expires() { return expires; }
+        Operation operation() { return operation; }
+        int limit() { return limit; }
+
         @JsonValue private Map<String, Object> redactedJson() { return Map.of(); }
         @Override public String toString() { return "NasCopyCleanupCommandLease[redacted]"; }
     }

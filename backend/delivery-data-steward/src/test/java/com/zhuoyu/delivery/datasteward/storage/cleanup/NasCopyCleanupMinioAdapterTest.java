@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.any;
 
 import com.zhuoyu.delivery.datasteward.storage.*;
+import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import io.minio.*;
 import io.minio.errors.ErrorResponseException;
 import io.minio.messages.*;
@@ -21,9 +22,11 @@ class NasCopyCleanupMinioAdapterTest {
     StorageProperties storage;
     NasCopyCleanupProperties props;
     NasCopyCleanupMinioAdapter adapter;
+    FileWorkGate gate;
     final byte[] bytes = "旧版本".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
     @BeforeEach void setup() throws Exception {
+        gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
         client = mock(MinioClient.class);
         storage = new StorageProperties();
         storage.getMinio().setEnabled(true);
@@ -34,7 +37,7 @@ class NasCopyCleanupMinioAdapterTest {
         props.setEnabled(true);
         props.setAllowedBuckets(Set.of("sdk-cleanup-fixture"));
         // Package-private client creation is overridden in a test-only storage-package helper.
-        adapter = new NasCopyCleanupMinioAdapter(storage, props, new CleanupTestStorageService(storage, client));
+        adapter = new NasCopyCleanupMinioAdapter(storage, props, new CleanupTestStorageService(storage, client), gate);
         when(client.getBucketVersioning(any())).thenReturn(new VersioningConfiguration(VersioningConfiguration.Status.ENABLED, null));
         when(client.getBucketPolicy(any())).thenReturn("");
     }
@@ -47,6 +50,33 @@ class NasCopyCleanupMinioAdapterTest {
         props.setEnabled(false);
         assertThatThrownBy(() -> adapter.inspect(target(bytes))).hasFieldOrPropertyWithValue("code", "NAS_COPY_CLEANUP_DISABLED");
         verifyNoInteractions(client);
+    }
+
+    @Test void closedGateRejectsInspectAndDeleteBeforeClientCreation() throws Exception {
+        var service = spy(new CleanupTestStorageService(storage, client));
+        for (var mode : List.of(FileWorkGate.Mode.DRAINING, FileWorkGate.Mode.QUIESCENT, FileWorkGate.Mode.RECOVERY_REQUIRED)) {
+            gate = new FileWorkGate(mode);
+            adapter = new NasCopyCleanupMinioAdapter(storage, props, service, gate);
+            var t = target(bytes);
+            assertThatThrownBy(() -> adapter.inspect(t)).hasFieldOrPropertyWithValue("code", "PLATFORM_FILE_MAINTENANCE");
+            assertThatThrownBy(() -> adapter.deleteExact(t, permit(t, () -> { })))
+                .hasFieldOrPropertyWithValue("code", "PLATFORM_FILE_MAINTENANCE");
+            verifyNoInteractions(service, client);
+            assertThat(gate.snapshot().activeWork()).isZero();
+        }
+    }
+
+    @Test void synchronousSdkCallsKeepTheirChildAndOperationAdmittedDuringDrain() throws Exception {
+        var t = target(bytes); present(t, bytes);
+        when(client.statObject(any())).thenAnswer(call -> {
+            assertThat(gate.drain().mode()).isEqualTo(FileWorkGate.Mode.DRAINING);
+            assertThat(gate.snapshot().activeByKind().get(FileWorkGate.Kind.CLEANUP)).isPositive();
+            assertThat(gate.snapshot().activeByKind().get(FileWorkGate.Kind.SOURCE_IO)).isPositive();
+            return stat(t, t.versionId(), t.etag());
+        });
+        assertThat(adapter.inspect(t).state()).isEqualTo(NasCopyCleanupObjectPort.State.PRESENT_EXACT);
+        assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
+        assertThat(gate.snapshot().activeWork()).isZero();
     }
 
     @Test void exactOldVersionDeleteNeverFallsBackToLatestAndPermitIsSingleUse() throws Exception {
@@ -121,6 +151,22 @@ class NasCopyCleanupMinioAdapterTest {
         assertThatThrownBy(()->adapter.deleteExact(t,permit)).hasFieldOrPropertyWithValue("code","NAS_COPY_PROVIDER_CHANGED");
         assertThat(adapter.configurationDigest()).isNotEqualTo(digest).matches("[0-9a-f]{64}");
         verify(client,never()).removeObject(any());
+    }
+
+    @Test void ownerLossDuringFinalDeleteAdmissionPreventsTheSynchronousSdkCall() throws Exception {
+        var owned = new java.util.concurrent.atomic.AtomicBoolean(true);
+        gate = new FileWorkGate(FileWorkGate.Mode.OPEN, 1, state -> { }, () -> {
+            if (!owned.get()) throw new IllegalStateException("isolated owner loss");
+        });
+        adapter = new NasCopyCleanupMinioAdapter(storage, props, new CleanupTestStorageService(storage, client), gate);
+        var t = target(bytes); present(t, bytes);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var permit = permit(t, () -> { if (calls.incrementAndGet() == 2) owned.set(false); });
+        assertThatThrownBy(() -> adapter.deleteExact(t, permit))
+            .hasFieldOrPropertyWithValue("code", "PLATFORM_FILE_MAINTENANCE");
+        verify(client, never()).removeObject(any());
+        assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+        assertThat(gate.snapshot().activeWork()).isZero();
     }
 
     @Test void lostDeleteReplyIsUnknownAndCannotRetryPermit() throws Exception {
@@ -213,6 +259,58 @@ class NasCopyCleanupMinioAdapterTest {
         assertThatThrownBy(()->adapter.inspect(t)).hasFieldOrPropertyWithValue("code","NAS_COPY_OBJECT_IO_TIMEOUT");
         assertThat(Duration.ofNanos(System.nanoTime()-start)).isLessThan(Duration.ofSeconds(1));
         assertThat(closed).isTrue();
+    }
+
+    @Test void deadlineCloseIgnoringInterruptKeepsMaintenanceDrainingUntilItActuallyExits() throws Exception {
+        var t = target(bytes); present(t, bytes);
+        props.setIoTimeoutMs(100);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var exited = new java.util.concurrent.CountDownLatch(1);
+        var closes = new java.util.concurrent.atomic.AtomicInteger();
+        var response = mock(GetObjectResponse.class);
+        when(response.headers()).thenReturn(headers(t, t.versionId(), t.etag()));
+        when(response.read(any(byte[].class), anyInt(), anyInt())).thenAnswer(call -> {
+            assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            throw new IOException("deadline closed");
+        });
+        doAnswer(call -> {
+            if (closes.incrementAndGet() == 1) {
+                entered.countDown();
+                try {
+                    while (release.getCount() != 0) {
+                        try { release.await(); } catch (InterruptedException ignored) { }
+                    }
+                } finally { exited.countDown(); }
+            }
+            return null;
+        }).when(response).close();
+        when(client.getObject(any())).thenReturn(response);
+        var workers = java.util.concurrent.Executors.newSingleThreadExecutor();
+        java.util.concurrent.Future<?> caller = null;
+        try {
+            caller = workers.submit(() -> {
+                try (var parent = gate.open(FileWorkGate.Kind.CLEANUP)) {
+                    assertThatThrownBy(() -> adapter.inspect(t))
+                        .hasFieldOrPropertyWithValue("code", "NAS_COPY_OBJECT_IO_TIMEOUT");
+                }
+            });
+            assertThat(entered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            gate.drain();
+            var running = caller;
+            assertThatThrownBy(() -> running.get(150, java.util.concurrent.TimeUnit.MILLISECONDS))
+                .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.DRAINING);
+            assertThat(gate.snapshot().activeWork()).isPositive();
+        } finally {
+            release.countDown();
+            assertThat(exited.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            if (caller != null) caller.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            workers.shutdownNow();
+            assertThat(workers.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(gate.snapshot().activeWork()).isZero();
+        assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
     }
 
     @Test void expirationPolicyAndUnallowedBucketFailClosed() throws Exception {

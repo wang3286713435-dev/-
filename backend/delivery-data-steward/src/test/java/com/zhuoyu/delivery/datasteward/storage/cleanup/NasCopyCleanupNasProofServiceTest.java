@@ -168,6 +168,7 @@ class NasCopyCleanupNasProofServiceTest {
                 .hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
             assertThatThrownBy(proof::requireCurrentSource)
                 .hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
+            verify(content, never()).close();
         }
         verify(content, times(1)).requireCurrentSource();
         verify(content, times(1)).close();
@@ -262,13 +263,27 @@ class NasCopyCleanupNasProofServiceTest {
 
     @Test
     void databaseSnapshotDriftRejectsWithoutRehashingInsideTransaction() throws Exception {
+        doAnswer(invocation -> {
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return null;
+        }).when(content).close();
         try (var proof = service.prove(7,9,13,5,100,123456,CHECKSUM)) {
             jdbc.update("UPDATE data_file_source_bindings SET row_version=6");
+            transaction.executeWithoutResult(status -> {
+                assertThatThrownBy(proof::requireDatabaseSnapshotCurrent)
+                    .hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
+                org.assertj.core.api.Assertions.assertThatCode(() -> verify(content, never()).close()).doesNotThrowAnyException();
+            });
+            // No afterCompletion auto-close: the owner still holds an invalid descriptor until explicit close.
+            verify(content, never()).close();
+            assertThatThrownBy(proof::requireCurrentSource).hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
             transaction.executeWithoutResult(status -> assertThatThrownBy(proof::requireDatabaseSnapshotCurrent)
                 .hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED"));
+            proof.close();
+            proof.close();
         }
         verify(content, never()).requireCurrentSource();
-        verify(content).close();
+        verify(content, times(1)).close();
     }
 
     @Test
@@ -284,12 +299,27 @@ class NasCopyCleanupNasProofServiceTest {
     }
 
     @Test
-    void closedProofCannotBeReusedAndCloseFailureIsSanitized() throws Exception {
+    void failedCloseIsSanitizedAndDoesNotPretendTheDescriptorWasReleased() throws Exception {
         var proof = service.prove(7,9,13,5,100,123456,CHECKSUM);
-        doThrow(new IOException("private descriptor details")).when(content).close();
+        doThrow(new IOException("private descriptor details")).doNothing().when(content).close();
         assertThatThrownBy(proof::close).hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_PROOF_UNAVAILABLE")
             .hasNoCause().hasMessageNotContaining("private").hasMessageNotContaining("descriptor");
         assertThatThrownBy(proof::requireCurrentSource).hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
+        // An explicit second attempt may release a failed close; success is then idempotent.
+        proof.close();
+        proof.close();
+        verify(content, times(2)).close();
+        verify(content, never()).requireCurrentSource();
+    }
+
+    @Test
+    void closeInsideTransactionInvalidatesButCannotReleaseTheDescriptor() throws Exception {
+        var proof = service.prove(7,9,13,5,100,123456,CHECKSUM);
+        transaction.executeWithoutResult(status -> assertThatThrownBy(proof::close)
+            .hasFieldOrPropertyWithValue("code", "NAS_COPY_NAS_IO_IN_TRANSACTION"));
+        verify(content, never()).close();
+        assertThatThrownBy(proof::requireCurrentSource).hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
+        proof.close();
         proof.close();
         verify(content, times(1)).close();
         verify(content, never()).requireCurrentSource();

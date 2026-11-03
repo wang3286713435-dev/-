@@ -33,7 +33,9 @@ class NasCopyCleanupMinioRealSdkTest {
         var props=new NasCopyCleanupProperties();props.setEnabled(true);
         props.setAllowedBuckets(Set.of(bucket));props.setIoTimeoutMs(5000);
         var service=new StorageService(storage,mock(NamedParameterJdbcTemplate.class));
-        var adapter=new NasCopyCleanupMinioAdapter(storage,props,service);
+        var adapter=new NasCopyCleanupMinioAdapter(storage,props,service,
+            new com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate(
+                com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate.Mode.OPEN));
         try(var fixture=MinioClient.builder().endpoint(endpoint).credentials(config.getAccessKey(),config.getSecretKey()).build()) {
             fixture.setTimeout(5000,5000,5000);
             fixture.makeBucket(MakeBucketArgs.builder().bucket(bucket).build());

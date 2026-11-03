@@ -35,7 +35,9 @@ class StorageServiceCleanupTimeoutTest {
             provider.setEnabled(true);provider.setEndpoint("http://127.0.0.1:"+server.getLocalPort());
             provider.setAccessKey("fixture-access");provider.setSecretKey("fixture-secret");
             var props=new NasCopyCleanupProperties();props.setEnabled(true);props.setAllowedBuckets(Set.of("timeout-fixture"));props.setIoTimeoutMs(120);
-            var adapter=new NasCopyCleanupMinioAdapter(storage,props,new StorageService(storage,mock(NamedParameterJdbcTemplate.class)));
+            var adapter=new NasCopyCleanupMinioAdapter(storage,props,new StorageService(storage,mock(NamedParameterJdbcTemplate.class)),
+                new com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate(
+                    com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate.Mode.OPEN));
             var target=new NasCopyCleanupObjectPort.Target(1,"MINIO","timeout-fixture","private/key","private-version","etag","a".repeat(64),1);
             long started=System.nanoTime();
             assertThatThrownBy(()->adapter.inspect(target)).hasFieldOrPropertyWithValue("code","NAS_COPY_OBJECT_INSPECTION_FAILED")

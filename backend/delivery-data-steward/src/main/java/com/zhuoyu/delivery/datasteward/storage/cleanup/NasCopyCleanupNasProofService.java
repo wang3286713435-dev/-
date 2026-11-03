@@ -181,6 +181,7 @@ final class NasCopyCleanupNasProofService {
         private final VerifiedContent content;
         private final Instant observedAt;
         private final String locatorDigest;
+        private boolean invalid;
         private boolean closed;
 
         private VerifiedNasProof(NasCopyCleanupNasProofService owner, Expected expected, Snapshot snapshot,
@@ -246,20 +247,20 @@ final class NasCopyCleanupNasProofService {
             }
         }
 
-        private void requireOpen() { NasCopyCleanupPolicy.require(!closed, CHANGED); }
+        private void requireOpen() { NasCopyCleanupPolicy.require(!invalid && !closed, CHANGED); }
 
         private void failClosed() {
-            if (!closed) {
-                closed = true;
-                closeAfterFailure(content);
-            }
+            // SQL checks may fail inside the caller's transaction. Revoke evidence immediately,
+            // but leave descriptor release to the owning orchestration's post-transaction finally.
+            invalid = true;
         }
 
         @Override
         public synchronized void close() {
             if (!closed) {
-                closed = true;
-                try { content.close(); }
+                invalid = true;
+                requireNoTransaction();
+                try { content.close(); closed = true; }
                 catch (Exception failure) { throw sanitized(failure); }
             }
         }
