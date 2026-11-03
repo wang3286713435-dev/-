@@ -44,7 +44,7 @@ Evidence roots:
 
 ## Required Next Work
 
-1. Integrate the final core maintenance product `d3ecc2a00e4e5c3d4b29ba9461c3ae420e403ed8` without overwriting cleanup. This C branch has the earlier equivalent core contents, not that final commit's ancestry or gate changes.
+1. The final core maintenance product `d3ecc2a00e4e5c3d4b29ba9461c3ae420e403ed8` has now been exactly cherry-picked after the cleanup checkpoint as `5767a96`; all eleven product files applied without conflict. This is source integration only: a uniform build and runtime acceptance of the combined tree have not run. The independently tested core JAR must not be relabeled as a cleanup-enabled combined JAR.
 2. Review the complete composed source and safe facade/audit wiring. Add the real conditional no-store controller, runtime OpenAPI and generated-contract checks. Do not publish empty routes or serialize internal Stored/Target records.
 3. Run a full clean reactor and real MySQL fresh/upgrade/rollback tests on the uniform source. V115 remains an unpublished cleanup migration; preserve all earlier SQL hashes and include real V114 reference guards.
 4. Execute a new isolated HTTP/MySQL/versioned-MinIO/NAS fixture through prepare, exact READY deletion, original-intent retry, pause, revoked permission, late lease, unknown reply and actual descriptor/callback exit. Preserve other versions and source bytes.
