@@ -63,3 +63,17 @@ root 另行 docker inspect 确认精确隔离容器 `832c38328d95a863734e47019c2
 本机数据卷可用空间进一步降至约 20 GiB，`diskutil list external physical` 无外接实体磁盘，NAS 仍约 5.6 TiB。Docker 构建缓存真正可回收仅约 34.93 MB，不能解决恢复空间。Docker 报告未关联卷约 84.43 GB 可回收，其中 `infra_minio-data` 35.37 GB 及匿名卷 18.63 GB 的业务归属尚未证实；`Links=0` 只说明当前无容器引用，不证明数据已过期，全部保留，未挂载或删除。只读回执 `capacity-followup-20261105-0528.json` 已保存于正式清理证据目录。
 
 已向用户询问可用的外置 SSD 或本地工作盘挂载路径，以便核算备份、独立恢复和临时索引空间。此项是缺少实际工作空间，不是额外要求用户重新授权已确定的项目副本清理。main 的有界代码验证继续；不在空间不足时启动全量备份/恢复，不把 MySQL 数据目录迁移至 SMB。
+
+
+## 物理副本引用候选 42e7c112 复核
+
+main 增量 `0ba81194 -> 42e7c112a5b200e9d13fe0ad6671ed8114eec7b3` 将 SQL 来源、物理版本、同版本多来源证明与保留引用落入既有 SQLite 索引，复用原映射/解析逻辑。root 窄审发现捕获后的 HEAD 阶段缺少同一停写 epoch 的再次观察；最终修复在读前、读后和索引回执返回前核对 binding，并捕获失败返回无可用回执。反例已红转绿。它仍是观察校验，不是独立强制停写屏障。
+
+同时修正多 canonical ID 重复序列化同一来源证明导致预算放大：每个物理版本只保留一份来源、归属、引用与 canonical ID 集合；分组决策仍消费全部来源。root 已阅读修复 diff，并实际读取最终日志：
+
+- `alias-final-short.log`：6/6 PASS，SHA256 `4cb034ccdaffefb5616f0f3edf0d14d106c7a9d311878dc8f2c7bb06bbcb9f47`。
+- `alias-final-stream.log`：1/1 PASS，SHA256 `b6f16a39d53036e964f0f9a2379ab7d0a3d6cc742e3289937a0f70dbfd16900e`，真实隔离链为 14 表、21 行、4 物理对象组，main 报告源 SQL/MinIO 前后不变；日志摘要和测试名称已独立回读。
+
+两份日志位于 `/Users/vc/.zhuoyu-delivery/acceptance/empty-platform-reset-tooling-20261105/`。main 明确释放 SQL 窗口，root 独立 inspect 832c 为 Exited/0 后，才将窗口交给 metadata_resume 运行已准备的 V109 触发器验证。此后的该容器状态以代理回执为准，不能继续宣称它始终停止。
+
+该增量仍不能执行正式清空：每来源递归引用硬限制 250 行/1 MiB，每物理组最多 250 aliases/4 MiB；真实数据可能超过该限制。未来必须按原完整目标补充磁盘化大分支引用闭包，不能把截断引用标为完整。V2 执行、保留归档恢复、强停写屏障、空间和版本权限等门槛仍保留。此次仅接受可恢复候选检查点，不缩小零项目/零项目副本的最终目标。
