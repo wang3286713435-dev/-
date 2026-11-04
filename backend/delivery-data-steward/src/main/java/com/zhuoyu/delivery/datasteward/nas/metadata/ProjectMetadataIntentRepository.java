@@ -16,7 +16,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /** All methods participate in the caller's admission or exact-lease transaction. No filesystem I/O. */
 @Repository
-public final class ProjectMetadataIntentRepository {
+public class ProjectMetadataIntentRepository {
     private final NamedParameterJdbcTemplate jdbc;
     private final ProjectMetadataCodec codec;
     public ProjectMetadataIntentRepository(NamedParameterJdbcTemplate jdbc, ObjectMapper mapper) {
