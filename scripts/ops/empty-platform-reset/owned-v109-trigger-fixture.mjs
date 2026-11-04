@@ -3,14 +3,17 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createOwnedTriggerMysqlFixture} from './owned-trigger-mysql-fixture.mjs';
-const root='/Users/vc/.zhuoyu-delivery/acceptance/project-file-manager-20261102/empty-platform-reset-20261105/';
+import path from 'node:path';
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const name=s=>{if(!/^[a-z_][a-z0-9_]*$/.test(s))throw new Error('UNSAFE_PROFILE_NAME');return '`'+s+'`';};
 const lit=s=>"CONVERT(X'"+Buffer.from(s).toString('hex')+"' USING utf8mb4) COLLATE utf8mb4_bin";
-export function readReviewedV109Profile(){
+export function readReviewedV109Profile({directory=process.env.V109_TRIGGER_PROFILE_DIR}={}){
+  if(typeof directory!=='string'||!path.isAbsolute(directory))throw new Error('PRIVATE_PROFILE_EVIDENCE_REQUIRED');
+  const root=directory+path.sep;
   const body=fs.readFileSync(root+'trigger-profile-fresh-20261105-0535-receipt.json','utf8');
   const review=JSON.parse(fs.readFileSync(root+'v109-trigger-profile-reviewed-20261105.json','utf8'));
   const receipt=JSON.parse(body),rows=receipt.results.triggers.rows;
+  if(sha(JSON.stringify(rows))!=='35d52ff69cac20d1b25fdb6bdd298d8c02dc430305b7a74361a1a7f894d57373')throw new Error('PROFILE_ROWS_DIGEST_CHANGED');
   if(receipt.status!=='BOUNDED_QUERIES_COMPLETE'||rows.length!==16||review.triggerCount!==16
     ||new Set(rows.map(r=>r[1])).size!==16||review.orderedMetadataDigest!=='35d52ff69cac20d1b25fdb6bdd298d8c02dc430305b7a74361a1a7f894d57373')throw new Error('UNREVIEWED_PROFILE');
   for(const r of rows){const approved=review.triggers.find(t=>t.name===r[1]);

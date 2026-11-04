@@ -1,10 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {readReviewedV109Profile,createOwnedV109TriggerFixture} from './owned-v109-trigger-fixture.mjs';
 const enabled=process.env.OWNED_V82_MYSQL_TEST==='1'&&process.env.OWNED_V109_SQL_WINDOW==='ROOT_EXCLUSIVE_CONFIRMED';
-test('fresh sixteen bodies and metadata match the independently reviewed private receipt',()=>{
+const profileDirectory=process.env.V109_TRIGGER_PROFILE_DIR;
+if(enabled&&!profileDirectory)throw new Error('PRIVATE_PROFILE_EVIDENCE_REQUIRED');
+test('fresh sixteen bodies and metadata match the independently reviewed private receipt',{skip:!profileDirectory},()=>{
   const profile=readReviewedV109Profile();assert.equal(profile.rows.length,16);
+});
+test('default missing private evidence fails explicit profile load; paired tampering cannot pass fixed rows digest',{skip:!profileDirectory},()=>{
+  assert.throws(()=>readReviewedV109Profile({directory:null}),/PRIVATE_PROFILE_EVIDENCE_REQUIRED/);
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'owned-v109-profile-'));
+  try{
+    const receipt=JSON.parse(fs.readFileSync(path.join(profileDirectory,'trigger-profile-fresh-20261105-0535-receipt.json')));
+    const review=JSON.parse(fs.readFileSync(path.join(profileDirectory,'v109-trigger-profile-reviewed-20261105.json')));
+    const row=receipt.results.triggers.rows[0];row[7]+='20';
+    review.triggers.find(t=>t.name===row[1]).bodySha256=createHash('sha256').update(Buffer.from(row[7],'hex')).digest('hex');
+    fs.writeFileSync(path.join(temp,'trigger-profile-fresh-20261105-0535-receipt.json'),JSON.stringify(receipt),{mode:0o600});
+    fs.writeFileSync(path.join(temp,'v109-trigger-profile-reviewed-20261105.json'),JSON.stringify(review),{mode:0o600});
+    assert.throws(()=>readReviewedV109Profile({directory:temp}),/PROFILE_ROWS_DIGEST_CHANGED/);
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
 test('owned V109 sixteen-trigger scenarios, exact SET order and workspace-first cleanup', {skip:!enabled},async()=>{
   const f=await createOwnedV109TriggerFixture(),q=sql=>f.queryOwned(sql),checks=[];
@@ -78,6 +96,6 @@ test('owned V109 sixteen-trigger scenarios, exact SET order and workspace-first 
     await q('ROLLBACK;');checks.push({label:'workspace-first DELETE with remaining exact new tombstone',transaction:'rolled back'});
     record.pass=true;
   }catch(e){record.pass=false;record.failureCode=e.message;throw e;}
-  finally{fs.mkdirSync(evidence,{recursive:true,mode:0o700});fs.writeFileSync(evidence+'/v109-profile-receipt.json',JSON.stringify(record,null,2),{mode:0o600});
-    record.cleanup=await f.close();fs.writeFileSync(evidence+'/v109-profile-receipt.json',JSON.stringify(record,null,2),{mode:0o600});}
+  finally{try{fs.mkdirSync(evidence,{recursive:true,mode:0o700});fs.writeFileSync(evidence+'/v109-profile-receipt.json',JSON.stringify(record,null,2),{mode:0o600});}
+    finally{record.cleanup=await f.close();fs.writeFileSync(evidence+'/v109-profile-receipt.json',JSON.stringify(record,null,2),{mode:0o600});}}
 });
