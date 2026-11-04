@@ -1,4 +1,8 @@
 <template>
+  <div v-if="failedOfficePreview" class="office-preview-retry" role="status">
+    <span>此版本的 Office 预览生成失败。</span>
+    <button type="button" :disabled="Boolean(actionKey) || versionBusy" @click="retryOfficePreview">重新生成预览</button>
+  </div>
   <FileManagerWorkspace
     :page="controller.page"
     :query="controller.query"
@@ -175,9 +179,11 @@ import {
   issueCollaborationFileDeliveryDownloadSession,
   issueUnifiedFileAccessTicket,
   issueUnifiedFileRevisionAccessTicket,
+  retryUnifiedFileOfficePreview,
   issueUnifiedFileThumbnailTicket,
   readUnifiedFileDetail
 } from '@/api/unified-file-browser-read-port';
+import { ApiError } from '@/lib/api';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { createUnifiedFileCommandPort } from '@/api/unified-file-command-port';
 import { FileBrowserController } from './file-browser-controller';
@@ -297,6 +303,7 @@ let searchRevealFileId: string | null = null;
 let changePoller: UnifiedFileChangePoller | null = null;
 const actionKey = ref<string | null>(null);
 const filePreviewStatus = ref<string | null>(null);
+const failedOfficePreview = ref<{ projectId: number; fileId: string; revisionId: string } | null>(null);
 const versionPreviewStatus = ref<string | null>(null);
 const fileDeliveryDownloadRetryKeys = new Map<string, string>();
 const actionRequestGate = new FileActionRequestGate();
@@ -704,6 +711,7 @@ function isVersionCurrent(
 }
 
 function resetVersionState(): void {
+  failedOfficePreview.value = null;
   versionGeneration += 1;
   versionPage.value = null;
   versionLoading.value = false;
@@ -713,6 +721,7 @@ function resetVersionState(): void {
 }
 
 async function previewFile(file: FileBrowserFile): Promise<void> {
+  failedOfficePreview.value = null;
   const fileId = file.access.identity.fileId;
   if (!fileId || actionKey.value) return;
   const projectId = props.workspace.projectId;
@@ -772,6 +781,9 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
         actionKey.value
       )
     ) {
+      if (error instanceof ApiError && error.code === 'OFFICE_PREVIEW_FAILED' && revisionId) {
+        failedOfficePreview.value = { projectId, fileId, revisionId };
+      }
       handleFileActionError(error);
     }
   } finally {
@@ -856,6 +868,7 @@ async function openFixedVersion(
   const popup = action === 'PREVIEW' ? window.open('about:blank', '_blank') : null;
   versionBusy.value = true;
   versionError.value = null;
+  failedOfficePreview.value = null;
   try {
     const requestTicket = () => issueUnifiedFileRevisionAccessTicket(
       workspace, fileId, version.revisionId, action
@@ -882,12 +895,51 @@ async function openFixedVersion(
   } catch (error) {
     popup?.close();
     if (isVersionCurrent(generation, projectId, fileId)) {
+      if (action === 'PREVIEW' && error instanceof ApiError && error.code === 'OFFICE_PREVIEW_FAILED') {
+        failedOfficePreview.value = { projectId, fileId, revisionId: version.revisionId };
+      }
       versionError.value = friendlyCollaborationError(error);
     }
   } finally {
     if (isVersionCurrent(generation, projectId, fileId)) {
       versionBusy.value = false;
       versionPreviewStatus.value = null;
+    }
+  }
+}
+
+async function retryOfficePreview(): Promise<void> {
+  const target = failedOfficePreview.value;
+  if (!target || actionKey.value || versionBusy.value || target.projectId !== props.workspace.projectId) return;
+  const workspace = props.workspace;
+  const popup = window.open('about:blank', '_blank');
+  showPreviewPending(popup);
+  const requestedKey = `office-retry:${target.fileId}:${target.revisionId}`;
+  actionKey.value = requestedKey;
+  const request = actionRequestGate.begin(target.projectId, requestedKey);
+  const current = () => active && failedOfficePreview.value === target && !popup?.closed
+    && actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value);
+  try {
+    await retryUnifiedFileOfficePreview(workspace, target.fileId, target.revisionId);
+    if (!current()) { popup?.close(); return; }
+    browserError.value = null;
+    const ticket = await waitForOfficePreview(
+      () => issueUnifiedFileRevisionAccessTicket(workspace, target.fileId, target.revisionId, 'PREVIEW'),
+      { isCurrent: current, onPending: () => { filePreviewStatus.value = '正在重新生成预览，完成后将自动打开。'; } }
+    );
+    if (!ticket || !current()) { popup?.close(); return; }
+    failedOfficePreview.value = null;
+    if (popup) popup.location.href = ticket.contentPath;
+    else window.location.assign(ticket.contentPath);
+  } catch (error) {
+    popup?.close();
+    if (active && actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value)) {
+      if (!(error instanceof ApiError) || error.code !== 'OFFICE_PREVIEW_FAILED') failedOfficePreview.value = null;
+      handleFileActionError(error);
+    }
+  } finally {
+    if (actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value)) {
+      actionKey.value = null; filePreviewStatus.value = null;
     }
   }
 }
@@ -1498,3 +1550,10 @@ function isCommandCurrent(generation: number, projectId: number): boolean {
     && projectId === props.workspace.projectId;
 }
 </script>
+
+<style scoped>
+.office-preview-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px; color: var(--text-secondary, #526174); }
+.office-preview-retry button { min-height: 44px; border: 1px solid var(--border-color, #cbd5e1); border-radius: 6px; padding: 8px 14px; background: transparent; color: inherit; cursor: pointer; }
+.office-preview-retry button:disabled { opacity: .6; cursor: wait; }
+.office-preview-retry button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+</style>

@@ -6,6 +6,7 @@ import {
   issueCollaborationFileDeliveryDownloadSession,
   issueUnifiedFileAccessTicket,
   issueUnifiedFileRevisionAccessTicket,
+  retryUnifiedFileOfficePreview,
   issueUnifiedFileThumbnailTicket,
   readUnifiedFileDetail
 } from './unified-file-browser-read-port';
@@ -714,3 +715,27 @@ function fileEntry(fileId: string, name: string) {
     locationLabel: '项目文件'
   };
 }
+
+
+test('Office retry targets only the captured revision with Cookie and accepts a pending empty acknowledgement', async () => {
+  let calls = 0;
+  await retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', async (input, init) => {
+    calls += 1;
+    assert.equal(String(input), '/api/collaboration/projects/503/files-v2/files/lfh_file/revisions/lrh_prior/preview-tasks:retry');
+    assert.equal(init?.method, 'POST'); assert.equal(init?.credentials, 'include');
+    return Response.json({ code: 'OK', message: 'accepted', data: null }, { status: 202 });
+  });
+  assert.equal(calls, 1);
+});
+
+test('Office retry does not retry revoked access or issue a request with an absent revision', async () => {
+  let calls = 0;
+  const denied: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({ code: 'FORBIDDEN', message: '项目权限已撤销', data: null }, { status: 403 });
+  };
+  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', denied), { code: 'FORBIDDEN' });
+  assert.equal(calls, 1);
+  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', ' ', denied), { code: 'FILE_ACCESS_CONTEXT_INVALID' });
+  assert.equal(calls, 1);
+});

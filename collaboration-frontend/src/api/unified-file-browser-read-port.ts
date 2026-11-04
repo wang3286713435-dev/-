@@ -237,6 +237,21 @@ export async function issueUnifiedFileAccessTicket(
   return ticket;
 }
 
+export async function retryUnifiedFileOfficePreview(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string,
+  revisionId: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<void> {
+  if (!Number.isSafeInteger(workspace.projectId) || workspace.projectId <= 0 || !fileId.trim() || !revisionId.trim()) {
+    throw new ApiError('FILE_ACCESS_CONTEXT_INVALID', '文件版本身份无效');
+  }
+  await collaborationRequest<null>(
+    `/api/collaboration/projects/${workspace.projectId}/files-v2/files/${encodeURIComponent(fileId.trim())}/revisions/${encodeURIComponent(revisionId.trim())}/preview-tasks:retry`,
+    { method: 'POST' }, fetcher
+  );
+}
+
 export async function issueUnifiedFileRevisionAccessTicket(
   workspace: ActiveCollaborationWorkspace,
   fileId: string,
