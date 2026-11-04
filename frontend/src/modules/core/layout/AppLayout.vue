@@ -1042,8 +1042,8 @@ function openGlobalSearchItem(item: GlobalSearchItem) {
   closeGlobalSearch();
   router.push({
     name: item.routeName,
-    params: item.routeParams ?? {},
-    query: item.routeQuery ?? {}
+    params: Object.fromEntries(Object.entries(item.routeParams ?? {}).map(([key, value]) => [key, typeof value === 'boolean' ? String(value) : value])),
+    query: Object.fromEntries(Object.entries(item.routeQuery ?? {}).map(([key, value]) => [key, typeof value === 'boolean' ? String(value) : value]))
   });
 }
 

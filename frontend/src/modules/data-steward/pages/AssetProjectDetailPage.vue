@@ -1489,6 +1489,7 @@ type ProjectWorkspaceTab = {
   tab?: string;
 };
 type WorkspaceMetricTone = 'default' | 'accent' | 'success' | 'warning' | 'danger';
+type WorkspaceMetric = { label: string; value: string; helper: string; tone: WorkspaceMetricTone };
 type FileWorkspaceSubtabKey = 'all' | 'quality';
 type MasterDataWorkspaceSubtabKey = 'tree' | 'onboarding' | 'sections' | 'node-types' | 'standard';
 type BimModelRow = {
@@ -1863,7 +1864,7 @@ const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => [
   { key: 'intake', label: '接入与同步', value: '查看进度', helper: '文件清点、对象化与校验记录', tab: 'intake' },
   { key: 'settings', label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: '成员范围与项目设置', tab: 'settings' }
 ]);
-const healthTiles = computed(() => [
+const healthTiles = computed<WorkspaceMetric[]>(() => [
   { label: '项目进度', value: projectProgressLabel(businessSummary.value.projectProgressPercent), helper: '项目属性记录', tone: 'accent' },
   { label: '治理问题', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '待核查问题数', tone: riskSignalCount.value > 0 ? 'warning' : 'default' },
   { label: '对象存储', value: storageInventory.value ? formatCount(storageInventory.value.objectStoredFiles) : '待加载', helper: '已对象化文件', tone: 'default' },
@@ -1930,8 +1931,8 @@ const masterDataBlockers = computed<ProjectWorkspaceTab[]>(() => [
     tab: 'master-data'
   }
 ]);
-const deliveryStateSummary = computed(() => [
-  { label: '待补交', value: masterDataReady.value ? formatCount(riskSignalCount.value + 8) : '-', helper: '需选择文件', tone: masterDataReady.value ? 'warning' : 'default' },
+const deliveryStateSummary = computed<WorkspaceMetric[]>(() => [
+  { label: '待补交', value: '待核验', helper: '需选择文件', tone: masterDataReady.value ? 'warning' : 'default' },
   { label: '待审核', value: formatCount(qualityOverview.value?.pendingReviewCount), helper: '人工确认', tone: Number(qualityOverview.value?.pendingReviewCount ?? 0) > 0 ? 'warning' : 'default' },
   { label: '已整改', value: masterDataReady.value ? formatCount(Math.max(0, recentEvents.value.length)) : '-', helper: '闭环记录', tone: 'success' },
   { label: '预检查', value: masterDataReady.value ? 'dry-run' : '待主数据', helper: '只读检查', tone: 'accent' }
@@ -2009,7 +2010,7 @@ const bimEmptyDescription = computed(() => {
   if (catalogModelCount.value > 0) return '模型只在资产目录中登记，还没有可预览的葛兰岱尔轻量化产物。';
   return '登记模型文件并完成受控轻量化后，这里会显示模型预览。';
 });
-const bimKpiCards = computed(() => [
+const bimKpiCards = computed<WorkspaceMetric[]>(() => [
   {
     label: '模型数量',
     value: formatCount(Math.max(catalogModelCount.value, glandarModelCount.value)),
@@ -2163,9 +2164,8 @@ async function loadPage() {
       fetchProjectBusinessProfile(requestProjectId)
     ]);
     if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
-    if (projectsResult.status === 'rejected' || statisticsResult.status === 'rejected') {
-      throw projectsResult.status === 'rejected' ? projectsResult.reason : statisticsResult.reason;
-    }
+    if (projectsResult.status === 'rejected') throw projectsResult.reason;
+    if (statisticsResult.status === 'rejected') throw statisticsResult.reason;
     const projects = projectsResult.value;
     project.value = projects.find((item) => item.projectId === requestProjectId) ?? null;
     statistics.value = statisticsResult.value;
@@ -3364,6 +3364,12 @@ async function saveBusinessProfile() {
       project.value = {
         ...project.value,
         businessProfile: {
+          contractClientName: result.contractClientName,
+          projectProgressPercent: result.projectProgressPercent,
+          sourcePaymentProgressPercent: result.sourcePaymentProgressPercent,
+          profileSource: result.profileSource,
+          lastSyncedAt: result.lastSyncedAt,
+          financialVisible: result.financialVisible,
           budgetAmount: result.budgetAmount,
           contractAmount: result.contractAmount,
           receivedAmount: result.receivedAmount,

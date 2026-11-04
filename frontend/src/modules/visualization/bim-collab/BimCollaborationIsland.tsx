@@ -282,7 +282,7 @@ export default function BimCollaborationIsland({
   }
 
   function renderModelCanvas() {
-    if (activeModel && 'frameUrl' in activeModel && activeModel.frameUrl) {
+    if (activeModel && 'frameUrl' in activeModel && typeof activeModel.frameUrl === 'string' && activeModel.frameUrl) {
       const frameUrl = withViewerQuery(activeModel.frameUrl, {
         autoRotate: autoRotatePreview ? '1' : '0',
         theme

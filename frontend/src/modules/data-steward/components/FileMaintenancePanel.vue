@@ -9,7 +9,7 @@
       <p>当前状态：<strong>{{ maintenanceModeLabel[state.snapshot.work.mode] }}</strong></p>
       <p>正在处理：{{ state.snapshot.work.activeWork }} 项</p>
       <p v-if="state.snapshot.work.mode === 'DRAINING'">正在等待已开始的工作结束，请稍后刷新状态。</p>
-      <p v-if="state.snapshot.work.mode === 'RECOVERY_REQUIRED'">维护状态需要核查，请联系维护人员处理后再刷新。当前不能直接恢复。</p>
+      <p v-if="state.snapshot.work.mode === 'RECOVERY_REQUIRED'">{{ state.snapshot.recoveryBlocker?.message || '维护状态需要核查，请联系维护人员处理后再刷新。当前不能直接恢复。' }}</p>
     </div>
     <p v-else-if="!state.error" role="status">{{ state.busy ? '正在获取维护状态…' : '尚未获取维护状态' }}</p>
     <p class="file-maintenance__hint">暂停后，新的文件访问和后台文件任务会等待恢复；已有数据不会删除。此操作与对象化自动处理的暂停不同。</p>

@@ -7,9 +7,9 @@
   "scripts": {
     "dev": "vite",
     "test": "tsx --tsconfig tsconfig.app.json --test src/app/*.test.ts src/stores/*.test.ts src/modules/auth/api/*.test.ts src/modules/core/api/*.test.ts src/modules/core/layout/*.test.ts src/modules/core/utils/*.test.ts src/modules/data-steward/utils/*.test.ts src/modules/visualization/api/*.test.ts tests/file-maintenance/*.test.ts",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "pnpm typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

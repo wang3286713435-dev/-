@@ -239,7 +239,7 @@ function recentEvents(dashboard: DigitalTwinDashboard): BimTimelineEvent[] {
   }));
   if (events.length > 0) return events;
 
-  const scanEvents = dashboard.activity.scanTasks.slice(0, 4).map((item) => ({
+  const scanEvents = dashboard.activity.scanTasks.slice(0, 4).map<BimTimelineEvent>((item) => ({
     id: `scan-${item.id}`,
     title: `扫描任务 ${item.status}，已扫描 ${formatCount(item.totalScanned)} 项`,
     time: formatDateTime(item.updatedAt),

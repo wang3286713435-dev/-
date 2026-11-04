@@ -22,7 +22,7 @@
       <div v-else-if="errorMessage && !summary" class="public-file-share__state" role="alert">
         <strong>{{ errorMessage }}</strong>
         <p>请向分享人确认链接仍在有效期内。</p>
-        <button type="button" class="public-file-share__secondary" @click="loadSummary">重新加载</button>
+        <button type="button" class="public-file-share__secondary" @click="loadSummary()">重新加载</button>
       </div>
 
       <template v-else-if="summary">
@@ -89,7 +89,7 @@
             v-if="summary.state === 'PENDING_CACHE'"
             type="button"
             class="public-file-share__secondary"
-            @click="loadSummary"
+            @click="loadSummary()"
           >
             刷新准备状态
           </button>

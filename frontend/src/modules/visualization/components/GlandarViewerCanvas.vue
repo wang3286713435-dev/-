@@ -1512,7 +1512,7 @@ function getFeatureAtPosition(position: { x: number; y: number }) {
       }
     }, 320);
     try {
-      const result = viewerApi?.Feature?.getByEvent?.({
+      const result: unknown = viewerApi?.Feature?.getByEvent?.({
         position,
         callback: (feature: GlandarFeature | null) => {
           if (resolved) return;

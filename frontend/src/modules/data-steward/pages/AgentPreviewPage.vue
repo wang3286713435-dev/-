@@ -275,6 +275,7 @@ function checkPermission() {
 }
 
 function verifyPermissionFromRow(row: CatalogFile) {
+  if (row.fileId === null) return;
   const target: ProofTarget = {
     fileId: row.fileId,
     fileName: row.fileName,

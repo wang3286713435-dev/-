@@ -5,6 +5,7 @@ import type { ApiResponse } from '@/modules/core/api/types';
 export type FileMaintenanceMode = 'OPEN' | 'DRAINING' | 'QUIESCENT' | 'RECOVERY_REQUIRED';
 export type FileMaintenanceAction = 'drain' | 'resume';
 export interface FileMaintenanceStatus {
+  recoveryBlocker?: { code: string; message: string } | null;
   runId: string;
   buildSha256: string;
   work: { mode: FileMaintenanceMode; rowVersion: number; activeWork: number; activeByKind: Record<string, number> };
@@ -18,6 +19,7 @@ export function parseFileMaintenance(value: unknown): FileMaintenanceStatus {
   const work = status?.work;
   if (!status || typeof status.runId !== 'string' || !status.runId.trim()
     || typeof status.buildSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(status.buildSha256)
+    || status.recoveryBlocker != null && (typeof status.recoveryBlocker.code !== 'string' || typeof status.recoveryBlocker.message !== 'string' || status.recoveryBlocker.message.length > 2000)
     || !work || !['OPEN', 'DRAINING', 'QUIESCENT', 'RECOVERY_REQUIRED'].includes(work.mode)
     || !Number.isSafeInteger(work.rowVersion) || work.rowVersion < 1
     || !Number.isSafeInteger(work.activeWork) || work.activeWork < 0) {
