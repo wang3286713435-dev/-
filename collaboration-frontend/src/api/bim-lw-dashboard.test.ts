@@ -73,6 +73,84 @@ test('rejects invalid page sizes before issuing a request', async () => {
   assert.equal(calls, 0);
 });
 
+test('preserves nullable progress counters as unknown rather than zero or completed', async () => {
+  const nullableCounters = [
+    { completedUnits: null, totalUnits: null, loadedBytes: null, totalBytes: null },
+    { completedUnits: 7, totalUnits: null, loadedBytes: 50, totalBytes: null },
+    { completedUnits: null, totalUnits: 10, loadedBytes: null, totalBytes: 100 }
+  ];
+  for (const counters of nullableCounters) {
+    const response = page();
+    response.items[0] = { ...response.items[0]!, state: 'RUNNING', ...counters };
+    const result = await readProjectBimLwDashboard(
+      workspace,
+      { cursor: null, pageSize: 50 },
+      async () => apiResponse(response)
+    );
+    for (const [key, value] of Object.entries(counters)) {
+      assert.equal(result.items[0]![key as keyof typeof counters], value);
+    }
+    assert.equal(result.items[0]!.state, 'RUNNING');
+    assert.equal(result.items[0]!.progressBasisPoints, undefined);
+  }
+});
+
+test('accepts nullable optional model metadata without inventing values', async () => {
+  const response = page();
+  const unknownFields = {
+    sourceRevisionId: null,
+    sourceChecksum: null,
+    modelId: null,
+    revisionId: null,
+    jobId: null,
+    phase: null,
+    progressBasisPoints: null,
+    progressUpdatedAt: null,
+    progressStaleAfterMs: null,
+    failureCode: null,
+    failureSummary: null
+  };
+  response.items[0] = { ...response.items[0]!, ...unknownFields };
+  const result = await readProjectBimLwDashboard(
+    workspace,
+    { cursor: null, pageSize: 50 },
+    async () => apiResponse(response)
+  );
+  for (const key of Object.keys(unknownFields) as Array<keyof typeof unknownFields>) {
+    assert.equal(result.items[0]![key], null);
+  }
+});
+
+test('still rejects invalid known progress values and required fields', async () => {
+  for (const fields of [
+    { completedUnits: 11, totalUnits: 10 },
+    { loadedBytes: 101, totalBytes: 100 },
+    { completedUnits: -1, totalUnits: null },
+    { loadedBytes: '50', totalBytes: null },
+    { totalUnits: 0 },
+    { totalBytes: 0 },
+    { progressBasisPoints: 10_001 },
+    { progressUpdatedAt: 'invalid-time' },
+    { phase: '' },
+    { fileId: null },
+    { sourceSizeBytes: null },
+    { allowedActions: null }
+  ]) {
+    const invalid = {
+      ...page(),
+      items: [{ ...page().items[0]!, ...fields }]
+    } as unknown as ProjectBimLwDashboard;
+    await assert.rejects(
+      readProjectBimLwDashboard(
+        workspace,
+        { cursor: null, pageSize: 50 },
+        async () => apiResponse(invalid)
+      ),
+      /轻量化面板响应无效/
+    );
+  }
+});
+
 function page(): ProjectBimLwDashboard {
   return {
     projectId: '505',
@@ -85,6 +163,22 @@ function page(): ProjectBimLwDashboard {
       failed: 0,
       notLightweighted: 1,
       sourceNotReady: 0
+    },
+    automation: {
+      safetyEnabled: false,
+      globalEnabled: false,
+      projectEnabled: false,
+      effectiveEnabled: false,
+      globalRowVersion: 0,
+      projectRowVersion: 0,
+      modifiableScopes: []
+    },
+    workers: [],
+    queue: {
+      manualHighWaiting: 0,
+      autoNormalWaiting: 0,
+      nextManualQueuedAt: null,
+      nextAutoQueuedAt: null
     },
     items: [{
       fileId: 'lfh_ifc',

@@ -122,13 +122,13 @@ function validateItem(item: ProjectBimLwItem): void {
     throw invalidResponse();
   }
   if (
-    item.completedUnits !== undefined
-    && item.totalUnits !== undefined
+    item.completedUnits != null
+    && item.totalUnits != null
     && item.completedUnits > item.totalUnits
   ) throw invalidResponse();
   if (
-    item.loadedBytes !== undefined
-    && item.totalBytes !== undefined
+    item.loadedBytes != null
+    && item.totalBytes != null
     && item.loadedBytes > item.totalBytes
   ) throw invalidResponse();
 }
@@ -144,16 +144,16 @@ function optionalNonBlankString(value: unknown): string | undefined {
 }
 
 function validOptionalString(value: unknown): boolean {
-  return value === undefined || nonBlankString(value);
+  return value === undefined || value === null || nonBlankString(value);
 }
 
 function validOptionalInteger(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): boolean {
-  return value === undefined
+  return value === undefined || value === null
     || (Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max);
 }
 
 function validOptionalTimestamp(value: unknown): boolean {
-  return value === undefined
+  return value === undefined || value === null
     || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
 }
 

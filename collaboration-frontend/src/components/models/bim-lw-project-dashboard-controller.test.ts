@@ -99,6 +99,22 @@ function page(projectId: number, fileId: string): BimLwProjectDashboardPage {
       notLightweighted: 1,
       sourceNotReady: 0
     },
+    automation: {
+      safetyEnabled: false,
+      globalEnabled: false,
+      projectEnabled: false,
+      effectiveEnabled: false,
+      globalRowVersion: 0,
+      projectRowVersion: 0,
+      modifiableScopes: []
+    },
+    workers: [],
+    queue: {
+      manualHighWaiting: 0,
+      autoNormalWaiting: 0,
+      nextManualQueuedAt: null,
+      nextAutoQueuedAt: null
+    },
     items: [{
       fileId,
       fileName: `${fileId}.ifc`,
