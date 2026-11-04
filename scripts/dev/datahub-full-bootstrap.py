@@ -57,6 +57,38 @@ def http(port,path,method='GET',body=None,token=None,headers=None):
         except ValueError:payload={'message':raw.decode(errors='replace')[:500]}
         return failure.code,payload
 
+def live_process_group(group):
+    rows=run(['/bin/ps','-axo','pid=,pgid=,stat='],timeout=5).stdout.splitlines()
+    members=[]
+    for row in rows:
+        fields=row.split()
+        if len(fields)!=3 or int(fields[1])!=group or fields[2].startswith('Z'):continue
+        pid=int(fields[0])
+        try:
+            if os.getsid(pid)==group:members.append(pid)
+        except ProcessLookupError:pass
+    return members
+
+def stop_owned_process_group(process,grace_seconds=25):
+    # Only use for a Popen constructed by this runner with start_new_session=True.
+    # Group/session IDs remain owned while any member lives, even if the JVM already exited.
+    group=process.pid;receipt={'group':group,'signals':[],'remainingPids':[],'complete':False}
+    for sig,timeout in ((signal.SIGTERM,grace_seconds),(signal.SIGKILL,5)):
+        process.poll()
+        members=live_process_group(group)
+        if not members:receipt['complete']=True;return receipt
+        try:os.killpg(group,sig)
+        except ProcessLookupError:continue
+        receipt['signals'].append({'signal':sig.name,'livePids':members})
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            process.poll()
+            if not live_process_group(group):receipt['complete']=True;return receipt
+            time.sleep(0.05)
+    receipt['remainingPids']=live_process_group(group)
+    receipt['complete']=not receipt['remainingPids']
+    return receipt
+
 def s3_request(endpoint,bucket,access,secret,method,query='',payload=b''):
     # Fixture-only SigV4 against the exact newly allocated loopback MinIO endpoint.
     if not endpoint.startswith('http://127.0.0.1:'):raise RuntimeError('Non-loopback S3 fixture refused')
@@ -208,8 +240,8 @@ def main():
         app=subprocess.Popen([str(JAVA),'-Xmx768m','-Duser.home='+str(temporary/'home'),'-Djava.io.tmpdir='+str(temporary/'java-tmp'),
             '-Ddelivery.local-minio-env-file='+str(temporary/'empty-minio.env'),'-jar',str(frozen),
             '--spring.config.location=classpath:/application.yml,file:'+str(config)],cwd=temporary,
-            env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LANG':'en_US.UTF-8'},stdout=app_log,stderr=subprocess.STDOUT)
-        manifest['javaPid']=app.pid;record()
+            env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LANG':'en_US.UTF-8'},stdout=app_log,stderr=subprocess.STDOUT,start_new_session=True)
+        manifest['javaPid']=app.pid;manifest['javaProcessGroup']=app.pid;record()
         deadline=time.monotonic()+180;port=None
         while time.monotonic()<deadline:
             if app.poll() is not None:raise RuntimeError('Packaged application exited during bootstrap; inspect private application.log')
@@ -373,11 +405,8 @@ def main():
                             enter_code,result=browser_json('/api/collaboration/projects/'+str(project_id)+':enter','POST',csrf=csrf())
                             enter_error=result.get('code')
                             if allowed and enter_code!=200:raise RuntimeError(label+' joined employee collaboration entry failed: '+str(enter_code))
-                            if not allowed:
-                                if enter_code==404 and enter_error=='FEATURE_DISABLED':
-                                    finding='COLLAB_ENTRY_DENIAL_WRONG_FEATURE_DISABLED_REASON'
-                                    if finding not in manifest['findings']:manifest['findings'].append(finding)
-                                elif enter_code!=403:raise RuntimeError(label+' unexpected collaboration denial: '+str(enter_code)+' '+str(enter_error))
+                            if not allowed and enter_code!=403:
+                                raise RuntimeError(label+' expected central collaboration 403: '+str(enter_code)+' '+str(enter_error))
                             root_code,result=browser_json(files_base+'/root')
                             (evidence/('employee-'+label+'-collaboration-root.json')).write_text(json.dumps({'status':root_code,'body':result},ensure_ascii=False,indent=2))
                             if (allowed and root_code!=200) or (not allowed and root_code not in (401,403)):raise RuntimeError('Employee collaboration file visibility mismatch')
@@ -421,11 +450,13 @@ def main():
                     result=sql(query,False);(evidence/filename).write_text(result.stdout+result.stderr)
                 except Exception as diagnostic_error:
                     (evidence/filename).write_text('Diagnostic unavailable: '+type(diagnostic_error).__name__)
-        if app is not None and app.poll() is None:
-            app.terminate()
-            try:app.wait(timeout=25)
-            except subprocess.TimeoutExpired:app.kill();app.wait(timeout=10)
-        if app is not None:manifest['javaExitCode']=app.returncode
+        process_cleanup={'complete':True,'signals':[]}
+        if app is not None:
+            try:process_cleanup=stop_owned_process_group(app)
+            except Exception as cleanup_error:
+                process_cleanup={'complete':False,'error':type(cleanup_error).__name__}
+            manifest['javaExitCode']=app.poll()
+        manifest['processCleanup']=process_cleanup
         if app_log:app_log.close()
         cleanup=[]
         for cid in reversed(containers):
@@ -435,8 +466,10 @@ def main():
             removed=run(['docker','rm',cid],check=False).returncode==0
             cleanup.append({'id':cid,'removed':removed})
         manifest['cleanup']=cleanup
-        if temporary.name.startswith('datahub-bootstrap-') and temporary.parent==Path('/private/tmp'):
+        if process_cleanup['complete'] and temporary.name.startswith('datahub-bootstrap-') and temporary.parent==Path('/private/tmp'):
             shutil.rmtree(temporary);manifest['privateRootRemoved']=True
+        if not process_cleanup['complete']:
+            manifest['outcome']='FAIL';manifest['failure']='Owned process cleanup incomplete; private directory retained'
         record()
-    return 0 if manifest['outcome'] in ('BOOTSTRAP_PASS','BOOTSTRAP_PASS_WITH_FINDINGS') else 1
+    return 0 if manifest['outcome']=='BOOTSTRAP_PASS' else 1
 if __name__=='__main__':sys.exit(main())
