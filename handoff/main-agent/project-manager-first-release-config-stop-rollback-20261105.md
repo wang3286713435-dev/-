@@ -149,3 +149,14 @@ delivery.bim-lw.automation.discovery-enabled=false
 使用冻结 JAR 自带的 Spring Boot 3.3.5 / Spring 6.1.14 依赖、application.yml、候选 LaunchAgent 的完整应用参数与环境，以及原有私有配置引用，直接运行 `ConfigDataEnvironmentPostProcessor.applyTo`。45 项候选属性逐一比对：45 检查、0 不一致、退出码 0。没有创建应用上下文、连接数据库、调用 launchctl 或启动服务。回执：候选配置目录 `spring-resolution-probe/summary.json`；探针源码与私有日志同目录保留。
 
 该结果补上配置来源优先级检查，仍不代替实际服务启动、迁移、正式清理或公网验收。正式激活时仍须重新验证配置文件哈希和实际服务环境，防止期间变更。
+
+
+### 当前本地启动任务盘点（UTC 2026-11-04 21:29）
+
+只读回执位于正式清理证据目录 `local-producer-inventory-corrected-20261105-0532.json`。76 个相关用户级 plist 中，69 个旧任务明确禁用，7 个已注册；没有发现未注册且未明确禁用的遗留相关 plist。本机 `launchctl print-disabled` 返回 enabled/disabled，初版按 true/false 解析造成未知状态，已更正；以 corrected 回执为准。
+
+当前正式后端 PID 7454 / 8080 与远程网关 PID 3955 / 18443 均为 RunAtLoad=true、KeepAlive=true，实际 JAR 哈希与既有正式身份一致。网关虽关闭多种 Worker，但 remote-gateway=true；停写计划仍必须覆盖其写入入口。PID 仅为该时点观察，实际停止前须重新核身份，不能据此直接发信号。
+
+两条 `bim.worker.crl` 任务实际上都是 `python -m http.server` 证书撤销列表服务，不是数据库对象化 Worker，不因名称包含 worker 而停止。前端、协同代理和远程隧道已纳入入口盘点，未作变更。相关系统级 LaunchAgent/Daemon 文件匹配为空；当前用户 crontab 查询退出 1 且无条目，未把它当作所有主机/用户调度均不存在的证明。
+
+此次是本地快照，不证明远程或临时 CLI 写入已被阻断，也不构成持续停写屏障。正式数据库、共享 MinIO、P6 和 NAS 原文件均未停止、迁移或删除。
