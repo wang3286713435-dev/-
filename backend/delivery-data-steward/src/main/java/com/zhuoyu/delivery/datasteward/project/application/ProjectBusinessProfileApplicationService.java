@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.project.application;
 
+import com.zhuoyu.delivery.datasteward.nas.metadata.NasManagedProjectWriteGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileImportRequest;
@@ -39,6 +41,12 @@ public class ProjectBusinessProfileApplicationService {
     private static final Set<String> PAYMENT_STATUSES = Set.of(
         "UNSET", "NOT_STARTED", "PARTIAL", "COMPLETED", "OVERDUE"
     );
+
+    private NasManagedProjectWriteGuard nasMetadataGuard;
+    @Autowired
+    void configureNasMetadataGuard(NasManagedProjectWriteGuard guard) {
+        this.nasMetadataGuard = guard;
+    }
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final AuditLogApplicationService auditLogApplicationService;
@@ -129,6 +137,9 @@ public class ProjectBusinessProfileApplicationService {
         requireProjectEditable(userId, projectId);
         NormalizedProfile normalized = normalize(request);
         long expectedVersion = requireExpectedVersion(request);
+        if (nasMetadataGuard != null) {
+            nasMetadataGuard.requireDirectProfileWriteAllowed(projectId);
+        }
         ProfileRow before = findProfile(projectId);
         if (hasPaymentStageLedger(projectId)) {
             normalized = preserveAndValidateStageDerivedFields(request, normalized, before);
@@ -287,6 +298,9 @@ public class ProjectBusinessProfileApplicationService {
                 } else {
                     changedCount++;
                     if (apply) {
+                        if (nasMetadataGuard != null) {
+                            nasMetadataGuard.requireExternalWriteAllowed(preview.matchedProjectId());
+                        }
                         updateBusinessProfile(userId, preview.matchedProjectId(), candidate.request());
                         appliedCount++;
                     }

@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.project.contract.repository;
 
+import com.zhuoyu.delivery.datasteward.nas.metadata.NasManagedProjectWriteGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.time.LocalDate;
@@ -12,6 +14,12 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class ProjectContractRepository {
+
+    private NasManagedProjectWriteGuard nasMetadataGuard;
+    @Autowired
+    void configureNasMetadataGuard(NasManagedProjectWriteGuard guard) {
+        this.nasMetadataGuard = guard;
+    }
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
@@ -92,6 +100,9 @@ public class ProjectContractRepository {
     }
 
     public int updateProjectName(Long projectId, String projectName, Long operatorId) {
+        if (nasMetadataGuard != null) {
+            nasMetadataGuard.requireIdentityUnchanged(projectId,projectName,null);
+        }
         return jdbcTemplate.update("""
             UPDATE core_projects
             SET name = :projectName,
@@ -106,6 +117,9 @@ public class ProjectContractRepository {
     }
 
     public int createProfile(ProfileWrite write) {
+        if (nasMetadataGuard != null) {
+            nasMetadataGuard.requireExternalWriteAllowed(write.projectId());
+        }
         try {
             return jdbcTemplate.update("""
                 INSERT INTO core_project_business_profiles (
@@ -128,6 +142,9 @@ public class ProjectContractRepository {
     }
 
     public int updateProfile(ProfileWrite write, long expectedVersion) {
+        if (nasMetadataGuard != null) {
+            nasMetadataGuard.requireClientUnchanged(write.projectId(),write.contractClientName());
+        }
         return jdbcTemplate.update("""
             UPDATE core_project_business_profiles
             SET contract_client_name = :contractClientName,
@@ -139,8 +156,8 @@ public class ProjectContractRepository {
                 payment_reminder_lead_days = :paymentReminderLeadDays,
                 business_remark = :businessRemark,
                 stage_payment_summary_json = :stagePaymentSummaryJson,
-                profile_source = 'PLATFORM',
-                last_sync_direction = 'MANUAL',
+                profile_source = CASE WHEN profile_source IN ('NAS','NAS_PENDING') THEN profile_source ELSE 'PLATFORM' END,
+                last_sync_direction = CASE WHEN profile_source IN ('NAS','NAS_PENDING') THEN last_sync_direction ELSE 'MANUAL' END,
                 updated_by = :operatorId,
                 row_version = row_version + 1
             WHERE project_id = :projectId

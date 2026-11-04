@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.project.application;
 
+import com.zhuoyu.delivery.datasteward.nas.metadata.NasManagedProjectWriteGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileFeishuSyncHealthResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.ProjectBusinessProfileFeishuSyncRequest;
@@ -40,6 +42,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProjectBusinessProfileFeishuSyncApplicationService {
 
     private static final String SOURCE_NAME = "FEISHU_BITABLE_API";
+
+    private NasManagedProjectWriteGuard nasMetadataGuard;
+    @Autowired
+    void configureNasMetadataGuard(NasManagedProjectWriteGuard guard) {
+        this.nasMetadataGuard = guard;
+    }
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final FeishuBitableProperties properties;
@@ -390,6 +398,9 @@ public class ProjectBusinessProfileFeishuSyncApplicationService {
                 continue;
             }
             try {
+                if (nasMetadataGuard != null) {
+                    nasMetadataGuard.requireExternalWriteAllowed(profile.projectId());
+                }
                 feishuBitableClient.updateRecord(record.recordId(), fields);
                 markWritebackSuccess(profile, record.recordId(), userId, changes);
                 recordEvent(profile.projectId(), record.recordId(), "WRITEBACK", "SUCCESS",

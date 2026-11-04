@@ -1,5 +1,7 @@
 package com.zhuoyu.delivery.datasteward.asset.repository;
 
+import com.zhuoyu.delivery.datasteward.nas.metadata.NasManagedProjectWriteGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.AssetProjectResponse;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CapacityByDiscipline;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.CapacityByFileKind;
@@ -35,6 +37,12 @@ public class BimAssetRepository {
     private static final RowMapper<AssetProjectResponse> PROJECT_ROW_MAPPER = BimAssetRepository::mapProject;
     private static final RowMapper<ModelAssetResponse> MODEL_ROW_MAPPER = BimAssetRepository::mapModel;
 
+    private NasManagedProjectWriteGuard nasMetadataGuard;
+    @Autowired
+    void configureNasMetadataGuard(NasManagedProjectWriteGuard guard) {
+        this.nasMetadataGuard = guard;
+    }
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
     public BimAssetRepository(NamedParameterJdbcTemplate jdbcTemplate) {
@@ -53,6 +61,9 @@ public class BimAssetRepository {
     ) {
         Optional<Long> existingId = findProjectIdByCode(code);
         if (existingId.isPresent()) {
+            if (nasMetadataGuard != null) {
+                nasMetadataGuard.requireIdentityUnchanged(existingId.get(),name,projectManagerName);
+            }
             jdbcTemplate.update("""
                 UPDATE core_projects
                 SET name = COALESCE(:name, name),
