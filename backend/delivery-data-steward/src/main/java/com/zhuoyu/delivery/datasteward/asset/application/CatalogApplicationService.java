@@ -133,6 +133,13 @@ public class CatalogApplicationService {
         this.logicalDirectoryRepository = logicalDirectoryRepository;
     }
 
+    private com.zhuoyu.delivery.datasteward.nas.initialization.NasVerifiedSystemDocumentReader systemDocuments;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureSystemDocuments(com.zhuoyu.delivery.datasteward.nas.initialization.NasVerifiedSystemDocumentReader reader) {
+        this.systemDocuments=reader;
+    }
+
     // ===== catalog projects =====
 
     public List<CatalogProjectResponse> listCatalogProjects(Long userId, String assetSource) {
@@ -948,6 +955,9 @@ public class CatalogApplicationService {
                             true
                         );
                     } else if (child.isFile()) {
+                        if (systemDocuments != null && systemDocuments.isVerified(project.projectId(),mapping.id(),child.toPath())) {
+                            continue;
+                        }
                         physicalFiles.add(new PhysicalFileItem(
                             child.getName(),
                             childRelativePath,
