@@ -68,8 +68,8 @@
       </article>
       <article>
         <span>平均进度</span>
-        <strong>{{ averageProgress }}%</strong>
-        <em>按主数据与交付状态估算</em>
+        <strong>{{ averageProgress === null ? '暂无数据' : projectProgressLabel(averageProgress) }}</strong>
+        <em>仅统计已填写项目进度的项目</em>
       </article>
     </section>
 
@@ -146,9 +146,12 @@
                 </div>
               </dl>
               <div class="project-card__progress">
-                <span>{{ canViewFinancialProfile(project) ? '回款进度' : '项目进度' }}</span>
-                <strong>{{ paymentProgressText(project) }}</strong>
-                <div><i :style="{ width: `${paymentProgressValue(project)}%` }"></i></div>
+                <span>项目进度</span>
+                <strong>{{ projectProgressLabel(project.businessProfile?.projectProgressPercent) }}</strong>
+                <div role="progressbar" aria-label="项目进度" :aria-valuemin="0" :aria-valuemax="100"
+                  :aria-valuenow="projectProgress(project) ?? undefined" :aria-valuetext="projectProgressLabel(project.businessProfile?.projectProgressPercent)">
+                  <i :style="{ width: `${projectProgress(project) ?? 0}%` }"></i>
+                </div>
               </div>
               <div v-if="project.canEnterCollaboration" class="project-card__actions">
                 <el-button
@@ -552,6 +555,7 @@ import type { NasProjectCreationKind } from '@zhuoyu/platform-contracts';
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
 import { projectCardNavigationTarget } from '@/modules/data-steward/utils/projectCardNavigation';
+import { averageProjectProgress, projectProgressLabel, projectProgressValue } from '../utils/projectManagementProgress';
 import {
   applyBoundProjectBusinessProfileFeishuSync,
   applyBoundProjectBusinessProfileFeishuWriteback,
@@ -626,11 +630,9 @@ const totalContractAmount = computed(() => projects.value.reduce((sum, item) => 
   const profile = item.businessProfile;
   return sum + Number(profile?.contractAmount ?? profile?.budgetAmount ?? 0);
 }, 0));
-const averageProgress = computed(() => {
-  if (!filteredProjects.value.length) return 0;
-  const total = filteredProjects.value.reduce((sum, item) => sum + projectProgress(item), 0);
-  return Math.round(total / filteredProjects.value.length);
-});
+const averageProgress = computed(() => averageProjectProgress(
+  filteredProjects.value.map(item => item.businessProfile?.projectProgressPercent)
+));
 
 loadProjects();
 
@@ -671,7 +673,7 @@ function openProject(project: AssetProject) {
 }
 
 function openProjectFiles(project: AssetProject) {
-  router.push(projectCardNavigationTarget(project.projectId, 'FILES'));
+  router.push(projectCardNavigationTarget(project.projectId, 'DETAIL'));
 }
 
 async function openCollaboration(project: AssetProject) {
@@ -1065,16 +1067,12 @@ function governanceStage(project: AssetProject) {
 }
 
 function projectProgress(project: AssetProject) {
-  if (project.onboardingStatus === 'GOVERNANCE_READY') return 86;
-  if (project.onboardingStatus === 'MASTERDATA_INITIALIZED') return 62;
-  if (project.onboardingStatus === 'ASSETS_REGISTERED') return 42;
-  if (Number(project.fileCount ?? 0) > 0) return 22;
-  return 8;
+  return projectProgressValue(project.businessProfile?.projectProgressPercent);
 }
 
 function paymentProgressText(project: AssetProject) {
   if (!canViewFinancialProfile(project)) {
-    return `${projectProgress(project)}%`;
+    return projectProgressLabel(project.businessProfile?.projectProgressPercent);
   }
   const percent = paymentProgressValue(project);
   const status = project.businessProfile?.paymentStatus || 'UNSET';
@@ -1084,7 +1082,7 @@ function paymentProgressText(project: AssetProject) {
 
 function paymentProgressValue(project: AssetProject) {
   if (!canViewFinancialProfile(project)) {
-    return projectProgress(project);
+    return projectProgress(project) ?? 0;
   }
   const percent = Number(project.businessProfile?.paymentProgressPercent ?? 0);
   return Math.min(Math.max(Number.isFinite(percent) ? percent : 0, 0), 100);
@@ -1118,7 +1116,7 @@ function paymentOrFileText(project: AssetProject) {
 function clientOrProgressText(project: AssetProject) {
   return canViewFinancialProfile(project)
     ? clientNameText(project)
-    : `${projectProgress(project)}%`;
+    : projectProgressLabel(project.businessProfile?.projectProgressPercent);
 }
 
 function receivedOrMemberText(project: AssetProject) {

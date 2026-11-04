@@ -62,16 +62,17 @@
             <div class="workspace-progress-summary__title">
               <div>
                 <span>项目进度</span>
-                <strong>{{ activeWorkflowStep.title }} · {{ activeWorkflowStep.status }}</strong>
+                <strong>{{ projectProgressLabel(businessSummary.projectProgressPercent) }}</strong>
               </div>
-              <em>{{ workflowProgress }}%</em>
+              <em>按项目属性记录</em>
             </div>
             <el-progress
-              :percentage="workflowProgress"
+              v-if="projectProgressValue(businessSummary.projectProgressPercent) !== null"
+              :percentage="projectProgressValue(businessSummary.projectProgressPercent) ?? 0"
               :stroke-width="10"
               :show-text="false"
-              :status="workflowProgress >= 80 ? 'success' : undefined"
             />
+            <p>治理流程：{{ activeWorkflowStep.title }} · {{ activeWorkflowStep.status }}</p>
             <div class="workspace-progress-summary__steps">
               <button
                 v-for="item in workflowStepCards"
@@ -157,7 +158,7 @@
               <div v-else class="project-business-grid">
                 <article>
                   <span>项目进度</span>
-                  <strong>{{ paymentProgressText(businessSummary.projectProgressPercent) }}</strong>
+                  <strong>{{ projectProgressLabel(businessSummary.projectProgressPercent) }}</strong>
                   <em>经营金额仅管理角色可见</em>
                 </article>
                 <article>
@@ -1356,6 +1357,7 @@ import {
   type ProjectBusinessProfilePayload
 } from '@/modules/data-steward/api/dataSteward';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
+import { projectProgressLabel, projectProgressValue } from '../utils/projectManagementProgress';
 import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProjectFileBrowser.vue';
 import ProjectContractPanel from '@/modules/data-steward/components/ProjectContractPanel.vue';
 import ProjectFileIngestionStatus from '@/modules/data-steward/components/ProjectFileIngestionStatus.vue';
@@ -1599,7 +1601,7 @@ const businessSummary = computed(() => {
     receivedAmount: detail?.receivedAmount ?? summary?.receivedAmount ?? null,
     paymentProgressPercent: detail?.paymentProgressPercent ?? summary?.paymentProgressPercent ?? 0,
     paymentStatus: detail?.paymentStatus ?? summary?.paymentStatus ?? 'UNSET',
-    projectProgressPercent: detail?.projectProgressPercent ?? summary?.projectProgressPercent ?? 0,
+    projectProgressPercent: detail?.projectProgressPercent ?? summary?.projectProgressPercent ?? null,
     expectedPaymentDate: detail?.expectedPaymentDate ?? null,
     plannedStartDate: detail?.plannedStartDate ?? null,
     plannedDeliveryDate: detail?.plannedDeliveryDate ?? summary?.plannedDeliveryDate ?? null,
@@ -1871,13 +1873,6 @@ const activeWorkflowStep = computed(() => (
   ?? [...workflowStepCards.value].reverse().find((item) => item.done)
   ?? workflowStepCards.value[0]
 ));
-
-const workflowProgress = computed(() => {
-  const stepWeight = 100 / workflowStepCards.value.length;
-  const doneScore = workflowStepCards.value.filter((item) => item.done).length * stepWeight;
-  const currentScore = activeWorkflowStep.value?.current ? stepWeight * 0.45 : 0;
-  return Math.min(100, Math.round(doneScore + currentScore));
-});
 
 const projectSnapshotTiles = computed(() => [
   {
