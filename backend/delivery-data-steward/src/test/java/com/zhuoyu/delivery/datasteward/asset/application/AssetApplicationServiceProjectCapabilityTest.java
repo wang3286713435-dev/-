@@ -55,6 +55,24 @@ import org.springframework.jdbc.core.RowMapper;
 class AssetApplicationServiceProjectCapabilityTest {
 
     @Test
+    void simpleModeDoesNotLetLegacyFileRowsBypassCurrentMembership() {
+        var files = mock(BimAssetRepository.class);
+        var authorization = mock(ProjectAuthorizationApplicationService.class);
+        when(authorization.usesSimpleProjectMembership()).thenReturn(true);
+        org.mockito.Mockito.doThrow(new com.zhuoyu.delivery.shared.exception.BusinessException(
+            "CORE_PROJECT_PERMISSION_FORBIDDEN", "成员已移除", org.springframework.http.HttpStatus.FORBIDDEN))
+            .when(authorization).requireAllowed(7L,503L,"DATA_STEWARD_FILE_READ","PROJECT");
+        when(files.listFileById(7L,91L)).thenReturn(List.of(safetyFile(
+            new ContentSafety(IntegrityState.VERIFIED,ScanState.NOT_SCANNED,null))));
+        var service=service(files,authorization);
+        assertThatThrownBy(()->service.getFileById(7L,91L)).extracting("code").isEqualTo("CORE_PROJECT_PERMISSION_FORBIDDEN");
+        assertThatThrownBy(()->service.listFileAssets(7L,503L,null,null,null,null,null,null,null))
+            .extracting("code").isEqualTo("CORE_PROJECT_PERMISSION_FORBIDDEN");
+        org.mockito.Mockito.verify(files,org.mockito.Mockito.never()).listFiles(
+            eq(7L),eq(503L),any(),any(),any(),any(),any(),any(),any(),any(),org.mockito.ArgumentMatchers.anyInt(),org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     void displayListPreservesUnscannedEvidenceWhileHidingPhysicalPaths() {
         var files = mock(BimAssetRepository.class);
         var safety = new ContentSafety(IntegrityState.VERIFIED, ScanState.NOT_SCANNED, null);

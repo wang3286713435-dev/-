@@ -528,9 +528,12 @@ public class AssetApplicationService {
         Long userId,
         List<AssetProjectResponse> projects
     ) {
-        if (projects.isEmpty()) {
-            return projects;
+        if (projectAuthorization.usesSimpleProjectMembership()) {
+            var allowed = projectAuthorization.listAllowedProjectIds(userId,
+                projects.stream().map(AssetProjectResponse::projectId).toList(), "CORE_PROJECT_SWITCH", "PROJECT");
+            projects = projects.stream().filter(project -> allowed.contains(project.projectId())).toList();
         }
+        if (projects.isEmpty()) { return projects; }
         List<Long> projectIds = projects.stream().map(AssetProjectResponse::projectId).toList();
         var collaborationProjectIds = projectAuthorization.listAllowedProjectIds(
             userId,
@@ -561,7 +564,8 @@ public class AssetApplicationService {
 
     @Transactional
     public AssetProjectResponse setProjectFavorite(Long userId, Long projectId, AssetProjectFavoriteRequest request) {
-        if (!bimAssetRepository.userCanAccessProject(userId, projectId)) {
+        if (!(projectAuthorization.usesSimpleProjectMembership()
+            ? canAccessProject(userId, projectId) : bimAssetRepository.userCanAccessProject(userId, projectId))) {
             throw new BusinessException("ASSET_PROJECT_NOT_FOUND",
                 "项目不存在或当前账号无权访问", HttpStatus.NOT_FOUND);
         }
@@ -1286,6 +1290,7 @@ public class AssetApplicationService {
     public List<FileAssetResponse> listFileAssets(Long userId, Long projectId, String fileKind,
                                                    String discipline, String fileName, String fileExt,
                                                    String sourceType, String keyword, String qualityIssue) {
+        requireSimpleFileRead(userId, projectId);
         return bimAssetRepository.listFiles(userId, projectId, fileKind, discipline,
             fileName, fileExt, sourceType, keyword, null, qualityIssue, 0, 200);
     }
@@ -1302,6 +1307,7 @@ public class AssetApplicationService {
                                                               String discipline, String fileName, String fileExt,
                                                               String sourceType, String keyword, String assetSource,
                                                               String qualityIssue, Integer pageNo, Integer pageSize) {
+        requireSimpleFileRead(userId, projectId);
         int safePageNo = pageNo == null ? 1 : Math.max(1, pageNo);
         int safePageSize = pageSize == null ? 50 : Math.max(1, Math.min(pageSize, 500));
         int offset = (safePageNo - 1) * safePageSize;
@@ -1331,6 +1337,7 @@ public class AssetApplicationService {
         if (files.isEmpty()) {
             throw new BusinessException("ASSET_FILE_NOT_FOUND", "文件不存在或无权访问", HttpStatus.NOT_FOUND);
         }
+        requireSimpleFileRead(userId, files.getFirst().projectId());
         return files.getFirst();
     }
 
@@ -2304,8 +2311,17 @@ public class AssetApplicationService {
     // ===== permission helpers =====
 
     private java.util.Set<Long> accessibleProjectIds(Long userId) {
-        return new java.util.HashSet<>(bimAssetRepository.listProjects(userId, null).stream()
-            .map(AssetProjectResponse::projectId).toList());
+        var ids = bimAssetRepository.listProjects(userId, null).stream().map(AssetProjectResponse::projectId).toList();
+        return projectAuthorization.usesSimpleProjectMembership()
+            ? projectAuthorization.listAllowedProjectIds(userId, ids, "CORE_PROJECT_SWITCH", "PROJECT")
+            : new java.util.HashSet<>(ids);
+    }
+
+    private void requireSimpleFileRead(Long userId, Long projectId) {
+        if (projectAuthorization != null && projectAuthorization.usesSimpleProjectMembership()) {
+            // No project means a global catalog; only the system administrator has global abilities.
+            projectAuthorization.requireAllowed(userId, projectId, "DATA_STEWARD_FILE_READ", "PROJECT");
+        }
     }
 
     private void requireProjectAccess(Long userId, Long projectId) {
@@ -2317,6 +2333,9 @@ public class AssetApplicationService {
 
     private boolean canAccessProject(Long userId, Long projectId) {
         if (projectId == null) return false;
+        if (projectAuthorization.usesSimpleProjectMembership()) {
+            return projectAuthorization.isAllowed(userId, projectId, "CORE_PROJECT_SWITCH", "PROJECT");
+        }
         return accessibleProjectIds(userId).contains(projectId);
     }
 
@@ -2463,6 +2482,9 @@ public class AssetApplicationService {
     private boolean hasFilePermission(Long userId, Long projectId, String permissionCode) {
         if (userId == null || projectId == null || permissionCode == null) {
             return false;
+        }
+        if (projectAuthorization != null && projectAuthorization.usesSimpleProjectMembership()) {
+            return projectAuthorization.isAllowed(userId, projectId, permissionCode, "PROJECT");
         }
         return permissionRepository.findByUserAndProject(userId, projectId).stream()
             .anyMatch(permission -> permissionCode.equals(permission.code()));

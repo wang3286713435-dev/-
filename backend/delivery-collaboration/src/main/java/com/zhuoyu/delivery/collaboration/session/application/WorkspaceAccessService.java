@@ -205,11 +205,14 @@ public class WorkspaceAccessService {
         );
     }
 
+    @org.springframework.beans.factory.annotation.Value("${delivery.authorization.simple-project-membership:false}")
+    private boolean simpleProjectMembership;
+
     private WorkspaceProjectReadAccess validateProjectReadSession(
         WorkspaceSession session,
         Runnable staleSessionRevocation
     ) {
-        if (!archivedProjectReads.isArchivedInternalProjectMember(
+        if (simpleProjectMembership || !archivedProjectReads.isArchivedInternalProjectMember(
             session.projectId(),
             session.userId()
         )) {

@@ -38,6 +38,40 @@ class AssetFileAccessStreamHandoffTest {
         assertFailureClosesStream(true);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void simpleModeRejectsRevokedOrCrossProjectTicketBeforeStorage(boolean crossProject) {
+        var service = mock(AssetApplicationService.class, Answers.CALLS_REAL_METHODS);
+        var tickets = mock(FileAccessTicketRepository.class);
+        var row = mock(FileAccessTicketRepository.AccessTicketRow.class);
+        var file = mock(FileAssetResponse.class);
+        var authorization = mock(com.zhuoyu.delivery.core.rbac.application.ProjectAuthorizationApplicationService.class);
+        var permissions = mock(PermissionRepository.class);
+        var storage = mock(StorageService.class);
+        ReflectionTestUtils.setField(service, "fileAccessTicketRepository", tickets);
+        ReflectionTestUtils.setField(service, "permissionRepository", permissions);
+        ReflectionTestUtils.setField(service, "storageService", storage);
+        ReflectionTestUtils.setField(service, "auditLogApplicationService", mock(AuditLogApplicationService.class));
+        ReflectionTestUtils.setField(service, "projectAuthorization", authorization);
+        when(authorization.usesSimpleProjectMembership()).thenReturn(true);
+        when(tickets.findByTicket("old-ticket")).thenReturn(Optional.of(row));
+        when(row.userId()).thenReturn(1L);
+        when(row.fileId()).thenReturn(12L);
+        when(row.projectId()).thenReturn(505L);
+        when(row.status()).thenReturn("ACTIVE");
+        when(row.action()).thenReturn("DOWNLOAD");
+        when(row.expiresAt()).thenReturn(Instant.now().plusSeconds(300));
+        when(file.projectId()).thenReturn(crossProject ? 506L : 505L);
+        when(file.lifecycleStatus()).thenReturn("ACTIVE");
+        doReturn(file).when(service).getFileById(1L,12L);
+        assertThatThrownBy(() -> service.openFileAccessTicket("old-ticket"))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class)
+            .extracting("code").isEqualTo("ASSET_FILE_ACCESS_FORBIDDEN");
+        org.mockito.Mockito.verifyNoInteractions(storage, permissions);
+        if (!crossProject) org.mockito.Mockito.verify(authorization)
+            .isAllowed(1L,505L,"DATA_STEWARD_FILE_DOWNLOAD","PROJECT");
+    }
+
     private void assertFailureClosesStream(boolean auditFailure) throws Exception {
         var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
         var input = gate.openStream(() -> new ByteArrayInputStream(new byte[]{1}));

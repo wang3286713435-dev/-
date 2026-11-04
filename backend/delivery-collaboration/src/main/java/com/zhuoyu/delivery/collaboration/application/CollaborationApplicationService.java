@@ -513,8 +513,9 @@ public class CollaborationApplicationService {
             context.project().id(),
             context.project().code(),
             context.project().name(),
-            context.role().code(),
-            context.role().name(),
+            projectAuthorization.usesSimpleProjectMembership() ? context.project().roleCode() : context.role().code(),
+            projectAuthorization.usesSimpleProjectMembership()
+                ? ("SUPER_ADMIN".equals(context.project().roleCode()) ? "管理员" : "项目成员") : context.role().name(),
             permissions,
             readyModels.isEmpty() ? null : readyModels.getFirst().jobId(),
             readyModels,
@@ -1149,8 +1150,9 @@ public class CollaborationApplicationService {
             sessionToken,
             prerequisites.project().id(),
             prerequisites.project().name(),
-            prerequisites.role().code(),
-            prerequisites.role().name(),
+            projectAuthorization.usesSimpleProjectMembership() ? prerequisites.project().roleCode() : prerequisites.role().code(),
+            projectAuthorization.usesSimpleProjectMembership()
+                ? ("SUPER_ADMIN".equals(prerequisites.project().roleCode()) ? "管理员" : "项目成员") : prerequisites.role().name(),
             targetPath,
             expiresAt
         );

@@ -63,6 +63,13 @@ public class NativePreviewApplicationService {
     private final AssetApplicationService assetApplicationService;
     private final StorageService storageService;
     private final PermissionRepository permissionRepository;
+    private com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway sharedAuthorization;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSharedAuthorization(com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization) {
+        this.sharedAuthorization = authorization;
+    }
+
     private final ProjectAccessApplicationService projectAccessApplicationService;
     private final AuditLogApplicationService auditLogApplicationService;
     private final ObjectMapper objectMapper;
@@ -621,8 +628,10 @@ public class NativePreviewApplicationService {
     }
 
     private void requireModelManagePermission(Long userId, Long projectId) {
-        boolean allowed = permissionRepository.findByUserAndProject(userId, projectId).stream()
-            .anyMatch(permission -> PERMISSION_MODEL_MANAGE.equals(permission.code()));
+        boolean allowed = sharedAuthorization != null && sharedAuthorization.usesSimpleProjectMembership()
+            ? sharedAuthorization.isAllowed(userId, projectId, PERMISSION_MODEL_MANAGE, "PROJECT")
+            : permissionRepository.findByUserAndProject(userId, projectId).stream()
+                .anyMatch(permission -> PERMISSION_MODEL_MANAGE.equals(permission.code()));
         if (!allowed) {
             throw new BusinessException("NATIVE_PREVIEW_CREATE_FORBIDDEN",
                 "当前账号没有准备模型预览任务的权限。", HttpStatus.FORBIDDEN);
@@ -630,8 +639,10 @@ public class NativePreviewApplicationService {
     }
 
     private void requirePreviewPermission(Long userId, Long projectId) {
-        boolean allowed = permissionRepository.findByUserAndProject(userId, projectId).stream()
-            .anyMatch(permission -> PERMISSION_FILE_PREVIEW.equals(permission.code()));
+        boolean allowed = sharedAuthorization != null && sharedAuthorization.usesSimpleProjectMembership()
+            ? sharedAuthorization.isAllowed(userId, projectId, PERMISSION_FILE_PREVIEW, "PROJECT")
+            : permissionRepository.findByUserAndProject(userId, projectId).stream()
+                .anyMatch(permission -> PERMISSION_FILE_PREVIEW.equals(permission.code()));
         if (!allowed) {
             throw new BusinessException("NATIVE_PREVIEW_VIEW_FORBIDDEN",
                 "当前账号没有查看该模型预览的权限。", HttpStatus.FORBIDDEN);

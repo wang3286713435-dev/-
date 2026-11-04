@@ -23,6 +23,12 @@ public class ProjectTeamWriteGuard {
     private final CoreProjectMembershipSource coreMemberships;
     private final ProjectTeamReconciliationService reconciliation;
     private final TransactionTemplate transactionTemplate;
+    private com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAuthorization(com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization) {
+        this.authorization = authorization;
+    }
 
     public ProjectTeamWriteGuard(
         ProjectSpaceRepository projectSpaces,
@@ -41,6 +47,9 @@ public class ProjectTeamWriteGuard {
     }
 
     public ProjectMembership requireManager(Long actorUserId, Long projectId) {
+        if (authorization != null && authorization.usesSimpleProjectMembership()) {
+            authorization.requireAllowed(actorUserId, projectId, "TEAM:MANAGE:PROJECT", "PROJECT");
+        }
         var result = reconciliation.reconcileMemberCommitted(projectId, actorUserId);
         if (result.authorizationChanged()) {
             throw staleSession();
@@ -77,7 +86,11 @@ public class ProjectTeamWriteGuard {
             .anyMatch(permission -> "TEAM".equals(permission.moduleCode())
                 && "MANAGE".equals(permission.actionCode())
                 && permission.dataScope().covers(DataScope.PROJECT));
-        if (!currentProjectAdmin || !currentProjectOwner || !teamManageAllowed) {
+        boolean simpleMode = authorization != null && authorization.usesSimpleProjectMembership();
+        if (simpleMode) {
+            authorization.requireAllowed(actorUserId, projectId, "TEAM:MANAGE:PROJECT", "PROJECT");
+        }
+        if (!simpleMode && (!currentProjectAdmin || !currentProjectOwner || !teamManageAllowed)) {
             throw managerRequired();
         }
         return actor;

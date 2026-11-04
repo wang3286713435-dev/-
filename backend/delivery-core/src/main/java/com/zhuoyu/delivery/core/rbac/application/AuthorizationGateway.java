@@ -7,6 +7,8 @@ import java.util.Set;
 
 public interface AuthorizationGateway {
 
+    default boolean usesSimpleProjectMembership() { return false; }
+
     AuthorizationDecision authorize(
         Long userId,
         Long projectId,

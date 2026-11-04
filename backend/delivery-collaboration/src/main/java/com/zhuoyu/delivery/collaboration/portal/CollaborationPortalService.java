@@ -58,6 +58,7 @@ public class CollaborationPortalService {
     public List<PortalDtos.ProjectSummary> listProjects(String lobbyCookie) {
         var lobbyUser = webAuthService.requireLobbyUser(lobbyCookie);
         if (lobbyUser.accountType() == UserAccountType.COLLAB_EXTERNAL) {
+            if (projectAuthorization.usesSimpleProjectMembership()) { return List.of(); }
             return repository.findExternalProjectsForUser(lobbyUser.userId());
         }
         Long userId = lobbyUser.userId();
@@ -68,6 +69,12 @@ public class CollaborationPortalService {
         reconciliationProjectIds.forEach(projectId -> projectSpaces.findByProjectId(projectId)
             .filter(space -> space.status() == ProjectSpace.Status.ACTIVE)
             .ifPresent(ignored -> reconciliation.reconcileMember(projectId, userId)));
+        if (projectAuthorization.usesSimpleProjectMembership()) {
+            return projectAccess.listAccessibleProjects(userId).stream()
+                .map(project -> new PortalDtos.ProjectSummary(project.id(), project.code(), project.name(),
+                    List.of("SUPER_ADMIN".equals(project.roleCode()) ? "管理员" : "项目成员")))
+                .toList();
+        }
         return repository.findInternalProjectsForUser(userId);
     }
 

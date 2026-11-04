@@ -30,7 +30,7 @@ public class ProjectAccessApplicationService {
 
     public List<AccessibleProject> listAccessibleProjects(Long userId) {
         boolean superAdmin = systemRoles.isSuperAdmin(userId);
-        boolean companyManagement = !superAdmin && systemRoles.isCompanyManagement(userId);
+        boolean companyManagement = !superAdmin && !authorization.usesSimpleProjectMembership() && systemRoles.isCompanyManagement(userId);
         List<AccessibleProject> candidates = superAdmin || companyManagement
             ? projectAccessRepository.findAllActiveProjects()
             : projectAccessRepository.findAccessibleProjects(userId);
@@ -49,13 +49,15 @@ public class ProjectAccessApplicationService {
                 ? withSystemRole(project, "SUPER_ADMIN", "超级管理员系统授权")
                 : companyManagement
                     ? withSystemRole(project, "COMPANY_MANAGEMENT", "公司管理层系统授权")
-                    : project)
+                    : authorization.usesSimpleProjectMembership()
+                        ? withSystemRole(project, "EMPLOYEE", "项目成员") : project)
+            .distinct()
             .toList();
     }
 
     public AccessibleProject requireAccessibleProject(Long userId, Long projectId) {
         boolean superAdmin = systemRoles.isSuperAdmin(userId);
-        boolean companyManagement = !superAdmin && systemRoles.isCompanyManagement(userId);
+        boolean companyManagement = !superAdmin && !authorization.usesSimpleProjectMembership() && systemRoles.isCompanyManagement(userId);
         AccessibleProject project = (superAdmin || companyManagement
             ? projectAccessRepository.findActiveProject(projectId)
             : projectAccessRepository.findAccessibleProject(userId, projectId))
@@ -74,7 +76,8 @@ public class ProjectAccessApplicationService {
         if (companyManagement) {
             return withSystemRole(project, "COMPANY_MANAGEMENT", "公司管理层系统授权");
         }
-        return project;
+        return authorization.usesSimpleProjectMembership()
+            ? withSystemRole(project, "EMPLOYEE", "项目成员") : project;
     }
 
     public ProjectSummaryResponse toResponse(AccessibleProject project) {

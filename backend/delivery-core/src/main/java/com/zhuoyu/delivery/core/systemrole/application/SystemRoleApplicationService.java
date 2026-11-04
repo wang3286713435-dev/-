@@ -15,6 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SystemRoleApplicationService {
 
+    @org.springframework.beans.factory.annotation.Value("${delivery.authorization.simple-project-membership:false}")
+    private boolean simpleProjectMembership;
+
     private final SystemRoleRepository repository;
     private final UnifiedSessionRevocationService sessionRevocations;
     private final AuthorizationMutationLockService authorizationLocks;
@@ -30,11 +33,12 @@ public class SystemRoleApplicationService {
     }
 
     public boolean isSuperAdmin(Long userId) {
-        return repository.hasActiveRole(userId, SystemRoleRepository.SUPER_ADMIN);
+        return (!simpleProjectMembership || repository.isActiveCompanyUser(userId))
+            && repository.hasActiveRole(userId, SystemRoleRepository.SUPER_ADMIN);
     }
 
     public boolean isCompanyManagement(Long userId) {
-        return repository.hasEffectiveRole(userId, SystemRoleRepository.COMPANY_MANAGEMENT);
+        return !simpleProjectMembership && repository.hasEffectiveRole(userId, SystemRoleRepository.COMPANY_MANAGEMENT);
     }
 
     public void requireSuperAdmin(Long userId) {
@@ -166,6 +170,9 @@ public class SystemRoleApplicationService {
     }
 
     public List<String> listSystemRoleCodes(Long userId) {
+        if (simpleProjectMembership) {
+            return isSuperAdmin(userId) ? List.of("SUPER_ADMIN") : List.of("EMPLOYEE");
+        }
         return List.copyOf(repository.findActiveRoleCodes(userId));
     }
 
@@ -182,6 +189,9 @@ public class SystemRoleApplicationService {
         Set<String> desired = requestedRoleCodes == null
             ? Set.of()
             : Set.copyOf(requestedRoleCodes);
+        if (simpleProjectMembership && desired.stream().anyMatch(code -> !"SUPER_ADMIN".equals(code))) {
+            throw new BusinessException("CORE_SYSTEM_ROLE_INVALID", "当前权限模式仅支持管理员与员工", HttpStatus.BAD_REQUEST);
+        }
         if (!Set.of(
             SystemRoleRepository.SUPER_ADMIN,
             SystemRoleRepository.COMPANY_MANAGEMENT

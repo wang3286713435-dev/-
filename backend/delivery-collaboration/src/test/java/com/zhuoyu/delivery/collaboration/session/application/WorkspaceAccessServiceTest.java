@@ -418,6 +418,18 @@ class WorkspaceAccessServiceTest {
     }
 
     @Test
+    void simpleModeNeverUsesArchivedMembershipToBypassRevokedCoreAccess() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "simpleProjectMembership", true);
+        when(workspaceSessions.findActive(digest(), NOW)).thenReturn(Optional.of(activeSession()));
+        when(projectAccess.requireAccessibleProject(7L, PROJECT_ID)).thenThrow(new BusinessException(
+            "CORE_PROJECT_NOT_FOUND", "成员已移除", HttpStatus.NOT_FOUND));
+        assertThatThrownBy(() -> service.requireProjectReadAccess(PROJECT_ID,RAW_TOKEN))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("COLLAB_SESSION_STALE");
+        verify(workspaceSessions).revoke(digest(), NOW);
+        verifyNoInteractions(archivedProjectReads, memberships, projectRoles);
+    }
+
+    @Test
     void archivedInternalMemberCanReadHistoricalDataWithoutActiveProjectReconciliation() {
         TokenDigest digest = digest();
         WorkspaceSession session = activeSession();

@@ -24,6 +24,12 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
     private static final RowMapper<ProjectRole> ROLE_ROW_MAPPER = JdbcProjectRoleRepository::mapRole;
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private com.zhuoyu.delivery.collaboration.membership.application.SimpleProjectPermissions simplePermissions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSimplePermissions(com.zhuoyu.delivery.collaboration.membership.application.SimpleProjectPermissions permissions) {
+        this.simplePermissions = permissions;
+    }
 
     public JdbcProjectRoleRepository(NamedParameterJdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
@@ -168,6 +174,13 @@ public class JdbcProjectRoleRepository implements ProjectRoleRepository {
 
     @Override
     public List<ProjectPermission> findEffectivePermissions(Long projectId, Long memberId) {
+        if (simplePermissions != null && simplePermissions.enabled()) {
+            List<Long> users = jdbcTemplate.queryForList("""
+                SELECT user_id FROM collab_project_members
+                WHERE project_id=:projectId AND id=:memberId AND status='ACTIVE' AND member_type='INTERNAL'
+                """, new MapSqlParameterSource("projectId", projectId).addValue("memberId", memberId), Long.class);
+            return users.size() == 1 ? simplePermissions.resolve(projectId, users.getFirst()) : List.of();
+        }
         return jdbcTemplate.query("""
             SELECT DISTINCT rp.module_code, rp.action_code, rp.data_scope
             FROM collab_member_roles mr

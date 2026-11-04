@@ -64,6 +64,18 @@ class EmployeeManagementMultiRoleApplicationServiceTest {
     }
 
     @Test
+    void simpleModeStoresOnlyMembershipEvenWhenOldRoleNamesAreSubmitted() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "simpleProjectMembership", true);
+        when(repository.findEmployeeBase(2L)).thenReturn(Optional.of(employee(2L)));
+        when(repository.findAllActiveProjectIds()).thenReturn(List.of(503L));
+        when(repository.resolveActiveTemplateRoleIds(List.of("DELIVERY_MEMBER"))).thenReturn(Map.of("DELIVERY_MEMBER", 4L));
+        var prepared = service.prepareProjectRoleChange(1L, 2L,
+            List.of(new EmployeeProjectRoleItem(503L, "PROJECT_OWNER")));
+        assertThat(prepared.assignments()).containsExactly(new EmployeeProjectRoleItem(503L,"DELIVERY_MEMBER"));
+        assertThat(service.listProjectRoleOptions(1L)).extracting(option -> option.code()).containsExactly("DELIVERY_MEMBER");
+    }
+
+    @Test
     void disablingAnEmployeeRevokesEveryTerminalInTheSameLifecycleOperation() {
         when(repository.findEmployeeBase(2L))
             .thenReturn(java.util.Optional.of(employee(2L)));

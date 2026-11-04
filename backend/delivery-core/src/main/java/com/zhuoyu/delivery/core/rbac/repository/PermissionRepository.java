@@ -27,6 +27,17 @@ public class PermissionRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    public boolean hasActiveProjectMembership(Long userId, Long projectId) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM core_user_project_roles upr
+                JOIN core_users u ON u.id=upr.user_id AND u.deleted=0 AND u.status='ACTIVE' AND u.account_type='COMPANY'
+                JOIN core_projects p ON p.id=upr.project_id AND p.deleted=0 AND p.status='ACTIVE'
+                    AND COALESCE(p.asset_status,'ACTIVE') <> 'ARCHIVED'
+                JOIN core_roles r ON r.id=upr.role_id AND r.deleted=0 AND r.template_status='ACTIVE'
+                WHERE upr.user_id=:userId AND upr.project_id=:projectId AND upr.deleted=0)
+            """, new MapSqlParameterSource("userId", userId).addValue("projectId", projectId), Boolean.class));
+    }
+
     public Optional<Long> findActiveUserAuthVersion(Long userId) {
         List<Long> versions = jdbcTemplate.query("""
             SELECT auth_version

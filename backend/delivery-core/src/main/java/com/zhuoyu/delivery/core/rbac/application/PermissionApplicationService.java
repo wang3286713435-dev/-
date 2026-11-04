@@ -25,6 +25,7 @@ public class PermissionApplicationService {
     }
 
     public List<String> listPermissionCodes(Long userId) {
+        if (projectAuthorization.usesSimpleProjectMembership()) { return listPermissionCodes(userId, null); }
         return permissionRepository.findByUser(userId).stream()
             .map(permission -> permission.code())
             .toList();

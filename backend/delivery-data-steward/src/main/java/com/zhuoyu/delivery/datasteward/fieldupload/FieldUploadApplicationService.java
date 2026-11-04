@@ -36,6 +36,13 @@ public class FieldUploadApplicationService {
 
     private final ProjectAccessApplicationService projectAccess;
     private final PermissionRepository permissions;
+    private com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway sharedAuthorization;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSharedAuthorization(com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization) {
+        this.sharedAuthorization = authorization;
+    }
+
     private final FieldUploadRepository repository;
     private final FieldUploadPolicy policy;
     private final FieldUploadBatchPolicy batchPolicy;
@@ -454,6 +461,10 @@ public class FieldUploadApplicationService {
 
     private void requireUploadAccess(Long userId, Long projectId) {
         projectAccess.requireAccessibleProject(userId, projectId);
+        if (sharedAuthorization != null && sharedAuthorization.usesSimpleProjectMembership()) {
+            sharedAuthorization.requireAllowed(userId, projectId, FIELD_UPLOAD_PERMISSION, "PROJECT");
+            return;
+        }
         boolean allowed = permissions
             .findByUserAndProject(userId, projectId)
             .stream()

@@ -22,6 +22,20 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         "SELF", "UNIT", "DISCIPLINE", "SHARED", "PROJECT"
     );
 
+    private static final Set<String> MEMBER_PERMISSIONS = Set.of(
+        "CORE_PROJECT_SWITCH", "DATA_STEWARD_ASSET_READ", "DATA_STEWARD_FILE_READ",
+        "DATA_STEWARD_FILE_PREVIEW", "DATA_STEWARD_FILE_DOWNLOAD", "DATA_STEWARD_MODEL_READ",
+        "DATA_STEWARD_FIELD_UPLOAD",
+        "COLLAB:ENTER:PROJECT", "TEAM:VIEW:PROJECT",
+        "CHAT:VIEW:PROJECT", "CHAT:SEND:PROJECT", "CHAT:MENTION:PROJECT",
+        "FILE:LIST:PROJECT", "FILE:VIEW:PROJECT", "FILE:DOWNLOAD:PROJECT", "FILE:SHARE:PROJECT",
+        "BIM:LIST:PROJECT", "BIM:VIEW_METADATA:PROJECT", "BIM:VIEW_LIGHTWEIGHT:PROJECT",
+        "BIM:DOWNLOAD_IFC:PROJECT", "BIM:DOWNLOAD_RVT:PROJECT",
+        "DRAWING:VIEW:PROJECT", "DRAWING:DOWNLOAD:PROJECT",
+        "FILE:UPLOAD", "FILE:UPLOAD_VERSION", "FILE:CREATE_DIR", "FILE:COPY", "FILE:MOVE",
+        "FILE:RENAME", "FILE:SWITCH_CURRENT", "FILE:TRASH", "FILE:RESTORE", "FILE:ZIP");
+
+    private final boolean simpleProjectMembership;
     private final PermissionRepository repository;
     private final SystemRoleApplicationService systemRoles;
 
@@ -29,9 +43,20 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         PermissionRepository repository,
         SystemRoleApplicationService systemRoles
     ) {
+        this(repository, systemRoles, false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProjectAuthorizationApplicationService(PermissionRepository repository,
+        SystemRoleApplicationService systemRoles,
+        @org.springframework.beans.factory.annotation.Value("${delivery.authorization.simple-project-membership:false}") boolean simpleProjectMembership) {
+        this.simpleProjectMembership = simpleProjectMembership;
         this.repository = repository;
         this.systemRoles = systemRoles;
     }
+
+    @Override
+    public boolean usesSimpleProjectMembership() { return simpleProjectMembership; }
 
     @Override
     public AuthorizationDecision authorize(
@@ -115,6 +140,10 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         if (projectIds != null) {
             projectIds.stream().filter(java.util.Objects::nonNull).forEach(requestedProjectIds::add);
         }
+        if (simpleProjectMembership) {
+            return requestedProjectIds.stream().filter(id -> authorize(userId, id, permissionCode, requestedScope).allowed())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        }
         if (requestedProjectIds.isEmpty()) {
             return Set.of();
         }
@@ -193,6 +222,10 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
         if (userIds != null) {
             userIds.stream().filter(java.util.Objects::nonNull).forEach(requestedUserIds::add);
         }
+        if (simpleProjectMembership) {
+            return requestedUserIds.stream().filter(id -> authorize(id, projectId, permissionCode, requestedScope).allowed())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        }
         if (requestedUserIds.isEmpty()) {
             return Set.of();
         }
@@ -264,6 +297,23 @@ public class ProjectAuthorizationApplicationService implements AuthorizationGate
                 Set.of("SUPER_ADMIN"),
                 Set.of()
             );
+        }
+        if (simpleProjectMembership) {
+            if (projectId == null || !repository.hasActiveProjectMembership(userId, projectId)
+                || repository.isProjectDenied(userId, projectId)) {
+                return EffectiveAuthorization.denied(authVersion.get(), "CORE_PROJECT_PERMISSION_FORBIDDEN");
+            }
+            Set<String> denied = new HashSet<>(safeSet(repository.findDeniedPermissionCodes(userId, projectId)));
+            // Old DataHub and collaboration names describe the same read/download action.
+            for (Set<String> aliases : List.of(
+                Set.of("DATA_STEWARD_FILE_READ", "FILE:LIST:PROJECT", "FILE:VIEW:PROJECT"),
+                Set.of("DATA_STEWARD_FILE_DOWNLOAD", "FILE:DOWNLOAD:PROJECT"))) {
+                if (aliases.stream().anyMatch(denied::contains)) { denied.addAll(aliases); }
+            }
+            return EffectiveAuthorization.allowed(authVersion.get(), repository.findAllEffective().stream()
+                .filter(grant -> MEMBER_PERMISSIONS.contains(grant.code()) && !denied.contains(grant.code()))
+                .map(grant -> new ScopedPermissionGrant(grant.code(), grant.name(), List.of("PROJECT"))).toList(),
+                Set.of("PROJECT_MEMBER"), denied);
         }
         boolean companyManagement = systemRoles.isCompanyManagement(userId);
         if (projectId != null && repository.isProjectDenied(userId, projectId)) {

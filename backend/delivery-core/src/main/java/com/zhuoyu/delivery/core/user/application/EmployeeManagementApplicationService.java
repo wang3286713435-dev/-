@@ -34,6 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class EmployeeManagementApplicationService {
 
+    @org.springframework.beans.factory.annotation.Value("${delivery.authorization.simple-project-membership:false}")
+    private boolean simpleProjectMembership;
+
     private static final Set<String> ALLOWED_USER_STATUS = Set.of("ACTIVE", "DISABLED");
 
     private final EmployeeManagementRepository employeeManagementRepository;
@@ -86,7 +89,7 @@ public class EmployeeManagementApplicationService {
             );
         }
         List<EmployeeProjectRoleItem> assignments = normalizeAssignments(requestedAssignments);
-        if (operatorId.equals(userId) && assignments.isEmpty()) {
+        if (!simpleProjectMembership && operatorId.equals(userId) && assignments.isEmpty()) {
             throw new BusinessException(
                 "CORE_PROJECT_ROLE_SELF_CLEAR_FORBIDDEN",
                 "不能清空自己的全部项目权限",
@@ -358,6 +361,9 @@ public class EmployeeManagementApplicationService {
 
     public List<ProjectRoleOptionResponse> listProjectRoleOptions(Long operatorId) {
         requireManagementPermission(operatorId);
+        if (simpleProjectMembership) {
+            return List.of(new ProjectRoleOptionResponse("DELIVERY_MEMBER", "项目成员", "可浏览、预览、下载、上传和整理已加入项目的文件"));
+        }
         return employeeManagementRepository.findActiveTemplateRoleOptions();
     }
 
@@ -401,6 +407,10 @@ public class EmployeeManagementApplicationService {
             }
             if (!seenProjectIds.add(requested.projectId())) {
                 throw new BusinessException("CORE_PROJECT_ROLE_DUPLICATED", "同一项目请在一个角色组中配置", HttpStatus.BAD_REQUEST);
+            }
+            if (simpleProjectMembership) {
+                normalized.add(new EmployeeProjectRoleItem(requested.projectId(), "DELIVERY_MEMBER"));
+                continue;
             }
             List<String> roleCodes = requested.requestedRoleCodes().stream()
                 .map(roleCode -> normalizeRequired(roleCode, "请选择项目角色"))

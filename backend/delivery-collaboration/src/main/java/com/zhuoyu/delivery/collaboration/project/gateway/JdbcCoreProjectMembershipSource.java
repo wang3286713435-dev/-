@@ -10,6 +10,17 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final String shareLockClause;
+    private com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization;
+    private com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository systemRoles;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSharedAuthorization(com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway authorization,
+        com.zhuoyu.delivery.core.systemrole.repository.SystemRoleRepository systemRoles) {
+        this.authorization = authorization;
+        this.systemRoles = systemRoles;
+    }
+
+    private boolean simpleMode() { return authorization != null && authorization.usesSimpleProjectMembership(); }
 
     public JdbcCoreProjectMembershipSource(NamedParameterJdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
@@ -18,6 +29,7 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
 
     @Override
     public boolean hasActiveProjectAccess(Long projectId, Long userId) {
+        if (simpleMode()) { return authorization.isAllowed(userId, projectId, "CORE_PROJECT_SWITCH", "PROJECT"); }
         Long count = jdbcTemplate.queryForObject("""
             SELECT COUNT(*)
             FROM core_user_project_roles upr
@@ -42,6 +54,7 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
 
     @Override
     public boolean isActiveProjectAdmin(Long projectId, Long userId) {
+        if (simpleMode()) { return authorization.isAllowed(userId, projectId, "TEAM:MANAGE:PROJECT", "PROJECT"); }
         Long count = jdbcTemplate.queryForObject("""
             SELECT COUNT(*)
             FROM core_user_project_roles upr
@@ -67,6 +80,8 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
 
     @Override
     public List<String> findActiveProjectMemberRoles(Long projectId, Long userId) {
+        if (simpleMode()) { return queryActiveProjectMembers(projectId, List.of(userId)).stream()
+            .map(CoreProjectMemberRole::roleCode).toList(); }
         return jdbcTemplate.queryForList("""
             SELECT r.code
             FROM core_user_project_roles upr
@@ -129,9 +144,12 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
             WHERE project_id = :projectId
             ORDER BY user_id
             """, new MapSqlParameterSource("projectId", projectId), Long.class);
-        if (userIds.isEmpty()) {
-            return List.of();
+        if (simpleMode()) {
+            var all = new java.util.TreeSet<>(userIds);
+            all.addAll(systemRoles.findActiveRoleUserIds("SUPER_ADMIN"));
+            userIds = List.copyOf(all);
         }
+        if (userIds.isEmpty()) { return List.of(); }
         return lockAuthorizationRows(projectId, userIds);
     }
 
@@ -165,7 +183,7 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
         if (userIds != null) {
             parameters.addValue("userIds", userIds);
         }
-        return jdbcTemplate.query("""
+        List<CoreProjectMemberRole> rows = jdbcTemplate.query("""
             SELECT upr.user_id, r.code AS role_code
             FROM core_user_project_roles upr
             JOIN core_roles r ON r.id = upr.role_id AND r.deleted = 0
@@ -187,6 +205,16 @@ public class JdbcCoreProjectMembershipSource implements CoreProjectMembershipSou
                 resultSet.getString("role_code")
             )
         );
+        if (!simpleMode()) { return rows; }
+        var candidates = new java.util.TreeSet<Long>();
+        rows.forEach(row -> candidates.add(row.userId()));
+        systemRoles.findActiveRoleUserIds("SUPER_ADMIN").stream()
+            .filter(id -> userIds == null || userIds.contains(id)).forEach(candidates::add);
+        return candidates.stream()
+            .filter(id -> authorization.isAllowed(id, projectId, "CORE_PROJECT_SWITCH", "PROJECT"))
+            .map(id -> new CoreProjectMemberRole(id,
+                authorization.isAllowed(id, projectId, "TEAM:MANAGE:PROJECT", "PROJECT") ? "PROJECT_ADMIN" : "PARTICIPANT"))
+            .toList();
     }
 
     private static String shareLockClause(NamedParameterJdbcTemplate jdbc) {
