@@ -39,5 +39,14 @@ public final class FileMaintenanceRuntime implements AutoCloseable {
     public FileWorkGate gate() { return gate; }
     public String runId() { return runId; }
     public String buildSha256() { return buildSha256; }
+    /** Spring's orderly shutdown closes admission before releasing ownership.
+     * Only a gate with no outstanding work can persist QUIESCENT. Outstanding
+     * work remains DRAINING, so a subsequent process still requires recovery.
+     * This does not infer success from process exit or automatically reopen.
+     */
+    public void shutdown() {
+        try { gate.drain(); }
+        finally { close(); }
+    }
     @Override public void close() { store.close(); }
 }

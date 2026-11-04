@@ -25,7 +25,7 @@ public class FileMaintenanceConfiguration {
     @Profile("!bim-worker-gateway")
     @ConditionalOnProperty(name = "delivery.file-maintenance.enabled", havingValue = "true")
     static class Controlled {
-        @Bean(destroyMethod = "close")
+        @Bean(destroyMethod = "shutdown")
         FileMaintenanceRuntime fileMaintenanceRuntime(Environment environment, ObjectMapper mapper) {
             return FileMaintenanceRuntime.open(
                 Path.of(environment.getRequiredProperty("delivery.file-maintenance.state-directory")), mapper,

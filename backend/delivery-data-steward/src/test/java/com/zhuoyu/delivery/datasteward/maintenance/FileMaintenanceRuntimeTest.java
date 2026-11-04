@@ -24,6 +24,31 @@ class FileMaintenanceRuntimeTest {
     }
 
     @Test
+    void shutdownWithOutstandingWorkStillRequiresRecoveryAfterRestart() {
+        var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build);
+        runtime.gate().resume(runtime.gate().snapshot().rowVersion());
+        var permit = runtime.gate().enter(FileWorkGate.Kind.STORE_WRITE);
+        runtime.shutdown();
+        // Even a late permit close must not change the next owner's state.
+        try (var restarted = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build)) {
+            permit.close();
+            assertThat(restarted.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+        }
+    }
+
+    @Test
+    void orderlyShutdownDoesNotEraseAnExistingRecoveryRequirement() {
+        try (var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build)) {
+            runtime.gate().resume(runtime.gate().snapshot().rowVersion());
+        }
+        var recovering = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build);
+        recovering.shutdown();
+        try (var restarted = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build)) {
+            assertThat(restarted.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+        }
+    }
+
+    @Test
     void aCleanQuiescentHandoverStartsClosedWithANewOwner() {
         String first;
         long epoch;
