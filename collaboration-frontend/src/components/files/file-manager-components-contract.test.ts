@@ -218,7 +218,8 @@ test('file details show only known metadata and controlled read actions', () => 
   assert.match(source, /file\.mimeType/);
   assert.match(source, /formatFileSize\(file\.sizeBytes\)/);
   assert.match(source, /fileBrowserActions\(file\)/);
-  assert.match(source, /isInlinePreviewSupported\(file\.mimeType\)/);
+  assert.match(source, /fileBrowserCanPreview\(file\)/);
+  assert.doesNotMatch(source, /isInlinePreviewSupported\(file\.mimeType\)/);
   assert.match(source, /emit\(['"]preview['"]/);
   assert.match(source, /emit\(['"]download['"]/);
   assert.match(source, /aria-label="关闭文件详情"/);
