@@ -1,3 +1,4 @@
+import {preparedReceiptDigest} from './trigger-effects.mjs';
 /** Pure in-memory transaction simulator. Never opens SQL, Docker, NAS or a socket.
  * Receipts here prove protocol behavior ONLY, not external durable backups.
  */
@@ -29,7 +30,7 @@ export function createOwnedTriggerFixture(review,{hook=()=>{},commitAckUnknown=f
               if(JSON.stringify(staged.tombstones[0])!==JSON.stringify(row))return 0;
               mutations++;staged.tombstones=[];hook('cleaned',staged);return 1;
             },
-            async appendEffectReceipt(receipt){hook('receipt',staged);pending.push(structuredClone(receipt));return {stored:true,durability:'MEMORY_ONLY'};},
+            async appendEffectReceipt(receipt){hook('receipt',staged);pending.push(structuredClone(receipt));return {stored:true,durability:'MEMORY_ONLY',preparedReceiptDigest:preparedReceiptDigest(pending.at(-1))};},
           });
           state=staged;receipts.push(...pending);
           if(commitAckUnknown)throw new Error('FIXTURE_COMMIT_ACK_UNKNOWN');

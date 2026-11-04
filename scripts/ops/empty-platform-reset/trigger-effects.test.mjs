@@ -126,3 +126,18 @@ test('wrong affected count and post-cleanup mutation force full rollback',async(
   const review=freezeDirectoryDeleteReview(input()),f=createOwnedTriggerFixture(review,{hook(p,s){if(p==='cleaned')s.directory={...directory};}});
   await assert.rejects(executeReviewedDirectoryDelete(review,f.port,f.authorization),/AFTER_MISMATCH/);assert.deepEqual(f.state,review.before);
 });
+
+test('stored PREPARED digest is distinct from returned COMMITTED outcome and verified',async()=>{
+  const review=freezeDirectoryDeleteReview(input()),f=createOwnedTriggerFixture(review);
+  const receipt=await executeReviewedDirectoryDelete(review,f.port,f.authorization);
+  assert.match(receipt.preparedReceiptDigest,/^[a-f0-9]{64}$/);
+  assert.equal(f.receipts[0].outcome,'PREPARED');assert.equal(f.receipts[0].observations.length,3);
+  assert.equal(receipt.observations.length,4);assert.equal(receipt.storedReceiptObservationCount,3);
+});
+
+test('incorrect prepared receipt digest acknowledgment rejects and rolls back',async()=>{
+  const review=freezeDirectoryDeleteReview(input()),f=createOwnedTriggerFixture(review),transaction=f.port.transaction;
+  f.port.transaction=work=>transaction(tx=>{const old=tx.appendEffectReceipt;tx.appendEffectReceipt=async(...args)=>({...await old(...args),preparedReceiptDigest:'0'.repeat(64)});return work(tx);});
+  await assert.rejects(executeReviewedDirectoryDelete(review,f.port,f.authorization),/RECEIPT_NOT_STORED/);
+  assert.deepEqual(f.state,review.before);assert.deepEqual(f.receipts,[]);
+});

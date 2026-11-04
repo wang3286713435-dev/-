@@ -4,6 +4,8 @@ const fail=code=>{throw new Error(code);};
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const id=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=9223372036854775807n;
 const canonical=value=>JSON.stringify(sort(value));
+/** Canonical semantic JSON digest; not the raw MySQL binary JSON byte hash. */
+export const preparedReceiptDigest=value=>createHash('sha256').update(canonical(value)).digest('hex');
 function sort(value){return Array.isArray(value)?value.map(sort):value&&typeof value==='object'
   ?Object.fromEntries(Object.keys(value).sort().map(k=>[k,sort(value[k])])):value;}
 function freeze(value){if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;}
@@ -55,7 +57,8 @@ export function freezeDirectoryDeleteReview(input){
  * - delete*Exact compares the COMPLETE passed before-image, null-safely, and
  *   must return exactly one affected row. No wildcard project cleanup.
  * - appendEffectReceipt stores the complete receipt in this transaction before
- *   COMMIT. MEMORY_ONLY is simulation, SQL_TRANSACTIONAL_RECORD is not proof of
+ *   COMMIT; return preparedReceiptDigest after readback validation. This hashes
+ *   canonical semantic JSON, not MySQL binary JSON bytes. MEMORY_ONLY is simulation, SQL_TRANSACTIONAL_RECORD is not proof of
  *   an external backup. Adapter must supply separate durable backup proof later.
  * - return {commitAcknowledged:true,receipt:callbackResult} only after COMMIT ACK.
  *   On failure, rollbackAcknowledged=true only after confirmed rollback. Unknown
@@ -108,8 +111,11 @@ export async function executeReviewedDirectoryDelete(review,port,authorization){
       receipt.projectResetComplete=false; // Other rows, including retained collisions, remain main's responsibility.
       receipt.receiptDurability=port.receiptDurability;
       if(!['MEMORY_ONLY','SQL_TRANSACTIONAL_RECORD'].includes(receipt.receiptDurability))fail('TRIGGER_EFFECT_RECEIPT_DURABILITY_UNKNOWN');
-      const ack=await tx.appendEffectReceipt(structuredClone(receipt));
-      if(ack?.stored!==true||ack.durability!==receipt.receiptDurability)fail('TRIGGER_EFFECT_RECEIPT_NOT_STORED');
+      const prepared=structuredClone(receipt),preparedDigest=preparedReceiptDigest(prepared);
+      // Set reconciliation identity before awaiting SQL ACK, including unknown write outcome.
+      receipt.preparedReceiptDigest=preparedDigest;receipt.storedReceiptObservationCount=prepared.observations.length;
+      const ack=await tx.appendEffectReceipt(prepared,preparedDigest);
+      if(ack?.stored!==true||ack.durability!==receipt.receiptDurability||ack.preparedReceiptDigest!==preparedDigest)fail('TRIGGER_EFFECT_RECEIPT_NOT_STORED');
       // Receipt storage itself may not have changed reviewed business state.
       const stored=observe(await tx.observeEffects(identity),'AFTER_RECEIPT_STORE');
       if(canonical(stored)!==canonical(final))fail('TRIGGER_EFFECT_RECEIPT_SIDE_EFFECT');
