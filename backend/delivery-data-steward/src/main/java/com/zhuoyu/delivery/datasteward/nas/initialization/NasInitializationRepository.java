@@ -505,6 +505,24 @@ public class NasInitializationRepository {
         event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
     }
 
+    NasInitializationLease resetAfterSourceChange(Root root,NasInitializationLease lease) {
+        int changed=jdbc.update("""
+            UPDATE data_nas_initialization_runs SET phase='INVENTORY',observed_count=0,eligible_count=0,
+                objectified_count=0,verified_count=0,excluded_count=0,waiting_count=0,problem_count=0,
+                observed_bytes=0,verified_bytes=0,inventory_complete=0,total_file_count=NULL,total_size_bytes=NULL,
+                transferred_bytes=NULL,next_poll_at=TIMESTAMPADD(SECOND,30,CURRENT_TIMESTAMP(6)),row_version=row_version+1
+            WHERE run_handle=:run AND project_id=:project AND generation=:generation AND requested_by=:actor
+                AND status='RUNNING' AND phase='OBJECTIFY' AND row_version=:version AND lease_epoch=:epoch
+                AND lease_token_digest=:token AND lease_expires_at>CURRENT_TIMESTAMP(6)
+            """,new MapSqlParameterSource("run",lease.runHandle()).addValue("project",root.projectId())
+                .addValue("generation",root.latestGeneration()).addValue("actor",lease.actorId())
+                .addValue("version",lease.rowVersion()).addValue("epoch",lease.epoch())
+                .addValue("token",NasInitializationApplicationService.digest(lease.token())));
+        if(changed!=1)throw conflict("NAS_INITIALIZATION_LEASE_LOST");
+        event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
+        return new NasInitializationLease(root.handle(),lease.runHandle(),lease.actorId(),lease.epoch(),lease.rowVersion()+1,lease.token());
+    }
+
     void finish(Root root,NasInitializationLease lease,String manifestDigest) {
         int changed=jdbc.update("""
             UPDATE data_nas_initialization_runs SET status='COMPLETED',phase='HEALTHY',directory_manifest_digest=:digest,

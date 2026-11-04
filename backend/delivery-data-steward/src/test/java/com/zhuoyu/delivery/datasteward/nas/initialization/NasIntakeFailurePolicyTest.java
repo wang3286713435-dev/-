@@ -4,6 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 class NasIntakeFailurePolicyTest {
+    @org.junit.jupiter.api.Test void exhaustedSourceRescansBecomeAnExplicitFileProblemWithoutAnotherRetryLoop() {
+        var decision=NasIntakeFailurePolicy.decide("NAS_INTAKE_SOURCE_CONTINUOUSLY_CHANGING",0);
+        org.assertj.core.api.Assertions.assertThat(decision.state()).isEqualTo("FAILED");
+        org.assertj.core.api.Assertions.assertThat(decision.projectBlocked()).isFalse();
+        org.assertj.core.api.Assertions.assertThat(decision.consumeFailure()).isFalse();
+        org.assertj.core.api.Assertions.assertThat(decision.delaySeconds()).isZero();
+    }
     @Test void aBusyLargeFileSlotNeverConsumesTheContentFailureBudget() {
         var waiting=NasIntakeFailurePolicy.decide("NAS_INTAKE_LARGE_FILE_BUSY",2);
         assertThat(waiting.projectBlocked()).isFalse();

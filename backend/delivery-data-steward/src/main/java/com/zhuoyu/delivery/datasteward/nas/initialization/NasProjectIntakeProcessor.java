@@ -36,6 +36,7 @@ public final class NasProjectIntakeProcessor {
     private final Path temporary;
     private final int pageSize;
     private final FileWorkGate gate;
+    private boolean sourceRefreshEnabled;
 
     public NasProjectIntakeProcessor(NasInitializationApplicationService initialization,NasInitializationRepository runs,
         NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,NasProjectRootScanner scanner,
@@ -47,6 +48,9 @@ public final class NasProjectIntakeProcessor {
         if(pageSize<1 || pageSize>500) throw new IllegalArgumentException("Invalid intake page size");
         this.temporary=temporary;this.pageSize=pageSize;this.gate=Objects.requireNonNull(gate);
     }
+
+    void configureSourceRefresh(boolean enabled){this.sourceRefreshEnabled=enabled;}
+
 
     public boolean runOne(String worker) {
         FileWorkGate.Work work;
@@ -127,10 +131,22 @@ public final class NasProjectIntakeProcessor {
                                 return runs.checkpoint(root,initial,NasInitializationPhase.OBJECTIFY,publishedProgress(run.progress(),entry.sizeBytes()),"");
                             }));
                         } catch(BusinessException fileFailure) {
-                            var decision=NasIntakeFailurePolicy.decide(fileFailure.getCode(),entry.failures());
-                            if(decision.projectBlocked() || "NAS_INITIALIZATION_LEASE_LOST".equals(fileFailure.getCode())) throw fileFailure;
+                            String code=fileFailure.getCode();
+                            if(sourceRefreshEnabled && Set.of("STORAGE_CONTENT_SOURCE_CHANGED","STORAGE_CONTENT_SOURCE_NOT_READY",
+                                "STORAGE_SOURCE_NOT_STABLE").contains(code)) {
+                                try {
+                                    current.set(withLease(initial,(root,run)->inventory.restartChangedSource(root,initial,entry,admitted,reader)));
+                                    break;
+                                } catch(BusinessException refreshFailure) {
+                                    if(!"NAS_INTAKE_SOURCE_CONTINUOUSLY_CHANGING".equals(refreshFailure.getCode()))throw refreshFailure;
+                                    code=refreshFailure.getCode();
+                                }
+                            }
+                            String recordedCode=code;
+                            var decision=NasIntakeFailurePolicy.decide(recordedCode,entry.failures());
+                            if(decision.projectBlocked() || "NAS_INITIALIZATION_LEASE_LOST".equals(recordedCode)) throw fileFailure;
                             current.set(withLease(initial,(root,run)->{
-                                inventory.fileFailure(entry,fileFailure.getCode(),decision);
+                                inventory.fileFailure(entry,recordedCode,decision);
                                 var before=run.progress();
                                 var progress=new com.zhuoyu.delivery.shared.contract.nas.NasInitializationProgress(before.observed(),before.eligible(),
                                     before.objectified(),before.verified(),before.excluded(),before.waiting(),

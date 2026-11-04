@@ -11,6 +11,7 @@ final class NasIntakeFailurePolicy {
             return new Decision(true,"REGISTERED",false,0);
         if("STORAGE_CONTENT_SAFETY_REJECTED".equals(code)) return new Decision(false,"SECURITY_BLOCKED",false,0);
         if("STORAGE_CONTENT_SCAN_ENCRYPTED".equals(code)) return new Decision(false,"FAILED",false,0);
+        if("NAS_INTAKE_SOURCE_CONTINUOUSLY_CHANGING".equals(code)) return new Decision(false,"FAILED",false,0);
         if("NAS_INTAKE_LARGE_FILE_BUSY".equals(code)) return new Decision(false,"WAITING",false,30);
         if(Set.of("STORAGE_CONTENT_SOURCE_CHANGED","STORAGE_CONTENT_SOURCE_NOT_READY","STORAGE_SOURCE_NOT_STABLE",
             "STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED").contains(code)) return new Decision(false,"WAITING",false,300);

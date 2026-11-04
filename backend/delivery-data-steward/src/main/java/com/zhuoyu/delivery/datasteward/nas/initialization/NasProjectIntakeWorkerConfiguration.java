@@ -28,10 +28,13 @@ public class NasProjectIntakeWorkerConfiguration {
         @Value("${delivery.nas.initialization.inventory.python-sha256:}") String pythonSha,
         @Value("${delivery.nas.initialization.inventory.timeout-ms:5000}") long timeout,
         @Value("${delivery.nas.initialization.worker.page-size:100}") int page,
+        @Value("${delivery.nas.initialization.worker.source-refresh.enabled:false}") boolean sourceRefresh,
         @Value("${delivery.nas.initialization.worker.temporary-directory:${java.io.tmpdir}/zhuoyu-nas-intake}") String temporary) {
         var port=new PythonPinnedDirectoryPort(mapper,Path.of(helper),helperSha,Path.of(python),pythonSha,Duration.ofMillis(timeout),gate);
-        return new NasProjectIntakeProcessor(initialization,runs,inventory,mappings,scanner,
+        var processor=new NasProjectIntakeProcessor(initialization,runs,inventory,mappings,scanner,
             new ResumableNasInventoryReader(port,ResumableNasInventoryReader.Limits.defaults()),publisher,safety,objects,storage,mapper,Path.of(temporary),page,gate);
+        processor.configureSourceRefresh(sourceRefresh);
+        return processor;
     }
     @Bean(destroyMethod="close") IntakePoller nasProjectIntakePoller(NasProjectIntakeProcessor processor) {return new IntakePoller(processor);}
 

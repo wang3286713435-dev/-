@@ -248,6 +248,52 @@ public class NasIntakeInventoryRepository {
         // Prior scan entries stay as private history; they are never mixed into the new scan.
         return runs.resetUnfrozenInventory(root,lease);
     }
+
+    NasInitializationLease restartChangedSource(NasInitializationRepository.Root root,NasInitializationLease lease,
+        WorkEntry entry,AdmittedRoot admitted,ResumableNasInventoryReader reader) {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+            || org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly())
+            throw conflict("NAS_INTAKE_TRANSACTION_REQUIRED");
+        var run=runs.requireLease(root,lease);
+        if(run.phase()!=NasInitializationPhase.OBJECTIFY || entry==null || entry.fileId()==null
+            || !lease.runHandle().equals(entry.runHandle()) || !"FILE".equals(entry.kind()) || entry.scanEpoch()<1
+            || admitted==null || !root.identity().equals(admitted.rootIdentity())
+            || !root.mappingDigest().equals(NasInitializationApplicationService.digest(admitted.root().toString()))
+            || !admitted.admissionId().equals(lease.runHandle()+":"+root.latestGeneration()+":"+entry.scanEpoch()))
+            throw conflict("NAS_INTAKE_SOURCE_REFRESH_CHANGED");
+        var nextRoot=new AdmittedRoot(lease.runHandle()+":"+root.latestGeneration()+":"+Math.addExact(entry.scanEpoch(),1),
+            admitted.authority(),admitted.root(),admitted.authorityIdentity(),admitted.rootIdentity(),admitted.storeName(),admitted.storeType());
+        byte[] payload=InventoryCheckpointCodec.encode(reader.begin(nextRoot));
+        int changed=jdbc.update("""
+            UPDATE data_nas_intake_inventory inventory
+            JOIN data_nas_intake_entries entry ON entry.run_handle=inventory.run_handle AND entry.scan_epoch=inventory.scan_epoch
+                AND entry.path_digest=:path AND entry.file_id=:file AND entry.entry_kind='FILE' AND entry.exclusion_reason IS NULL
+                AND entry.publication_state IN ('REGISTERED','WAITING') AND entry.effective_failures=:failures
+                AND entry.relative_path=:relative AND entry.size_bytes=:size AND entry.modified_epoch_second=:second
+                AND entry.modified_nano=:nano AND entry.source_identity=:identity
+            JOIN data_file_resources file ON file.id=entry.file_id AND file.project_id=:project
+                AND file.deleted=0 AND file.delete_token=0 AND file.logical_quarantine_record_id IS NULL
+            SET inventory.scan_epoch=inventory.scan_epoch+1,inventory.page_sequence=0,inventory.checkpoint_payload=:payload,
+                inventory.checkpoint_digest=:digest,inventory.inventory_pass='ENUMERATE',inventory.inventory_digest=NULL,
+                inventory.restart_count=inventory.restart_count+1,inventory.last_failure_code='NAS_INTAKE_SOURCE_CHANGED_RESCAN',
+                inventory.retry_after=TIMESTAMPADD(SECOND,30,CURRENT_TIMESTAMP(6))
+            WHERE inventory.run_handle=:run AND inventory.scan_epoch=:epoch AND inventory.inventory_pass='COMPLETE'
+                AND inventory.restart_count<3 AND inventory.manifest_bucket IS NULL AND inventory.manifest_object_key IS NULL
+                AND inventory.manifest_checksum IS NULL AND inventory.manifest_size_bytes IS NULL
+            """,parameters(entry).addValue("project",root.projectId()).addValue("file",entry.fileId())
+                .addValue("failures",entry.failures()).addValue("relative",entry.relativePath()).addValue("size",entry.sizeBytes())
+                .addValue("second",entry.modifiedAt().getEpochSecond()).addValue("nano",entry.modifiedAt().getNano())
+                .addValue("identity",entry.identity()).addValue("payload",payload).addValue("digest",hash(payload)));
+        if(changed!=1) {
+            var exhausted=jdbc.queryForList("""
+                SELECT restart_count FROM data_nas_intake_inventory WHERE run_handle=:run AND scan_epoch=:epoch
+                    AND inventory_pass='COMPLETE' AND restart_count>=3 FOR SHARE
+                """,parameters(entry),Integer.class);
+            throw conflict(exhausted.size()==1?"NAS_INTAKE_SOURCE_CONTINUOUSLY_CHANGING":"NAS_INTAKE_SOURCE_REFRESH_CHANGED");
+        }
+        // Old entries, file identities and successful objects remain; only a new private scan epoch starts.
+        return runs.resetAfterSourceChange(root,lease);
+    }
     private static String hash(byte[] bytes) {
         try {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(java.security.NoSuchAlgorithmException impossible) {throw new IllegalStateException(impossible);}
