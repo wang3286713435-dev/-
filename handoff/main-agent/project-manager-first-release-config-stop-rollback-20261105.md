@@ -1,0 +1,99 @@
+# 可复用项目管理器首版：配置、停止生产者与回退核对
+
+日期：2026-11-05。代码基线：`77c3cd6b165faba067c5dd74c276a8a76a74a128`。
+
+这是发布前核对文档，不是执行脚本，也不表示已经发布、迁移、清空或验收正式环境。本次仅核对源码和既有本地归档，未修改正式配置、数据库、NAS 或 MinIO。后续集成改变源码时，应重新确认下面引用的契约。
+
+## 1. 首版边界与维护模式
+
+用户要求零项目、无项目对象副本的平台，然后自行导入一个项目；员工仅访问已加入项目，管理员管理全部项目。NAS `/Volumes/zyzn/卓羽智能项目` 是业务源，原文件不得因平台清空被删除。共享服务中的非项目数据、账号与操作记录不属于“清空项目”的默认删除范围。
+
+首版可维持 `delivery.file-maintenance.enabled=false`（缺失也不启用），把新增持久全局 maintenance 留作未启用候选。**仅在正式从未启用该新增协议、没有待恢复的正式持久状态时成立。** 发布执行者必须核实当前生效配置和既有运行证据；发现曾启用、状态不明或 `RECOVERY_REQUIRED` 时停在核对环节，保留状态与操作记录，不能通过改 false、换状态目录、删除状态文件或重启绕过。
+
+源码事实：
+
+- `FileMaintenanceConfiguration` 17–37：缺失/false 创建内存 `OPEN` gate；不创建持久 runtime、`FileWorkAdvisor`。维护 controller/filter/MVC 配置也条件启用。因此默认模式不是完整在线全局停写机制。
+- `FileMaintenanceRuntime` 20–30、42–51：新目录或此前 QUIESCENT 启动为 QUIESCENT；此前 OPEN/DRAINING/RECOVERY_REQUIRED 启动为 RECOVERY_REQUIRED；正常退出 drain，不安排自动 reopen。
+- `FileWorkGate` 42–43、148–162、363–380：内存 gate 无持久提交/所有权回调，进程内仍可 drain/resume，并可因事务结果未知或资源关闭失败进入 RECOVERY_REQUIRED；重启创建 OPEN 不等于未知操作已核实。resume 仅接受 QUIESCENT，现有接口没有完整 recovery 流程。
+- `FileMaintenanceControlService` 120–126 明确要求先核对持久操作记录，活动任务数为零不是恢复证明。
+
+上述文件均位于 `backend/delivery-data-steward/src/main/java/com/zhuoyu/delivery/datasteward/maintenance/`。Worker 各自的任务租约、代际、对象意图和数据库记录仍需保留；未启用全局持久模式不撤销这些保护。若首版改为承诺在线全局维护和跨重启恢复，则必须先补完持久模式恢复设计与验收。
+
+旧正式归档实物核查：
+
+- JAR：`/Users/vc/.zhuoyu-delivery/releases/nas-read-repair-v109-20261031-002851/staged/delivery-app-v109-read-repair-57073f5.jar`
+- 本次重算 SHA-256：`b350cc3422a399f6fdee8c51c0d933165dc9e77838517a1dee379669aa873b70`。
+- 其内嵌 `delivery-data-steward-1.0.0-SNAPSHOT.jar` 没有新增的全局 FileMaintenanceRuntime/FileWorkGate，但已有 `storage/reconciliation/ExactFileMaintenanceJournal` 及 Pointer/Receipt。既有精确文件修复日志必须保留，不可把“没有新增全局协议”理解为“没有既有安全机制”。
+- 归档核验不是当前正式 PID/JAR/配置身份的证明；执行前还须重读当前托管服务、监听进程、实际 JAR 哈希及生效配置。
+
+## 2. 配置清单：逐项绑定发布产物
+
+下表是目标首版的配置契约，不是可直接覆盖正式环境的配置文件。路径、桶、凭证和哈希必须来自最终冻结发布清单；不得使用示例默认桶/凭证，不在报告中输出凭证。
+
+| 属性 | 首版要求 / 源码默认 | 代码依据 |
+| --- | --- | --- |
+| `delivery.file-maintenance.enabled` | 首版维持 false/未启用，受第 1 节前提限制 | FileMaintenanceConfiguration |
+| `delivery.nas.initialization.enabled` | true；默认 false | NasInitializationApplicationService、NasProjectRootScanner |
+| `delivery.nas.initialization.worker.enabled` | true；不配置不创建 intake Worker | NasProjectIntakeWorkerConfiguration:19 |
+| `delivery.nas.initialization.authority-root` | `/Volumes/zyzn/卓羽智能项目`，以实际挂载及 root identity 核对 | NasProjectRootScanner:38–62 |
+| `delivery.nas.initialization.expected-store-name`、`expected-store-type` | 实机读取并固定，两者不能留空或猜测 | NasProjectRootScanner |
+| `delivery.nas.initialization.read-timeout-ms` | 默认 5000；源码接受 1–5000 | NasProjectRootScanner |
+| `delivery.nas.initialization.inventory.helper`、`inventory.helper-sha256` | 冻结后的 `scripts/ops/native/nas-project-inventory.py` 实际路径和内容 SHA-256 | NasProjectIntakeWorkerConfiguration、PythonPinnedDirectoryPort |
+| `delivery.nas.initialization.inventory.python`、`inventory.python-sha256` | 实际 Python 可执行文件及哈希，需与隔离验收匹配 | 同上 |
+| `delivery.nas.initialization.metadata.helper`、`metadata.helper-sha256` | 冻结后的 `scripts/ops/native/nas-project-metadata.py` 实际路径和哈希 | ProjectMetadataBoundary:19–25 |
+| `delivery.nas.initialization.inventory.timeout-ms` | 默认 5000 | NasProjectIntakeWorkerConfiguration |
+| `delivery.nas.initialization.worker.page-size` | 默认 100 | 同上 |
+| `delivery.nas.initialization.worker.temporary-directory` | 设置自有私有可写目录；默认 Java tmp 下 zhuoyu-nas-intake | 同上 |
+| `delivery.nas.initialization.worker.poll-ms` | 默认 1000 | 同上:60 |
+| `delivery.nas.initialization.worker.source-refresh.enabled` | 为当前 NAS 内容刷新目标配置 true；默认 false，不能与持续同步开关混为一项 | 同上:33、NasProjectIntakeProcessor |
+| `delivery.nas.initialization.sync.enabled` | true；默认 false，否则完成的项目没有定时持续同步 | NasProjectIntakeWorkerConfiguration:34、45 |
+| `delivery.nas.initialization.sync.poll-ms`、`sync.cooldown-seconds` | 默认 30000 毫秒 / 300 秒；同步是轮询，不是即时文件监听 | NasContinuousSyncScheduler、NasProjectIntakeWorkerConfiguration |
+| `delivery.file-task.worker-enabled` | true；缺失不启用；Office 持久任务需要它消费 | FileTaskWorkerScheduler、FileTaskWorkerBoundary |
+| `delivery.file-task.poll-delay-ms` | 默认 1000 | FileTaskWorkerScheduler:27 |
+| `delivery.office-preview.enabled` | true；缺失不启用 | OfficePreviewService:22 |
+| `delivery.office-preview.executable` | `/Users/vc/.zhuoyu-delivery/tools/office-preview-26.8.2/LibreOffice.app/Contents/MacOS/soffice` | OfficePreviewService；本次确认路径存在且可执行 |
+| `delivery.office-preview.work-root` | 明确配置进程私有可写目录，不使用 NAS 项目目录；无可用默认值 | OfficePreviewService:37–40 |
+| `delivery.office-preview.engine-profile` | `libreoffice-26.8.2/pdf-v1`，也是源码默认；它参与 artifact 身份，不能换引擎后仍沿用旧标识 | OfficePreviewService:39、prepare |
+| `delivery.authorization.simple-project-membership` | true；默认 false；须由统一后端生效配置确认，而不只是前端隐藏旧权限项 | ProjectAuthorizationApplicationService、EmployeeManagementApplicationService、SystemRoleApplicationService、WorkspaceAccessService |
+| `delivery.storage.minio.enabled`、`endpoint`、`default-bucket` | 核验真实目标与既有受控凭证；Office 使用 `defaultBucket("MINIO")`，不是独立 Office bucket 属性 | application.yml、StorageService.officePreviewBucket |
+| `delivery.storage.objectification.queue-worker.enabled` | 现有 application.yml 默认 true；需记录最终有效值及其生产者身份，不能只盘点新 intake Worker | StorageObjectificationQueueWorker、application.yml |
+
+短类名目录：NAS 类位于 data-steward `nas/initialization/`；metadata 类位于 `nas/metadata/`；FileTask 位于 `filetask/`；Office 位于 `officepreview/`。simple 权限源码分别位于 core/collaboration 模块。不得顺带开启与本次首版无关的 BIM、模型上传、分享、移动端或旧协同写入开关。
+
+Office 引擎实际边界：仅支持 doc/docx/xls/xlsx/ppt/pptx，当前实现要求 macOS `/usr/bin/sandbox-exec`，每次转换创建独立 profile，禁止外部网络与宏，仅放行自有目录内的 Unix socket IPC，沙箱失败直接失败，不能降级无沙箱。`BoundedOfficeConverter` 配合服务固定限制源文件 200,000,000 字节、PDF 100,000,000 字节、工作目录 500,000,000 字节、单次 3 分钟。这些是代码限制，不存在本表之外可随意扩大的运行参数。安装路径存在不代替最终运行账号下六格式及沙箱验收；保留先前隔离证据并核对引擎字节和系统环境是否改变。
+
+## 3. MinIO 版本与受控访问前置
+
+`StorageService.writeOfficePreview` 1646–1677 在写 PDF 之前调用 `GetBucketVersioning`，要求目标默认桶状态 **ENABLED**；写入返回非空 versionId，再对精确 versionId stat 和全量读回校验 SHA-256。读取预览也必须使用固定版本，不能退回“当前对象同名文件”。
+
+发布前须以应用实际身份核对：能调用 GetBucketVersioning（对应 S3 `s3:GetBucketVersioning` 权限）、具备目标范围写入和精确版本 stat/get 所需权限，桶已启用版本控制。仅有 PutObject/GetObject 或仅检查管理员控制台不够。不得为通过预检静默更改共享桶版本策略；需要变更时纳入明确的部署变更清单及验收。不得把整个桶/全部对象的删除权限作为预览必要权限。
+
+隔离验证需覆盖非空版本、固定 revision 票据、PDF 读取、撤权、缺失精确版本、202 等待和失败显式重试。源版本被改动时不得漂移到新 revision；新授权结果须由后端重新判定。浏览器模拟 fixture 不能替代真实后端/MinIO 验收。
+
+## 4. 清空前必须停止生产者并防止自动拉起
+
+清空是独立、不可与发布验收混报的执行阶段。本文件不附任何全库 DELETE、桶递归删除或批量 kill 命令。
+
+1. 先冻结候选 JAR、前端、迁移、helper、引擎清单及哈希；保存当前发布身份、业务数据备份、操作记录和恢复材料。确认当前没有需先处理的 maintenance 恢复保护。
+2. 重新盘点所有连接目标 DB/桶并可能写入项目的生产者：统一后端 HTTP 写入口、NAS intake/持续同步、旧扫描/迁移/对象化队列、FileTask/Office、完整性/投影/清理任务、上传/协同/移动入口、独立 Worker、远程 gateway、计划脚本及运维进程。记录服务管理器、主机、PID/进程启动身份、实际 JAR、监听口与调度来源。不能沿用历史 PID。
+3. 在执行清空前停止上述目标生产者的整套应用服务，并阻止 launchd/systemd/容器 restart policy/定时任务或另一台主机自动拉起。只停止同名进程或只关闭 intake 开关不足以形成停写边界。只对已确认属于本目标的服务操作；共享 DB、MinIO、NAS、P6 和非项目服务保持保护。
+4. 确认目标服务无监听、无残留子进程/外部生产者、无重新启动迹象；对未知正在完成的事务/对象请求核实结果。进程消失或任务计数为零本身不是结果已知的证明。只读核对不能写入正式审计接口冒充查询。
+5. **在停写之后生成 fresh 清单**：项目/成员关系/目录/文件/版本/任务/artifact/意图引用、对象 bucket/key/versionId、非当前版本/delete markers、待完成上传，以及所有保留引用；记录生成时间和输入指纹。早先清单只作线索，不能直接成为删除清单。
+6. 对每个拟移除对象确认项目归属和全部引用：同 key 的不同 version、跨项目引用、共享/非项目对象必须区分。目标是清除授权范围内的平台项目副本，包括可确认归属的历史版本；不是清空共享桶。未能证明归属或仍由保留数据引用时暂停该项。NAS 原文件、项目属性文本、用户/系统角色、审计与维护证据不随平台重置被删除。
+7. 按经核验的引用顺序执行项目级清理并记录精确结果、失败与未知结果；不靠关闭外键、删 Flyway 历史、全库重建或清空共享桶消除约束。保留操作记录可采用经明确验证的归档/保留方案，不能因为外键困难丢弃审计。
+8. 停写期间复核平台目标项目数为 0，目标文件/版本/任务/artifact/项目副本清理结果一致；检查未预期写入。若有残留或归属不明，报告实际残留，不能宣称完全为空。
+9. 仅在清理回执、候选迁移/配置验收均通过后按批准顺序恢复目标服务。观察空平台不会自动重建旧项目或消费遗留任务；随后由用户导入首个项目。导入后的属性、编号、目录树、对象化进度、Office 预览、员工范围与持续同步是另一组验收，不以“服务健康”代替。
+
+## 5. 迁移与回退
+
+基线源码迁移链包含 V110、V111、V112、V113、V114、V115、V117、V118；**该基线没有 V116**。不得为连续编号补造 V116，也不得引入其他分支的 V116、修改已执行校验和、baseline 掩盖历史或开启 out-of-order 逃避冲突。最终冻结的迁移清单与正式 Flyway 历史逐项比对后才决定可执行顺序。MySQL 正式兼容基准为 8.0.39，8.4 扩展验证不替代它。
+
+- V117 `data_nas_project_metadata_intents` 保存 NAS 属性文件写入意图、状态和 may_have_written；数据库与 NAS 可能有已发生的外部写入，回退不得覆盖/删除原项目属性文本来“同步旧库”。
+- V118 扩展 FileTask 类型加入 OFFICE_PREVIEW，并给 preview artifact 增加精确源 revision、引擎 profile、对象版本、task/epoch 和约束。旧应用不认识新任务类型或未完成意图，不能假定可安全接管。
+- **V117/V118 后回退不能只换旧 JAR。** 先停止/防拉起新生产者，记录任务、租约、意图与精确对象结果；用最终 schema 与真实类型数据验证旧 JAR 兼容性。未验证则保持受控停写，优先修复候选或采用经验证的恢复路径，不启动旧写入进程试运气。
+- 保留成功追加的 schema、合法后续写入和审计；不执行向下删表/删列来使旧 JAR 启动。备份恢复需要匹配数据库、对象版本和外部 NAS 已发生效果，不能只恢复某一边。旧/新写入 JVM 不得同时连接目标库。
+- 旧 V109 没有新增全局 gate，不能期待它读取该状态文件阻止工作；已有 ExactFileMaintenanceJournal 及未完成记录必须继续保留并核实。
+
+## 6. 发布回执最小内容
+
+回执分别写清：候选已构建、隔离已验证、正式已迁移、正式已部署、项目清空已执行、用户首项目已验收，未达到的阶段明确留空/待执行。至少附冻结 SHA 清单、迁移与配置差异（脱敏）、生产者停止和防拉起证据、fresh 清理清单及逐项结果、受保护数据不变核对、MinIO 版本能力、失败/未知项、恢复的服务身份及首项目验收结果。当前本文件完成仅代表文档已准备，不代表其中任何正式动作已经完成。
