@@ -123,3 +123,13 @@ delivery.bim-lw.automation.discovery-enabled=false
 ## 6. 发布回执最小内容
 
 回执分别写清：候选已构建、隔离已验证、正式已迁移、正式已部署、项目清空已执行、用户首项目已验收，未达到的阶段明确留空/待执行。至少附冻结 SHA 清单、迁移与配置差异（脱敏）、生产者停止和防拉起证据、fresh 清理清单及逐项结果、受保护数据不变核对、MinIO 版本能力、失败/未知项、恢复的服务身份及首项目验收结果。当前本文件完成仅代表文档已准备，不代表其中任何正式动作已经完成。
+
+## 7. 2026-11-05 05:14 实机配置候选
+
+已建立独立私有候选目录 `/Users/vc/.zhuoyu-delivery/releases/project-manager-config-candidate-20261105-051435/`，不修改原冻结代码包。`preparation-manifest.json` 记录 45 项属性、实际 Java 读回、真实 SMB FileStore、Python/LibreOffice/helper 哈希及现有配置引用。没有复制凭证值、创建或加载 LaunchAgent，也没有给出自动启动命令。
+
+`application-project-manager.properties` 固定新 intake/source-refresh/sync、FileTask、Office、简化成员权限及旧生产者关闭组合。安全扫描资格保持 false，不将未扫描文件标为已扫描。协同 public-base 取自当前正式配置的 `https://collab.zhuoyusmart.top`；候选 CORS 仅包含该域名与 DataHub 正式域名，公网代理/浏览器仍待实测。
+
+三个 helper 均放入该目录，避免发布时依赖可变工作树。原冻结包只有 inventory/metadata 两个 helper，本次额外固定了最终 N 使用的 `nas-objectification-pinned-read.py`，SHA256 为 `506b97409eb47521a3197bc1e063bbf9f0b9237a7f44ab17d29225194362e289`。候选空 MinIO env 文件须由显式 JVM 属性引用，原共享配置文件未改。
+
+这只是可复核的配置准备：属性文件能被 Java 正确解析，不等于最终 Spring 环境优先级、运行账号或公网访问已验收。正式迁移、清空、桶版本能力、维护状态、配置覆盖顺序和用户首次项目导入仍是未完成项。原冻结后端仍为 tree `5555b64345797f89ffe7b1a2de9a6de96b07c2bd` / JAR SHA256 `8a24c43fb661f2f1cdc43f8e230fdf438b93f1be61e8337a6f92a3a48e8f7679`，没有激活新版本。
