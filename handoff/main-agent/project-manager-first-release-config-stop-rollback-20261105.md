@@ -160,3 +160,12 @@ delivery.bim-lw.automation.discovery-enabled=false
 两条 `bim.worker.crl` 任务实际上都是 `python -m http.server` 证书撤销列表服务，不是数据库对象化 Worker，不因名称包含 worker 而停止。前端、协同代理和远程隧道已纳入入口盘点，未作变更。相关系统级 LaunchAgent/Daemon 文件匹配为空；当前用户 crontab 查询退出 1 且无条目，未把它当作所有主机/用户调度均不存在的证明。
 
 此次是本地快照，不证明远程或临时 CLI 写入已被阻断，也不构成持续停写屏障。正式数据库、共享 MinIO、P6 和 NAS 原文件均未停止、迁移或删除。
+
+
+### 正式 Flyway 历史校验（UTC 2026-11-04 21:31）
+
+固定正式数据库 UUID/容器身份，执行有界只读事务查询 `flyway_schema_history`，读取 106 行，2.169 秒完成并回滚。使用冻结候选 JAR 自带 Flyway 10.10.0 的 `ChecksumCalculator` 对 114 个 SQL 资源计算校验值；已执行 106 个的脚本名、SQL 类型、成功标记和校验值全部匹配，未发现历史校验冲突。
+
+待执行 8 个脚本为 V110、V111、V112、V113、V114、V115、V117、V118；没有补造 V116，也没有执行 repair、baseline 或迁移。回执为正式清理证据目录 `migration-history-20261105-0533-receipt.json` 与 `migration-checksum-comparison-20261105.json`。
+
+文本级 DDL 清单另存 `pending-migration-ddl-inventory-20261105.json`：8 个脚本新增 13 张表，V115 含 56 个 CREATE TRIGGER 与 8 个 CREATE PROCEDURE。这只是升级文件盘点，不是执行效果证明。现有正式 195 表/16 触发器清理策略绑定升级前 V109；按该策略清空须在新迁移前完成。若改变顺序先升级，必须重新捕获结构、引用和触发器并重新审查计划，不得沿用旧清单。该历史检查不代替备份恢复、数据兼容和实际升级验收。
