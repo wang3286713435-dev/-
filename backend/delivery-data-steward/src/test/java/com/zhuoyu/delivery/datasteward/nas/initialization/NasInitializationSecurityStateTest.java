@@ -44,7 +44,8 @@ class NasInitializationSecurityStateTest {
         jdbc.update("INSERT INTO data_nas_intake_inventory VALUES(?,2,'COMPLETE')", RUN);
         jdbc.execute("""
             CREATE TABLE data_nas_intake_entries(run_handle VARCHAR(80),scan_epoch BIGINT,entry_kind VARCHAR(24),
-              publication_state VARCHAR(24),exclusion_reason VARCHAR(80),size_bytes BIGINT)
+              publication_state VARCHAR(24),exclusion_reason VARCHAR(80),size_bytes BIGINT,
+              failure_code VARCHAR(80),retry_after TIMESTAMP(6))
             """);
         jdbc.execute("CREATE TABLE data_nas_initialization_events(run_handle VARCHAR(80),run_row_version BIGINT,event_type VARCHAR(40),actor_id BIGINT,details_json VARCHAR(4000))");
         var named = new NamedParameterJdbcTemplate(jdbc);
@@ -53,7 +54,21 @@ class NasInitializationSecurityStateTest {
     }
 
     private void entry(long epoch, String kind, String state, String excluded, long size) {
-        jdbc.update("INSERT INTO data_nas_intake_entries VALUES(?,?,?,?,?,?)", RUN, epoch, kind, state, excluded, size);
+        jdbc.update("INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_kind,publication_state,exclusion_reason,size_bytes) VALUES(?,?,?,?,?,?)", RUN, epoch, kind, state, excluded, size);
+    }
+
+    @Test
+    void allReadSurfacesExposeDeferredWorkWithoutChangingTheV110WaitingCounter() {
+        entry(2,"FILE","WAITING",null,40000000000L);
+        jdbc.update("UPDATE data_nas_intake_entries SET failure_code='STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED'");
+        for(var run:List.of(runs.run(root,RUN),runs.currentRun(root),
+            runs.currentRuns(List.of(root)).get(7L),runs.history(root,null,10).items().getFirst())) {
+            assertThat(run.progress().waiting()).isZero();
+            assertThat(run.deferred().available()).isTrue();
+            assertThat(run.deferred().deferredFiles()).isEqualTo(1);
+            assertThat(run.deferred().reasons()).extracting(reason -> reason.reasonCode()).containsExactly("CAPACITY_LIMIT");
+        }
+        assertThat(jdbc.queryForObject("SELECT waiting_count FROM data_nas_initialization_runs",Long.class)).isZero();
     }
 
     @Test

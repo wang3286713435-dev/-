@@ -73,6 +73,7 @@ public class NasProjectIntakeQueryService {
 
     private static NasInitializationRun readOnly(NasInitializationRun run) {
         return new NasInitializationRun(run.projectHandle(), run.runHandle(), run.generation(), run.rowVersion(),
-            run.mode(), run.status(), run.phase(), run.progress(), run.updatedAt(), false, false, false, false, run.projectNavigationPath());
+            run.mode(), run.status(), run.phase(), run.progress(), run.updatedAt(), false, false, false, false, run.projectNavigationPath(),
+            run.deferred()==null?null:run.deferred().withoutAdministration());
     }
 }

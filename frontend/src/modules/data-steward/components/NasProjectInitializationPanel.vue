@@ -67,6 +67,11 @@
               <div><dt>问题</dt><dd>{{ count(state.run.progress.problem) }}</dd></div>
               <div><dt>已观察数据量</dt><dd>{{ nasByteCount(state.run.progress.observedBytes) }}</dd></div>
               <div><dt>已验证数据量</dt><dd>{{ nasByteCount(state.run.progress.verifiedBytes) }}</dd></div>
+              <template v-if="state.run.deferred?.capacity">
+                <div><dt>当前单文件处理上限</dt><dd>{{ nasByteCount(state.run.deferred.capacity.maxFileBytes) }}</dd></div>
+                <div><dt>暂缓文件最大数据量</dt><dd>{{ nasByteCount(state.run.deferred.capacity.largestDeferredFileBytes) }}</dd></div>
+                <div><dt>管理员配置项</dt><dd><code>{{ state.run.deferred.capacity.configurationKey }}</code></dd></div>
+              </template>
             </dl>
             </details>
             <p class="nas-initialization__scope">文件完成验证后才会成为平台可用文件；未完成项会继续显示处理状态。</p>

@@ -98,7 +98,8 @@ const NAS_INITIALIZATION_OPERATION_GATES = [
 
 const NAS_INITIALIZATION_SCHEMA_NAMES = [
   'NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
-  'NasInitializationProgress', 'NasInitializationRun', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
+  'NasInitializationProgress', 'NasInitializationRun', 'NasInitializationDeferred', 'NasInitializationDeferredReason',
+  'NasInitializationCapacityDetail', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
   'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest',
   'NasInitializationRunPage', 'NasProjectInitializationCurrent', 'NasProjectInitializationSummary',
   'NasProjectInitializationBatch', 'NasProjectInitializationBatchRequest'

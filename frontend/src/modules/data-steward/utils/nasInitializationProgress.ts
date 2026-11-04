@@ -1,4 +1,4 @@
-import type { ProjectIngestionSnapshot } from './projectIngestionProgress';
+import type { ProjectIngestionDeferred, ProjectIngestionSnapshot } from './projectIngestionProgress';
 
 /** Structural boundary accepts both the previous generated contract and F1. */
 export interface NasInitializationProgressSource {
@@ -9,6 +9,7 @@ export interface NasInitializationProgressSource {
   status: string;
   phase: string;
   updatedAt: string;
+  deferred?: ProjectIngestionDeferred | null;
   progress: {
     observed: number;
     eligible: number;
@@ -46,7 +47,13 @@ export function toProjectIngestionSnapshot(run: NasInitializationProgressSource)
     waitingFiles: progress.waiting,
     failedFiles: progress.problem,
     excludedFiles: progress.excluded,
-    updatedAt: run.updatedAt
+    updatedAt: run.updatedAt,
+    deferred: run.deferred == null ? run.deferred : {
+      available: run.deferred.available, deferredFiles: run.deferred.deferredFiles,
+      nextRetryAt: run.deferred.nextRetryAt, reasons: run.deferred.reasons.map(reason => ({
+        reasonCode: reason.reasonCode, files: reason.files, nextRetryAt: reason.nextRetryAt
+      }))
+    }
   };
 }
 

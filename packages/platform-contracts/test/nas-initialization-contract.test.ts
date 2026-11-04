@@ -5,7 +5,8 @@ import { nasInitializationCandidatePath, nasInitializationRunPath, NAS_INITIALIZ
 import type { NasProjectPreflight } from '../src/index.js';
 
 const names = ['NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
-  'NasInitializationProgress', 'NasInitializationRun', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
+  'NasInitializationProgress', 'NasInitializationRun', 'NasInitializationDeferred', 'NasInitializationDeferredReason',
+  'NasInitializationCapacityDetail', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
   'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest',
   'NasInitializationRunPage', 'NasProjectInitializationCurrent', 'NasProjectInitializationSummary',
   'NasProjectInitializationBatch', 'NasProjectInitializationBatchRequest'];

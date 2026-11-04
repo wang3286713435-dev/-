@@ -53,6 +53,25 @@ public class NasInitializationContractOpenApiConfiguration {
         for (String name : List.of("totalFiles", "totalBytes", "transferredBytes")) progress.addProperty(name, count().nullable(true));
         components.addSchemas("NasInitializationProgress", required(progress));
 
+        var deferredReason = new ObjectSchema();
+        deferredReason.addProperty("reasonCode", new StringSchema()._enum(List.of("CAPACITY_LIMIT", "LARGE_FILE_BUSY", "SOURCE_NOT_STABLE", "RETRY_PENDING")));
+        deferredReason.addProperty("files", count());
+        deferredReason.addProperty("nextRetryAt", new DateTimeSchema().nullable(true));
+        components.addSchemas("NasInitializationDeferredReason", required(deferredReason));
+        var capacity = new ObjectSchema();
+        capacity.addProperty("configurationKey", new StringSchema()._enum(List.of("delivery.storage.nas-intake.content.max-file-bytes")));
+        capacity.addProperty("maxFileBytes", count());
+        capacity.addProperty("largestDeferredFileBytes", count());
+        components.addSchemas("NasInitializationCapacityDetail", required(capacity));
+        var deferred = new ObjectSchema();
+        deferred.addProperty("available", new BooleanSchema());
+        deferred.addProperty("deferredFiles", count().nullable(true).description("Current run/current scan epoch WAITING files. Null when the bounded summary is unavailable; never infer zero."));
+        deferred.addProperty("reasons", new ArraySchema().items(ref("NasInitializationDeferredReason")).maxItems(4));
+        deferred.addProperty("nextRetryAt", new DateTimeSchema().nullable(true));
+        deferred.addProperty("capacity", new ComposedSchema().addAllOfItem(ref("NasInitializationCapacityDetail")).nullable(true)
+            .description("Administrator-only processing limit. Null in employee read-only responses."));
+        components.addSchemas("NasInitializationDeferred", required(deferred));
+
         var run = new ObjectSchema();
         run.addProperty("projectHandle", handle("nsp"));
         run.addProperty("runHandle", handle("nsr"));
@@ -68,7 +87,9 @@ public class NasInitializationContractOpenApiConfiguration {
         run.addProperty("canPause", new BooleanSchema());
         run.addProperty("canRetry", new BooleanSchema());
         run.addProperty("projectNavigationPath", new StringSchema().pattern("^/data-steward/assets/[1-9][0-9]*$").nullable(true));
-        components.addSchemas("NasInitializationRun", required(run));
+        required(run);
+        run.addProperty("deferred", new ComposedSchema().addAllOfItem(ref("NasInitializationDeferred")).nullable(true));
+        components.addSchemas("NasInitializationRun", run);
 
         var page = new ObjectSchema();
         page.addProperty("items", new ArraySchema().items(ref("NasInitializationRun")));

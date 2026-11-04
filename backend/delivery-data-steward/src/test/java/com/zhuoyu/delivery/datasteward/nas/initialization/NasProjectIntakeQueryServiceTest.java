@@ -63,7 +63,11 @@ class NasProjectIntakeQueryServiceTest {
             1, 2, "INITIALIZE", com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.RUNNING,
             com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.INVENTORY,
             com.zhuoyu.delivery.shared.contract.nas.NasInitializationProgress.empty(), java.time.Instant.EPOCH,
-            true, true, true, true, "/data-steward/assets/23");
+            true, true, true, true, "/data-steward/assets/23").withDeferred(
+                new com.zhuoyu.delivery.shared.contract.nas.NasInitializationDeferred(true,1L,
+                    List.of(new com.zhuoyu.delivery.shared.contract.nas.NasInitializationDeferredReason("CAPACITY_LIMIT",1,java.time.Instant.EPOCH)),
+                    java.time.Instant.EPOCH,new com.zhuoyu.delivery.shared.contract.nas.NasInitializationCapacityDetail(
+                        "delivery.storage.nas-intake.content.max-file-bytes",34359738368L,40000000000L)));
         when(repository.findRootByProject(23)).thenReturn(root);
         when(repository.currentRun(root)).thenReturn(run);
         var result = new NasProjectIntakeQueryService(repository, projects, roles, true).current(7, 23);
@@ -74,6 +78,10 @@ class NasProjectIntakeQueryServiceTest {
         assertThat(result.currentRun().canRetry()).isFalse();
         assertThat(result.currentRun().projectNavigationPath()).isEqualTo("/data-steward/assets/23");
         assertThat(result.currentRun().runHandle()).isEqualTo(run.runHandle());
+        assertThat(result.currentRun().deferred().deferredFiles()).isEqualTo(1);
+        assertThat(result.currentRun().deferred().reasons()).isEqualTo(run.deferred().reasons());
+        assertThat(result.currentRun().deferred().nextRetryAt()).isEqualTo(java.time.Instant.EPOCH);
+        assertThat(result.currentRun().deferred().capacity()).isNull();
     }
 
     @Test void aCurrentPageUsesBoundedQueriesAndPreservesRequestOrderWithoutStartingWork() {

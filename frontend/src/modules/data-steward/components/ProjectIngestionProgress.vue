@@ -66,11 +66,20 @@
 
     <dl v-if="view.valid" class="project-ingestion-progress__counts">
       <div><dt>等待源文件稳定</dt><dd>{{ count(snapshot.waitingFiles) }}</dd></div>
+      <div><dt>暂缓处理</dt><dd>{{ view.deferred.files === null ? '待确认' : count(view.deferred.files) }}</dd></div>
       <div :class="{ 'has-errors': snapshot.failedFiles > 0 }">
         <dt>需处理</dt><dd>{{ count(snapshot.failedFiles) }}</dd>
       </div>
       <div><dt>规则排除</dt><dd>{{ count(snapshot.excludedFiles) }}</dd></div>
     </dl>
+    <div v-if="view.deferred.notice || view.deferred.reasons.length" class="project-ingestion-progress__deferred" role="status">
+      <p v-if="view.deferred.notice">{{ view.deferred.notice }}</p>
+      <ul v-else>
+        <li v-for="reason in view.deferred.reasons" :key="reason.label">
+          {{ reason.label }}：{{ count(reason.files) }} 个<span v-if="reason.nextRetryLabel"> · {{ reason.nextRetryLabel }}</span>
+        </li>
+      </ul>
+    </div>
 
     <p v-if="snapshot.lastError" class="project-ingestion-progress__error">{{ snapshot.lastError }}</p>
     <footer v-if="!compact" class="project-ingestion-progress__footer">
@@ -157,6 +166,9 @@ function count(value: number): string {
 .project-ingestion-progress__counts dt { color: var(--el-text-color-regular); }
 .project-ingestion-progress__counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .project-ingestion-progress__counts .has-errors { color: var(--el-color-danger); }
+.project-ingestion-progress__deferred { margin-top: 0.75rem; color: var(--el-text-color-regular); overflow-wrap: anywhere; line-height: 1.6; }
+.project-ingestion-progress__deferred p { margin: 0; }
+.project-ingestion-progress__deferred ul { margin: 0; padding-left: 1.25rem; }
 .project-ingestion-progress__notice,
 .project-ingestion-progress__error { margin: 0.75rem 0; padding: 0.625rem 0.75rem; border: 1px solid var(--el-border-color); border-radius: var(--el-border-radius-base); background: var(--el-fill-color-light); overflow-wrap: anywhere; line-height: 1.5; }
 .project-ingestion-progress__error { color: var(--el-color-danger); }

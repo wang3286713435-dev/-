@@ -34,7 +34,8 @@ class NasInitializationContractOpenApiConfigurationTest {
             NasProjectDiscovery.class, NasProjectPreflight.class, NasInitializationStartRequest.class,
             NasInitializationResumeRequest.class, NasRootRebindRequest.class, NasInitializationVersionRequest.class,
             NasInitializationRunPage.class, NasProjectInitializationCurrent.class, NasProjectInitializationSummary.class,
-            NasProjectInitializationBatch.class, NasProjectInitializationBatchRequest.class)) {
+            NasProjectInitializationBatch.class, NasProjectInitializationBatchRequest.class,
+            NasInitializationDeferred.class, NasInitializationDeferredReason.class, NasInitializationCapacityDetail.class)) {
             assertThat(schemas.get(record.getSimpleName()).getProperties().keySet())
                 .containsExactlyElementsOf(Arrays.stream(record.getRecordComponents()).map(java.lang.reflect.RecordComponent::getName).toList());
         }
@@ -42,6 +43,8 @@ class NasInitializationContractOpenApiConfigurationTest {
             .containsExactly("candidateHandle", "name", "identityAvailable");
         assertThat(((io.swagger.v3.oas.models.media.Schema<?>) schemas.get("NasProjectPreflight").getProperties().get("currentRun")).getNullable()).isTrue();
         assertThat(schemas.get("NasInitializationStartRequest").getRequired()).doesNotContain("projectManagerUserId");
+        assertThat(schemas.get("NasInitializationRun").getRequired()).doesNotContain("deferred");
+        assertThat(((io.swagger.v3.oas.models.media.Schema<?>) schemas.get("NasInitializationDeferred").getProperties().get("deferredFiles")).getNullable()).isTrue();
         assertThat(api.getPaths().get(base + "/candidates/{candidateHandle}:initialize").getPost().getOperationId())
             .isEqualTo("initializeNasProject");
         assertThat(api.getPaths().get(base + "/projects/{projectHandle}/runs/{runHandle}:resume").getPost().getOperationId())

@@ -48,6 +48,27 @@ export interface NasInitializationRun {
   canPause: boolean;
   canRetry: boolean;
   projectNavigationPath: string | null;
+  deferred?: NasInitializationDeferred | null;
+}
+
+export interface NasInitializationDeferred {
+  available: boolean;
+  deferredFiles: number | null;
+  reasons: NasInitializationDeferredReason[];
+  nextRetryAt: string | null;
+  capacity: NasInitializationCapacityDetail | null;
+}
+
+export interface NasInitializationDeferredReason {
+  reasonCode: 'CAPACITY_LIMIT' | 'LARGE_FILE_BUSY' | 'SOURCE_NOT_STABLE' | 'RETRY_PENDING';
+  files: number;
+  nextRetryAt: string | null;
+}
+
+export interface NasInitializationCapacityDetail {
+  configurationKey: 'delivery.storage.nas-intake.content.max-file-bytes';
+  maxFileBytes: number;
+  largestDeferredFileBytes: number;
 }
 
 export interface NasProjectCandidate {

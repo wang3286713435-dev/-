@@ -35,8 +35,17 @@ public class NasInitializationRepository {
         LEFT JOIN data_nas_intake_inventory intake_inventory ON intake_inventory.run_handle=run.run_handle
         """;
     private final NamedParameterJdbcTemplate jdbc;
+    private final NasIntakeDeferredSummaryReader deferred;
 
-    public NasInitializationRepository(NamedParameterJdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public NasInitializationRepository(NamedParameterJdbcTemplate jdbc) {
+        this(jdbc,new NasIntakeDeferredSummaryReader(jdbc,34359738368L));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NasInitializationRepository(NamedParameterJdbcTemplate jdbc,NasIntakeDeferredSummaryReader deferred) {
+        this.jdbc=jdbc;
+        this.deferred=deferred;
+    }
 
     void lockProject(long project) { new NasLegacyExecutionFence(jdbc).lockProject(project); }
 
@@ -58,7 +67,7 @@ public class NasInitializationRepository {
         var rows = jdbc.query(RUN_SELECT + " WHERE run.project_id=:project AND generation=:generation",
             Map.of("project", root.projectId(), "generation", root.latestGeneration()), (rs, index) -> runRow(root, rs));
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
-        return rows.getFirst();
+        return withDeferred(rows).getFirst();
     }
 
     java.util.List<Root> findRootsByProjects(java.util.List<Long> projects) {
@@ -88,6 +97,10 @@ public class NasInitializationRepository {
         for (var root : roots) {
             if (root.latestGeneration() > 0 && !result.containsKey(root.projectId())) throw conflict("NAS_INITIALIZATION_STATE_INVALID");
         }
+        var enriched=withDeferred(java.util.List.copyOf(result.values()));
+        var byHandle=enriched.stream().collect(java.util.stream.Collectors.toMap(NasInitializationRun::runHandle,
+            java.util.function.Function.identity()));
+        result.replaceAll((project,run) -> byHandle.get(run.runHandle()));
         return Map.copyOf(result);
     }
 
@@ -183,7 +196,7 @@ public class NasInitializationRepository {
             WHERE run.run_handle=:handle AND run.project_id=:project
             """, Map.of("handle", handle, "project", root.projectId()), (rs, index) -> runRow(root, rs));
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_NOT_FOUND", HttpStatus.NOT_FOUND);
-        return rows.getFirst();
+        return withDeferred(rows).getFirst();
     }
 
     com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage history(Root root, Long beforeGeneration, int limit) {
@@ -201,9 +214,19 @@ public class NasInitializationRepository {
                 throw conflict("NAS_INITIALIZATION_HISTORY_CHANGED");
             previous = run.generation();
         }
-        var items = rows.subList(0, Math.min(limit, rows.size()));
+        var items = withDeferred(rows.subList(0, Math.min(limit, rows.size())));
         return new com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage(items,
             rows.size() > limit ? items.getLast().generation() : null);
+    }
+
+    private java.util.List<NasInitializationRun> withDeferred(java.util.List<NasInitializationRun> runs) {
+        var result=new java.util.ArrayList<NasInitializationRun>(runs.size());
+        for(int start=0;start<runs.size();start+=NasIntakeDeferredSummaryReader.BATCH_SIZE) {
+            var batch=runs.subList(start,Math.min(runs.size(),start+NasIntakeDeferredSummaryReader.BATCH_SIZE));
+            var summaries=deferred.read(batch.stream().map(NasInitializationRun::runHandle).toList());
+            batch.forEach(run -> result.add(run.withDeferred(summaries.get(run.runHandle()))));
+        }
+        return java.util.List.copyOf(result);
     }
 
     static void requireHistoryPage(Long beforeGeneration, int limit) {

@@ -65,7 +65,9 @@ class NasInitializationHistoryTest {
         var rows = new java.util.ArrayList<>(java.util.List.of(run(root, 2), run(root, 1)));
         when(jdbc.query(anyString(), any(org.springframework.jdbc.core.namedparam.SqlParameterSource.class),
             org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun>>any())).thenReturn(rows);
-        var page = new NasInitializationRepository(jdbc).history(root, 3L, 1);
+        var deferred = mock(NasIntakeDeferredSummaryReader.class);
+        when(deferred.read(anyList())).thenReturn(java.util.Map.of());
+        var page = new NasInitializationRepository(jdbc,deferred).history(root, 3L, 1);
         assertThat(page.items()).containsExactly(rows.getFirst());
         assertThat(page.nextBeforeGeneration()).isEqualTo(2);
         rows.clear();
@@ -81,6 +83,7 @@ class NasInitializationHistoryTest {
         assertThat(params.getValue().getValue("before")).isEqualTo(3L);
         assertThat(params.getValue().getValue("limit")).isEqualTo(2);
         verifyNoMoreInteractions(jdbc);
+        verify(deferred).read(java.util.List.of(page.items().getFirst().runHandle()));
     }
 
     private static com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun run(NasInitializationRepository.Root root, long generation) {

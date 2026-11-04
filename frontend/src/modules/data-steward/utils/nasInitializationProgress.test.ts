@@ -15,6 +15,17 @@ function run(): NasInitializationProgressSource {
   };
 }
 
+test('processing deferrals remain separate from source-stability waiting and keep real retry reasons', () => {
+  const source = { ...run(), deferred: { available: true, deferredFiles: 2,
+    nextRetryAt: '2026-11-04T12:00:30Z', reasons: [
+      { reasonCode: 'CAPACITY_LIMIT', files: 1, nextRetryAt: '2026-11-04T12:05:00Z' },
+      { reasonCode: 'LARGE_FILE_BUSY', files: 1, nextRetryAt: '2026-11-04T12:00:30Z' }
+    ] } };
+  const adapted = toProjectIngestionSnapshot(source);
+  assert.equal(adapted.waitingFiles, 4);
+  assert.deepEqual(adapted.deferred, source.deferred);
+});
+
 test('legacy responses preserve opaque identities and measured counts without inventing totals from phase', () => {
   for (const phase of ['DISCOVER', 'OBJECTIFY', 'VERIFY', 'HEALTHY']) {
     const adapted = toProjectIngestionSnapshot({ ...run(), phase, status: 'COMPLETED' });

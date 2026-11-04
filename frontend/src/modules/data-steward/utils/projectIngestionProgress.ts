@@ -1,4 +1,11 @@
 /** Presentation input only. HTTP contracts are adapted by the owning page. */
+export interface ProjectIngestionDeferred {
+  available: boolean;
+  deferredFiles: number | null;
+  reasons: { reasonCode: string; files: number; nextRetryAt: string | null }[];
+  nextRetryAt: string | null;
+}
+
 export interface ProjectIngestionSnapshot {
   runId: string;
   projectId: string | number;
@@ -17,6 +24,7 @@ export interface ProjectIngestionSnapshot {
   excludedFiles: number;
   updatedAt: string | null;
   lastError?: string | null;
+  deferred?: ProjectIngestionDeferred | null;
 }
 
 export interface ProjectIngestionDisplayOptions {
@@ -30,10 +38,12 @@ export function buildProjectIngestionProgress(
 ) {
   const valid = validCounters(snapshot);
   const known = valid && snapshot.discoveryComplete;
+  const deferred = deferredView(snapshot.deferred);
   const completed = known && snapshot.state === 'COMPLETED'
     && snapshot.totalFiles !== null && snapshot.totalBytes !== null
     && snapshot.verifiedFiles === snapshot.totalFiles && snapshot.verifiedBytes === snapshot.totalBytes
-    && snapshot.waitingFiles === 0 && snapshot.failedFiles === 0;
+    && snapshot.waitingFiles === 0 && snapshot.failedFiles === 0
+    && (snapshot.deferred == null || deferred.files === 0);
   const empty = known && snapshot.totalFiles === 0 && snapshot.totalBytes === 0
     && snapshot.discoveredFiles === 0 && snapshot.excludedFiles === 0;
   const stale = options.stale === true || Boolean(options.loadError);
@@ -43,6 +53,7 @@ export function buildProjectIngestionProgress(
     completed,
     empty,
     stale,
+    deferred,
     stateLabel: snapshot.state === 'COMPLETED' && !completed ? '等待结果确认'
       : STATE_LABELS[snapshot.state] ?? '状态待确认',
     notice: !valid ? '进度数据暂不一致，等待重新核对。'
@@ -71,6 +82,37 @@ export function buildProjectIngestionProgress(
       : known ? '文件清单已确定'
       : `正在发现文件，已发现 ${snapshot.discoveredFiles.toLocaleString('zh-CN')} 个`
   };
+}
+
+const DEFERRED_LABELS: Record<string, string> = {
+  CAPACITY_LIMIT: '超过当前处理上限', LARGE_FILE_BUSY: '等待大文件处理资源',
+  SOURCE_NOT_STABLE: '等待源文件稳定', RETRY_PENDING: '等待处理重试'
+};
+
+function deferredView(summary: ProjectIngestionDeferred | null | undefined) {
+  const valid = summary?.available === true && typeof summary.deferredFiles === 'number'
+    && isCount(summary.deferredFiles) && Array.isArray(summary.reasons) && summary.reasons.length <= 4
+    && new Set(summary.reasons.map(reason => reason.reasonCode)).size === summary.reasons.length
+    && summary.reasons.every(reason => Object.prototype.hasOwnProperty.call(DEFERRED_LABELS, reason.reasonCode)
+      && isCount(reason.files) && reason.files > 0 && validRetryTime(reason.nextRetryAt))
+    && summary.reasons.reduce((total, reason) => total + reason.files, 0) === summary.deferredFiles
+    && validRetryTime(summary.nextRetryAt);
+  return {
+    files: valid ? summary.deferredFiles : null,
+    notice: valid ? '' : '暂缓处理数量待确认',
+    reasons: valid ? summary.reasons.map(reason => ({
+      label: DEFERRED_LABELS[reason.reasonCode], files: reason.files, nextRetryLabel: retryLabel(reason.nextRetryAt)
+    })) : [],
+    nextRetryLabel: valid ? retryLabel(summary.nextRetryAt) : ''
+  };
+}
+
+function validRetryTime(value: string | null): boolean {
+  return value === null || typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function retryLabel(value: string | null): string {
+  return value === null ? '' : `下次重试：${new Date(value).toLocaleString('zh-CN', { hour12: false })}`;
 }
 
 const STATE_LABELS: Record<string, string> = {

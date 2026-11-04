@@ -15,6 +15,35 @@ function snapshot(overrides: Partial<ProjectIngestionSnapshot> = {}): ProjectIng
   };
 }
 
+test('deferred reasons explain capacity and resource waits without presenting them as content failures', () => {
+  const view = buildProjectIngestionProgress(snapshot({ waitingFiles: 0, deferred: {
+    available: true, deferredFiles: 2, nextRetryAt: '2026-11-04T12:00:30Z', reasons: [
+      { reasonCode: 'CAPACITY_LIMIT', files: 1, nextRetryAt: '2026-11-04T12:05:00Z' },
+      { reasonCode: 'LARGE_FILE_BUSY', files: 1, nextRetryAt: '2026-11-04T12:00:30Z' }
+    ]
+  } }));
+  assert.equal(view.deferred.files, 2);
+  assert.deepEqual(view.deferred.reasons.map(reason => reason.label), ['超过当前处理上限', '等待大文件处理资源']);
+  assert.ok(view.deferred.nextRetryLabel.includes('下次重试'));
+  assert.equal(view.completed, false);
+});
+
+test('unknown or malformed deferred summaries never become zero or apparent completion', () => {
+  const ready = snapshot({ state: 'COMPLETED', discoveryComplete: true, totalFiles: 12, verifiedFiles: 12,
+    totalBytes: 8192, verifiedBytes: 8192, waitingFiles: 0 });
+  for (const deferred of [
+    { available: false, deferredFiles: null, reasons: [], nextRetryAt: null },
+    { available: true, deferredFiles: 1, reasons: [], nextRetryAt: null },
+    { available: true, deferredFiles: 1, reasons: [{ reasonCode: 'private-unknown-code', files: 1, nextRetryAt: null }], nextRetryAt: null }
+  ]) {
+    const view = buildProjectIngestionProgress({ ...ready, deferred });
+    assert.equal(view.deferred.files, null);
+    assert.equal(view.deferred.notice, '暂缓处理数量待确认');
+    assert.deepEqual(view.deferred.reasons, []);
+    assert.equal(view.completed, false);
+  }
+});
+
 test('discovery with an unknown denominator never presents a percentage or completion', () => {
   const view = buildProjectIngestionProgress(snapshot());
   assert.equal(view.valid, true);
