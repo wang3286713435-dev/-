@@ -3,12 +3,15 @@ package com.zhuoyu.delivery;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationMode;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase;
 import com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus;
+import com.zhuoyu.delivery.shared.contract.nas.NasProjectCreationKind;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.media.ArraySchema;
 import io.swagger.v3.oas.models.media.BooleanSchema;
 import io.swagger.v3.oas.models.media.ComposedSchema;
 import io.swagger.v3.oas.models.media.DateTimeSchema;
+import io.swagger.v3.oas.models.media.DateSchema;
+import io.swagger.v3.oas.models.media.NumberSchema;
 import io.swagger.v3.oas.models.media.IntegerSchema;
 import io.swagger.v3.oas.models.media.ObjectSchema;
 import io.swagger.v3.oas.models.media.Schema;
@@ -38,6 +41,19 @@ public class NasInitializationContractOpenApiConfiguration {
         components.addSchemas("NasInitializationMode", enumeration(NasInitializationMode.values()));
         components.addSchemas("NasInitializationStatus", enumeration(NasInitializationStatus.values()));
         components.addSchemas("NasInitializationPhase", enumeration(NasInitializationPhase.values()));
+        components.addSchemas("NasProjectCreationKind", enumeration(NasProjectCreationKind.values()));
+
+        var attributes = new ObjectSchema();
+        attributes.addProperty("projectName", new StringSchema().maxLength(255).nullable(true));
+        attributes.addProperty("projectProgressPercent", new NumberSchema().minimum(BigDecimal.ZERO)
+            .maximum(new BigDecimal("100")).multipleOf(new BigDecimal("0.01")).nullable(true));
+        attributes.addProperty("budgetAmount", new NumberSchema().minimum(BigDecimal.ZERO)
+            .maximum(new BigDecimal("9999999999999999.99")).multipleOf(new BigDecimal("0.01")).nullable(true));
+        attributes.addProperty("currencyCode", new StringSchema().pattern("^[A-Z]{3}$").nullable(true));
+        attributes.addProperty("contractClientName", new StringSchema().maxLength(255).nullable(true));
+        attributes.addProperty("plannedStartDate", new DateSchema().nullable(true));
+        attributes.addProperty("plannedDeliveryDate", new DateSchema().nullable(true));
+        components.addSchemas("NasProjectAttributes", attributes);
 
         var root = new ObjectSchema();
         root.addProperty("projectHandle", handle("nsp"));
@@ -149,6 +165,8 @@ public class NasInitializationContractOpenApiConfiguration {
         start.addProperty("mode", ref("NasInitializationMode"));
         start.addProperty("createProject", new BooleanSchema());
         start.addProperty("projectManagerUserId", new IntegerSchema().format("int64").minimum(BigDecimal.ONE).nullable(true));
+        start.addProperty("creationKind", new ComposedSchema().addAllOfItem(ref("NasProjectCreationKind")).nullable(true));
+        start.addProperty("projectAttributes", new ComposedSchema().addAllOfItem(ref("NasProjectAttributes")).nullable(true));
         required(start);
         start.setRequired(List.of("expectedCandidateRowVersion", "expectedRootRowVersion", "mode", "createProject"));
         components.addSchemas("NasInitializationStartRequest", start);

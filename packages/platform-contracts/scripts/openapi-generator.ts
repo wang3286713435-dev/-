@@ -97,6 +97,7 @@ const NAS_INITIALIZATION_OPERATION_GATES = [
 ] as const;
 
 const NAS_INITIALIZATION_SCHEMA_NAMES = [
+  'NasProjectCreationKind', 'NasProjectAttributes',
   'NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
   'NasInitializationProgress', 'NasInitializationRun', 'NasInitializationDeferred', 'NasInitializationDeferredReason',
   'NasInitializationCapacityDetail', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
@@ -629,6 +630,7 @@ const PROJECT_MEMBER_DIRECTORY_SCALAR_TYPES: Record<string, string> = {
 };
 
 const ENUM_CONSTANT_NAMES: Record<string, string> = {
+  NasProjectCreationKind: 'NAS_PROJECT_CREATION_KINDS',
   NasInitializationMode: 'NAS_INITIALIZATION_MODES',
   NasInitializationStatus: 'NAS_INITIALIZATION_STATUSES',
   NasInitializationPhase: 'NAS_INITIALIZATION_PHASES',

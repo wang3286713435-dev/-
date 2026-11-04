@@ -4,7 +4,7 @@ import { assertNasInitializationOperations, renderNasInitializationContracts, ty
 import { nasInitializationCandidatePath, nasInitializationRunPath, NAS_INITIALIZATION_OPERATIONS } from '../src/paths.js';
 import type { NasProjectPreflight } from '../src/index.js';
 
-const names = ['NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
+const names = ['NasProjectCreationKind', 'NasProjectAttributes', 'NasInitializationMode', 'NasInitializationStatus', 'NasInitializationPhase', 'NasInitializationRoot',
   'NasInitializationProgress', 'NasInitializationRun', 'NasInitializationDeferred', 'NasInitializationDeferredReason',
   'NasInitializationCapacityDetail', 'NasProjectCandidate', 'NasProjectDiscovery', 'NasProjectPreflight',
   'NasInitializationStartRequest', 'NasInitializationResumeRequest', 'NasRootRebindRequest', 'NasInitializationVersionRequest',

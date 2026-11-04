@@ -31,7 +31,7 @@ class NasInitializationContractOpenApiConfigurationTest {
         NasInitializationContractOpenApiConfiguration.customize(api);
         var schemas = api.getComponents().getSchemas();
         for (Class<?> record : List.of(NasInitializationRoot.class, NasInitializationRun.class, NasInitializationProgress.class,
-            NasProjectDiscovery.class, NasProjectPreflight.class, NasInitializationStartRequest.class,
+            NasProjectDiscovery.class, NasProjectPreflight.class, NasInitializationStartRequest.class, NasProjectAttributes.class,
             NasInitializationResumeRequest.class, NasRootRebindRequest.class, NasInitializationVersionRequest.class,
             NasInitializationRunPage.class, NasProjectInitializationCurrent.class, NasProjectInitializationSummary.class,
             NasProjectInitializationBatch.class, NasProjectInitializationBatchRequest.class,
@@ -42,7 +42,9 @@ class NasInitializationContractOpenApiConfigurationTest {
         assertThat(schemas.get("NasProjectCandidate").getProperties().keySet())
             .containsExactly("candidateHandle", "name", "identityAvailable");
         assertThat(((io.swagger.v3.oas.models.media.Schema<?>) schemas.get("NasProjectPreflight").getProperties().get("currentRun")).getNullable()).isTrue();
-        assertThat(schemas.get("NasInitializationStartRequest").getRequired()).doesNotContain("projectManagerUserId");
+        assertThat(schemas.get("NasInitializationStartRequest").getRequired()).doesNotContain("projectManagerUserId", "creationKind", "projectAttributes");
+        assertThat(schemas.get("NasProjectCreationKind").getEnum()).containsExactlyElementsOf(
+            Arrays.stream(NasProjectCreationKind.values()).map(Enum::name).toList());
         assertThat(schemas.get("NasInitializationRun").getRequired()).doesNotContain("deferred");
         assertThat(((io.swagger.v3.oas.models.media.Schema<?>) schemas.get("NasInitializationDeferred").getProperties().get("deferredFiles")).getNullable()).isTrue();
         assertThat(api.getPaths().get(base + "/candidates/{candidateHandle}:initialize").getPost().getOperationId())

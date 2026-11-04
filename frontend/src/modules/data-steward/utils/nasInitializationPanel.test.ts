@@ -24,6 +24,42 @@ function ports(overrides: Partial<NasInitializationPanelPort> = {}): NasInitiali
   key: () => 'nas-request-fixed-key', now: () => Date.parse('2026-10-25T00:00:00Z'), ...overrides };
 }
 
+test('new project sends its selected folder kind and attributes as one idempotent request', async () => {
+  const requests: Array<{ request: unknown; key: string }> = [];
+  const panel = createNasInitializationPanel(ports({
+    preflight: async () => proof(candidate, true),
+    initialize: async (_handle, request, key) => {
+      requests.push({ request, key });
+      throw new Error('结果尚未确认');
+    }
+  }));
+  const options = { creationKind: 'EMPTY_FOLDER' as const, projectAttributes: {
+    projectName: '新项目', projectProgressPercent: null, budgetAmount: 120000,
+    currencyCode: 'CNY', contractClientName: '甲方公司',
+    plannedStartDate: null, plannedDeliveryDate: null
+  } };
+  await panel.inspect(candidate);
+  await panel.start('INITIALIZE', 42, options);
+  await panel.start('INITIALIZE', 42, options);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].key, requests[1].key);
+  assert.deepEqual(requests[0].request, {
+    expectedCandidateRowVersion: 3, expectedRootRowVersion: 0,
+    mode: 'INITIALIZE', createProject: true, projectManagerUserId: 42, ...options
+  });
+});
+
+test('an empty-folder conflict explains how to continue without creating a project', async () => {
+  const panel = createNasInitializationPanel(ports({
+    preflight: async () => proof(candidate, true),
+    initialize: async () => { throw Object.assign(new Error('初始化冲突'), { code: 'NAS_METADATA_DIRECTORY_NOT_EMPTY' }); }
+  }));
+  await panel.inspect(candidate);
+  await panel.start('INITIALIZE', 42, { creationKind: 'EMPTY_FOLDER' });
+  assert.equal(panel.state.run, null);
+  assert.match(panel.state.error, /添加已有项目/);
+});
+
 test('permission revocation clears the privileged current project and its runnable proof', async () => {
   const panel = createNasInitializationPanel(ports({
     preflight: async () => ({ ...proof(), currentRun: run }),

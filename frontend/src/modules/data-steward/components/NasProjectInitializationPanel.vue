@@ -30,6 +30,38 @@
             <div><dt>来源状态</dt><dd>{{ state.run || state.preflight.projectHandle ? '已关联平台项目' : '待创建平台项目' }}</dd></div>
           </dl>
           <el-form label-position="top" @submit.prevent>
+            <template v-if="state.preflight.disposition === 'NEW_PROJECT'">
+              <p v-if="creationKind === 'EMPTY_FOLDER'" class="nas-initialization__scope">请选择已有的空文件夹。创建时会检查目录，并写入项目属性文件。</p>
+              <el-form-item label="项目名称" required>
+                <el-input v-model.trim="attributes.projectName" :maxlength="255" :disabled="state.busy || Boolean(state.run)" />
+              </el-form-item>
+              <div class="nas-initialization__attribute-grid">
+                <el-form-item label="项目进度（%）">
+                  <el-input-number v-model="attributes.projectProgressPercent" :min="0" :max="100" :precision="2"
+                    :controls="false" placeholder="未设置" :disabled="state.busy || Boolean(state.run)" />
+                </el-form-item>
+                <el-form-item label="项目预算（元）">
+                  <el-input-number v-model="attributes.budgetAmount" :min="0" :precision="2" :controls="false"
+                    placeholder="未设置" :disabled="state.busy || Boolean(state.run)" />
+                </el-form-item>
+              </div>
+              <el-form-item label="甲方">
+                <el-input v-model.trim="attributes.contractClientName" :maxlength="255" placeholder="选填"
+                  :disabled="state.busy || Boolean(state.run)" />
+              </el-form-item>
+              <div class="nas-initialization__attribute-grid">
+                <el-form-item label="计划开始日期">
+                  <el-date-picker v-model="attributes.plannedStartDate" type="date" value-format="YYYY-MM-DD"
+                    placeholder="选填" :disabled="state.busy || Boolean(state.run)" />
+                </el-form-item>
+                <el-form-item label="计划交付日期">
+                  <el-date-picker v-model="attributes.plannedDeliveryDate" type="date" value-format="YYYY-MM-DD"
+                    placeholder="选填" :disabled="state.busy || Boolean(state.run)" />
+                </el-form-item>
+              </div>
+              <p v-if="!datesValid" class="nas-initialization__error" role="alert">计划交付日期不能早于开始日期。</p>
+              <p class="nas-initialization__scope">项目编号自动生成；属性保存至项目文件夹中的“项目属性.json”。</p>
+            </template>
             <el-form-item v-if="state.preflight.disposition === 'NEW_PROJECT'" label="项目负责人账号" required>
               <el-select v-model="managerUserId" filterable clearable :loading="employeesLoading" :disabled="state.busy || Boolean(state.run)"
                 placeholder="选择公司员工账号" aria-label="项目负责人账号">
@@ -107,11 +139,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ArrowDown, Folder, Refresh } from '@element-plus/icons-vue';
 import { ElMessageBox } from 'element-plus';
-import type { NasInitializationMode, NasInitializationPhase } from '@zhuoyu/platform-contracts';
+import type { NasInitializationMode, NasInitializationPhase, NasProjectCreationKind } from '@zhuoyu/platform-contracts';
 import ProjectIngestionProgress from './ProjectIngestionProgress.vue';
 import { toProjectIngestionSnapshot } from '../utils/nasInitializationProgress';
 import { fetchEmployees } from '@/modules/core/api/employees';
@@ -135,8 +167,8 @@ const projectNavigationPath = computed(() => {
   return Number.isSafeInteger(Number(path.split('/').pop())) ? path : null;
 });
 const progressSnapshot = computed(() => state.run ? toProjectIngestionSnapshot(state.run) : null);
-const props = withDefaults(defineProps<{ creationMode?: boolean; autoDiscover?: boolean }>(), {
-  creationMode: false, autoDiscover: false
+const props = withDefaults(defineProps<{ creationMode?: boolean; autoDiscover?: boolean; creationKind?: NasProjectCreationKind }>(), {
+  creationMode: false, autoDiscover: false, creationKind: 'EXISTING_FOLDER'
 });
 const emit = defineEmits<{ 'run-started': [] }>();
 const history = createNasInitializationHistory({ list: api.getNasInitializationHistory });
@@ -148,6 +180,11 @@ watch([() => state.run?.projectHandle ?? state.preflight?.projectHandle ?? null,
   }, { immediate: true });
 const mode = ref<NasInitializationMode>('INITIALIZE');
 const managerUserId = ref<number | null>(null);
+const attributes = reactive({ projectName: '', projectProgressPercent: undefined as number | undefined,
+  budgetAmount: undefined as number | undefined, contractClientName: '',
+  plannedStartDate: null as string | null, plannedDeliveryDate: null as string | null });
+const datesValid = computed(() => !attributes.plannedStartDate || !attributes.plannedDeliveryDate
+  || attributes.plannedDeliveryDate >= attributes.plannedStartDate);
 const employees = ref<EmployeeSummary[]>([]);
 const employeesLoading = ref(false);
 const employeeError = ref('');
@@ -155,6 +192,7 @@ let alive = true;
 let employeeEpoch = 0;
 let poll: ReturnType<typeof setInterval> | undefined;
 const canStart = computed(() => (!props.creationMode || state.preflight?.disposition === 'NEW_PROJECT')
+  && (state.preflight?.disposition !== 'NEW_PROJECT' || Boolean(attributes.projectName.trim()) && datesValid.value)
   && !state.busy && !state.proofRequiresRefresh && !panel.hasActiveRun() && Boolean(state.preflight && (state.preflight.canInitialize
   || (state.preflight.canCreateProject && Number.isSafeInteger(managerUserId.value) && Number(managerUserId.value) > 0))));
 
@@ -162,6 +200,8 @@ async function discover() { managerUserId.value = null; await panel.discover(); 
 async function inspect(handle: string) {
   managerUserId.value = null; mode.value = 'INITIALIZE';
   await panel.inspect(handle);
+  Object.assign(attributes, { projectName: state.preflight?.name ?? '', projectProgressPercent: undefined,
+    budgetAmount: undefined, contractClientName: '', plannedStartDate: null, plannedDeliveryDate: null });
   if (alive && state.preflight?.disposition === 'NEW_PROJECT') await loadEmployees();
 }
 async function loadEmployees() {
@@ -187,7 +227,12 @@ async function start() {
       });
     }
     if (!alive || state.preflight?.candidateHandle !== handle) return;
-    await panel.start(selectedMode, manager);
+    await panel.start(selectedMode, manager, state.preflight.disposition === 'NEW_PROJECT' ? {
+      creationKind: props.creationKind,
+      projectAttributes: { projectName: attributes.projectName.trim(), projectProgressPercent: attributes.projectProgressPercent ?? null,
+        budgetAmount: attributes.budgetAmount ?? null, currencyCode: 'CNY', contractClientName: attributes.contractClientName.trim() || null,
+        plannedStartDate: attributes.plannedStartDate || null, plannedDeliveryDate: attributes.plannedDeliveryDate || null }
+    } : undefined);
     if (alive && state.run && !state.error) emit('run-started');
   } catch { /* Dialog cancellation does not issue a command. */ }
 }
@@ -244,6 +289,8 @@ onUnmounted(() => { alive = false; ++employeeEpoch; if (poll) clearInterval(poll
 .nas-initialization__projects button:disabled { cursor: wait; }
 .nas-initialization__projects small { width: 100%; padding-left: 22px; color: var(--el-text-color-secondary); }
 .nas-initialization__detail { min-width: 0; }
+.nas-initialization__attribute-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; }
+.nas-initialization__attribute-grid :deep(.el-input-number), .nas-initialization__attribute-grid :deep(.el-date-editor) { width: 100%; }
 .nas-initialization h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .nas-initialization h4 { margin: 0; font-size: 15px; }
 .nas-initialization__facts, .nas-initialization__counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }

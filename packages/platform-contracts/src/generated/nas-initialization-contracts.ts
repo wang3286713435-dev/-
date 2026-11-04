@@ -1,5 +1,18 @@
 // Generated from the backend OpenAPI document. Do not edit by hand.
 
+export const NAS_PROJECT_CREATION_KINDS = ['EXISTING_FOLDER', 'EMPTY_FOLDER'] as const;
+export type NasProjectCreationKind = (typeof NAS_PROJECT_CREATION_KINDS)[number];
+
+export interface NasProjectAttributes {
+  projectName?: string | null;
+  projectProgressPercent?: number | null;
+  budgetAmount?: number | null;
+  currencyCode?: string | null;
+  contractClientName?: string | null;
+  plannedStartDate?: string | null;
+  plannedDeliveryDate?: string | null;
+}
+
 export const NAS_INITIALIZATION_MODES = ['INITIALIZE', 'REBUILD', 'RECONCILE'] as const;
 export type NasInitializationMode = (typeof NAS_INITIALIZATION_MODES)[number];
 
@@ -104,6 +117,8 @@ export interface NasInitializationStartRequest {
   mode: NasInitializationMode;
   createProject: boolean;
   projectManagerUserId?: number | null;
+  creationKind?: NasProjectCreationKind | null;
+  projectAttributes?: NasProjectAttributes | null;
 }
 
 export interface NasInitializationResumeRequest {

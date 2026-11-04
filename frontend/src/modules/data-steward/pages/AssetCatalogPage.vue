@@ -19,7 +19,7 @@
         </el-input>
         <div class="project-management-search__actions">
           <el-button :icon="Refresh" @click="loadProjects">刷新</el-button>
-          <el-button v-if="isSuperAdmin" type="primary" :icon="Plus" @click="fileManagerOpen = true">新增项目</el-button>
+          <el-button v-if="isSuperAdmin" type="primary" :icon="Plus" @click="newProjectKind = null; fileManagerOpen = true">新增项目</el-button>
         </div>
       </div>
     </header>
@@ -27,12 +27,26 @@
     <section v-if="fileManagerOpen && isSuperAdmin" class="project-file-onboarding" aria-label="新增 NAS 项目">
       <header>
         <div>
-          <h2>选择项目文件夹</h2>
-          <p>选择 NAS 中的项目文件夹并指定负责人。创建后自动整理目录、接入文件，关闭页面后后台仍会继续。</p>
+          <h2>{{ !newProjectKind ? '新增项目' : newProjectKind === 'EMPTY_FOLDER' ? '选择空白项目文件夹' : '选择已有项目文件夹' }}</h2>
+          <p>{{ !newProjectKind ? '选择创建方式，然后选择文件夹并填写项目属性。' : '选择 NAS 文件夹并填写属性，项目编号由平台自动生成。文件接入会在后台继续。' }}</p>
         </div>
-        <el-button @click="fileManagerOpen = false">返回项目清单</el-button>
+        <div>
+          <el-button v-if="newProjectKind" @click="newProjectKind = null">更改创建方式</el-button>
+          <el-button @click="fileManagerOpen = false">返回项目清单</el-button>
+        </div>
       </header>
-      <NasProjectInitializationPanel creation-mode auto-discover @run-started="loadProjects" />
+      <div v-if="!newProjectKind" class="project-creation-choices">
+        <article>
+          <el-button type="primary" @click="newProjectKind = 'EXISTING_FOLDER'">添加已有项目</el-button>
+          <p>选择已有资料的项目文件夹，自动建立目录树并接入文件。</p>
+        </article>
+        <article>
+          <el-button @click="newProjectKind = 'EMPTY_FOLDER'">新增空白项目</el-button>
+          <p>选择一个空文件夹，保存项目属性，等待后续文件加入。</p>
+        </article>
+      </div>
+      <NasProjectInitializationPanel v-else :key="newProjectKind" creation-mode auto-discover
+        :creation-kind="newProjectKind" @run-started="loadProjects" />
     </section>
 
     <template v-if="!fileManagerOpen || !isSuperAdmin">
@@ -533,6 +547,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Connection, DataBoard, MoreFilled, Plus, Refresh, Search, Star, StarFilled, Tickets } from '@element-plus/icons-vue';
 import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
 import { useAuthStore } from '@/stores/auth';
+import type { NasProjectCreationKind } from '@zhuoyu/platform-contracts';
 
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
@@ -565,6 +580,7 @@ const router = useRouter();
 const authStore = useAuthStore();
 const isSuperAdmin = computed(() => (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN'));
 const fileManagerOpen = ref(false);
+const newProjectKind = ref<NasProjectCreationKind | null>(null);
 const loading = ref(false);
 const projects = ref<AssetProject[]>([]);
 const keyword = ref('');
@@ -1154,6 +1170,9 @@ function formatDateOnly(value: string | null | undefined) {
 .project-file-onboarding > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 .project-file-onboarding h2 { margin: 0 0 8px; font-size: 20px; }
 .project-file-onboarding p { margin: 0; max-width: 65ch; color: var(--el-text-color-secondary); line-height: 1.6; }
+.project-creation-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
+.project-creation-choices article { padding: 20px; border: 1px solid var(--el-border-color-light); border-radius: 8px; }
+.project-creation-choices p { margin-top: 12px; font-size: 13px; }
 .project-management-page {
   gap: 14px;
   container-type: inline-size;

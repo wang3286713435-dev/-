@@ -4,6 +4,7 @@ import type {
   NasInitializationStartRequest, NasInitializationVersionRequest, NasInitializationResumeRequest, NasInitializationRoot, NasRootRebindRequest
 } from '@zhuoyu/platform-contracts';
 import type { NasInitializationRun, NasProjectPreflight } from '../api/nasInitialization';
+import { nasInitializationFailureMessage } from './nasInitializationPresentation';
 
 export interface NasInitializationPanelPort {
   discover(signal?: AbortSignal): Promise<NasProjectDiscovery>;
@@ -48,7 +49,8 @@ export function createNasInitializationPanel(port: NasInitializationPanelPort) {
           state.discovery = null; state.selectedHandle = null; state.preflight = null; state.run = null;
           state.proofRequiresRefresh = true;
         }
-        state.error = error instanceof Error ? error.message : '文件接入服务暂时不可用';
+        state.error = nasInitializationFailureMessage(error)
+          ?? (error instanceof Error ? error.message : '文件接入服务暂时不可用');
       }
     } finally {
       if (active(context.current)) state.busy = false;
@@ -102,7 +104,8 @@ export function createNasInitializationPanel(port: NasInitializationPanelPort) {
       || Date.parse(proof.proofExpiresAt) <= port.now()) throw new Error('预检已过期，请重新预检');
     return proof;
   }
-  async function start(mode: NasInitializationMode, managerUserId: number | null) {
+  async function start(mode: NasInitializationMode, managerUserId: number | null,
+    options?: Pick<NasInitializationStartRequest, 'creationKind' | 'projectAttributes'>) {
     if (state.busy || disposed) return;
     if (hasActiveRun()) { state.error = '项目已有运行，请先取消或等待当前运行完成'; return; }
     let proof: NasProjectPreflight;
@@ -110,6 +113,7 @@ export function createNasInitializationPanel(port: NasInitializationPanelPort) {
     try {
       proof = liveProof();
       const create = proof.disposition === 'NEW_PROJECT' && proof.canCreateProject;
+      if (options && !create) throw new Error('项目属性仅用于新增项目，请从项目总览修改已有项目');
       if ((!create && !proof.canInitialize) || (create && mode !== 'INITIALIZE')) throw new Error('当前项目不允许此操作，请重新预检');
       if (create && (!Number.isSafeInteger(managerUserId) || Number(managerUserId) <= 0)) throw new Error('请选择项目负责人账号');
       if (!create && (proof.rootRowVersion == null || (!proof.projectHandle
@@ -118,6 +122,10 @@ export function createNasInitializationPanel(port: NasInitializationPanelPort) {
       }
       payload = { expectedCandidateRowVersion: proof.candidateRowVersion, expectedRootRowVersion: create ? 0 : proof.rootRowVersion!,
         mode, createProject: create, ...(create ? { projectManagerUserId: managerUserId } : {}) };
+      if (create && options) {
+        payload.creationKind = options.creationKind;
+        payload.projectAttributes = options.projectAttributes ? { ...options.projectAttributes } : options.projectAttributes;
+      }
     } catch (error) { state.error = error instanceof Error ? error.message : '预检无效'; return; }
     const scope = `${proof.candidateHandle}:${JSON.stringify(payload)}`;
     let key = requestKeys.get(scope);
