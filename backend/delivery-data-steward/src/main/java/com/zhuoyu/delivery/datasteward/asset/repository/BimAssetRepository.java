@@ -630,10 +630,15 @@ public class BimAssetRepository {
     }
 
     public int countAssetProjects(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return countAssetProjects(userId, projectId, assetSource, null);
+    }
+
+    public int countAssetProjects(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(DISTINCT p.id)
-            FROM core_user_project_roles upr
+            FROM __PROJECT_MEMBERSHIP__ upr
             JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
             WHERE upr.user_id = :userId AND upr.deleted = 0
             """);
@@ -642,7 +647,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Integer count = jdbcTemplate.queryForObject(sql.toString(), params, Integer.class);
+        Integer count = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Integer.class);
         return count == null ? 0 : count;
     }
 
@@ -655,13 +660,18 @@ public class BimAssetRepository {
     }
 
     public int countModelFiles(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return countModelFiles(userId, projectId, assetSource, null);
+    }
+
+    public int countModelFiles(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'MODEL'
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -670,7 +680,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Integer count = jdbcTemplate.queryForObject(sql.toString(), params, Integer.class);
+        Integer count = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Integer.class);
         return count == null ? 0 : count;
     }
 
@@ -683,13 +693,18 @@ public class BimAssetRepository {
     }
 
     public long totalAllFileSize(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return totalAllFileSize(userId, projectId, assetSource, null);
+    }
+
+    public long totalAllFileSize(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COALESCE(SUM(f.size_bytes), 0)
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -698,7 +713,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Long total = jdbcTemplate.queryForObject(sql.toString(), params, Long.class);
+        Long total = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Long.class);
         return total == null ? 0L : total;
     }
 
@@ -711,7 +726,12 @@ public class BimAssetRepository {
     }
 
     public List<CapacityByDiscipline> capacityByDiscipline(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return capacityByDiscipline(userId, projectId, assetSource, null);
+    }
+
+    public List<CapacityByDiscipline> capacityByDiscipline(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COALESCE(f.discipline, '未分类') AS discipline,
                    COUNT(1) AS file_count,
@@ -719,7 +739,7 @@ public class BimAssetRepository {
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -732,7 +752,7 @@ public class BimAssetRepository {
              GROUP BY COALESCE(f.discipline, '未分类')
              ORDER BY total_size_bytes DESC
             """);
-        return jdbcTemplate.query(sql.toString(), params, (rs, rowNum) -> new CapacityByDiscipline(
+        return jdbcTemplate.query(ProjectReadSqlScope.sql(sql.toString(), params), params, (rs, rowNum) -> new CapacityByDiscipline(
             rs.getString("discipline"),
             rs.getInt("file_count"),
             rs.getLong("total_size_bytes")
@@ -748,7 +768,12 @@ public class BimAssetRepository {
     }
 
     public List<CapacityByProject> topProjectCapacity(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return topProjectCapacity(userId, projectId, assetSource, null);
+    }
+
+    public List<CapacityByProject> topProjectCapacity(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT p.id AS project_id,
                    p.code AS project_code,
@@ -758,7 +783,7 @@ public class BimAssetRepository {
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -772,7 +797,7 @@ public class BimAssetRepository {
              ORDER BY total_size_bytes DESC
              LIMIT 10
             """);
-        return jdbcTemplate.query(sql.toString(), params, (rs, rowNum) -> new CapacityByProject(
+        return jdbcTemplate.query(ProjectReadSqlScope.sql(sql.toString(), params), params, (rs, rowNum) -> new CapacityByProject(
             rs.getLong("project_id"),
             rs.getString("project_code"),
             rs.getString("project_name"),
@@ -1200,13 +1225,18 @@ public class BimAssetRepository {
     }
 
     public int countAllFiles(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return countAllFiles(userId, projectId, assetSource, null);
+    }
+
+    public int countAllFiles(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -1215,7 +1245,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Integer count = jdbcTemplate.queryForObject(sql.toString(), params, Integer.class);
+        Integer count = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Integer.class);
         return count == null ? 0 : count;
     }
 
@@ -1228,13 +1258,18 @@ public class BimAssetRepository {
     }
 
     public int countDrawingFiles(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return countDrawingFiles(userId, projectId, assetSource, null);
+    }
+
+    public int countDrawingFiles(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0 AND f.file_kind = 'DRAWING'
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -1243,7 +1278,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Integer count = jdbcTemplate.queryForObject(sql.toString(), params, Integer.class);
+        Integer count = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Integer.class);
         return count == null ? 0 : count;
     }
 
@@ -1256,7 +1291,12 @@ public class BimAssetRepository {
     }
 
     public List<CapacityByFileKind> capacityByFileKind(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return capacityByFileKind(userId, projectId, assetSource, null);
+    }
+
+    public List<CapacityByFileKind> capacityByFileKind(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT COALESCE(f.file_kind, 'OTHER') AS file_kind,
                    COUNT(1) AS file_count,
@@ -1264,7 +1304,7 @@ public class BimAssetRepository {
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """);
@@ -1277,7 +1317,7 @@ public class BimAssetRepository {
              GROUP BY COALESCE(f.file_kind, 'OTHER')
              ORDER BY total_size_bytes DESC
             """);
-        return jdbcTemplate.query(sql.toString(), params, (rs, rowNum) -> new CapacityByFileKind(
+        return jdbcTemplate.query(ProjectReadSqlScope.sql(sql.toString(), params), params, (rs, rowNum) -> new CapacityByFileKind(
             rs.getString("file_kind"),
             rs.getInt("file_count"),
             rs.getLong("total_size_bytes")
@@ -1371,10 +1411,15 @@ public class BimAssetRepository {
     }
 
     public Instant findLastUpdated(Long userId, Long projectId, String assetSource) {
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        return findLastUpdated(userId, projectId, assetSource, null);
+    }
+
+    public Instant findLastUpdated(Long userId, Long projectId, String assetSource,
+                                      List<Long> authorizedProjectIds) {
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         StringBuilder sql = new StringBuilder("""
             SELECT MAX(f.updated_at)
-            FROM core_user_project_roles upr
+            FROM __PROJECT_MEMBERSHIP__ upr
             JOIN core_projects p ON p.id = upr.project_id AND p.deleted = 0
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE upr.user_id = :userId AND upr.deleted = 0
@@ -1384,7 +1429,7 @@ public class BimAssetRepository {
             params.addValue("projectId", projectId);
         }
         appendAssetSourceFilter(sql, params, "p", assetSource);
-        Timestamp ts = jdbcTemplate.queryForObject(sql.toString(), params, Timestamp.class);
+        Timestamp ts = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Timestamp.class);
         return ts == null ? null : ts.toInstant();
     }
 

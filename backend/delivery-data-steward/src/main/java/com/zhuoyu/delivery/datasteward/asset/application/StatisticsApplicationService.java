@@ -11,6 +11,13 @@ import org.springframework.stereotype.Service;
 public class StatisticsApplicationService {
 
     private final BimAssetRepository bimAssetRepository;
+    private ProjectAssetReadScope projectReadScope;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setProjectReadScope(ProjectAssetReadScope projectReadScope) {
+        this.projectReadScope = projectReadScope;
+    }
+
 
     public StatisticsApplicationService(BimAssetRepository bimAssetRepository) {
         this.bimAssetRepository = bimAssetRepository;
@@ -21,19 +28,20 @@ public class StatisticsApplicationService {
     }
 
     public CapacityStatisticsResponse getStatistics(Long userId, Long projectId, String assetSource) {
-        if (projectId != null) {
+        java.util.List<Long> scope = projectReadScope == null ? null : projectReadScope.resolve(userId, projectId);
+        if (scope == null && projectId != null) {
             requireProjectAccess(userId, projectId);
         }
 
-        int projectCount = bimAssetRepository.countAssetProjects(userId, projectId, assetSource);
-        int fileCount = bimAssetRepository.countAllFiles(userId, projectId, assetSource);
-        int modelFileCount = bimAssetRepository.countModelFiles(userId, projectId, assetSource);
-        int drawingFileCount = bimAssetRepository.countDrawingFiles(userId, projectId, assetSource);
-        long totalSizeBytes = bimAssetRepository.totalAllFileSize(userId, projectId, assetSource);
-        var byFileKind = bimAssetRepository.capacityByFileKind(userId, projectId, assetSource);
-        var byDiscipline = bimAssetRepository.capacityByDiscipline(userId, projectId, assetSource);
-        var topProjects = bimAssetRepository.topProjectCapacity(userId, projectId, assetSource);
-        Instant lastUpdatedAt = bimAssetRepository.findLastUpdated(userId, projectId, assetSource);
+        int projectCount = bimAssetRepository.countAssetProjects(userId, projectId, assetSource, scope);
+        int fileCount = bimAssetRepository.countAllFiles(userId, projectId, assetSource, scope);
+        int modelFileCount = bimAssetRepository.countModelFiles(userId, projectId, assetSource, scope);
+        int drawingFileCount = bimAssetRepository.countDrawingFiles(userId, projectId, assetSource, scope);
+        long totalSizeBytes = bimAssetRepository.totalAllFileSize(userId, projectId, assetSource, scope);
+        var byFileKind = bimAssetRepository.capacityByFileKind(userId, projectId, assetSource, scope);
+        var byDiscipline = bimAssetRepository.capacityByDiscipline(userId, projectId, assetSource, scope);
+        var topProjects = bimAssetRepository.topProjectCapacity(userId, projectId, assetSource, scope);
+        Instant lastUpdatedAt = bimAssetRepository.findLastUpdated(userId, projectId, assetSource, scope);
 
         return new CapacityStatisticsResponse(
             projectCount, fileCount, modelFileCount, drawingFileCount,

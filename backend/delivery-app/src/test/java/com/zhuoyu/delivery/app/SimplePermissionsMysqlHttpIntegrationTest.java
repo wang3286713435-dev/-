@@ -38,6 +38,10 @@ import com.zhuoyu.delivery.collaboration.session.repository.*;
 import com.zhuoyu.delivery.collaboration.webauth.*;
 import com.zhuoyu.delivery.datasteward.asset.application.*;
 import com.zhuoyu.delivery.datasteward.asset.controller.AssetController;
+import com.zhuoyu.delivery.datasteward.asset.controller.StatisticsController;
+import com.zhuoyu.delivery.datasteward.asset.controller.AssetQualityController;
+import com.zhuoyu.delivery.datasteward.storage.StorageMigrationApplicationService;
+import com.zhuoyu.delivery.datasteward.storage.StorageMigrationController;
 import com.zhuoyu.delivery.datasteward.asset.repository.*;
 import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository;
 import com.zhuoyu.delivery.integration.collaboration.*;
@@ -141,7 +145,12 @@ class SimplePermissionsMysqlHttpIntegrationTest {
         var jwtProperties=new JwtProperties();jwtProperties.setSecret(UUID.randomUUID().toString()+UUID.randomUUID());jwtProperties.setIssuer("isolated-permission-test");
         jwtProperties.setAccessTokenTtl(Duration.ofMinutes(10));jwtProperties.setRefreshTokenTtl(Duration.ofHours(1));jwt=new JwtTokenProvider(jwtProperties);
         var query=new UnifiedFileQueryService(workspace,new DataHubUnifiedFileQueryGatewayAdapter(named,new UnifiedFileOpaqueCodec()),collabRoles);
+        var readScope=new ProjectAssetReadScope(authorization,projectAccess);
+        var statistics=new StatisticsApplicationService(files);statistics.setProjectReadScope(readScope);
+        var quality=new AssetQualityApplicationService(new AssetQualityRepository(named),files);quality.setProjectReadScope(readScope);
+        var inventory=new StorageMigrationApplicationService(named,assets,null,null,manager,systemRoles,null);inventory.setProjectReadScope(readScope);
         http=MockMvcBuilders.standaloneSetup(new CurrentUserController(principal,null,projectAccess,null),new AssetController(principal,assets),
+            new StatisticsController(principal,statistics),new AssetQualityController(principal,quality),new StorageMigrationController(principal,inventory),
             new CollaborationController(collaboration,properties),new CollaborationWebAuthController(webAuth,null,properties,origin),new UnifiedFileQueryController(query))
             .setControllerAdvice(new GlobalExceptionHandler()).addFilters(new JwtAuthenticationFilter(jwt,webSessions,users)).build();
     }
@@ -168,6 +177,43 @@ class SimplePermissionsMysqlHttpIntegrationTest {
     String root(long project){return "/api/collaboration/projects/"+project+"/files-v2/root";}
     String context(long project){return "/api/collaboration/projects/"+project+"/context";}
     String files(long project){return "/api/data-steward/assets/files?projectId="+project;}
+    String statistics(long project){return "/api/data-steward/assets/statistics?projectId="+project;}
+    String quality(long project){return "/api/data-steward/assets/quality/overview?projectId="+project;}
+    String inventory(long project){return "/api/data-steward/projects/"+project+"/storage-objectification-inventory";}
+    @Test void currentProjectHomeShowsRealCountsWithoutLegacyAdminGrants() throws Exception {
+        var adminLogin=login(administrator);
+        assertThat(ok(adminLogin,statistics(a),false).path("fileCount").asInt()).isEqualTo(1);
+        assertThat(ok(adminLogin,statistics(a),false).path("totalSizeBytes").asLong()).isEqualTo(12);
+        assertThat(ok(adminLogin,quality(a),false).path("missingChecksumCount").asLong()).isEqualTo(1);
+        assertThat(ok(adminLogin,inventory(a),false).path("totalFiles").asLong()).isEqualTo(1);
+        assertThat(ok(adminLogin,"/api/data-steward/storage-objectification-coverage",false).path("projects").toString()).contains("PERMISSION-"+a,"PERMISSION-"+b);
+        jdbc.update("INSERT INTO data_asset_nonstandard_directories(root_path,directory_name,nas_path,risk_type,created_by) VALUES ('/isolated','unassigned',?,'UNKNOWN',?)","/isolated/"+a,administrator);
+        assertThat(ok(adminLogin,quality(a),false).path("nonstandardPendingCount").asLong()).isZero();
+        jdbc.update("UPDATE core_projects SET asset_status='ARCHIVED' WHERE id=?",b);
+        denied(adminLogin,statistics(b),false);denied(adminLogin,quality(b),false);denied(adminLogin,inventory(b),false);
+        assertThat(ok(adminLogin,"/api/data-steward/storage-objectification-coverage",false).path("projects").toString()).doesNotContain("PERMISSION-"+b);
+    }
+    @Test void currentGovernanceReadsRejectOtherProjectsGlobalEmployeeAndRevokedMembership() throws Exception {
+        var login=login(employee);
+        assertThat(ok(login,statistics(a),false).path("fileCount").asInt()).isEqualTo(1);
+        assertThat(ok(login,quality(a),false).path("missingChecksumCount").asLong()).isEqualTo(1);
+        assertThat(ok(login,inventory(a),false).path("totalFiles").asLong()).isEqualTo(1);
+        for(String path:List.of(statistics(b),quality(b),inventory(b),"/api/data-steward/assets/statistics",
+            "/api/data-steward/assets/quality/overview","/api/data-steward/storage-objectification-inventory",
+            "/api/data-steward/storage-objectification-coverage"))denied(login,path,false);
+        jdbc.update("UPDATE core_user_project_roles SET deleted=1 WHERE user_id=? AND project_id=?",employee,a);
+        denied(login,statistics(a),false);denied(login,quality(a),false);denied(login,inventory(a),false);
+    }
+    @Test void emptyPlatformAdministratorReceivesActualZeroCounts() throws Exception {
+        var login=login(administrator);
+        // Only the freshly-created private schema is touched; no formal project is altered.
+        jdbc.update("UPDATE core_projects SET deleted=1");
+        assertThat(ok(login,"/api/data-steward/assets/statistics",false).path("fileCount").asInt()).isZero();
+        assertThat(ok(login,"/api/data-steward/assets/statistics",false).path("projectCount").asInt()).isZero();
+        assertThat(ok(login,"/api/data-steward/assets/quality/overview",false).path("missingChecksumCount").asLong()).isZero();
+        assertThat(ok(login,"/api/data-steward/storage-objectification-inventory",false).path("totalProjects").asLong()).isZero();
+        assertThat(ok(login,"/api/data-steward/storage-objectification-coverage",false).path("summary").path("totalFiles").asLong()).isZero();
+    }
     @Test void administratorCanSeeEveryActiveProjectAndFileWithoutLegacyProjectRoleRows() throws Exception {
         var adminLogin=login(administrator);
         assertThat(projectAccess.listAccessibleProjects(administrator)).extracting(p->p.id()).contains(a,b);

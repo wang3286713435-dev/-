@@ -14,6 +14,13 @@ public class AssetQualityApplicationService {
 
     private final AssetQualityRepository assetQualityRepository;
     private final BimAssetRepository bimAssetRepository;
+    private ProjectAssetReadScope projectReadScope;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setProjectReadScope(ProjectAssetReadScope projectReadScope) {
+        this.projectReadScope = projectReadScope;
+    }
+
 
     public AssetQualityApplicationService(AssetQualityRepository assetQualityRepository,
                                           BimAssetRepository bimAssetRepository) {
@@ -22,29 +29,30 @@ public class AssetQualityApplicationService {
     }
 
     public AssetQualityOverviewResponse getOverview(Long userId, Long projectId, String assetSource) {
-        if (projectId != null) {
+        java.util.List<Long> scope = projectReadScope == null ? null : projectReadScope.resolve(userId, projectId);
+        if (scope == null && projectId != null) {
             requireProjectAccess(userId, projectId);
         }
 
-        long pendingReviewCount = assetQualityRepository.countPendingReviewCandidates(userId, projectId, assetSource);
-        long failedScanCount = assetQualityRepository.countScanTasksByStatus(userId, projectId, assetSource, List.of("FAILED"));
-        long runningScanCount = assetQualityRepository.countScanTasksByStatus(userId, projectId, assetSource, List.of("PENDING", "RUNNING"));
+        long pendingReviewCount = assetQualityRepository.countPendingReviewCandidates(userId, projectId, assetSource, scope);
+        long failedScanCount = assetQualityRepository.countScanTasksByStatus(userId, projectId, assetSource, List.of("FAILED"), scope);
+        long runningScanCount = assetQualityRepository.countScanTasksByStatus(userId, projectId, assetSource, List.of("PENDING", "RUNNING"), scope);
         long missingChecksumCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "f.checksum IS NULL OR f.checksum = ''");
+            "f.checksum IS NULL OR f.checksum = ''", scope);
         long missingConfidenceCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "f.confidence_level IS NULL OR f.confidence_level = ''");
+            "f.confidence_level IS NULL OR f.confidence_level = ''", scope);
         long missingDisciplineCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "f.discipline IS NULL OR f.discipline = '' OR f.discipline = 'OTHER'");
+            "f.discipline IS NULL OR f.discipline = '' OR f.discipline = 'OTHER'", scope);
         long missingVersionCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "f.version_no IS NULL OR f.version_no = ''");
+            "f.version_no IS NULL OR f.version_no = ''", scope);
         long missingStoragePathCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "f.storage_uri IS NULL OR f.storage_uri = ''");
+            "f.storage_uri IS NULL OR f.storage_uri = ''", scope);
         long zeroSizeFileCount = assetQualityRepository.countFilesByCondition(userId, projectId, assetSource,
-            "COALESCE(f.size_bytes, 0) <= 0");
-        long nonstandardPendingCount = assetQualityRepository.countNonstandardDirectories(userId, "PENDING_AGENT")
+            "COALESCE(f.size_bytes, 0) <= 0", scope);
+        long nonstandardPendingCount = scope != null && projectId != null ? 0L : assetQualityRepository.countNonstandardDirectories(userId, "PENDING_AGENT")
             + assetQualityRepository.countNonstandardDirectories(userId, "HUMAN_REVIEW")
             + assetQualityRepository.countNonstandardDirectories(userId, "DEFERRED");
-        long nonstandardApprovedCount = assetQualityRepository.countNonstandardDirectories(userId, "APPROVED_FOR_IMPORT");
+        long nonstandardApprovedCount = scope != null && projectId != null ? 0L : assetQualityRepository.countNonstandardDirectories(userId, "APPROVED_FOR_IMPORT");
 
         long riskSignalCount = pendingReviewCount
             + failedScanCount
@@ -83,11 +91,11 @@ public class AssetQualityApplicationService {
             zeroSizeFileCount,
             nonstandardPendingCount,
             nonstandardApprovedCount,
-            bimAssetRepository.findLastUpdated(userId, projectId, assetSource),
-            assetQualityRepository.latestEventAt(userId, projectId, assetSource),
+            bimAssetRepository.findLastUpdated(userId, projectId, assetSource, scope),
+            assetQualityRepository.latestEventAt(userId, projectId, assetSource, scope),
             metrics,
-            assetQualityRepository.topRiskProjects(userId, projectId, assetSource, 10),
-            assetQualityRepository.recentEvents(userId, projectId, assetSource, 10)
+            assetQualityRepository.topRiskProjects(userId, projectId, assetSource, 10, scope),
+            assetQualityRepository.recentEvents(userId, projectId, assetSource, 10, scope)
         );
     }
 

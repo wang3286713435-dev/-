@@ -57,3 +57,23 @@ python3 scripts/dev/check-simple-permissions-mysql.py \
 这不是实际员工浏览器验收或正式发布：未启动完整 Spring SecurityConfig filter chain/网络服务器，未验证前端 Cookie 跨域/反向代理、真实员工账号的登录体验、CSRF 写操作完整链、实际上传/Office 预览/下载字节、WebSocket/轻量化。HTTP 读取授权与真实数据库决策通过也不能替代这些后续验收。测试中的成员移除/停用/限制变更直接操作自有 fixture SQL，用于验证读取侧即时撤权，不声称成员管理 HTTP 写接口已验收。
 
 另有静态发现但未扩展本轮修复的范围：`BimAssetRepository` 旧模型专用列表和容量报表仍存在历史成员过滤 SQL；这些历史报表入口未经过本轮真实数据库访问范围验收，不能据本次通用文件测试宣称已全部统一。
+
+## 后续当前菜单读取修复（root 扩展授权）
+
+Root 确认项目首页真实依赖以下入口，不能把它们留作历史报表：
+
+- `/api/data-steward/assets/statistics?projectId=...`：项目首屏强依赖，旧前置成员校验会直接拒绝无旧关联的管理员；其 9 类统计仍使用旧关联。
+- `/api/data-steward/assets/quality/overview?projectId=...`：治理数量、扫描、风险和事件存在同类过滤。
+- `/api/data-steward/projects/{id}/storage-objectification-inventory` 与全局 inventory/coverage：旧前置检查和 SQL 关联双重过滤；空平台管理员也会被 `ensureAnyProjectAccess` 拒绝。
+
+`ProjectAssetReadScope` 从中央权限解析允许的项目 ID；普通员工只能显式读取已加入项目，管理员全局得到所有活动项目（可为空集合）。统计/治理仓库新增带已授权范围的重载，显式 SQL 模板将查询关系限制在该范围并再次排除停用/归档/删除项目；没有写入任何旧角色或成员行。旧方法签名仍走原关联范围。存储只在 inventory/coverage 读取接入该范围；共享 `ensureProjectAccess` 和所有存储写链原样保留。项目页不再计入没有项目归属的全局非标准目录数量。
+
+新增 3 组真实 MySQL + HTTP 组合测试：管理员无旧关联时统计文件 1、12 字节、缺 checksum 1、库存文件 1，coverage 有目标项目；员工跨项目/全局拒绝且移除成员即时撤权；空平台管理员 statistics/inventory/coverage 返回 0，治理文件风险计数为 0。上述初始 7 组也继续运行。此扩展覆盖当前菜单所需统计，仍不表示 BIM 专用列表及所有历史报表已改造。
+
+
+扩展结果：`run-04` 捕获并修复派生 SQL 缺少别名的兼容错误；`run-05` 最终为 **10/10 真实 MySQL + HTTP 组合场景、21/21 既有回归，BUILD SUCCESS**。两轮新增自有容器均已停止并复核。无 MinIO、无正式数据修改。
+
+| 轮次 | 容器 CID | loopback 端口 |
+| --- | --- | --- |
+| run-04 | 6ae75c5ec36b4ac2500a4de10ba57dad8d3076ee85026ddc1ae1c5dc74fed4da | 63737 |
+| run-05 | 50bb7758a0867157acc675913419a324b54c18a1e6566ec0a37c18114da644ad | 64336 |

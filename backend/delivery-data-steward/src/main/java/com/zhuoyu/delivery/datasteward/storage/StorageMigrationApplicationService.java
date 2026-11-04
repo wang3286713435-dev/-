@@ -1,5 +1,8 @@
 package com.zhuoyu.delivery.datasteward.storage;
 
+import com.zhuoyu.delivery.datasteward.asset.application.ProjectAssetReadScope;
+import com.zhuoyu.delivery.datasteward.asset.repository.ProjectReadSqlScope;
+
 import com.zhuoyu.delivery.datasteward.maintenance.FileWork;
 import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
 import com.zhuoyu.delivery.datasteward.nas.initialization.NasLegacyExecutionFence;
@@ -208,6 +211,13 @@ public class StorageMigrationApplicationService {
     private volatile Instant objectificationRunPausedAt;
     private volatile ObjectificationInfrastructureSnapshot cachedInfrastructureSnapshot;
     private NasGenerationContentSafetyVerifier generationContentSafety;
+    private ProjectAssetReadScope projectReadScope;
+
+    @Autowired
+    public void setProjectReadScope(ProjectAssetReadScope projectReadScope) {
+        this.projectReadScope = projectReadScope;
+    }
+
 
     @Autowired(required = false)
     void configureGenerationContentSafety(NasGenerationContentSafetyVerifier verifier) {
@@ -544,18 +554,18 @@ public class StorageMigrationApplicationService {
     }
 
     public StorageObjectificationInventoryResponse inventory(Long userId, Long projectId) {
-        if (projectId != null) {
-            ensureProjectAccess(userId, projectId);
-        } else {
-            ensureAnyProjectAccess(userId);
+        List<Long> scope = projectReadScope == null ? null : projectReadScope.resolve(userId, projectId);
+        if (scope == null) {
+            if (projectId != null) ensureProjectAccess(userId, projectId);
+            else ensureAnyProjectAccess(userId);
         }
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, scope);
         String projectFilter = "";
         if (projectId != null) {
             projectFilter = " AND p.id = :projectId\n";
             params.addValue("projectId", projectId);
         }
-        List<ProjectStorageObjectificationInventoryResponse> projects = jdbcTemplate.query("""
+        List<ProjectStorageObjectificationInventoryResponse> projects = jdbcTemplate.query(ProjectReadSqlScope.sql("""
             SELECT
                 p.id AS project_id,
                 p.code AS project_code,
@@ -582,7 +592,7 @@ public class StorageMigrationApplicationService {
             FROM core_projects p
             JOIN (
                 SELECT DISTINCT project_id
-                FROM core_user_project_roles
+                FROM __PROJECT_MEMBERSHIP__ scoped_membership
                 WHERE user_id = :userId
                   AND deleted = 0
             ) upr ON upr.project_id = p.id
@@ -607,7 +617,7 @@ public class StorageMigrationApplicationService {
             """ + projectFilter + """
             GROUP BY p.id, p.code, p.name, p.project_stage, p.asset_source
             ORDER BY total_files DESC, p.id DESC
-            """, params.addValue("largeFileBytes", LARGE_FILE_RISK_BYTES), (rs, rowNum) -> {
+            """, params), params.addValue("largeFileBytes", LARGE_FILE_RISK_BYTES), (rs, rowNum) -> {
             long totalFiles = rs.getLong("total_files");
             long objectStoredFiles = rs.getLong("object_stored_files");
             long checksumCoveredFiles = rs.getLong("checksum_covered_files");

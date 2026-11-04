@@ -26,30 +26,38 @@ public class AssetQualityRepository {
     }
 
     public long countFilesByCondition(Long userId, Long projectId, String assetSource, String condition) {
+        return countFilesByCondition(userId, projectId, assetSource, condition, null);
+    }
+
+    public long countFilesByCondition(Long userId, Long projectId, String assetSource, String condition, List<Long> authorizedProjectIds) {
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1)
             FROM core_projects p
             JOIN data_file_resources f ON f.project_id = p.id AND f.deleted = 0
             WHERE p.deleted = 0
               AND EXISTS (
-                  SELECT 1 FROM core_user_project_roles upr
+                  SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                   WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
               )
               AND (
             """).append(condition).append("""
               )
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         appendProjectAndSource(sql, params, projectId, assetSource);
         return count(sql.toString(), params);
     }
 
     public long countPendingReviewCandidates(Long userId, Long projectId, String assetSource) {
+        return countPendingReviewCandidates(userId, projectId, assetSource, null);
+    }
+
+    public long countPendingReviewCandidates(Long userId, Long projectId, String assetSource, List<Long> authorizedProjectIds) {
         StringBuilder sql = new StringBuilder("""
             SELECT COUNT(1) AS record_count
             FROM (
                 SELECT DISTINCT project_id
-                FROM core_user_project_roles
+                FROM __PROJECT_MEMBERSHIP__ scoped_membership
                 WHERE user_id = :userId AND deleted = 0
             ) access
             STRAIGHT_JOIN data_asset_scan_candidates c FORCE INDEX (idx_asset_candidate_quality_project)
@@ -59,7 +67,7 @@ public class AssetQualityRepository {
             WHERE c.deleted = 0
               AND c.review_status = 'PENDING'
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         if (projectId != null) {
             sql.append(" AND c.matched_project_id = :projectId");
             params.addValue("projectId", projectId);
@@ -83,6 +91,10 @@ public class AssetQualityRepository {
     }
 
     public long countScanTasksByStatus(Long userId, Long projectId, String assetSource, List<String> statuses) {
+        return countScanTasksByStatus(userId, projectId, assetSource, statuses, null);
+    }
+
+    public long countScanTasksByStatus(Long userId, Long projectId, String assetSource, List<String> statuses, List<Long> authorizedProjectIds) {
         if (statuses == null || statuses.isEmpty()) {
             return 0L;
         }
@@ -94,15 +106,14 @@ public class AssetQualityRepository {
               AND t.status IN (:statuses)
               AND (
                   (t.project_id IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM core_user_project_roles upr
+                      SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                       WHERE upr.project_id = t.project_id
                         AND upr.user_id = :userId AND upr.deleted = 0
                   ))
                   OR (t.project_id IS NULL AND t.created_by = :userId)
               )
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource()
-            .addValue("userId", userId)
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds)
             .addValue("statuses", statuses);
         if (projectId != null) {
             sql.append(" AND t.project_id = :projectId");
@@ -125,6 +136,10 @@ public class AssetQualityRepository {
     }
 
     public Instant latestEventAt(Long userId, Long projectId, String assetSource) {
+        return latestEventAt(userId, projectId, assetSource, null);
+    }
+
+    public Instant latestEventAt(Long userId, Long projectId, String assetSource, List<Long> authorizedProjectIds) {
         // Keep the full index prefix in ORDER BY so correlated project seeks avoid a filesort.
         StringBuilder sql = new StringBuilder("""
             SELECT MAX(visible.created_at)
@@ -137,13 +152,13 @@ public class AssetQualityRepository {
                 ) AS created_at
                 FROM (
                     SELECT DISTINCT upr.project_id
-                    FROM core_user_project_roles upr
+                    FROM __PROJECT_MEMBERSHIP__ upr
                     WHERE upr.user_id = :userId AND upr.deleted = 0
                 ) visible_projects
                 LEFT JOIN core_projects p ON p.id = visible_projects.project_id AND p.deleted = 0
                 WHERE 1 = 1
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         if (projectId != null) {
             sql.append(" AND visible_projects.project_id = :projectId");
             params.addValue("projectId", projectId);
@@ -161,11 +176,15 @@ public class AssetQualityRepository {
                 """);
         }
         sql.append(") visible");
-        Timestamp ts = jdbcTemplate.queryForObject(sql.toString(), params, Timestamp.class);
+        Timestamp ts = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql.toString(), params), params, Timestamp.class);
         return ts == null ? null : ts.toInstant();
     }
 
     public List<EventResponse> recentEvents(Long userId, Long projectId, String assetSource, int limit) {
+        return recentEvents(userId, projectId, assetSource, limit, null);
+    }
+
+    public List<EventResponse> recentEvents(Long userId, Long projectId, String assetSource, int limit, List<Long> authorizedProjectIds) {
         StringBuilder sql = new StringBuilder("""
             SELECT e.id, e.event_type, e.project_id, e.aggregate_type, e.aggregate_id,
                    e.action_code, e.operator_id, e.source_type, e.summary,
@@ -174,14 +193,14 @@ public class AssetQualityRepository {
             LEFT JOIN core_projects p ON p.id = e.project_id AND p.deleted = 0
             WHERE (
                 (e.project_id IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM core_user_project_roles upr
+                    SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                     WHERE upr.project_id = e.project_id
                       AND upr.user_id = :userId AND upr.deleted = 0
                 ))
                 OR (e.project_id IS NULL AND e.operator_id = :userId)
             )
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         if (projectId != null) {
             sql.append(" AND e.project_id = :projectId");
             params.addValue("projectId", projectId);
@@ -189,10 +208,14 @@ public class AssetQualityRepository {
         appendAssetSourceFilter(sql, params, "p", assetSource, true);
         sql.append(" ORDER BY e.id DESC LIMIT :limit");
         params.addValue("limit", Math.max(1, Math.min(limit, 50)));
-        return jdbcTemplate.query(sql.toString(), params, EVENT_ROW_MAPPER);
+        return jdbcTemplate.query(ProjectReadSqlScope.sql(sql.toString(), params), params, EVENT_ROW_MAPPER);
     }
 
     public List<AssetQualityProjectRisk> topRiskProjects(Long userId, Long projectId, String assetSource, int limit) {
+        return topRiskProjects(userId, projectId, assetSource, limit, null);
+    }
+
+    public List<AssetQualityProjectRisk> topRiskProjects(Long userId, Long projectId, String assetSource, int limit, List<Long> authorizedProjectIds) {
         String fileProjectFilter = projectId == null ? "" : " AND project_id = :projectId";
         String candidateProjectFilter = projectId == null ? "" : " AND matched_project_id = :projectId";
         StringBuilder sql = new StringBuilder("""
@@ -249,11 +272,11 @@ public class AssetQualityRepository {
                 GROUP BY project_id
             ) sq ON sq.project_id = p.id
             WHERE p.deleted = 0 AND EXISTS (
-                SELECT 1 FROM core_user_project_roles upr
+                SELECT 1 FROM __PROJECT_MEMBERSHIP__ upr
                 WHERE upr.project_id = p.id AND upr.user_id = :userId AND upr.deleted = 0
             )
             """.formatted(fileProjectFilter, candidateProjectFilter, fileProjectFilter));
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = ProjectReadSqlScope.parameters(userId, authorizedProjectIds);
         appendProjectAndSource(sql, params, projectId, assetSource);
         sql.append("""
 
@@ -262,11 +285,11 @@ public class AssetQualityRepository {
             LIMIT :limit
             """);
         params.addValue("limit", Math.max(1, Math.min(limit, 50)));
-        return jdbcTemplate.query(sql.toString(), params, PROJECT_RISK_ROW_MAPPER);
+        return jdbcTemplate.query(ProjectReadSqlScope.sql(sql.toString(), params), params, PROJECT_RISK_ROW_MAPPER);
     }
 
     private long count(String sql, MapSqlParameterSource params) {
-        Long count = jdbcTemplate.queryForObject(sql, params, Long.class);
+        Long count = jdbcTemplate.queryForObject(ProjectReadSqlScope.sql(sql, params), params, Long.class);
         return count == null ? 0L : count;
     }
 
