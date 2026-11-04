@@ -124,8 +124,15 @@ public class BimAssetRepository {
     }
 
     public List<AssetProjectResponse> listProjects(Long userId, String keyword, String assetSource) {
+        return listProjects(userId, keyword, assetSource, false);
+    }
+
+    /** Only the application may grant allActiveProjects to a verified simple-mode system administrator. */
+    public List<AssetProjectResponse> listProjects(Long userId, String keyword, String assetSource,
+                                                   boolean allActiveProjects) {
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("userId", userId)
+            .addValue("allActiveProjects", allActiveProjects)
             .addValue("keyword", blankToNull(keyword))
             .addValue("likeKeyword", likeKeyword(keyword));
         StringBuilder sql = new StringBuilder("""
@@ -180,8 +187,13 @@ public class BimAssetRepository {
                 FROM core_user_project_roles upr
                 JOIN core_roles cr ON cr.id = upr.role_id AND cr.deleted = 0
                 WHERE upr.user_id = :userId
-                  AND upr.deleted = 0
+                  AND upr.deleted = 0 AND :allActiveProjects = FALSE
                 GROUP BY upr.user_id, upr.project_id
+                UNION ALL
+                SELECT :userId, ap.id, 'SUPER_ADMIN'
+                FROM core_projects ap
+                WHERE :allActiveProjects = TRUE AND ap.deleted = 0
+                  AND ap.status = 'ACTIVE' AND COALESCE(ap.asset_status, 'ACTIVE') <> 'ARCHIVED'
             ) access
             JOIN core_users cu ON cu.id = access.user_id
                 AND cu.deleted = 0
@@ -1017,6 +1029,10 @@ public class BimAssetRepository {
     }
 
     public List<FileAssetResponse> listFileById(Long userId, Long fileId) {
+        return listFileById(userId, fileId, false);
+    }
+
+    public List<FileAssetResponse> listFileById(Long userId, Long fileId, boolean allActiveProjects) {
         return jdbcTemplate.query("""
             SELECT f.id AS file_id, f.asset_uuid AS asset_uuid, f.project_id, p.code AS project_code, p.name AS project_name,
                    f.original_name, f.file_kind, f.discipline, f.version_no, f.size_bytes,
@@ -1030,11 +1046,14 @@ public class BimAssetRepository {
             WHERE f.deleted = 0
                 AND f.logical_quarantine_record_id IS NULL
                 AND f.id = :fileId
-              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
-                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
+              AND ((:allActiveProjects = TRUE AND p.status = 'ACTIVE'
+                    AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED')
+                OR (:allActiveProjects = FALSE AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)))
             """, new MapSqlParameterSource()
             .addValue("userId", userId)
-            .addValue("fileId", fileId), (rs, rowNum) -> {
+            .addValue("fileId", fileId)
+            .addValue("allActiveProjects", allActiveProjects), (rs, rowNum) -> {
                 Timestamp ca = rs.getTimestamp("created_at");
                 Timestamp ua = rs.getTimestamp("updated_at");
                 Timestamp lastVerifiedAt = rs.getTimestamp("last_verified_at");
@@ -1078,6 +1097,14 @@ public class BimAssetRepository {
                                                String discipline, String fileName, String fileExt,
                                                String sourceType, String keyword, String assetSource,
                                                String qualityIssue, int offset, int limit) {
+        return listFiles(userId, projectId, fileKind, discipline, fileName, fileExt,
+            sourceType, keyword, assetSource, qualityIssue, offset, limit, false);
+    }
+
+    public List<FileAssetResponse> listFiles(Long userId, Long projectId, String fileKind,
+                                             String discipline, String fileName, String fileExt,
+                                             String sourceType, String keyword, String assetSource,
+                                             String qualityIssue, int offset, int limit, boolean allActiveProjects) {
         StringBuilder sb = new StringBuilder("""
             SELECT f.id AS file_id, f.asset_uuid AS asset_uuid, f.project_id, p.code AS project_code, p.name AS project_name,
                    f.original_name, f.file_kind, f.discipline, f.version_no, f.size_bytes,
@@ -1089,10 +1116,13 @@ public class BimAssetRepository {
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
             """ + FileContentEvidenceRepository.CURRENT_JOIN_SQL + """
             WHERE f.deleted = 0 AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
-              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
-                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
+              AND ((:allActiveProjects = TRUE AND p.status = 'ACTIVE'
+                    AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED')
+                OR (:allActiveProjects = FALSE AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)))
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId)
+            .addValue("allActiveProjects", allActiveProjects);
         appendFileFilters(sb, params, projectId, fileKind, discipline, fileName,
             fileExt, sourceType, keyword, assetSource, qualityIssue);
         sb.append(" ORDER BY f.updated_at DESC, f.id DESC LIMIT :limit OFFSET :offset");
@@ -1135,15 +1165,26 @@ public class BimAssetRepository {
                            String discipline, String fileName, String fileExt,
                            String sourceType, String keyword, String assetSource,
                            String qualityIssue) {
+        return countFiles(userId, projectId, fileKind, discipline, fileName, fileExt,
+            sourceType, keyword, assetSource, qualityIssue, false);
+    }
+
+    public long countFiles(Long userId, Long projectId, String fileKind,
+                           String discipline, String fileName, String fileExt,
+                           String sourceType, String keyword, String assetSource,
+                           String qualityIssue, boolean allActiveProjects) {
         StringBuilder sb = new StringBuilder("""
             SELECT COUNT(1)
             FROM data_file_resources f
             JOIN core_projects p ON p.id = f.project_id AND p.deleted = 0
             WHERE f.deleted = 0 AND COALESCE(f.process_status,'')<>'CONTENT_VERIFICATION_PENDING'
-              AND EXISTS (SELECT 1 FROM core_user_project_roles upr
-                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)
+              AND ((:allActiveProjects = TRUE AND p.status = 'ACTIVE'
+                    AND COALESCE(p.asset_status, 'ACTIVE') <> 'ARCHIVED')
+                OR (:allActiveProjects = FALSE AND EXISTS (SELECT 1 FROM core_user_project_roles upr
+                  WHERE upr.project_id=p.id AND upr.user_id=:userId AND upr.deleted=0)))
             """);
-        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId);
+        MapSqlParameterSource params = new MapSqlParameterSource("userId", userId)
+            .addValue("allActiveProjects", allActiveProjects);
         appendFileFilters(sb, params, projectId, fileKind, discipline, fileName,
             fileExt, sourceType, keyword, assetSource, qualityIssue);
         Long count = jdbcTemplate.queryForObject(sb.toString(), params, Long.class);

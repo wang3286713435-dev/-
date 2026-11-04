@@ -270,7 +270,7 @@ public class AssetApplicationService {
             "project.create", userId, "API", "创建项目: " + code + " - " + name, null);
         AssetProjectResponse project = withCollaborationCapability(
             userId,
-            bimAssetRepository.listProjects(userId, null).stream()
+            projectCandidates(userId, null, null).stream()
                 .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow()
         );
         return new ProjectLifecycleCreateResponse(
@@ -419,7 +419,7 @@ public class AssetApplicationService {
                 throw new BusinessException("ASSET_PROJECT_STATUS_INVALID", "项目资产状态只能是 ACTIVE 或 INACTIVE", HttpStatus.BAD_REQUEST);
             }
         }
-        AssetProjectResponse existing = bimAssetRepository.listProjects(userId, null).stream()
+        AssetProjectResponse existing = projectCandidates(userId, null, null).stream()
             .filter(p -> p.projectId().equals(projectId)).findFirst()
             .orElseThrow(() -> new BusinessException("CORE_PROJECT_NOT_FOUND", "项目不存在", HttpStatus.NOT_FOUND));
         bimAssetRepository.upsertProject(
@@ -436,7 +436,7 @@ public class AssetApplicationService {
             "project.update", userId, "API", "更新项目: " + existing.code(), null);
         return withCollaborationCapability(
             userId,
-            bimAssetRepository.listProjects(userId, null).stream()
+            projectCandidates(userId, null, null).stream()
                 .filter(p -> p.projectId().equals(projectId)).findFirst().orElseThrow()
         );
     }
@@ -499,7 +499,7 @@ public class AssetApplicationService {
         );
         return withCollaborationCapability(
             userId,
-            bimAssetRepository.listProjects(userId, null).stream()
+            projectCandidates(userId, null, null).stream()
                 .filter(item -> item.projectId().equals(projectId))
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(
@@ -513,14 +513,14 @@ public class AssetApplicationService {
     public List<AssetProjectResponse> listProjects(Long userId, String keyword) {
         return withCollaborationCapabilities(
             userId,
-            bimAssetRepository.listProjects(userId, keyword)
+            projectCandidates(userId, keyword, null)
         );
     }
 
     public List<AssetProjectResponse> listProjects(Long userId, String keyword, String assetSource) {
         return withCollaborationCapabilities(
             userId,
-            bimAssetRepository.listProjects(userId, keyword, assetSource)
+            projectCandidates(userId, keyword, assetSource)
         );
     }
 
@@ -576,7 +576,7 @@ public class AssetApplicationService {
             "PROJECT", String.valueOf(projectId), userId, Map.of("favorite", favorite));
         return withCollaborationCapability(
             userId,
-            bimAssetRepository.listProjects(userId, null).stream()
+            projectCandidates(userId, null, null).stream()
                 .filter(project -> project.projectId().equals(projectId))
                 .findFirst()
                 .orElseThrow(() -> new BusinessException("ASSET_PROJECT_NOT_FOUND",
@@ -1291,8 +1291,11 @@ public class AssetApplicationService {
                                                    String discipline, String fileName, String fileExt,
                                                    String sourceType, String keyword, String qualityIssue) {
         requireSimpleFileRead(userId, projectId);
-        return bimAssetRepository.listFiles(userId, projectId, fileKind, discipline,
-            fileName, fileExt, sourceType, keyword, null, qualityIssue, 0, 200);
+        return simpleAdministrator(userId)
+            ? bimAssetRepository.listFiles(userId, projectId, fileKind, discipline,
+                fileName, fileExt, sourceType, keyword, null, qualityIssue, 0, 200, true)
+            : bimAssetRepository.listFiles(userId, projectId, fileKind, discipline,
+                fileName, fileExt, sourceType, keyword, null, qualityIssue, 0, 200);
     }
 
     public List<FileAssetResponse> listFileAssetsForDisplay(Long userId, Long projectId, String fileKind,
@@ -1311,10 +1314,17 @@ public class AssetApplicationService {
         int safePageNo = pageNo == null ? 1 : Math.max(1, pageNo);
         int safePageSize = pageSize == null ? 50 : Math.max(1, Math.min(pageSize, 500));
         int offset = (safePageNo - 1) * safePageSize;
-        long total = bimAssetRepository.countFiles(userId, projectId, fileKind, discipline,
-            fileName, fileExt, sourceType, keyword, assetSource, qualityIssue);
-        List<FileAssetResponse> items = bimAssetRepository.listFiles(userId, projectId, fileKind,
-            discipline, fileName, fileExt, sourceType, keyword, assetSource, qualityIssue, offset, safePageSize);
+        boolean allActiveProjects = simpleAdministrator(userId);
+        long total = allActiveProjects
+            ? bimAssetRepository.countFiles(userId, projectId, fileKind, discipline,
+                fileName, fileExt, sourceType, keyword, assetSource, qualityIssue, true)
+            : bimAssetRepository.countFiles(userId, projectId, fileKind, discipline,
+                fileName, fileExt, sourceType, keyword, assetSource, qualityIssue);
+        List<FileAssetResponse> items = allActiveProjects
+            ? bimAssetRepository.listFiles(userId, projectId, fileKind, discipline, fileName, fileExt,
+                sourceType, keyword, assetSource, qualityIssue, offset, safePageSize, true)
+            : bimAssetRepository.listFiles(userId, projectId, fileKind, discipline, fileName, fileExt,
+                sourceType, keyword, assetSource, qualityIssue, offset, safePageSize);
         return new PageResponse<>(items, safePageNo, safePageSize, total);
     }
 
@@ -1333,7 +1343,9 @@ public class AssetApplicationService {
     }
 
     public FileAssetResponse getFileById(Long userId, Long fileId) {
-        List<FileAssetResponse> files = bimAssetRepository.listFileById(userId, fileId);
+        List<FileAssetResponse> files = simpleAdministrator(userId)
+            ? bimAssetRepository.listFileById(userId, fileId, true)
+            : bimAssetRepository.listFileById(userId, fileId);
         if (files.isEmpty()) {
             throw new BusinessException("ASSET_FILE_NOT_FOUND", "文件不存在或无权访问", HttpStatus.NOT_FOUND);
         }
@@ -2311,10 +2323,23 @@ public class AssetApplicationService {
     // ===== permission helpers =====
 
     private java.util.Set<Long> accessibleProjectIds(Long userId) {
-        var ids = bimAssetRepository.listProjects(userId, null).stream().map(AssetProjectResponse::projectId).toList();
+        var ids = projectCandidates(userId, null, null).stream().map(AssetProjectResponse::projectId).toList();
         return projectAuthorization.usesSimpleProjectMembership()
             ? projectAuthorization.listAllowedProjectIds(userId, ids, "CORE_PROJECT_SWITCH", "PROJECT")
             : new java.util.HashSet<>(ids);
+    }
+
+    private boolean simpleAdministrator(Long userId) {
+        return projectAuthorization != null && projectAuthorization.usesSimpleProjectMembership()
+            && systemRoles != null && systemRoles.isSuperAdmin(userId);
+    }
+
+    private List<AssetProjectResponse> projectCandidates(Long userId, String keyword, String assetSource) {
+        if (simpleAdministrator(userId)) {
+            return bimAssetRepository.listProjects(userId, keyword, assetSource, true);
+        }
+        return assetSource == null ? bimAssetRepository.listProjects(userId, keyword)
+            : bimAssetRepository.listProjects(userId, keyword, assetSource);
     }
 
     private void requireSimpleFileRead(Long userId, Long projectId) {
