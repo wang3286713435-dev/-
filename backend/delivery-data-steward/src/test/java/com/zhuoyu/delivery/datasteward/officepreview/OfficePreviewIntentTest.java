@@ -99,6 +99,30 @@ class OfficePreviewIntentTest {
         assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT preview_status FROM data_preview_artifacts",String.class)).isNotEqualTo("AVAILABLE");
         assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT state FROM data_office_preview_object_intents",String.class)).isEqualTo("VERIFIED");
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"OFFICE_BUCKET_VERSIONING_REQUIRED","OFFICE_BUCKET_VERSIONING_UNAVAILABLE"})
+    void approvedStorageDiagnosticsPersistWithoutRawDetails(String code) throws Exception {
+        var control=workerFixture();
+        when(storage.writeOfficePreview(anyString(),anyString(),any(),anyString())).thenThrow(
+            new BusinessException(code,"sensitive endpoint credential details",org.springframework.http.HttpStatus.PRECONDITION_FAILED));
+        var outcome=service.convert(control,item());
+        assertThat(outcome.errorCode()).isEqualTo(code);
+        assertThat(outcome.errorMessage()).doesNotContain("sensitive","credential","endpoint");
+        assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT office_error_code FROM data_preview_artifacts",String.class)).isEqualTo(code);
+        assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT preview_status FROM data_preview_artifacts",String.class)).isEqualTo("FAILED");
+        assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT state FROM data_office_preview_object_intents",String.class)).isEqualTo("PLANNED");
+    }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullSource
+    @org.junit.jupiter.params.provider.ValueSource(strings={"INTERNAL_sensitive_detail"})
+    void unapprovedBusinessCodeRemainsGeneric(String code) throws Exception {
+        var control=workerFixture();
+        when(storage.writeOfficePreview(anyString(),anyString(),any(),anyString())).thenThrow(
+            new BusinessException(code,"sensitive endpoint",org.springframework.http.HttpStatus.CONFLICT));
+        var outcome=service.convert(control,item());
+        assertThat(outcome.errorCode()).isEqualTo("OFFICE_PREVIEW_FAILED");
+        assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT office_error_code FROM data_preview_artifacts",String.class)).isEqualTo("OFFICE_PREVIEW_FAILED");
+    }
     private FileTaskExecutionControl workerFixture() throws Exception {
         assertThatThrownBy(() -> service.prepare(1,2,3,sha,7)).isInstanceOf(BusinessException.class);
         jdbc.getJdbcTemplate().update("INSERT INTO data_collaboration_file_tasks VALUES(1,'01234567-0000-0000-0000-000000000001',1,'lease-token','RUNNING',TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP))");

@@ -1652,10 +1652,20 @@ public class StorageService implements ObjectificationReadPort {
             throw new IllegalArgumentException("Invalid planned Office artifact");
         }
         var provider = providerFor("MINIO");
+        VersioningConfiguration versioning;
+        try {
+            versioning = provider.client().getBucketVersioning(GetBucketVersioningArgs.builder().bucket(bucket).build());
+        } catch (Exception failure) {
+            throw new BusinessException("OFFICE_BUCKET_VERSIONING_UNAVAILABLE",
+                "无法查询预览存储桶的版本状态，请管理员检查存储连接与查询权限。", HttpStatus.PRECONDITION_FAILED);
+        }
+        if (versioning == null || versioning.status() == null)
+            throw new BusinessException("OFFICE_BUCKET_VERSIONING_UNAVAILABLE",
+                "无法查询预览存储桶的版本状态，请管理员检查存储连接与查询权限。", HttpStatus.PRECONDITION_FAILED);
+        if (versioning.status() != VersioningConfiguration.Status.ENABLED)
+            throw new BusinessException("OFFICE_BUCKET_VERSIONING_REQUIRED",
+                "预览存储桶未启用版本控制，请管理员检查存储配置。", HttpStatus.PRECONDITION_FAILED);
         try (var input = new java.io.ByteArrayInputStream(pdf)) {
-            var versioning = provider.client().getBucketVersioning(GetBucketVersioningArgs.builder().bucket(bucket).build());
-            if (versioning == null || versioning.status() != VersioningConfiguration.Status.ENABLED)
-                throw new IllegalStateException("Office artifact bucket requires versioning");
             var write = provider.client().putObject(PutObjectArgs.builder().bucket(bucket).object(key)
                 .contentType("application/pdf").stream(input, pdf.length, -1).build());
             String version = text(write.versionId());

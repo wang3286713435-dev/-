@@ -184,7 +184,11 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
         } catch (Exception failure) {
             control.throwIfCancellationRequested();
             control.heartbeat();
-            String code=failure instanceof OfficePreviewException office ? office.getMessage() : "OFFICE_PREVIEW_FAILED";
+            // Persist only reviewed, non-sensitive storage diagnostics; never arbitrary exception details.
+            String code=failure instanceof OfficePreviewException office ? office.getMessage()
+                : failure instanceof BusinessException business && business.getCode()!=null && Set.of(
+                    "OFFICE_BUCKET_VERSIONING_REQUIRED", "OFFICE_BUCKET_VERSIONING_UNAVAILABLE").contains(business.getCode())
+                    ? business.getCode() : "OFFICE_PREVIEW_FAILED";
             transaction.executeWithoutResult(status -> jdbc.update("""
                 UPDATE data_preview_artifacts SET preview_status='FAILED',office_error_code=:error
                 WHERE id=:id AND office_lease_epoch=:epoch AND preview_status<>'AVAILABLE'
