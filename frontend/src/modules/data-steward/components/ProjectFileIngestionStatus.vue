@@ -8,6 +8,8 @@
       :compact="compact"
     >
       <template #actions>
+        <el-button v-if="managed && state.currentRun?.canPause && !state.stale" size="small" :loading="acting" @click="changeRun('pause')">暂停接入</el-button>
+        <el-button v-if="managed && state.currentRun?.canRetry && !state.stale" size="small" :loading="acting" @click="changeRun('retry')">重试失败项</el-button>
         <el-button text size="small" :loading="state.busy" @click.stop="refreshVisible(true)">刷新状态</el-button>
       </template>
     </ProjectIngestionProgress>
@@ -25,18 +27,52 @@
         <p v-if="!compact">此项目暂无文件接入任务。已有平台文件仍按原权限使用。</p>
       </div>
     </template>
+    <p v-if="actionError" role="alert">{{ actionError }}</p>
+    <section v-if="managed && state.projectHandle && state.canInitialize" aria-label="接入运行记录">
+      <h3>运行记录</h3>
+      <el-button text :loading="history.state.busy" @click="history.refresh">刷新记录</el-button>
+      <p v-if="history.state.error" role="status">{{ history.state.error }}</p>
+      <el-table :data="history.state.items" empty-text="暂无运行记录">
+        <el-table-column prop="generation" label="轮次" width="75" />
+        <el-table-column label="状态"><template #default="{ row }">{{ runStatusLabel(row.status) }}</template></el-table-column>
+        <el-table-column label="已校验 / 已发现"><template #default="{ row }">{{ row.progress.verified }} / {{ row.progress.observed }}</template></el-table-column>
+        <el-table-column prop="progress.problem" label="问题数" />
+        <el-table-column label="更新时间"><template #default="{ row }">{{ new Date(row.updatedAt).toLocaleString() }}</template></el-table-column>
+      </el-table>
+      <el-button v-if="history.state.nextBeforeGeneration !== null" :loading="history.state.busy" @click="history.more">更早的记录</el-button>
+    </section>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue';
-import { getCurrentNasInitializationRun } from '../api/nasInitialization';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { getCurrentNasInitializationRun, getNasInitializationHistory, pauseNasInitializationRun, retryFailedNasInitializationRun } from '../api/nasInitialization';
 import { createProjectFileIngestionStatus } from '../utils/projectFileIngestionStatus';
+import { createNasInitializationHistory } from '../utils/nasInitializationHistory';
 import ProjectIngestionProgress from './ProjectIngestionProgress.vue';
 
-const props = withDefaults(defineProps<{ projectId: number; compact?: boolean }>(), { compact: false });
+const props = withDefaults(defineProps<{ projectId: number; compact?: boolean; managed?: boolean }>(), { compact: false, managed: false });
 const status = createProjectFileIngestionStatus({ fetch: getCurrentNasInitializationRun });
 const { state } = status;
+const history = createNasInitializationHistory({ list: getNasInitializationHistory });
+const acting = ref(false);
+const actionError = ref('');
+watch(() => props.managed && state.canInitialize ? state.projectHandle : null, value => { void history.select(value); });
+function runStatusLabel(value: string) {
+  return ({ QUEUED: '等待接入', RUNNING: '处理中', PAUSING: '正在暂停', PAUSED: '已暂停', COMPLETED: '已完成', COMPLETED_WITH_ISSUES: '完成，存在问题', FAILED: '失败', CANCELLED: '已取消' } as Record<string, string>)[value] ?? value;
+}
+async function changeRun(action: 'pause' | 'retry') {
+  const run = state.currentRun;
+  if (acting.value || state.stale || !run || !(action === 'pause' ? run.canPause : run.canRetry)) return;
+  const project = props.projectId;
+  acting.value = true; actionError.value = '';
+  try {
+    await (action === 'pause' ? pauseNasInitializationRun : retryFailedNasInitializationRun)(run.projectHandle, run.runHandle, { expectedRowVersion: run.rowVersion });
+    if (project === props.projectId) { await refreshVisible(); await history.refresh(); }
+  } catch (error) {
+    if (project === props.projectId) { actionError.value = error instanceof Error ? error.message : '操作未完成，请刷新状态后重试'; await refreshVisible(); }
+  } finally { acting.value = false; }
+}
 let mounted = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -69,6 +105,7 @@ function visibilityChanged() {
 
 watch(() => props.projectId, async projectId => {
   clearTimer();
+  actionError.value = '';
   await status.select(projectId, false);
   if (projectId === props.projectId) await refreshVisible();
 }, { immediate: true });
@@ -84,6 +121,7 @@ onBeforeUnmount(() => {
   clearTimer();
   document.removeEventListener('visibilitychange', visibilityChanged);
   status.dispose();
+  history.dispose();
 });
 </script>
 

@@ -207,6 +207,7 @@ export interface ProjectMembersSummary {
 }
 
 export interface ProjectBusinessProfile {
+  rowVersion: number;
   projectId: number;
   projectCode: string;
   projectName: string;
@@ -236,6 +237,7 @@ export interface ProjectBusinessProfile {
 }
 
 export interface ProjectBusinessProfilePayload {
+  expectedVersion?: number;
   budgetAmount?: number | null;
   contractAmount?: number | null;
   receivedAmount?: number | null;

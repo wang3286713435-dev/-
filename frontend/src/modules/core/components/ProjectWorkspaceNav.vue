@@ -85,12 +85,12 @@ const initializationStatus = ref<InitializationStatus | null>(null);
 const collaborationLaunching = ref(false);
 
 const tabs: WorkspaceTab[] = [
-  { key: 'dashboard', label: '项目启动台', name: 'data-steward-asset-detail', tab: 'dashboard' },
-  { key: 'files', label: '文件管理', name: 'data-steward-asset-detail', tab: 'files' },
-  { key: 'ownership', label: '工程主数据', name: 'data-steward-asset-detail', tab: 'ownership' },
-  { key: 'delivery', label: '交付闭环', name: 'project-work-document-delivery' },
-  { key: 'bim', label: 'BIM 协同', name: 'bim-collaboration', query: { projectId: props.projectId } },
-  { key: 'archive', label: '档案目录', name: 'project-work-delivery-package' }
+  { key: 'dashboard', label: '总览与属性', name: 'data-steward-asset-detail', tab: 'dashboard' },
+  { key: 'progress', label: '项目进度', name: 'data-steward-asset-detail', tab: 'progress' },
+  { key: 'files', label: '文件治理', name: 'data-steward-asset-detail', tab: 'files' },
+  { key: 'intake', label: '接入与同步', name: 'data-steward-asset-detail', tab: 'intake' },
+  { key: 'settings', label: '成员与设置', name: 'data-steward-asset-detail', tab: 'settings' },
+  { key: 'bim', label: '项目协同', name: 'bim-collaboration' }
 ];
 
 const masterDataSecondaryTabs: SecondaryWorkspaceTab[] = [
@@ -114,18 +114,19 @@ const activeTabKey = computed(() => {
   const routeName = String(route.name ?? '');
   if (routeName === 'data-steward-asset-detail') {
     const current = typeof route.query.tab === 'string' ? route.query.tab : 'dashboard';
-    if (current === 'files') return 'files';
-    if (current === 'ownership') return 'ownership';
+    if (['files', 'progress', 'intake', 'settings'].includes(current)) return current;
+    if (['ownership', 'master-data', 'archive'].includes(current)) return 'settings';
+    if (current === 'delivery') return 'progress';
     return 'dashboard';
   }
   if (routeName === 'bim-collaboration') return 'bim';
-  if (routeName === 'project-work-delivery-package') return 'archive';
-  if (routeName.startsWith('project-work-')) return 'delivery';
-  if (routeName.startsWith('project-master-data-')) return 'ownership';
+  if (routeName === 'project-work-delivery-package') return 'settings';
+  if (routeName.startsWith('project-work-')) return 'progress';
+  if (routeName.startsWith('project-master-data-')) return 'settings';
   return '';
 });
 
-const secondaryTabs = computed(() => (activeTabKey.value === 'ownership' ? masterDataSecondaryTabs : []));
+const secondaryTabs = computed(() => (activeTabKey.value === 'settings' ? masterDataSecondaryTabs : []));
 
 const activeSecondaryTabKey = computed(() => {
   const routeName = String(route.name ?? '');

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const base = 'http://127.0.0.1:18185';
+const base = process.env.DATAHUB_UI_FIXTURE_ORIGIN ?? 'http://127.0.0.1:18185';
+assert(/^http:\/\/(127\.0\.0\.1|localhost):[0-9]+$/.test(base), 'UI fixture requires an explicit loopback origin');
 const evidence = process.argv[2];
 assert(path.isAbsolute(evidence ?? ''), 'Provide an absolute UI evidence directory');
 fs.mkdirSync(evidence, { recursive: true, mode: 0o700 });
@@ -21,6 +22,7 @@ const current = {
     progress: { observed: 10, eligible: 10, objectified: 0, verified: 0, excluded: 0, waiting: 0, problem: 0,
     observedBytes: 1000, verifiedBytes: 0, inventoryComplete: false, totalFiles: null, totalBytes: null, transferredBytes: null }
 };
+const profile = { projectId: 9001, projectName: '界面验收项目', rowVersion: 7, projectProgressPercent: 38, contractClientName: '甲方保留值', currencyCode: 'CNY', budgetAmount: 10000, contractAmount: 20000, receivedAmount: 0, editable: true, financialVisible: true, membersSummary: { memberCount: 2, projectAdminCount: 0, deliveryEngineerCount: 0, viewerCount: 0 } };
 const calls = [];
 const pageErrors = [];
 const checks = [];
@@ -46,6 +48,18 @@ try {
       currentProject: { id: 9001, code: 'UI-TEST', name: '界面验收项目', roleCode: 'PROJECT_ADMIN', roleName: '项目管理员' } };
     else if (p === '/api/data-steward/assets/projects') data = created ? [{ projectId: 9001, code: 'UI-TEST', name: '界面验收项目',
       fileCount: 10, modelCount: 0, assetStatus: 'ACTIVE', assetSource: 'NAS', canEnterCollaboration: true, favorite: false }] : [];
+    else if (p === '/api/data-steward/assets/statistics') data = { fileCount: 10, modelFileCount: 0, totalSizeBytes: 1000, byFileKind: [], byDiscipline: [], topProjects: [] };
+    else if (p.endsWith('/storage-objectification-inventory')) data = { objectStoredFiles: 6, nasOnlyFiles: 4, objectificationCoverageRate: 60 };
+    else if (p.endsWith('/business-profile')) {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON();
+        assert.equal(body.expectedVersion, 7); assert.equal(body.contractClientName, '甲方保留值');
+        assert.equal(body.projectProgressPercent, 45); Object.assign(profile, body, { rowVersion: 8 });
+      }
+      data = profile;
+    }
+    else if (p === '/api/data-steward/assets/quality/overview') data = { riskSignalCount: 0, metrics: [], topRiskProjects: [], recentEvents: [] };
+    else if (p === '/api/data-steward/catalog/files') data = { pageNo: 1, pageSize: 20, total: 0, items: [] };
     else if (p.endsWith('/notifications/unread-count')) data = { unreadCount: 0 };
     else if (p === '/api/data-steward/storage-objectification-coverage') data = {
       summary: { objectStoredFiles: 6, nasOnlyFiles: 4, failedFiles: 0, failedOrGovernanceProjects: 0, overallObjectificationRate: 60 }, projects: [] };
@@ -60,6 +74,8 @@ try {
     else if (p === '/api/core/users') data = [{ userId: 2, username: 'fixture-owner', displayName: '测试负责人', status: 'ACTIVE' }];
     else if (p.endsWith(':initialize')) {
       assert.equal(route.request().postDataJSON().createProject, true);
+      assert.equal(route.request().postDataJSON().creationKind, 'EXISTING_FOLDER');
+      assert.equal(route.request().postDataJSON().projectAttributes.projectName, '界面验收项目');
       assert.equal(route.request().postDataJSON().projectManagerUserId, 2);
       assert(route.request().headers()['idempotency-key']); created = true; data = current;
     } else if (p.endsWith(':pause')) {
@@ -70,7 +86,7 @@ try {
     else if (p.endsWith('/' + runHandle)) data = current;
     else if (p.endsWith('/projects:current')) data = { items: route.request().postDataJSON().projectIds.map(projectId => ({
       projectId, projectHandle: project, currentRun: current, canInitialize: false })) };
-    else if (p.endsWith('/current')) data = { projectHandle: project, currentRun: current, canInitialize: false };
+    else if (p.endsWith('/current')) data = { projectHandle: project, currentRun: current, canInitialize: administrator };
     else return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'UI_FIXTURE_UNHANDLED', message: '此接口不属于本次界面夹具' }) });
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ok(data)) });
   });
@@ -78,6 +94,7 @@ try {
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto(base + '/data-steward/catalog', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: '新增项目', exact: true }).click();
+  await page.getByRole('button', { name: '添加已有项目', exact: true }).click();
   await page.getByRole('button', { name: '界面验收项目', exact: true }).click();
   await page.getByRole('combobox', { name: '项目负责人账号', exact: true }).press('ArrowDown');
   await page.getByRole('option', { name: '测试负责人（fixture-owner）', exact: true }).click();
@@ -93,7 +110,7 @@ try {
   await progress.getByText('已验证可用 6 / 10 个文件', { exact: true }).waitFor();
   assert.equal(await progress.getByRole('progressbar').first().getAttribute('aria-valuenow'), '60');
   assert.equal(await progress.getByRole('progressbar').nth(1).getAttribute('aria-valuenow'), '40');
-  await page.getByRole('heading', { name: '选择项目文件夹', exact: true }).scrollIntoViewIfNeeded();
+  await page.getByRole('heading', { name: '选择已有项目文件夹', exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(evidence, 'project-create-progress-desktop.png'), fullPage: true, animations: 'disabled' });
   checks.push('file and byte progress use separate persisted verified counters');
   await page.getByRole('button', { name: '暂停接入', exact: true }).click();
@@ -122,6 +139,25 @@ try {
   await page.screenshot({ path: path.join(evidence, 'object-storage-progress-mobile.png'), fullPage: true, animations: 'disabled' });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   checks.push('object storage menu directly shows actual project progress in one batch, including projects absent from legacy coverage');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(base + '/data-steward/assets/9001?tab=dashboard', { waitUntil: 'domcontentloaded' });
+  const projectNav = page.getByRole('navigation', { name: '项目内一级导航', exact: true });
+  for (const label of ['总览与属性', '项目进度', '文件治理', '接入与同步', '成员与设置']) await projectNav.getByRole('button', { name: label, exact: true }).waitFor();
+  await page.getByRole('button', { name: '编辑属性', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑项目属性 / 经营信息', exact: true });
+  await dialog.getByRole('spinbutton', { name: '项目进度（%）', exact: true }).fill('45');
+  await dialog.getByRole('button', { name: '保存项目属性', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.screenshot({ path: path.join(evidence, 'project-governance-overview-desktop.png'), fullPage: true, animations: 'disabled' });
+  await projectNav.getByRole('button', { name: '文件治理', exact: true }).click();
+  await page.getByRole('heading', { name: '文件治理', exact: true }).waitFor();
+  assert.equal(await page.locator('.file-browser').count(), 0, 'DataHub governance no longer mounts the daily file browser');
+  await projectNav.getByRole('button', { name: '接入与同步', exact: true }).click();
+  await page.getByRole('heading', { name: '运行记录', exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(evidence, 'project-sync-mobile.png'), fullPage: true, animations: 'disabled' });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'project workspace fits 390px');
+  checks.push('five project tabs, governance without duplicate file browser, managed history, and profile CAS preserves untouched client');
   administrator = false;
   await page.goto(base + '/data-steward/catalog', { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: '项目管理', exact: true }).waitFor();

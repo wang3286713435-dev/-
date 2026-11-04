@@ -37,11 +37,12 @@
             @click="toggleProjectFavorite"
           />
         </el-tooltip>
+        <el-button type="primary" :disabled="!project?.canEnterCollaboration" :loading="collaborationLaunching" @click="openProjectCollaboration">项目协同</el-button>
         <el-button :icon="Refresh" @click="loadPage">刷新</el-button>
       </div>
     </header>
 
-    <ProjectFileIngestionStatus v-if="project && Number.isSafeInteger(projectId) && projectId > 0" :project-id="projectId" compact />
+    <ProjectFileIngestionStatus v-if="project && Number.isSafeInteger(projectId) && projectId > 0 && workspaceViewKey !== 'intake'" :project-id="projectId" compact />
 
     <nav class="project-primary-tabs" aria-label="项目内一级导航">
       <button
@@ -72,20 +73,6 @@
               :stroke-width="10"
               :show-text="false"
             />
-            <p>治理流程：{{ activeWorkflowStep.title }} · {{ activeWorkflowStep.status }}</p>
-            <div class="workspace-progress-summary__steps">
-              <button
-                v-for="item in workflowStepCards"
-                :key="item.key"
-                type="button"
-                :class="[`is-${workflowStepState(item)}`, { 'is-active': item.current }]"
-                @click="openWorkflowStep(item)"
-              >
-                <span>{{ item.index }}</span>
-                <strong>{{ item.title }}</strong>
-                <em>{{ item.status }}</em>
-              </button>
-            </div>
           </div>
           <div class="workspace-progress-summary__facts">
             <article v-for="item in projectSnapshotTiles" :key="item.label">
@@ -129,9 +116,8 @@
                   <span>PROJECT PROFILE</span>
                   <strong>项目属性 / 经营信息</strong>
                 </div>
-                <el-button type="primary" text @click="openAssetTab('contract')">
-                  {{ canEditBusinessProfile ? '维护合同额' : '查看合同额' }}
-                </el-button>
+                <el-button v-if="canEditBusinessProfile" type="primary" text @click="openBusinessProfileDialog">编辑属性</el-button>
+                <el-button v-if="canViewBusinessFinancials" text @click="openAssetTab('contract')">合同与回款</el-button>
               </div>
               <div v-if="canViewBusinessFinancials" class="project-business-grid">
                 <article>
@@ -152,7 +138,7 @@
                 <article>
                   <span>项目成员</span>
                   <strong>{{ formatCount(businessSummary.membersSummary.memberCount) }} 人</strong>
-                  <em>{{ formatCount(businessSummary.membersSummary.projectAdminCount) }} 管理员 / {{ formatCount(businessSummary.membersSummary.deliveryEngineerCount) }} 工程师</em>
+                  <em>按统一项目成员范围访问</em>
                 </article>
               </div>
               <div v-else class="project-business-grid">
@@ -169,7 +155,7 @@
                 <article>
                   <span>项目成员</span>
                   <strong>{{ formatCount(businessSummary.membersSummary.memberCount) }} 人</strong>
-                  <em>{{ formatCount(businessSummary.membersSummary.projectAdminCount) }} 管理 / {{ formatCount(businessSummary.membersSummary.deliveryEngineerCount) }} 参与</em>
+                  <em>按统一项目成员范围访问</em>
                 </article>
                 <article>
                   <span>项目文件</span>
@@ -190,7 +176,7 @@
                   <span>RECENT FILES</span>
                   <strong>最近文件 / 最近处理记录</strong>
                 </div>
-                <el-button text @click="openAssetTab('files')">进入文件管理</el-button>
+                <el-button text @click="openAssetTab('files')">进入文件治理</el-button>
               </div>
               <el-table :data="recentFiles" class="master-table workspace-compact-table" empty-text="暂无最近文件">
                 <el-table-column prop="fileName" label="文件名" min-width="220" show-overflow-tooltip />
@@ -200,7 +186,7 @@
                 <el-table-column label="状态" width="120">
                   <template #default="{ row }">
                     <el-tag size="small" :type="row.checksum ? 'success' : 'warning'">
-                      {{ row.checksum ? '已入库' : '待补指纹' }}
+                      {{ row.checksum ? '已记录指纹' : '待补指纹' }}
                     </el-tag>
                   </template>
                 </el-table-column>
@@ -220,7 +206,7 @@
             <section class="workspace-panel">
               <div class="workspace-panel__header">
                 <div>
-                  <strong>项目健康度</strong>
+                  <strong>治理概况</strong>
                 </div>
                 <el-button text @click="openWorkspaceTab(healthDetailTab)">详情</el-button>
               </div>
@@ -254,24 +240,6 @@
               </div>
             </section>
 
-            <section class="workspace-panel">
-              <div class="workspace-panel__header">
-                <div>
-                  <strong>Viewer 状态</strong>
-                </div>
-              </div>
-              <div class="workspace-viewer-status">
-                <el-tag :type="bimViewerTagType" effect="plain">{{ bimViewerStatusText }}</el-tag>
-                <p>{{ bimViewerHint }}</p>
-                <el-button
-                  :disabled="!project?.canEnterCollaboration || collaborationLaunching"
-                  :loading="collaborationLaunching"
-                  @click="openWorkspaceTab({ key: 'bim', label: 'BIM 协同', tab: 'bim' })"
-                >
-                  进入项目协同
-                </el-button>
-              </div>
-            </section>
           </aside>
         </section>
       </section>
@@ -280,22 +248,42 @@
         <ProjectContractPanel :project-id="projectId" @saved="handleContractSaved" />
       </section>
 
+      <section v-else-if="workspaceViewKey === 'progress'" class="workspace-view workspace-panel">
+        <div class="workspace-panel__header"><strong>项目进度</strong><el-button v-if="canEditBusinessProfile" @click="openBusinessProfileDialog">更新项目属性</el-button></div>
+        <h2>{{ projectProgressLabel(businessSummary.projectProgressPercent) }}</h2>
+        <el-progress v-if="projectProgressValue(businessSummary.projectProgressPercent) !== null" :percentage="projectProgressValue(businessSummary.projectProgressPercent) ?? 0" />
+        <el-descriptions :column="1">
+          <el-descriptions-item label="计划开始">{{ formatDateOnly(businessSummary.plannedStartDate) }}</el-descriptions-item>
+          <el-descriptions-item label="计划交付">{{ formatDateOnly(businessSummary.plannedDeliveryDate) }}</el-descriptions-item>
+          <el-descriptions-item label="实际交付">{{ formatDateOnly(businessSummary.actualDeliveryDate) }}</el-descriptions-item>
+        </el-descriptions>
+        <p>进度按项目属性记录。具体工作与协作请进入项目协同。</p>
+        <el-button :disabled="!project?.canEnterCollaboration" :loading="collaborationLaunching" @click="openProjectCollaboration">进入项目协同</el-button>
+      </section>
+      <section v-else-if="workspaceViewKey === 'intake'" class="workspace-view workspace-panel">
+        <h2>接入与同步</h2>
+        <p>查看 NAS 文件清点、对象存储和校验进度。文件接入完成后，可在项目协同中浏览目录树。</p>
+        <ProjectFileIngestionStatus :project-id="projectId" managed />
+      </section>
+      <section v-else-if="workspaceViewKey === 'settings'" class="workspace-view workspace-panel">
+        <h2>成员与设置</h2>
+        <p>管理员可管理全部项目；普通员工只能访问已加入的项目。DataHub 与项目协同使用同一套规则。</p>
+        <el-descriptions :column="1">
+          <el-descriptions-item label="负责人">{{ projectOwnerText }}</el-descriptions-item>
+          <el-descriptions-item label="成员数量">{{ formatCount(businessSummary.membersSummary.memberCount) }}</el-descriptions-item>
+        </el-descriptions>
+        <el-button v-if="authStore.currentUser?.systemRoleCodes?.includes('SUPER_ADMIN')" @click="router.push('/admin/employees')">管理项目成员</el-button>
+        <el-collapse class="mt-16"><el-collapse-item title="高级项目设置" name="advanced">
+          <el-button v-if="!legacyProjectMode" @click="openAssetTab('master-data')">工程主数据与交付标准</el-button>
+          <el-button v-if="!legacyProjectMode" @click="openAssetTab('archive')">归档与交付记录</el-button>
+        </el-collapse-item></el-collapse>
+      </section>
+
       <section v-else-if="workspaceViewKey === 'files'" class="workspace-view workspace-files">
-        <nav class="workspace-subtabs" aria-label="文件管理二级导航">
-          <button
-            v-for="item in fileWorkspaceSubtabs"
-            :key="item.key"
-            type="button"
-            :class="{ 'is-active': activeFileSubtabKey === item.key }"
-            @click="openFileWorkspaceSubtab(item.key)"
-          >
-            {{ item.label }}
-          </button>
-        </nav>
         <div class="workspace-section-head">
           <div>
-            <h2>文件管理</h2>
-            <p>目录树、文件列表和右侧文件详情放在同一个工作面里；搜索仍按全项目文件口径，不混入文件夹。</p>
+            <h2>文件治理</h2>
+            <p>查看质量问题、核验结果和处理记录。浏览目录、预览和日常文件操作请进入项目协同。</p>
           </div>
           <div class="workspace-section-head__actions">
             <el-tag type="info" effect="plain">{{ formatCount(statistics?.fileCount) }} 份文件</el-tag>
@@ -307,24 +295,7 @@
 
         <section class="workspace-files-layout">
           <div class="workspace-files-layout__browser" @pointerdown="handleFileWorkspacePointerDown">
-            <AssetProjectFileBrowser
-              v-if="Number.isFinite(projectId) && activeFileSubtabKey === 'all'"
-              :key="`${projectId}-${fileBrowserRefreshKey}-${catalogInitialQualityIssue}`"
-              :project-id="projectId"
-              :root-label="projectRootLabel"
-              :discipline-options="disciplineOptions"
-              :initial-quality-issue="catalogInitialQualityIssue"
-              :batch-checksum-creating="batchChecksumCreating"
-              :active="workspaceViewKey === 'files'"
-              @open-preview="openPreviewById"
-              @open-detail="openFileDetailById"
-              @select-file="showFileInspector"
-              @blank-click="closeFileInspector"
-              @open-metadata="openMetadataById"
-              @create-batch-checksum="createBatchChecksumForProject"
-              @open-ownership-node="openOwnershipNodeFromFile"
-            />
-            <section v-else-if="Number.isFinite(projectId)" class="project-quality-list">
+            <section v-if="Number.isFinite(projectId)" class="project-quality-list">
               <div class="project-quality-list__header">
                 <div>
                   <span class="project-quality-list__eyebrow">QUALITY</span>
@@ -877,11 +848,6 @@
         />
       </section>
 
-      <WorkspaceBoundaryStrip
-        :items="['不展示真实 NAS 路径', '不自动连接候选文件', 'Hermes 当前为 catalog-only']"
-        action-label="了解更多安全策略"
-        @action="openWorkspaceTab({ key: 'files', label: '文件管理', tab: 'files' })"
-      />
     </main>
 
     <Teleport to="body">
@@ -1246,13 +1212,16 @@
     >
       <el-alert
         class="project-business-alert"
-        title="本表单只维护项目级经营台账，不上传合同附件，不生成财务流水，也不触碰真实 NAS 文件。"
+        title="维护项目属性。NAS 项目的保存结果以同步校验为准，发生冲突时保留原文件并提示处理。"
         type="info"
         show-icon
         :closable="false"
       />
       <el-form class="project-business-form" label-position="top">
         <div class="project-business-form__grid">
+          <el-form-item label="项目进度（%）">
+            <el-input-number v-model="businessProfileForm.projectProgressPercent" :min="0" :max="100" :precision="2" controls-position="right" />
+          </el-form-item>
           <el-form-item label="预算金额">
             <el-input-number v-model="businessProfileForm.budgetAmount" :min="0" :precision="2" controls-position="right" />
           </el-form-item>
@@ -1358,7 +1327,6 @@ import {
 } from '@/modules/data-steward/api/dataSteward';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
 import { projectProgressLabel, projectProgressValue } from '../utils/projectManagementProgress';
-import AssetProjectFileBrowser from '@/modules/data-steward/components/AssetProjectFileBrowser.vue';
 import ProjectContractPanel from '@/modules/data-steward/components/ProjectContractPanel.vue';
 import ProjectFileIngestionStatus from '@/modules/data-steward/components/ProjectFileIngestionStatus.vue';
 import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
@@ -1402,6 +1370,7 @@ const project = ref<AssetProject | null>(null);
 const businessProfile = ref<ProjectBusinessProfile | null>(null);
 const businessProfileLoading = ref(false);
 const businessProfileDialogVisible = ref(false);
+const businessProfileEditVersion = ref<number | null>(null);
 const businessProfileSaving = ref(false);
 const projectIdentityDialogVisible = ref(false);
 const projectIdentitySaving = ref(false);
@@ -1488,6 +1457,7 @@ const metadataForm = reactive({
   reviewStatus: ''
 });
 const businessProfileForm = reactive<ProjectBusinessProfilePayload>({
+  projectProgressPercent: null,
   budgetAmount: null,
   contractAmount: null,
   receivedAmount: null,
@@ -1510,7 +1480,7 @@ const metadataFileKindOptions = [
   { label: '归档包', value: 'ARCHIVE' },
   { label: '其他', value: 'OTHER' }
 ];
-const assetTabs = new Set(['dashboard', 'overview', 'contract', 'ownership', 'master-data', 'files', 'delivery', 'bim', 'archive', 'scans', 'mappings']);
+const assetTabs = new Set(['progress', 'intake', 'settings', 'dashboard', 'overview', 'contract', 'ownership', 'master-data', 'files', 'delivery', 'bim', 'archive', 'scans', 'mappings']);
 type ProjectWorkspaceTab = {
   key: string;
   label: string;
@@ -1538,17 +1508,11 @@ type BimModelRow = {
   empty?: boolean;
 };
 const projectWorkspaceTabs: ProjectWorkspaceTab[] = [
-  { key: 'dashboard', label: '项目启动台', tab: 'dashboard' },
-  { key: 'contract', label: '合同额', tab: 'contract' },
-  { key: 'files', label: '文件管理', tab: 'files' },
-  { key: 'master-data', label: '工程主数据', tab: 'master-data' },
-  { key: 'delivery', label: '交付闭环', tab: 'delivery' },
-  { key: 'bim', label: 'BIM 协同', tab: 'bim' },
-  { key: 'archive', label: '档案目录', tab: 'archive' }
-];
-const fileWorkspaceSubtabs: Array<{ key: FileWorkspaceSubtabKey; label: string }> = [
-  { key: 'all', label: '全部文件' },
-  { key: 'quality', label: '质量异常' }
+  { key: 'dashboard', label: '总览与属性', tab: 'dashboard' },
+  { key: 'progress', label: '项目进度', tab: 'progress' },
+  { key: 'files', label: '文件治理', tab: 'files' },
+  { key: 'intake', label: '接入与同步', tab: 'intake' },
+  { key: 'settings', label: '成员与设置', tab: 'settings' }
 ];
 const masterDataWorkspaceSubtabs: Array<{ key: MasterDataWorkspaceSubtabKey; label: string }> = [
   { key: 'tree', label: '工程树' },
@@ -1576,12 +1540,10 @@ const projectOwnerText = computed(() =>
   project.value?.projectManagerName ?? currentUserProject.value?.projectManagerName ?? '待维护'
 );
 const currentRoleName = computed(() =>
-  currentUserProject.value?.roleName ?? '项目成员'
+  authStore.currentUser?.systemRoleCodes?.includes('SUPER_ADMIN') ? '管理员' : '项目成员'
 );
 const canEditBusinessProfile = computed(() =>
-  Boolean(businessProfile.value?.editable)
-    || authStore.currentUser?.username?.toLowerCase() === 'admin'
-    || currentUserProject.value?.roleCode === 'PROJECT_ADMIN'
+  businessProfile.value?.editable === true
 );
 const canViewBusinessFinancials = computed(() =>
   Boolean(businessProfile.value?.financialVisible ?? project.value?.businessProfile?.financialVisible ?? canEditBusinessProfile.value)
@@ -1624,14 +1586,8 @@ const projectPrimaryStatusTag = computed(() => {
   return 'info';
 });
 const workspaceViewKey = computed(() => normalizeWorkspaceTab(activeTab.value));
-const activeWorkspaceTabKey = computed(() => workspaceViewKey.value);
-const activeFileSubtabKey = computed<FileWorkspaceSubtabKey>(() => {
-  const fileView = queryString(route.query.fileView);
-  if (fileView === 'quality') return 'quality';
-  const qualityIssue = queryString(route.query.qualityIssue);
-  if (qualityIssue && qualityIssue !== 'ALL') return 'quality';
-  return 'all';
-});
+const activeWorkspaceTabKey = computed(() => ['master-data', 'archive'].includes(workspaceViewKey.value) ? 'settings' : workspaceViewKey.value === 'contract' ? 'dashboard' : workspaceViewKey.value === 'delivery' ? 'progress' : workspaceViewKey.value);
+const activeFileSubtabKey = computed<FileWorkspaceSubtabKey>(() => 'quality');
 const masterDataReady = computed(() =>
   Boolean(initializationStatus.value?.ready || initializationStatus.value?.standardStatus?.deliverableStandardReady)
 );
@@ -1650,10 +1606,7 @@ const masterDataStatusLabel = computed(() => {
   if (legacyProjectMode.value) return '历史项目';
   return masterDataReady.value ? '工程主数据已就绪' : '工程主数据待确认';
 });
-const visibleProjectWorkspaceTabs = computed(() => {
-  if (!legacyProjectMode.value) return projectWorkspaceTabs;
-  return projectWorkspaceTabs.filter((item) => ['dashboard', 'contract', 'files', 'bim'].includes(item.key));
-});
+const visibleProjectWorkspaceTabs = computed(() => projectWorkspaceTabs);
 const projectRootLabel = computed(() => project.value?.name ?? `项目 ${projectId.value}`);
 const detailTitle = computed(() => selectedFile.value ? `${selectedFile.value.fileName} - 文件详情` : '文件详情');
 const currentPreview = computed(() => {
@@ -1875,26 +1828,10 @@ const activeWorkflowStep = computed(() => (
 ));
 
 const projectSnapshotTiles = computed(() => [
-  {
-    label: '登记文件',
-    value: formatCount(statistics.value?.fileCount),
-    helper: formatBytes(statistics.value?.totalSizeBytes)
-  },
-  {
-    label: '对象化比例',
-    value: `${Math.round(storageInventory.value?.objectificationCoverageRate ?? 0)}%`,
-    helper: `${formatCount(storageInventory.value?.objectStoredFiles)} 已对象化`
-  },
-  {
-    label: 'BIM READY',
-    value: formatCount(glandarModelFiles.value.filter((item) => item.viewerAvailable && item.latestJobId).length),
-    helper: `${formatCount(statistics.value?.modelFileCount)} 个模型文件`
-  },
-  {
-    label: '交付缺失',
-    value: masterDataReady.value ? formatCount(riskSignalCount.value + 8) : '-',
-    helper: masterDataReady.value ? '进入交付状态查看' : '待主数据'
-  }
+  { label: '登记文件', value: statistics.value ? formatCount(statistics.value.fileCount) : '待加载', helper: formatBytes(statistics.value?.totalSizeBytes) },
+  { label: '已对象化', value: storageInventory.value ? formatCount(storageInventory.value.objectStoredFiles) : '待加载', helper: '按存储核验结果统计' },
+  { label: '治理问题', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '进入文件治理查看' },
+  { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: '仅成员可访问项目' }
 ]);
 
 function openWorkflowStep(item: WorkflowStepCard) {
@@ -1921,114 +1858,25 @@ function openWorkflowStep(item: WorkflowStepCard) {
   openWorkspaceTab({ key: 'archive', label: '档案目录', tab: 'archive' });
 }
 
-const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => {
-  if (legacyProjectMode.value) {
-    return [
-      {
-        key: 'files',
-        label: '文件管理',
-        value: formatCount(statistics.value?.fileCount),
-        helper: formatBytes(statistics.value?.totalSizeBytes),
-        tab: 'files'
-      },
-      {
-        key: 'bim',
-        label: 'BIM 协同',
-        value: formatCount(statistics.value?.modelFileCount),
-        helper: bimReady.value ? '可查看' : '待轻量化',
-        tab: 'bim'
-      },
-      {
-        key: 'quality',
-        label: '质量异常',
-        value: formatCount(riskSignalCount.value),
-        helper: riskSignalCount.value > 0 ? '待处理' : '稳定',
-        tab: 'files'
-      }
-    ];
-  }
-  return [
-    {
-      key: 'files',
-      label: '文件管理',
-      value: formatCount(statistics.value?.fileCount),
-      helper: `${formatBytes(statistics.value?.totalSizeBytes)} 已登记`,
-      tab: 'files'
-    },
-    {
-      key: 'master-data',
-      label: '工程主数据',
-      value: `${masterDataCompletion.value}%`,
-      helper: masterDataReady.value ? '规则底座已就绪' : '仍需确认规则',
-      tab: 'master-data'
-    },
-    {
-      key: 'delivery',
-      label: '交付状态',
-      value: masterDataReady.value ? '可进入' : '待主数据',
-      helper: '查看缺失项、审核和预检查',
-      tab: 'delivery'
-    }
-  ];
-});
-const healthTiles = computed(() => {
-  if (legacyProjectMode.value) {
-    return [
-      { label: '文件', value: formatCount(statistics.value?.fileCount), helper: formatBytes(statistics.value?.totalSizeBytes), tone: 'accent' },
-      { label: '数据质量', value: `${riskSignalCount.value > 0 ? 72 : 88}%`, helper: riskSignalCount.value > 0 ? '待治理' : '稳定', tone: riskSignalCount.value > 0 ? 'warning' : 'success' },
-      { label: '对象存储', value: '受控', helper: '按文件状态读取', tone: 'success' },
-      { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: `${formatCount(businessSummary.value.membersSummary.projectAdminCount)} 名管理员`, tone: 'accent' }
-    ];
-  }
-  return [
-    { label: '总体进度', value: `${Math.min(96, Math.max(18, masterDataCompletion.value + 18))}%`, helper: masterDataReady.value ? '可推进交付' : '主数据待确认', tone: masterDataReady.value ? 'success' : 'warning' },
-    { label: '数据质量', value: `${riskSignalCount.value > 0 ? 72 : 88}%`, helper: riskSignalCount.value > 0 ? '存在待治理项' : '暂无明显风险', tone: riskSignalCount.value > 0 ? 'warning' : 'success' },
-    { label: '合规性', value: masterDataReady.value ? '92%' : '64%', helper: masterDataReady.value ? '规则已建立' : '规则未完成', tone: masterDataReady.value ? 'success' : 'warning' },
-    { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: `${formatCount(businessSummary.value.membersSummary.projectAdminCount)} 名管理员`, tone: 'accent' }
-  ];
-});
+const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => [
+  { key: 'files', label: '文件治理', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '查看需要处理的问题', tab: 'files' },
+  { key: 'intake', label: '接入与同步', value: '查看进度', helper: '文件清点、对象化与校验记录', tab: 'intake' },
+  { key: 'settings', label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: '成员范围与项目设置', tab: 'settings' }
+]);
+const healthTiles = computed(() => [
+  { label: '项目进度', value: projectProgressLabel(businessSummary.value.projectProgressPercent), helper: '项目属性记录', tone: 'accent' },
+  { label: '治理问题', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '待核查问题数', tone: riskSignalCount.value > 0 ? 'warning' : 'default' },
+  { label: '对象存储', value: storageInventory.value ? formatCount(storageInventory.value.objectStoredFiles) : '待加载', helper: '已对象化文件', tone: 'default' },
+  { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: '统一项目访问范围', tone: 'default' }
+]);
 const riskReminderRows = computed(() => riskCards.value.slice(0, 3));
-const nextActionTab = computed<ProjectWorkspaceTab>(() => {
-  if (legacyProjectMode.value) {
-    if (riskSignalCount.value > 0) return { key: 'files', label: '文件管理', tab: 'files' };
-    if (bimReady.value) return { key: 'bim', label: 'BIM 协同', tab: 'bim' };
-    return { key: 'files', label: '文件管理', tab: 'files' };
-  }
-  if (!masterDataReady.value) return { key: 'master-data', label: '工程主数据', tab: 'master-data' };
-  if (riskSignalCount.value > 0) return { key: 'files', label: '文件管理', tab: 'files' };
-  return { key: 'delivery', label: '交付闭环', tab: 'delivery' };
-});
-const nextActionHeadline = computed(() => {
-  if (legacyProjectMode.value) {
-    if (riskSignalCount.value > 0) return '处理文件质量异常';
-    if (bimReady.value) return '查看 BIM 协同';
-    return '进入文件管理';
-  }
-  if (!masterDataReady.value) return '确认工程主数据，再进入交付闭环';
-  if (riskSignalCount.value > 0) return '先处理文件治理风险';
-  return '进入交付中心，检查缺失项和预检查';
-});
-const nextActionHelper = computed(() => {
-  if (legacyProjectMode.value) return '';
-  if (!masterDataReady.value) return '部位树、节点类型和交付物标准会影响缺失项计算，建议先完成确认。';
-  if (riskSignalCount.value > 0) return '文件指纹、专业、置信度等治理项会影响后续审核和归档质量。';
-  return '当前项目底座已具备，可以进入文档/图纸交付和档案目录 dry-run。';
-});
-const nextActionButtonText = computed(() => {
-  if (legacyProjectMode.value) {
-    if (riskSignalCount.value > 0) return '查看异常';
-    if (bimReady.value) return '进入 BIM';
-    return '打开文件';
-  }
-  if (!masterDataReady.value) return '确认主数据';
-  if (riskSignalCount.value > 0) return '处理文件治理';
-  return '进入交付闭环';
-});
-const healthDetailTab = computed<ProjectWorkspaceTab>(() => (
-  legacyProjectMode.value
-    ? { key: 'files', label: '文件管理', tab: 'files' }
-    : { key: 'master-data', label: '工程主数据', tab: 'master-data' }
-));
+const nextActionTab = computed<ProjectWorkspaceTab>(() => riskSignalCount.value > 0
+  ? { key: 'files', label: '文件治理', tab: 'files' }
+  : { key: 'intake', label: '接入与同步', tab: 'intake' });
+const nextActionHeadline = computed(() => riskSignalCount.value > 0 ? '查看待处理的文件问题' : '查看项目文件接入状态');
+const nextActionHelper = computed(() => '接入、同步和治理在这里管理，日常文件使用请进入项目协同。');
+const nextActionButtonText = computed(() => riskSignalCount.value > 0 ? '查看问题' : '查看接入进度');
+const healthDetailTab = computed<ProjectWorkspaceTab>(() => ({ key: 'files', label: '文件治理', tab: 'files' }));
 const masterDataSteps = computed(() => [
   {
     index: '1',
@@ -3358,7 +3206,7 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
   if (value === 'ownership' || value === 'master') return 'master-data';
   if (value === 'overview') return 'dashboard';
   if (value === 'scans' || value === 'mappings') return 'files';
-  if (value === 'contract' || value === 'delivery' || value === 'bim' || value === 'archive' || value === 'files' || value === 'master-data') {
+  if (value === 'progress' || value === 'intake' || value === 'settings' || value === 'contract' || value === 'delivery' || value === 'bim' || value === 'archive' || value === 'files' || value === 'master-data') {
     return value;
   }
   return 'dashboard';
@@ -3367,7 +3215,7 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
 function isWorkspaceTabAllowed(value: string | null | undefined) {
   const nextTab = normalizeWorkspaceTab(value);
   if (!legacyProjectMode.value) return true;
-  return ['dashboard', 'contract', 'files', 'bim'].includes(nextTab);
+  return ['dashboard', 'progress', 'intake', 'settings', 'contract', 'files', 'bim'].includes(nextTab);
 }
 
 function ensureAllowedWorkspaceTab(value: string | null | undefined) {
@@ -3433,10 +3281,16 @@ async function handleContractSaved(result: ProjectContractProfile) {
 
 function openBusinessProfileDialog() {
   if (!canEditBusinessProfile.value) {
-    ElMessage.warning('只有项目管理员可以维护项目经营信息。');
+    ElMessage.warning('当前账号没有修改项目属性的权限。');
     return;
   }
+  businessProfileEditVersion.value = businessProfile.value?.rowVersion ?? null;
   Object.assign(businessProfileForm, {
+    contractClientName: businessProfile.value?.contractClientName ?? null,
+    sourcePaymentProgressPercent: businessProfile.value?.sourcePaymentProgressPercent ?? null,
+    stagePaymentSummaryJson: businessProfile.value?.stagePaymentSummaryJson ?? null,
+    feishuRecordId: businessProfile.value?.feishuRecordId ?? null,
+    projectProgressPercent: businessSummary.value.projectProgressPercent,
     budgetAmount: businessSummary.value.budgetAmount,
     contractAmount: businessSummary.value.contractAmount,
     receivedAmount: businessSummary.value.receivedAmount,
@@ -3477,6 +3331,7 @@ async function saveProjectIdentity() {
 }
 
 async function saveBusinessProfile() {
+  if (!canEditBusinessProfile.value || businessProfileEditVersion.value === null) { ElMessage.warning('请刷新项目属性后再保存'); return; }
   const contractAmount = Number(businessProfileForm.contractAmount ?? 0);
   const receivedAmount = Number(businessProfileForm.receivedAmount ?? 0);
   if (contractAmount > 0 && receivedAmount > contractAmount) {
@@ -3487,6 +3342,12 @@ async function saveBusinessProfile() {
   businessProfileLoading.value = true;
   try {
     const result = await updateProjectBusinessProfile(projectId.value, {
+      expectedVersion: businessProfileEditVersion.value,
+      contractClientName: businessProfileForm.contractClientName ?? null,
+      sourcePaymentProgressPercent: businessProfileForm.sourcePaymentProgressPercent ?? null,
+      stagePaymentSummaryJson: businessProfileForm.stagePaymentSummaryJson ?? null,
+      feishuRecordId: businessProfileForm.feishuRecordId ?? null,
+      projectProgressPercent: businessProfileForm.projectProgressPercent ?? null,
       budgetAmount: businessProfileForm.budgetAmount ?? null,
       contractAmount: businessProfileForm.contractAmount ?? null,
       receivedAmount: businessProfileForm.receivedAmount ?? null,

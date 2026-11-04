@@ -513,78 +513,34 @@ const hermesEnabledRouteNames = new Set([
 ]);
 
 const primaryMenus = computed(() => {
+  const admin = (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN');
   const globalMenus: MenuItem[] = [
-    {
-      key: 'project-management',
-      label: '项目管理',
-      path: '/data-steward/catalog',
-      icon: 'OfficeBuilding'
-    },
-    {
-      key: 'asset-governance',
-      label: '资产治理',
-      path: '/data-steward/quality',
-      icon: 'DataBoard',
-      children: [
-        {
-          key: 'asset-quality',
-          label: '数据质量',
-          path: '/data-steward/quality',
-          icon: 'Warning'
-        },
-        {
-          key: 'asset-object-storage',
-          label: '对象存储',
-          path: '/data-steward/file-service',
-          icon: 'Box'
-        },
-        {
-          key: 'asset-scans',
-          label: '扫描任务',
-          path: '/data-steward/scans',
-          icon: 'Search'
-        },
-        {
-          key: 'asset-nonstandard',
-          label: '非标准资料治理',
-          path: '/data-steward/nonstandard-directories',
-          icon: 'FolderOpened'
-        },
-        ...((authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN') ? [{
-          key: 'single-file-read-repair',
-          label: '单文件读取修复',
-          path: '/admin/file-read-repairs',
-          icon: 'Connection'
-        }] : [])
-      ]
-    },
-    {
-      key: 'bim-collaboration',
-      label: 'BIM 协同',
-      path: '/bim-collaboration',
-      icon: 'Monitor'
-    }
+    { key: 'project-management', label: '项目管理', path: '/data-steward/catalog', icon: 'OfficeBuilding' }
   ];
-  globalMenus.push({
-    key: 'my-projects',
-    label: '我的项目',
-    path: '/data-steward/catalog',
-    icon: 'OfficeBuilding',
-    children: favoriteProjects.value.slice(0, 8).map((item) => ({
-      key: `favorite-project-${item.projectId}`,
-      label: item.name,
-      path: `/data-steward/assets/${item.projectId}`,
-      icon: 'FolderOpened'
+  if (admin) globalMenus.push({
+    key: 'asset-governance', label: '数据治理', path: '/data-steward/quality', icon: 'DataBoard',
+    children: [
+      { key: 'asset-quality', label: '问题清单', path: '/data-steward/quality', icon: 'Warning' },
+      { key: 'asset-object-storage', label: '对象存储与同步', path: '/data-steward/file-service', icon: 'Box' },
+      { key: 'asset-scans', label: '扫描记录', path: '/data-steward/scans', icon: 'Search' },
+      { key: 'asset-nonstandard', label: '资料规范', path: '/data-steward/nonstandard-directories', icon: 'FolderOpened' }
+    ]
+  });
+  if (favoriteProjects.value.length) globalMenus.push({
+    key: 'my-projects', label: '我的项目', path: '/data-steward/catalog', icon: 'OfficeBuilding',
+    children: favoriteProjects.value.slice(0, 8).map(item => ({
+      key: `favorite-project-${item.projectId}`, label: item.name,
+      path: `/data-steward/assets/${item.projectId}`, icon: 'FolderOpened'
     }))
   });
-  if (hasEmployeeManagementPermission()) {
-    globalMenus.push({
-      key: 'admin-center',
-      label: '管理中心',
-      path: '/admin/employees',
-      icon: 'User'
-    });
-  }
+  if (admin) globalMenus.push({
+    key: 'admin-center', label: '管理中心', path: '/admin/employees', icon: 'User',
+    children: [
+      { key: 'employees', label: '员工与项目成员', path: '/admin/employees', icon: 'User' },
+      { key: 'storage-diagnostics', label: '存储诊断', path: '/data-steward/storage-diagnostics', icon: 'Connection' },
+      { key: 'single-file-read-repair', label: '文件异常处理', path: '/admin/file-read-repairs', icon: 'Connection' }
+    ]
+  });
   return globalMenus;
 });
 
@@ -790,8 +746,11 @@ const shellCurrentLabel = computed(() => {
   if (routeName.value === 'data-steward-asset-detail') {
     const tab = typeof route.query.tab === 'string' ? route.query.tab : 'dashboard';
     const labels: Record<string, string> = {
-      dashboard: '项目启动台',
-      files: '文件管理',
+      dashboard: '总览与属性',
+      files: '文件治理',
+      progress: '项目进度',
+      intake: '接入与同步',
+      settings: '成员与设置',
       'master-data': '工程主数据',
       ownership: '工程主数据',
       delivery: '交付闭环',
@@ -848,8 +807,8 @@ const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
     return [
       {
         label: projectLabel,
-        to: shellCurrentLabel.value === '项目启动台' ? undefined : projectDashboardRoute.value ?? undefined,
-        current: shellCurrentLabel.value === '项目启动台'
+        to: shellCurrentLabel.value === '总览与属性' ? undefined : projectDashboardRoute.value ?? undefined,
+        current: shellCurrentLabel.value === '总览与属性'
       },
       { label: shellCurrentLabel.value, current: true }
     ];
@@ -867,8 +826,8 @@ const breadcrumbBackLabel = computed(() => {
   if (routeName.value === 'native-model-preview') return '文件管理';
   if (routeName.value === 'glandar-model-preview') return 'BIM 协同';
   if (!shellProject.value) return '项目管理';
-  if (shellCurrentLabel.value === '项目启动台') return '项目管理';
-  return '项目启动台';
+  if (shellCurrentLabel.value === '总览与属性') return '项目管理';
+  return '总览与属性';
 });
 
 const showHeaderProjectSelect = computed(() =>
@@ -896,7 +855,7 @@ const mobileNavItems = computed(() => {
     },
     {
       key: 'files',
-      label: '文件',
+      label: '治理',
       icon: FolderOpened,
       to: projectId
         ? { name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'files' } }
@@ -904,13 +863,13 @@ const mobileNavItems = computed(() => {
       active: routeName.value === 'data-steward-asset-detail' && route.query.tab === 'files'
     },
     {
-      key: 'bim',
-      label: 'BIM',
+      key: 'intake',
+      label: '同步',
       icon: Monitor,
       to: projectId
-        ? { name: 'bim-collaboration', query: { projectId } }
-        : { name: 'bim-collaboration' },
-      active: routeName.value === 'bim-collaboration' || modelViewerRouteNames.has(routeName.value)
+        ? { name: 'data-steward-asset-detail', params: { projectId }, query: { tab: 'intake' } }
+        : { name: 'data-steward-catalog', query: { selectProject: '1' } },
+      active: routeName.value === 'data-steward-asset-detail' && route.query.tab === 'intake'
     },
     {
       key: 'me',
@@ -984,7 +943,7 @@ function goBreadcrumbBack() {
     router.push({ name: 'data-steward-catalog' });
     return;
   }
-  if (shellCurrentLabel.value === '项目启动台') {
+  if (shellCurrentLabel.value === '总览与属性') {
     router.push({ name: 'data-steward-catalog' });
     return;
   }
