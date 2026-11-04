@@ -50,6 +50,21 @@ class ResumableNasInventoryReaderTest {
         }
         throw new AssertionError("did not finish");
     }
+    @Test void excludesOnlyTheVerifiedRootDocumentAndKeepsForeignOrNestedNames() {
+        var port=new MemoryPort();
+        port.tree.put("",List.of(file("项目属性.json",40),dir("nested")));
+        port.tree.put("nested",List.of(file("项目属性.json",40)));
+        var raw=new ResumableNasInventoryReader(port,Limits.defaults());
+        var reader=raw.excludingVerifiedSystemDocument(new Entry("项目属性.json",Kind.FILE,40,WHEN,hash("项目属性.json"),null));
+        var page=reader.next(ROOT,reader.begin(ROOT),20,()->false);
+        assertEquals(1,page.checkpoint().totals().files());
+        assertEquals(1,page.checkpoint().totals().excluded());
+        assertEquals("PROJECT_SYSTEM_DOCUMENT",page.entries().stream().filter(e->e.relativePath().equals("项目属性.json")).findFirst().orElseThrow().exclusionReason());
+        assertNull(page.entries().stream().filter(e->e.relativePath().equals("nested/项目属性.json")).findFirst().orElseThrow().exclusionReason());
+        assertEquals(2,raw.next(ROOT,raw.begin(ROOT),20,()->false).checkpoint().totals().files());
+        var wrongIdentity=raw.excludingVerifiedSystemDocument(new Entry("项目属性.json",Kind.FILE,40,WHEN,hash("foreign"),null));
+        assertEquals(2,wrongIdentity.next(ROOT,wrongIdentity.begin(ROOT),20,()->false).checkpoint().totals().files());
+    }
     @Test void recursivelyIncludesUnknownExtensionsZeroBytesAndEmptyDirectoriesButKeepsExclusionReasons() {
         var port = new MemoryPort();
         port.tree.put("", List.of(file("设计.zzz", 5), file("README", 3), file("备份.bak", 7), file("业务.db", 9),

@@ -76,6 +76,32 @@ class NasProjectProvisioningMysqlIntegrationTest {
     }
 
     @Test
+    void freezesAttributesInTheRealSharedProvisioningTransaction() {
+        migrate("117");
+        var harness=harness();
+        var adapter=sharedAdapter(harness.assets());
+        var metadata=new com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository(
+            new NamedParameterJdbcTemplate(dataSource),new ObjectMapper());
+        var attributes=new com.zhuoyu.delivery.shared.contract.nas.NasProjectAttributes("Property display name",
+            new java.math.BigDecimal("25.00"),new java.math.BigDecimal("100000.00"),"CNY","Client",null,null);
+        long owner=employee("Metadata owner");
+        var prepared=transaction().execute(ignored->{
+            var value=adapter.create(1L,"Metadata source folder","/isolated/nas/Metadata source folder",owner);
+            metadata.freeze(1L,value.projectId(),"a".repeat(64),"b".repeat(64),
+                com.zhuoyu.delivery.shared.contract.nas.NasProjectCreationKind.EXISTING_FOLDER,
+                metadata.normalize("Metadata source folder",attributes));
+            return value;
+        });
+        assertThat(jdbc.queryForObject("SELECT status FROM collab_project_spaces WHERE project_id=?",String.class,prepared.projectId())).isEqualTo("ACTIVE");
+        assertThat(jdbc.queryForObject("SELECT name FROM core_projects WHERE id=?",String.class,prepared.projectId())).isEqualTo("Property display name");
+        assertThat(jdbc.queryForObject("SELECT project_sequence_no FROM core_projects WHERE id=?",Integer.class,prepared.projectId())).isPositive();
+        assertThat(jdbc.queryForObject("SELECT profile_source FROM core_project_business_profiles WHERE project_id=?",String.class,prepared.projectId())).isEqualTo("NAS_PENDING");
+        assertThat(jdbc.queryForObject("SELECT state FROM data_nas_project_metadata_intents WHERE project_id=?",String.class,prepared.projectId())).isEqualTo("PENDING");
+        assertThat(jdbc.queryForObject("SELECT project_progress_percent FROM core_project_business_profiles WHERE project_id=?",java.math.BigDecimal.class,prepared.projectId())).isEqualByComparingTo("25");
+        verifyNoInteractions(harness.storage());
+    }
+
+    @Test
     @Order(1)
     void addsAnOptionalRealEmployeeReferenceWithoutRewritingLegacyProjectMetadata() {
         String columns = "id,code,name,industry_type,project_manager_name,status,created_at,updated_at,deleted";

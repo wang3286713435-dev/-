@@ -14,12 +14,20 @@ import static com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirecto
 public final class ResumableNasInventoryReader {
     private final PinnedDirectoryPort port;
     private final Limits limits;
+    private Entry verifiedSystemDocument;
     public ResumableNasInventoryReader(PinnedDirectoryPort port, Limits limits) {
         this.port = Objects.requireNonNull(port); this.limits = Objects.requireNonNull(limits);
         if (limits.maxPageEntries < 1 || limits.maxPageEntries > 500 || limits.maxDirectoryReads < 1 || limits.maxDirectoryReads > 128
             || limits.maxDepth < 1 || limits.maxDepth > 256 || limits.maxDirectoryChildren < 1 || limits.maxDirectoryChildren > 1_000_000) {
             throw new IllegalArgumentException("Invalid inventory limits");
         }
+    }
+    /** Per-quantum capability supplied only after the worker verifies the frozen project document. */
+    public ResumableNasInventoryReader excludingVerifiedSystemDocument(Entry expected) {
+        if(expected==null || !"项目属性.json".equals(expected.relativePath()) || expected.kind()!=Kind.FILE
+            || !hex(expected.identity()) || expected.sizeBytes()<1 || expected.sizeBytes()>16384)
+            throw new IllegalArgumentException("Invalid verified system document");
+        var copy=new ResumableNasInventoryReader(port,limits);copy.verifiedSystemDocument=expected;return copy;
     }
     public record Limits(int maxPageEntries, int maxDirectoryReads, int maxDepth, int maxDirectoryChildren) {
         public static Limits defaults() { return new Limits(500, 64, 128, 100_000); }
@@ -84,6 +92,9 @@ public final class ResumableNasInventoryReader {
                     if (!node.sameStore() && node.kind() != Kind.SYMBOLIC_LINK) throw new ReadFailure(Failure.CROSS_STORE);
                     String reason = exclusion(node);
                     String relative = frame.relativeDirectory.isEmpty() ? node.name() : frame.relativeDirectory + "/" + node.name();
+                    if(reason==null && verifiedSystemDocument!=null && relative.equals(verifiedSystemDocument.relativePath())
+                        && node.kind()==Kind.FILE && node.identity().equals(verifiedSystemDocument.identity())
+                        && node.sizeBytes()==verifiedSystemDocument.sizeBytes())reason="PROJECT_SYSTEM_DOCUMENT";
                     Entry entry = new Entry(relative, node.kind(), node.kind() == Kind.FILE ? node.sizeBytes() : 0,
                         node.modifiedAt(), node.identity(), reason);
                     digest = append(digest, entry.relativePath, entry.kind.name(), Long.toString(entry.sizeBytes),

@@ -34,6 +34,15 @@ public class NasRootAdmissionService {
     private final NasProjectProvisioningPort provisioner;
     private final TransactionTemplate transaction;
     private final boolean enabled;
+    private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata;
+    private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary metadataBoundary;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureMetadata(com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata,
+        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary boundary) {
+        this.metadata=metadata;this.metadataBoundary=boundary;
+    }
+
 
     public NasRootAdmissionService(NasProjectRootScanner scanner, NasRootAdmissionRepository repository,
         SystemRoleApplicationService roles, AuditLogApplicationService audit, PlatformTransactionManager manager,
@@ -131,7 +140,7 @@ public class NasRootAdmissionService {
         requireHandle(candidateHandle);
         if (request == null || request.expectedCandidateRowVersion() == null || request.expectedCandidateRowVersion() < 0
             || request.expectedRootRowVersion() == null || request.expectedRootRowVersion() < 0 || request.mode() == null
-            || request.createProject() == null
+            || request.createProject() == null || !request.isCreationOptionsValid()
             || request.projectManagerUserId() != null && request.projectManagerUserId() <= 0
             || !Boolean.TRUE.equals(request.createProject()) && request.projectManagerUserId() != null
             || Boolean.TRUE.equals(request.createProject()) && request.mode() != NasInitializationMode.INITIALIZE
@@ -139,11 +148,16 @@ public class NasRootAdmissionService {
             throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
         }
         roles.requireSuperAdmin(actor);
+        if(metadata==null && (request.creationKind()!=null || request.projectAttributes()!=null))
+            throw conflict("NAS_METADATA_NOT_CONFIGURED");
+        var values=metadata==null || !request.createProject()?null:
+            metadata.normalize(repository.require(actor,candidateHandle,false).name(),request.projectAttributes());
+        String metadataScope=request.creationKind()==null && request.projectAttributes()==null?"":":"+metadata.requestDigest(values,request.effectiveCreationKind());
         String scope = NasInitializationApplicationService.digest(candidateHandle + ":"
             + request.expectedCandidateRowVersion() + ":" + request.expectedRootRowVersion() + ":"
             + request.mode().name() + ":" + request.createProject() + ":"
             + (request.projectManagerUserId() == null ? "none" : request.projectManagerUserId().toString())
-            + ":" + NasInitializationApplicationService.digest(idempotencyKey));
+            + ":" + NasInitializationApplicationService.digest(idempotencyKey) + metadataScope);
         return inTransaction(actor, request.projectManagerUserId() == null ? List.of() : List.of(request.projectManagerUserId()), () -> {
             var candidate = repository.require(actor, candidateHandle, true);
             requireCurrent(candidate, scanner.scan());
@@ -155,7 +169,12 @@ public class NasRootAdmissionService {
                         || request.expectedRootRowVersion() != 0 || !"NEW_PROJECT".equals(repository.resolve(candidate).view().disposition())) {
                         throw conflict("NAS_INITIALIZATION_PREFLIGHT_BLOCKED");
                     }
+                    if(request.effectiveCreationKind()==com.zhuoyu.delivery.shared.contract.nas.NasProjectCreationKind.EMPTY_FOLDER) {
+                        try {metadataBoundary.requireEmpty(scanner.admitWorkerRoot(candidate.path(),candidate.identity(),candidate.handle()));}
+                        catch(com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure failure){throw conflict("NAS_METADATA_"+failure.reason().name());}
+                    }
                     var prepared = provisioner.create(actor, candidate.name(), candidate.path().toString(), request.projectManagerUserId());
+                    if(values!=null && prepared!=null)metadata.freeze(actor,prepared.projectId(),candidate.identity(),scope,request.effectiveCreationKind(),values);
                     var resolution = repository.resolve(candidate);
                     if (prepared == null || !resolution.view().canInitialize()
                         || !Long.valueOf(prepared.projectId()).equals(resolution.projectId())

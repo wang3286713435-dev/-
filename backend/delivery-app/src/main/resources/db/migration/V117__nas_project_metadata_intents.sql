@@ -1,0 +1,26 @@
+-- Creation-only durable intent; never backfills or writes an existing NAS directory.
+CREATE TABLE data_nas_project_metadata_intents (
+    project_id BIGINT NOT NULL PRIMARY KEY,
+    operation_id VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    creation_kind VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    root_identity_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    request_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    document_payload BLOB NOT NULL,
+    document_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    document_version BIGINT UNSIGNED NOT NULL,
+    document_updated_at TIMESTAMP(6) NOT NULL,
+    state VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'PENDING',
+    file_identity VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    size_bytes BIGINT UNSIGNED NULL,
+    failure_code VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    may_have_written BOOLEAN NOT NULL DEFAULT FALSE,
+    verified_at TIMESTAMP(6) NULL,
+    row_version BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uk_nas_metadata_operation (operation_id),
+    CONSTRAINT fk_nas_metadata_project FOREIGN KEY (project_id) REFERENCES core_projects(id),
+    CONSTRAINT ck_nas_metadata_state CHECK (state IN ('PENDING','VERIFIED','FAILED')),
+    CONSTRAINT ck_nas_metadata_kind CHECK (creation_kind IN ('EXISTING_FOLDER','EMPTY_FOLDER')),
+    CONSTRAINT ck_nas_metadata_size CHECK (OCTET_LENGTH(document_payload) BETWEEN 1 AND 16384)
+);

@@ -21,6 +21,8 @@ public class NasProjectIntakeWorkerConfiguration {
     @Bean NasProjectIntakeProcessor nasProjectIntakeProcessor(NasInitializationApplicationService initialization,
         NasInitializationRepository runs,NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,
         NasProjectRootScanner scanner,NasIntakeCanonicalPublisher publisher,NasGenerationContentSafetyVerifier safety,
+        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata,
+        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary metadataBoundary,
         StorageMigrationApplicationService objects,StorageService storage,ObjectMapper mapper,FileWorkGate gate,
         @Value("${delivery.nas.initialization.inventory.helper:}") String helper,
         @Value("${delivery.nas.initialization.inventory.helper-sha256:}") String helperSha,
@@ -34,6 +36,7 @@ public class NasProjectIntakeWorkerConfiguration {
         var processor=new NasProjectIntakeProcessor(initialization,runs,inventory,mappings,scanner,
             new ResumableNasInventoryReader(port,ResumableNasInventoryReader.Limits.defaults()),publisher,safety,objects,storage,mapper,Path.of(temporary),page,gate);
         processor.configureSourceRefresh(sourceRefresh);
+        processor.configureMetadata(metadata,metadataBoundary);
         return processor;
     }
     @Bean(destroyMethod="close") IntakePoller nasProjectIntakePoller(NasProjectIntakeProcessor processor) {return new IntakePoller(processor);}

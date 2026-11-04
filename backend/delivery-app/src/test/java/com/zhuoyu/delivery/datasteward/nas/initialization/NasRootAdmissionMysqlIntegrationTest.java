@@ -65,6 +65,8 @@ class NasRootAdmissionMysqlIntegrationTest {
         assertThat(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=110 ORDER BY installed_rank")).isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM core_users")).isEqualTo(users);
         assertThat(migrate("111")).isZero();
+        // Current run projections depend on V113; keep the V111 migration assertions above intact.
+        migrate("113");
     }
 
     @Test
@@ -259,7 +261,7 @@ class NasRootAdmissionMysqlIntegrationTest {
             Flyway.configure().dataSource(ds).locations("classpath:db/migration").target("111").load().migrate();
             var freshJdbc = new JdbcTemplate(ds);
             assertThat(freshJdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"))
-                .isEqualTo(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history ORDER BY installed_rank"));
+                .isEqualTo(jdbc.queryForList("SELECT version,checksum,success FROM flyway_schema_history WHERE CAST(version AS UNSIGNED)<=111 ORDER BY installed_rank"));
             assertThat(freshJdbc.queryForObject("SELECT COUNT(*) FROM data_nas_root_discoveries", Integer.class)).isZero();
         } finally { admin.execute("DROP DATABASE `" + fresh + "`"); }
     }
@@ -476,7 +478,9 @@ class NasRootAdmissionMysqlIntegrationTest {
         var after = service.preflight(1L, candidate.candidateHandle());
         assertThat(after.candidateRowVersion()).isEqualTo(1);
         assertThat(after.rootRowVersion()).isEqualTo(1);
-        assertThat(after.currentRun()).isEqualTo(run);
+        assertThat(after.currentRun()).usingRecursiveComparison().ignoringFields("deferred").isEqualTo(run);
+        assertThat(after.currentRun().deferred().available()).isTrue();
+        assertThat(after.currentRun().deferred().deferredFiles()).isZero();
     }
 
     @Test

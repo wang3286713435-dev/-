@@ -37,6 +37,14 @@ public final class NasProjectIntakeProcessor {
     private final int pageSize;
     private final FileWorkGate gate;
     private boolean sourceRefreshEnabled;
+    private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata;
+    private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary metadataBoundary;
+
+    void configureMetadata(com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository repository,
+        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary boundary) {
+        this.metadata=repository;this.metadataBoundary=boundary;
+    }
+
 
     public NasProjectIntakeProcessor(NasInitializationApplicationService initialization,NasInitializationRepository runs,
         NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,NasProjectRootScanner scanner,
@@ -82,13 +90,17 @@ public final class NasProjectIntakeProcessor {
             long epoch=inventory.epoch(initial.runHandle());
             AdmittedRoot admitted=source(()->scanner.admitWorkerRoot(Path.of(context.mapping.nasPath()),context.root.identity(),
                 initial.runHandle()+":"+context.root.latestGeneration()+":"+epoch));
+            // Ensure a failure has a durable run-visible record even before the first directory page.
+            if(metadata!=null && (context.phase==NasInitializationPhase.DISCOVER || context.phase==NasInitializationPhase.INVENTORY))
+                withLease(initial,(root,run)->inventory.loadOrCreate(initial,admitted,reader));
+            var activeReader=prepareMetadata(initial,admitted,context.root.projectId());
             switch(context.phase) {
                 case DISCOVER,INVENTORY -> {
                     var state=withLease(initial,(root,run)->inventory.loadOrCreate(initial,admitted,reader));
                     if(state.checkpoint().pass()==ResumableNasInventoryReader.Pass.COMPLETE) {
                         current.set(advance(initial,NasInitializationPhase.STABILIZE));
                     } else {
-                        var page=source(()->reader.next(admitted,state.checkpoint(),pageSize,Thread.currentThread()::isInterrupted));
+                        var page=source(()->activeReader.next(admitted,state.checkpoint(),pageSize,Thread.currentThread()::isInterrupted));
                         if(page.status()==ResumableNasInventoryReader.Status.INCOMPLETE) {
                             if(page.failure()==com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.Failure.DIRECTORY_CHANGED) {
                                 var nextRoot=new AdmittedRoot(initial.runHandle()+":"+context.root.latestGeneration()+":"+(epoch+1),
@@ -178,7 +190,7 @@ public final class NasProjectIntakeProcessor {
             String code=failure instanceof BusinessException business?business.getCode():"NAS_INTAKE_PROCESSING_FAILED";
             LOG.warn("NAS intake quantum stopped run={} code={}",lease.runHandle(),code);
             boolean temporary=Set.of("NAS_INITIALIZATION_SOURCE_BUSY","NAS_INITIALIZATION_SOURCE_TIMEOUT","NAS_INITIALIZATION_SOURCE_UNAVAILABLE",
-                "NAS_INTAKE_SOURCE_UNAVAILABLE").contains(code);
+                "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY").contains(code);
             try {withLease(lease,(root,run)->{
                 inventory.failure(lease.runHandle(),code,temporary);
                 if(temporary){runs.delay(lease,30);runs.yield(lease);}else runs.fail(lease);
@@ -187,6 +199,55 @@ public final class NasProjectIntakeProcessor {
             catch(BusinessException fenced) { /* Pause, cancel, revocation or expiry wins; never mutate a newer owner. */ }
         }
     }
+
+    ResumableNasInventoryReader prepareMetadata(NasInitializationLease lease,AdmittedRoot admitted,long project) {
+        if(metadata==null)return reader; // Compatible legacy wiring; production always configures this boundary.
+        var outcome=withLease(lease,(root,run)-> {
+            var intent=metadata.lock(project,root.identity());
+            if(intent==null)return new MetadataOutcome(null,null,null);
+            try {
+                if(intent.kind()==com.zhuoyu.delivery.shared.contract.nas.NasProjectCreationKind.EMPTY_FOLDER
+                    && !"VERIFIED".equals(intent.state())) {
+                    try {
+                        var existing=metadataBoundary.store().read(admitted,project,intent.operationId());
+                        if(!intent.sha256().equals(existing.sha256()))throw new com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure(
+                            com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure.Reason.EXISTING_CONTENT_CONFLICT);
+                    }catch(com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure missing) {
+                        if(missing.reason()!=com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure.Reason.METADATA_NOT_FOUND)throw missing;
+                        metadataBoundary.requireEmpty(admitted);
+                    }
+                }
+                com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataFileStore.WriteResult result;
+                if(intent.fileIdentity()!=null) {
+                    var existing=metadataBoundary.store().read(admitted,project,intent.operationId());
+                    if(!intent.sha256().equals(existing.sha256()) || !intent.fileIdentity().equals(existing.fileIdentity()))
+                        throw new com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure(
+                            com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure.Reason.EXISTING_CONTENT_CONFLICT);
+                    result=new com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataFileStore.WriteResult(
+                        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataFileStore.WriteStatus.ALREADY_PRESENT,
+                        existing.sha256(),existing.sizeBytes(),existing.fileIdentity());
+                } else result=metadataBoundary.store().createOrVerify(admitted,intent.document(),intent.operationId());
+                runs.requireLease(root,lease);
+                metadata.verified(intent,result);
+                return new MetadataOutcome(intent,result,null);
+            }catch(com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure failure) {
+                runs.requireLease(root,lease);
+                metadata.failed(intent,failure);
+                return new MetadataOutcome(intent,null,failure);
+            }
+        });
+        if(outcome.failure()!=null)throw NasInitializationRepository.conflict("NAS_METADATA_"+outcome.failure().reason().name());
+        if(outcome.intent()==null)return reader;
+        String[] identity=outcome.result().fileIdentity().split(":");
+        String nodeIdentity=NasInitializationApplicationService.digest("nas-intake-node-v1\0"+admitted.rootIdentity()+"\0"+identity[0]+"\0"+identity[1]);
+        return reader.excludingVerifiedSystemDocument(new ResumableNasInventoryReader.Entry(
+            com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataDocument.FILE_NAME,
+            com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.Kind.FILE,outcome.result().sizeBytes(),
+            java.time.Instant.EPOCH,nodeIdentity,"PROJECT_SYSTEM_DOCUMENT"));
+    }
+    private record MetadataOutcome(com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository.Intent intent,
+        com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataFileStore.WriteResult result,
+        com.zhuoyu.delivery.datasteward.nas.metadata.MetadataFailure failure) {}
 
     private NasInitializationLease advance(NasInitializationLease lease,NasInitializationPhase phase) {
         return withLease(lease,(root,run)->runs.checkpoint(root,lease,phase,run.progress(),""));
