@@ -51,6 +51,7 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
@@ -352,6 +353,7 @@ public class CollaborationApplicationService {
             || !validBoundTargetPath(projectId, targetPath)) {
             throw invalidWorkspace();
         }
+        boolean simpleMembership = projectAuthorization.usesSimpleProjectMembership();
         try {
             if (!webSessions.claimIfActive(
                 lobbyUser.webSessionId(),
@@ -374,6 +376,12 @@ public class CollaborationApplicationService {
                     committedReconciliation
                 );
             } catch (BusinessException activeEntryFailure) {
+                if (simpleMembership) {
+                    // Reconciliation must run first so removed members lose existing workspaces.
+                    // The central decision then distinguishes project denial from session failure.
+                    projectAuthorization.requireAllowed(account.id(), projectId, "COLLAB:ENTER:PROJECT", "PROJECT");
+                    throw activeEntryFailure;
+                }
                 if (!allowArchivedMessagesFallback) {
                     throw activeEntryFailure;
                 }
@@ -385,13 +393,24 @@ public class CollaborationApplicationService {
                 lobbyUser,
                 projectId,
                 targetPath,
-                allowArchivedMessagesFallback || archivedFallback
+                !simpleMembership && (allowArchivedMessagesFallback || archivedFallback)
             );
-            return committedReconciliation
-                ? boundWorkspaceTransactions.enterPrepared(command)
-                : boundWorkspaceTransactions.enterAtomically(command);
+            try {
+                return committedReconciliation
+                    ? boundWorkspaceTransactions.enterPrepared(command)
+                    : boundWorkspaceTransactions.enterAtomically(command);
+            } catch (BusinessException finalEntryFailure) {
+                if (simpleMembership) {
+                    // Membership can be revoked between preparation and the final locked check.
+                    projectAuthorization.requireAllowed(account.id(), projectId, "COLLAB:ENTER:PROJECT", "PROJECT");
+                }
+                throw finalEntryFailure;
+            }
         } catch (BusinessException exception) {
-            if ("FEATURE_DISABLED".equals(exception.getCode())) {
+            if ("FEATURE_DISABLED".equals(exception.getCode())
+                || (simpleMembership && exception.getStatus() == HttpStatus.FORBIDDEN
+                    && List.of("CORE_PROJECT_PERMISSION_FORBIDDEN", "CORE_PROJECT_ACCESS_DENIED_BY_EXCEPTION",
+                        "CORE_PERMISSION_DENIED_BY_EXCEPTION", "CORE_ACCOUNT_INACTIVE").contains(exception.getCode()))) {
                 throw exception;
             }
             throw invalidWorkspace();

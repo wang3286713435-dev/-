@@ -54,6 +54,8 @@ import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -716,6 +718,63 @@ class CollaborationApplicationServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting("code")
             .isEqualTo("COLLABORATION_SESSION_INVALID");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DEFAULT,false", "DEFAULT,true", "EXPLICIT,false", "EXPLICIT,true", "ATOMIC,false", "ATOMIC,true"})
+    void simpleMembershipDenialIsNeverReplacedByMessagingOrSessionFailure(String entry, boolean messagesEnabled) {
+        messagingProperties.setEnabled(messagesEnabled);
+        when(projectAuthorization.usesSimpleProjectMembership()).thenReturn(true);
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenThrow(new BusinessException(
+            "CORE_PROJECT_NOT_FOUND", "当前项目不存在或无权访问", org.springframework.http.HttpStatus.NOT_FOUND));
+        var denial = new BusinessException("CORE_PROJECT_PERMISSION_FORBIDDEN", "无权访问该项目",
+            org.springframework.http.HttpStatus.FORBIDDEN);
+        doThrow(denial).when(projectAuthorization).requireAllowed(7L, 503L, "COLLAB:ENTER:PROJECT", "PROJECT");
+        var lobby = new CollaborationWebAuthDtos.LobbyUser(7L, UserAccountType.COMPANY,
+            WEB_SESSION_ID, ACCOUNT_AUTH_VERSION, NOW.plusSeconds(3600));
+
+        assertThatThrownBy(() -> {
+            switch (entry) {
+                case "DEFAULT" -> service.enterBoundProject(lobby, 503L);
+                case "EXPLICIT" -> service.enterBoundProject(lobby, 503L, "/p/503/messages");
+                case "ATOMIC" -> service.enterBoundProjectAtomically(lobby, 503L, "/p/503/messages");
+                default -> throw new IllegalArgumentException(entry);
+            }
+        }).isSameAs(denial);
+        verify(archivedProjectReads, never()).findArchivedMessageWorkspace(503L, 7L);
+        if (entry.equals("ATOMIC")) verify(teamReconciliation).reconcileMember(503L, 7L);
+        else verify(teamReconciliation).reconcileMemberCommitted(503L, 7L);
+        assertThat(workspaceSessions.findActiveBound(WEB_SESSION_ID, 7L, ACCOUNT_AUTH_VERSION, 503L, NOW)).isEmpty();
+    }
+
+    @Test
+    void simpleRevocationBetweenEntryChecksCannotFallBackToMessages() {
+        messagingProperties.setEnabled(false);
+        when(projectAuthorization.usesSimpleProjectMembership()).thenReturn(true);
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project()).thenThrow(new BusinessException(
+            "CORE_PROJECT_NOT_FOUND", "成员已移除", org.springframework.http.HttpStatus.NOT_FOUND));
+        var denial = new BusinessException("CORE_PROJECT_PERMISSION_FORBIDDEN", "无权访问该项目",
+            org.springframework.http.HttpStatus.FORBIDDEN);
+        doThrow(denial).when(projectAuthorization).requireAllowed(7L, 503L, "COLLAB:ENTER:PROJECT", "PROJECT");
+        var lobby = new CollaborationWebAuthDtos.LobbyUser(7L, UserAccountType.COMPANY,
+            WEB_SESSION_ID, ACCOUNT_AUTH_VERSION, NOW.plusSeconds(3600));
+        assertThatThrownBy(() -> service.enterBoundProject(lobby, 503L)).isSameAs(denial);
+        verify(archivedProjectReads, never()).findArchivedMessageWorkspace(503L, 7L);
+        assertThat(workspaceSessions.findActiveBound(WEB_SESSION_ID, 7L, ACCOUNT_AUTH_VERSION, 503L, NOW)).isEmpty();
+    }
+
+    @Test
+    void simpleActiveMemberCanEnterWhileMessagingIsDisabled() {
+        messagingProperties.setEnabled(false);
+        when(projectAuthorization.usesSimpleProjectMembership()).thenReturn(true);
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        var lobby = new CollaborationWebAuthDtos.LobbyUser(7L, UserAccountType.COMPANY,
+            WEB_SESSION_ID, ACCOUNT_AUTH_VERSION, NOW.plusSeconds(3600));
+        assertThat(service.enterBoundProject(lobby, 503L).projectId()).isEqualTo(503L);
+        verify(archivedProjectReads, never()).findArchivedMessageWorkspace(503L, 7L);
     }
 
     @Test
