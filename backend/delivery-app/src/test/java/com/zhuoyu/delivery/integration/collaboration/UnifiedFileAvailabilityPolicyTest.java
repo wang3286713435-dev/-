@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Test;
 
 class UnifiedFileAvailabilityPolicyTest {
 
+    @Test void sixOfficeFormatsExposeConversionOnlyAfterObjectification() {
+        for (String extension : java.util.List.of("doc","docx","xls","xlsx","ppt","pptx")) {
+            assertThat(resolve("SOURCE_ACTIVE","ARCHIVE_ONLY","OBJECT_STORED",0,"fixture."+extension))
+                .isEqualTo(FileAvailabilityReason.AVAILABLE);
+            assertThat(resolve("SOURCE_ACTIVE","ACTIVE","NAS_ONLY",0,"fixture."+extension))
+                .isEqualTo(FileAvailabilityReason.NOT_OBJECTIFIED);
+        }
+    }
+
     @Test void archiveOnlyContentCannotBecomePreviewableThroughALegacyMimeLabel() {
         assertThat(resolve("SOURCE_ACTIVE","ARCHIVE_ONLY","OBJECT_STORED",0,"script.pdf","application/pdf"))
             .isEqualTo(FileAvailabilityReason.UNSUPPORTED_PREVIEW);

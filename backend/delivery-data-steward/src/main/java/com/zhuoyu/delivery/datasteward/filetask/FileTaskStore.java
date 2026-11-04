@@ -16,7 +16,8 @@ public interface FileTaskStore {
     enum TaskType {
         DIRECTORY_COPY,
         ZIP,
-        BATCH
+        BATCH,
+        OFFICE_PREVIEW
     }
 
     enum ResourceType {
@@ -305,7 +306,7 @@ public interface FileTaskStore {
             String targetName,
             Long expectedTargetRowVersion
         ) {
-            if (taskType == TaskType.ZIP) {
+            if (taskType == TaskType.ZIP || taskType == TaskType.OFFICE_PREVIEW) {
                 if (actionCode != null || targetDirectoryId != null || targetName != null
                     || expectedTargetRowVersion != null) {
                     throw new IllegalArgumentException("ZIP tasks cannot define a target");

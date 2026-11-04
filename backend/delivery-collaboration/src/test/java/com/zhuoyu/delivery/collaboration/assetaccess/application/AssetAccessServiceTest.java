@@ -570,6 +570,33 @@ class AssetAccessServiceTest {
         assertThat(opened.contentType()).isEqualTo("application/pdf");
     }
 
+    @Test void officePreviewTicketFreezesArtifactAfterWorkspaceAuthorization() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(workspaceAccess.requireAccess(PROJECT_ID, WORKSPACE_TOKEN, FILE_PREVIEW)).thenReturn(context);
+        when(contentGateway.resolveCurrent(PROJECT_ID, 88L)).thenReturn(target);
+        when(contentGateway.prepareOfficePreview(target, 7L)).thenReturn(Optional.of(901L));
+        when(sessions.insert(any())).thenReturn(301L);
+        service.issueCurrent(PROJECT_ID, 88L, AssetAccessSession.Action.PREVIEW, WORKSPACE_TOKEN);
+        verify(sessions).bindOfficeArtifact(301L, 901L);
+        verify(contentGateway, never()).open(target);
+    }
+
+    @Test void officeOpenRechecksAuthorizationThenReadsOnlyFrozenArtifact() {
+        var target = new AssetAccessSession.RevisionTarget(PROJECT_ID, 88L, 12L, "abc");
+        when(sessions.findActive(any(TokenDigest.class), org.mockito.ArgumentMatchers.eq(NOW)))
+            .thenReturn(Optional.of(storedSession(AssetAccessSession.Action.PREVIEW, target)));
+        when(workspaceAccess.requireSessionAccess(101L, 7L, PROJECT_ID, 81L, 4L, FILE_PREVIEW)).thenReturn(context);
+        when(sessions.findOfficeArtifact(301L)).thenReturn(Optional.of(901L));
+        when(contentGateway.openPreview(target, 901L)).thenReturn(new AssetContentGateway.OpenedContent(
+            PROJECT_ID, 88L, "preview.pdf", "application/pdf", 4L, new ByteArrayResource(new byte[]{1,2,3,4})));
+        var opened=service.open("office-handle");
+        assertThat(opened.dispositionType()).isEqualTo("inline");
+        verify(contentGateway,never()).open(target);
+        var order=inOrder(workspaceAccess,contentGateway);
+        order.verify(workspaceAccess).requireSessionAccess(101L, 7L, PROJECT_ID, 81L, 4L, FILE_PREVIEW);
+        order.verify(contentGateway).openPreview(target,901L);
+    }
+
     private AssetAccessSession storedSession(
         AssetAccessSession.Action action,
         AssetAccessSession.Target target

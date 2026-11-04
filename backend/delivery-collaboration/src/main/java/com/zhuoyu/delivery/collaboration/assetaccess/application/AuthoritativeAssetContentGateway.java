@@ -43,6 +43,32 @@ public class AuthoritativeAssetContentGateway implements AssetContentGateway {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    private com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService office;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureOffice(ObjectProvider<com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService> provider) {
+        office = provider.getIfAvailable();
+    }
+
+    @Override
+    public java.util.Optional<Long> prepareOfficePreview(AssetAccessSession.Target target, long userId) {
+        if (!(target instanceof AssetAccessSession.RevisionTarget revisionTarget)) return java.util.Optional.empty();
+        requireFile(target.projectId(), target.fileId());
+        var revision = revisions.requireRevision(target.projectId(), target.fileId(), revisionTarget.revisionId());
+        if (!com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService.supports(revision.originalName())) return java.util.Optional.empty();
+        if (office == null) throw new BusinessException("OFFICE_PREVIEW_UNAVAILABLE", "Office预览服务尚未启用。", HttpStatus.SERVICE_UNAVAILABLE);
+        return java.util.Optional.of(office.prepare(target.projectId(), target.fileId(), revisionTarget.revisionId(), target.checksum(), userId));
+    }
+
+    @Override
+    public OpenedContent openPreview(AssetAccessSession.Target target, Long artifactId) {
+        if (artifactId == null) return open(target);
+        requireFile(target.projectId(), target.fileId());
+        if (office == null || !(target instanceof AssetAccessSession.RevisionTarget revision)) throw resourceNotFound();
+        var opened = office.open(artifactId, target.projectId(), target.fileId(), revision.revisionId(), revision.checksum());
+        return new OpenedContent(target.projectId(), target.fileId(), "preview.pdf", "application/pdf", opened.contentLength(), opened.resource());
+    }
+
     @Override
     public AssetAccessSession.Target resolveCurrent(Long projectId, Long fileId) {
         FileResourceResponse file = requireFile(projectId, fileId);

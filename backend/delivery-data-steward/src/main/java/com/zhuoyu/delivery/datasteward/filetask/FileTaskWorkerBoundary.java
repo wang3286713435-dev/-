@@ -110,6 +110,18 @@ public class FileTaskWorkerBoundary {
         this.leaseTokens = Objects.requireNonNull(leaseTokens, "leaseTokens");
     }
 
+    private OfficePreviewTaskPort officePreviews;
+
+    @Autowired
+    public void configureOfficePreview(org.springframework.beans.factory.ObjectProvider<OfficePreviewTaskPort> previews) {
+        this.officePreviews = previews.getIfAvailable();
+    }
+
+    public Optional<RunResult> runNextOfficePreview(String leaseOwner) {
+        return officePreviews == null ? Optional.empty()
+            : runNextItems(TaskType.OFFICE_PREVIEW, leaseOwner, officePreviews::convert, false);
+    }
+
     public Optional<RunResult> runNextBatch(String leaseOwner) {
         return runNextItems(TaskType.BATCH, leaseOwner, batches::execute, false);
     }

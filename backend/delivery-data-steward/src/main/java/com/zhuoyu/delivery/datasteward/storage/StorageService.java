@@ -1642,6 +1642,65 @@ public class StorageService implements ObjectificationReadPort {
         return normalized;
     }
 
+    /** The caller commits the exact key to its attempt ledger before any object write. */
+    public String officePreviewBucket() { return defaultBucket("MINIO"); }
+
+    public ObjectWriteResult writeOfficePreview(String bucket, String key, byte[] pdf, String checksum) {
+        if (!officePreviewBucket().equals(bucket) || !key.matches("office-preview/[0-9a-f]{64}/[1-9][0-9]*\\.pdf")
+            || pdf.length < 8 || pdf.length > 100_000_000 || !isSha256(checksum)
+            || !checksum.equals(sha256Bytes(pdf))) {
+            throw new IllegalArgumentException("Invalid planned Office artifact");
+        }
+        var provider = providerFor("MINIO");
+        try (var input = new java.io.ByteArrayInputStream(pdf)) {
+            var versioning = provider.client().getBucketVersioning(GetBucketVersioningArgs.builder().bucket(bucket).build());
+            if (versioning == null || versioning.status() != VersioningConfiguration.Status.ENABLED)
+                throw new IllegalStateException("Office artifact bucket requires versioning");
+            var write = provider.client().putObject(PutObjectArgs.builder().bucket(bucket).object(key)
+                .contentType("application/pdf").stream(input, pdf.length, -1).build());
+            String version = text(write.versionId());
+            if (version == null) throw new IllegalStateException("Office artifact bucket requires versioning");
+            var stat = provider.client().statObject(statObjectArgs(bucket, key, version));
+            if (stat.size() != pdf.length || !version.equals(text(stat.versionId())))
+                throw new IllegalStateException("Office artifact version mismatch");
+            // Read back the exact version, not the mutable current object key.
+            try (var stored = provider.client().getObject(GetObjectArgs.builder().bucket(bucket).object(key).versionId(version).build())) {
+                if (!checksum.equals(sha256Bytes(stored.readNBytes(pdf.length + 1))))
+                    throw new IllegalStateException("Office artifact checksum mismatch");
+            }
+            return new ObjectWriteResult("MINIO", bucket, key, stat.etag(), checksum, "application/pdf",
+                (long) pdf.length, checksum, Instant.now(), version);
+        } catch (Exception failure) {
+            throw new BusinessException("OFFICE_ARTIFACT_WRITE_FAILED", "Office预览写入失败。", HttpStatus.PRECONDITION_FAILED);
+        }
+    }
+
+    public StoredResource openOfficePreview(String bucket, String key, String version, String checksum, long size) {
+        if (!officePreviewBucket().equals(bucket) || key == null
+            || !key.matches("office-preview/[0-9a-f]{64}/[1-9][0-9]*\\.pdf")
+            || text(version) == null || !isSha256(checksum) || size < 8 || size > 100_000_000)
+            throw new BusinessException("OFFICE_ARTIFACT_UNAVAILABLE", "Office预览暂不可用。", HttpStatus.CONFLICT);
+        try {
+            var client = providerFor("MINIO").client();
+            var stat = client.statObject(statObjectArgs(bucket, key, version));
+            if (stat.size() != size || !version.equals(text(stat.versionId()))) throw new IllegalStateException();
+            byte[] bytes;
+            try (var input = client.getObject(GetObjectArgs.builder().bucket(bucket).object(key).versionId(version).build())) {
+                bytes = input.readNBytes(Math.toIntExact(size + 1));
+            }
+            if (bytes.length != size || !checksum.equals(sha256Bytes(bytes))) throw new IllegalStateException();
+            return new StoredResource(new org.springframework.core.io.ByteArrayResource(bytes), "application/pdf", size,
+                "MINIO", "OBJECT_STORED", "OFFICE_PDF", false, null, "HEALTHY", true, null);
+        } catch (Exception failure) {
+            throw new BusinessException("OFFICE_ARTIFACT_UNAVAILABLE", "Office预览暂不可用。", HttpStatus.CONFLICT);
+        }
+    }
+
+    private static String sha256Bytes(byte[] bytes) {
+        try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
     public ObjectWriteResult writeDerivedObject(
         String checksum,
         String contentType,

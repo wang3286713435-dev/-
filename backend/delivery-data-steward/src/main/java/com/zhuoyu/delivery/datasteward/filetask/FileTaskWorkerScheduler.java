@@ -30,5 +30,6 @@ public class FileTaskWorkerScheduler {
         worker.runNextDirectoryCopy(leaseOwner);
         worker.runNextBatch(leaseOwner);
         worker.runNextZip(leaseOwner);
+        worker.runNextOfficePreview(leaseOwner);
     }
 }

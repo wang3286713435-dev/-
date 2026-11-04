@@ -27,6 +27,9 @@ final class UnifiedFileAvailabilityPolicy {
             return FileAvailabilityReason.AVAILABLE;
         }
         if ("OBJECT_STORED".equalsIgnoreCase(storageState)) {
+            // This exposes the controlled asynchronous conversion action, not a ready PDF claim.
+            if (com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService.supports(fileName))
+                return FileAvailabilityReason.AVAILABLE;
             if ("ARCHIVE_ONLY".equalsIgnoreCase(processStatus)) return FileAvailabilityReason.UNSUPPORTED_PREVIEW;
             return supportsNativePreview(fileName, mimeType)
                 ? FileAvailabilityReason.AVAILABLE

@@ -27,6 +27,20 @@ public class JdbcAssetAccessSessionRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    public void bindOfficeArtifact(Long sessionId, Long artifactId) {
+        int changed = jdbcTemplate.update("""
+            UPDATE collab_asset_access_sessions SET office_preview_artifact_id=:artifact
+            WHERE id=:id AND action_code='PREVIEW' AND revision_id IS NOT NULL AND office_preview_artifact_id IS NULL
+            """, new MapSqlParameterSource("id",sessionId).addValue("artifact",artifactId));
+        if (changed != 1) throw new IllegalStateException("Office preview ticket binding failed");
+    }
+
+    public Optional<Long> findOfficeArtifact(Long sessionId) {
+        var rows = jdbcTemplate.query("SELECT office_preview_artifact_id FROM collab_asset_access_sessions WHERE id=:id",
+            new MapSqlParameterSource("id",sessionId), (rs,n) -> rs.getObject(1,Long.class));
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.getFirst());
+    }
+
     public Long insert(AssetAccessSession.New session) {
         var keyHolder = new GeneratedKeyHolder();
         boolean revisionTarget = session.target() instanceof AssetAccessSession.RevisionTarget;

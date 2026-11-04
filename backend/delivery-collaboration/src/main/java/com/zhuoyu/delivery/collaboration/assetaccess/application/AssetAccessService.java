@@ -166,7 +166,9 @@ public class AssetAccessService {
         }
         AssetContentGateway.OpenedContent opened;
         try {
-            opened = contentGateway.open(session.target());
+            Long officeArtifact = sessions.findOfficeArtifact(session.id()).orElse(null);
+            opened = officeArtifact == null ? contentGateway.open(session.target())
+                : contentGateway.openPreview(session.target(), officeArtifact);
         } catch (BusinessException exception) {
             sessions.revokeById(session.id(), now);
             throw exception;
@@ -296,8 +298,10 @@ public class AssetAccessService {
         }
         workspaceAccess.requireResourceProject(context, target.projectId());
         requireModelDownloadPermission(context, action, target);
+        Long officeArtifact = null;
         if (action == AssetAccessSession.Action.PREVIEW) {
-            verifyPreviewable(target);
+            officeArtifact = contentGateway.prepareOfficePreview(target, context.userId()).orElse(null);
+            if (officeArtifact == null) verifyPreviewable(target);
         } else {
             contentGateway.verifyReadable(target);
         }
@@ -312,7 +316,7 @@ public class AssetAccessService {
             );
         }
         String handle = tokenCodec.randomToken();
-        sessions.insert(new AssetAccessSession.New(
+        Long issuedSessionId = sessions.insert(new AssetAccessSession.New(
             new TokenDigest(tokenCodec.sha256(handle)),
             context.workspaceSessionId(),
             context.userId(),
@@ -328,6 +332,7 @@ public class AssetAccessService {
             target,
             expiresAt
         ));
+        if (officeArtifact != null) sessions.bindOfficeArtifact(issuedSessionId, officeArtifact);
         audit.record(
             context.projectId(),
             context.userId(),

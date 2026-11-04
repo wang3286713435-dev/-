@@ -806,6 +806,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         return switch (task.taskType()) {
             case DIRECTORY_COPY -> FileAction.COPY;
             case ZIP -> FileAction.ZIP;
+            case OFFICE_PREVIEW -> FileAction.PREVIEW;
             case BATCH -> batchFileAction(task.actionCode());
         };
     }
