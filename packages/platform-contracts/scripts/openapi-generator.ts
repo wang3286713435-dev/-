@@ -104,6 +104,20 @@ const NAS_INITIALIZATION_SCHEMA_NAMES = [
   'NasProjectInitializationBatch', 'NasProjectInitializationBatchRequest'
 ] as const;
 
+const NAS_COPY_CLEANUP_SCHEMA_NAMES = [
+  'NasCopyCleanupPlanRequest', 'NasCopyCleanupCommandRequest', 'NasCopyCleanupPauseRequest',
+  'NasCopyCleanupPlanItem', 'NasCopyCleanupItemCounts', 'NasCopyCleanupPlanSummary', 'NasCopyCleanupPlanResult',
+  'NasCopyCleanupCommandReceipt', 'NasCopyCleanupCommandResult'
+] as const;
+
+const NAS_COPY_CLEANUP_OPERATIONS = [
+  ['/plans', 'post', 'prepareNasCopyCleanupPlan'],
+  ['/plans/{planHandle}', 'get', 'getNasCopyCleanupPlan'],
+  ['/plans/{planHandle}:execute', 'post', 'executeNasCopyCleanupPlan'],
+  ['/plans/{planHandle}:pause', 'post', 'pauseNasCopyCleanupPlan'],
+  ['/plans/{planHandle}:retry', 'post', 'retryNasCopyCleanupPlan']
+] as const;
+
 const PRIVATE_NAS_FIELDS = new Set([
   'sourcepath', 'naspath', 'mappingid', 'identitydigest', 'authorityidentitydigest', 'rootidentitydigest',
   'leasetoken', 'leasetokendigest', 'objectkey', 'bucket', 'bucketname', 'storageuri', 'workerhandle'
@@ -726,6 +740,41 @@ export function renderNasInitializationContracts(document: OpenApiDocument): str
   for (const name of NAS_INITIALIZATION_SCHEMA_NAMES) visit(schemas[name]!, name);
   return ['// Generated from the backend OpenAPI document. Do not edit by hand.', '',
     ...NAS_INITIALIZATION_SCHEMA_NAMES.map(name => renderNamedSchema(name, schemas[name]!))].join('\n').trimEnd() + '\n';
+}
+
+export function renderNasCopyCleanupContracts(document: OpenApiDocument): string {
+  const schemas = document.components?.schemas ?? {};
+  const missing = NAS_COPY_CLEANUP_SCHEMA_NAMES.filter(name => !schemas[name]);
+  if (missing.length) throw new Error(`OpenAPI is missing NAS copy cleanup schemas: ${missing.join(', ')}`);
+  const privateFields = new Set([...PRIVATE_NAS_FIELDS, 'physicalversion', 'versionid', 'etag', 'providerdigest',
+    'sourceuridigest', 'sourcepathdigest', 'intentdigest', 'commandid', 'executiontokendigest']);
+  const visit = (schema: OpenApiSchema): void => {
+    for (const [field, value] of Object.entries(schema.properties ?? {})) {
+      if (privateFields.has(field.toLowerCase())) throw new Error(`private NAS copy cleanup field: ${field}`);
+      visit(value);
+    }
+    if (schema.items) visit(schema.items);
+    for (const variant of [...schema.allOf ?? [], ...schema.anyOf ?? [], ...schema.oneOf ?? []]) visit(variant);
+    if (schema.additionalProperties && typeof schema.additionalProperties === 'object') visit(schema.additionalProperties);
+    if (schema.$ref && !(NAS_COPY_CLEANUP_SCHEMA_NAMES as readonly string[]).includes(localSchemaReferenceName(schema.$ref)))
+      throw new Error('private NAS copy cleanup field: unexpected schema reference');
+  };
+  for (const name of NAS_COPY_CLEANUP_SCHEMA_NAMES) visit(schemas[name]!);
+  return ['// Generated from the backend OpenAPI document. Do not edit by hand.', '',
+    ...NAS_COPY_CLEANUP_SCHEMA_NAMES.map(name => renderNamedSchema(name, schemas[name]!))].join('\n').trimEnd() + '\n';
+}
+
+export function assertNasCopyCleanupOperations(document: OpenApiDocument): void {
+  const base = '/api/data-steward/storage-copy-cleanup';
+  for (const [suffix, method, expected] of NAS_COPY_CLEANUP_OPERATIONS) {
+    const operation = document.paths?.[base + suffix]?.[method];
+    if (operation?.operationId !== expected) throw new Error(`NAS copy cleanup operation drift: ${method.toUpperCase()} ${base + suffix}`);
+    if (method !== 'post') continue;
+    const parameters = operation.parameters?.map(parameter => resolveOpenApiParameter(document, parameter, new Set())) ?? [];
+    if (!parameters.some(parameter => parameter.in === 'header' && parameter.name?.toLowerCase() === 'idempotency-key'
+      && parameter.required && parameter.schema?.type === 'string')) throw new Error('NAS copy cleanup requires Idempotency-Key');
+    if (!operation.requestBody?.required) throw new Error('NAS copy cleanup requires a command body');
+  }
 }
 
 export function assertNasInitializationOperations(document: OpenApiDocument): void {

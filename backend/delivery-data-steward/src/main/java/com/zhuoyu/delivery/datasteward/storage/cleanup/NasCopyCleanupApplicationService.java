@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,14 @@ public class NasCopyCleanupApplicationService {
     private final AuditLogApplicationService audit;
     private final Clock clock;
     private final FileWorkGate gate;
+
+    @Autowired
+    public NasCopyCleanupApplicationService(NamedParameterJdbcTemplate jdbc, NasCopyCleanupProperties properties,
+        SystemRoleApplicationService roles, ProjectAccessApplicationService projects, AuthorizationMutationLockService locks,
+        NasGenerationContentSafetyVerifier verifier, NasCopyCleanupObjectPort objects, AuditLogApplicationService audit,
+        FileWorkGate gate) {
+        this(jdbc, properties, roles, projects, locks, verifier, objects, audit, Clock.systemUTC(), gate);
+    }
 
     public NasCopyCleanupApplicationService(NamedParameterJdbcTemplate jdbc, NasCopyCleanupProperties properties,
         SystemRoleApplicationService roles, ProjectAccessApplicationService projects, AuthorizationMutationLockService locks,

@@ -13,6 +13,7 @@ import {
   assertFileDeliveryOperations,
   assertBimLwViewerOperations,
   assertNasInitializationOperations,
+  assertNasCopyCleanupOperations,
   renderCollaborationContracts,
   renderProjectContractContracts,
   renderResumableUploadContracts,
@@ -20,6 +21,7 @@ import {
   renderBimLwViewerContracts,
   renderUnifiedFileContracts,
   renderNasInitializationContracts,
+  renderNasCopyCleanupContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
 
@@ -29,7 +31,15 @@ if (!response.ok) {
   throw new Error(`OpenAPI request failed with HTTP ${response.status}`);
 }
 const document = await response.json() as OpenApiDocument;
-const { values } = parseArgs({ options: { 'nas-initialization-only': { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: {
+  'nas-initialization-only': { type: 'boolean', default: false },
+  'nas-copy-cleanup-only': { type: 'boolean', default: false }
+} });
+if (values['nas-copy-cleanup-only']) {
+  assertNasCopyCleanupOperations(document);
+  await writeFile(resolve('src/generated/nas-copy-cleanup-contracts.ts'), renderNasCopyCleanupContracts(document), 'utf8');
+  process.exit(0);
+}
 if (values['nas-initialization-only']) {
   assertNasInitializationOperations(document);
   await writeFile(resolve('src/generated/nas-initialization-contracts.ts'), renderNasInitializationContracts(document), 'utf8');
@@ -45,6 +55,10 @@ assertResumableUploadOperations(document);
 assertFileDeliveryOperations(document);
 assertBimLwViewerOperations(document);
 assertNasInitializationOperations(document);
+if (document.paths?.['/api/data-steward/storage-copy-cleanup/plans']) {
+  assertNasCopyCleanupOperations(document);
+  await writeFile(resolve('src/generated/nas-copy-cleanup-contracts.ts'), renderNasCopyCleanupContracts(document), 'utf8');
+}
 const unifiedFileContracts = renderUnifiedFileContracts(document);
 const collaborationContracts = renderCollaborationContracts(document);
 const projectContractContracts = renderProjectContractContracts(document);

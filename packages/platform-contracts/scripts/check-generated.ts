@@ -13,6 +13,7 @@ import {
   assertFileDeliveryOperations,
   assertBimLwViewerOperations,
   assertNasInitializationOperations,
+  assertNasCopyCleanupOperations,
   renderCollaborationContracts,
   renderProjectContractContracts,
   renderResumableUploadContracts,
@@ -20,6 +21,7 @@ import {
   renderBimLwViewerContracts,
   renderUnifiedFileContracts,
   renderNasInitializationContracts,
+  renderNasCopyCleanupContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
 
@@ -29,7 +31,19 @@ if (!response.ok) {
   throw new Error(`OpenAPI request failed with HTTP ${response.status}`);
 }
 const document = await response.json() as OpenApiDocument;
-const { values } = parseArgs({ options: { 'nas-initialization-only': { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: {
+  'nas-initialization-only': { type: 'boolean', default: false },
+  'nas-copy-cleanup-only': { type: 'boolean', default: false }
+} });
+async function checkCleanup(): Promise<void> {
+  assertNasCopyCleanupOperations(document);
+  const current = await readFile(resolve('src/generated/nas-copy-cleanup-contracts.ts'), 'utf8');
+  if (current !== renderNasCopyCleanupContracts(document)) throw new Error('Generated NAS copy cleanup contract is stale');
+}
+if (values['nas-copy-cleanup-only']) {
+  await checkCleanup();
+  process.exit(0);
+}
 if (values['nas-initialization-only']) {
   assertNasInitializationOperations(document);
   const current = await readFile(resolve('src/generated/nas-initialization-contracts.ts'), 'utf8');
@@ -46,6 +60,7 @@ assertResumableUploadOperations(document);
 assertFileDeliveryOperations(document);
 assertBimLwViewerOperations(document);
 assertNasInitializationOperations(document);
+if (document.paths?.['/api/data-steward/storage-copy-cleanup/plans']) await checkCleanup();
 const [
   currentFileContracts,
   currentCollaborationContracts,
