@@ -99,6 +99,15 @@ public class UnifiedFileAccessController {
         ));
     }
 
+    @PostMapping("/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tasks:retry")
+    public ResponseEntity<ApiResponse<Void>> retryOfficePreview(@PathVariable Long projectId,@PathVariable String fileId,
+        @PathVariable String revisionId,
+        @RequestHeader(name=CollaborationController.SESSION_HEADER,required=false) String workspaceToken) {
+        featureGate.requireEnabled();
+        service.retryOfficePreview(projectId,fileId,revisionId,workspaceToken);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(ApiResponse.success(null));
+    }
+
     private static ResponseEntity<ApiResponse<UnifiedFileDtos.FileAccessTicket>> response(
         UnifiedFileDtos.FileAccessTicket ticket
     ) {

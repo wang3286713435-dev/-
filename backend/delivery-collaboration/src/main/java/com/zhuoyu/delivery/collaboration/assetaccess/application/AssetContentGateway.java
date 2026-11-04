@@ -17,6 +17,8 @@ public interface AssetContentGateway {
     /** Null means the original is directly previewable; non-null freezes a verified derived PDF. */
     default java.util.Optional<Long> prepareOfficePreview(AssetAccessSession.Target target, long userId) { return java.util.Optional.empty(); }
 
+    default void retryOfficePreview(AssetAccessSession.Target target, long userId) { throw resourceNotFound(); }
+
     default OpenedContent openPreview(AssetAccessSession.Target target, Long officeArtifactId) {
         if (officeArtifactId != null) throw resourceNotFound();
         return open(target);

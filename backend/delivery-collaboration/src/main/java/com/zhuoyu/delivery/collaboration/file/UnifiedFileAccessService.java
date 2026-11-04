@@ -88,6 +88,14 @@ public class UnifiedFileAccessService {
         return ticket(detail, target, action, issued);
     }
 
+    public void retryOfficePreview(Long projectId,String fileId,String revisionId,String workspaceToken) {
+        requireAccessibleDetail(projectId,fileId,FileAction.PREVIEW,workspaceToken);
+        var target=targetGateway.resolveRevision(projectId,fileId,revisionId);
+        requireTarget(projectId,fileId,revisionId,target);
+        if(target.internalRevisionId()==null) throw targetChanged();
+        assetAccess.retryOfficePreviewRevision(projectId,target.internalFileId(),target.internalRevisionId(),workspaceToken);
+    }
+
     private UnifiedFileDtos.FileDetail requireAccessibleDetail(
         Long projectId,
         String fileId,

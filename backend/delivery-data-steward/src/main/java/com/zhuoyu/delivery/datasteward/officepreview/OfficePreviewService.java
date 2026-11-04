@@ -27,6 +27,7 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
     private final StorageService storage;
     private final FileTaskStore tasks;
     private final TransactionTemplate transaction;
+    private final TransactionTemplate retryTransaction;
     private final BoundedOfficeConverter converter;
     private final String profile;
 
@@ -40,6 +41,7 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
         this.jdbc=jdbc; this.revisions=revisions; this.sources=sources; this.storage=storage; this.tasks=tasks;
         this.profile=profile;
         this.transaction=new TransactionTemplate(transactions);
+        this.retryTransaction=new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.converter=new BoundedOfficeConverter(Path.of(executable),Path.of(workRoot),
             new BoundedOfficeConverter.Limits(200_000_000,100_000_000,500_000_000,Duration.ofMinutes(3)));
@@ -50,6 +52,7 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
     private static String checksum(String value) { return value == null ? null : value.toLowerCase(Locale.ROOT).replaceFirst("^sha256:", ""); }
     private OfficePreviewSource source(long project, long file, long revision, String expected) {
         var row=revisions.findById(project,file,revision).orElseThrow(() -> error("OFFICE_SOURCE_UNAVAILABLE","源文件版本不存在。"));
+        if (!supports(row.originalName())) throw error("OFFICE_PREVIEW_UNSUPPORTED","当前文件不是支持的Office格式。");
         if (!Objects.equals(checksum(expected),checksum(row.checksum())) || !"READY".equals(row.status()))
             throw error("OFFICE_SOURCE_CHANGED","源文件版本已变化，请重新打开预览。");
         return new OfficePreviewSource(project,file,revision,checksum(row.checksum()),row.sizeBytes(),extension(row.originalName()));
@@ -83,6 +86,37 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
             throw new BusinessException("OFFICE_PREVIEW_PROCESSING","Office预览正在生成，请稍后重试。",HttpStatus.ACCEPTED);
         }
         return artifact.id();
+    }
+
+    /** Explicit authorized retry; keeps the task identity and increments its next lease epoch. */
+    public void retry(long project,long file,long revision,String expected,long user) {
+        var source=source(project,file,revision,expected);
+        retryTransaction.executeWithoutResult(status -> {
+            Artifact artifact=find(source.key(profile));
+            if(artifact==null || artifact.taskUuid()==null) throw error("OFFICE_PREVIEW_NOT_STARTED","请先请求文件预览。");
+            var params=new MapSqlParameterSource("project",project).addValue("task",artifact.taskUuid()).addValue("id",artifact.id()).addValue("user",user);
+            var states=jdbc.query("""
+                SELECT state FROM data_collaboration_file_tasks
+                WHERE project_id=:project AND task_uuid=:task AND task_type='OFFICE_PREVIEW' FOR UPDATE
+                """,params,(rs,n)->rs.getString(1));
+            if(states.size()!=1) throw error("OFFICE_INTENT_MISSING","预览任务记录不存在。");
+            if("AVAILABLE".equals(artifact.status()) || Set.of("PENDING","RUNNING","SUCCEEDED").contains(states.getFirst())) return;
+            if(!Set.of("FAILED","CANCELLED").contains(states.getFirst())) throw error("OFFICE_RETRY_NOT_ALLOWED","当前预览任务不能重试。");
+            jdbc.update("""
+                UPDATE data_collaboration_file_tasks SET state='PENDING',progress_current=0,row_version=row_version+1,
+                    failure_code=NULL,failure_message=NULL,completed_at=NULL,started_at=NULL,last_heartbeat_at=NULL,
+                    lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,result_storage_object_id=NULL,result_object_version_id=NULL
+                WHERE project_id=:project AND task_uuid=:task AND task_type='OFFICE_PREVIEW'
+                """,params);
+            jdbc.update("""
+                UPDATE data_collaboration_file_task_items i JOIN data_collaboration_file_tasks t ON t.id=i.task_id
+                SET i.state='PENDING',i.error_code=NULL,i.error_message=NULL,i.started_at=NULL,i.completed_at=NULL,
+                    i.result_file_id=NULL,i.result_directory_id=NULL,i.result_revision_id=NULL,
+                    i.result_storage_object_id=NULL,i.result_object_version_id=NULL,i.row_version=i.row_version+1
+                WHERE t.project_id=:project AND t.task_uuid=:task
+                """,params);
+            jdbc.update("UPDATE data_preview_artifacts SET preview_status='PROCESSING',office_error_code=NULL,updated_by=:user WHERE id=:id",params);
+        });
     }
 
     @Override public FileTaskItemOutcome convert(FileTaskExecutionControl control,FileTaskStore.TaskItemSnapshot item) {

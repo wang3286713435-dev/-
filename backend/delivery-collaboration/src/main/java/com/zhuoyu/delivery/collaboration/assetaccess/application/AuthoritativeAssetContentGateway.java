@@ -61,6 +61,13 @@ public class AuthoritativeAssetContentGateway implements AssetContentGateway {
     }
 
     @Override
+    public void retryOfficePreview(AssetAccessSession.Target target, long userId) {
+        requireFile(target.projectId(), target.fileId());
+        if (office == null || !(target instanceof AssetAccessSession.RevisionTarget revision)) throw resourceNotFound();
+        office.retry(target.projectId(), target.fileId(), revision.revisionId(), revision.checksum(), userId);
+    }
+
+    @Override
     public OpenedContent openPreview(AssetAccessSession.Target target, Long artifactId) {
         if (artifactId == null) return open(target);
         requireFile(target.projectId(), target.fileId());

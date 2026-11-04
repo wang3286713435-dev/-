@@ -21,6 +21,7 @@ class OfficePreviewIntentTest {
     private OfficePreviewService service;
     private DataSourceTransactionManager manager;
     private RevisionContentAccessService sources;
+    private FileRevisionRepository.RevisionRecord revision;
     private final String sha="a".repeat(64);
     @BeforeEach void setup() {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
@@ -36,7 +37,7 @@ class OfficePreviewIntentTest {
         jdbc.getJdbcTemplate().execute("CREATE TABLE data_collaboration_file_tasks(id BIGINT,task_uuid VARCHAR(36),lease_epoch BIGINT,lease_token VARCHAR(100),state VARCHAR(24),lease_expires_at TIMESTAMP)");
         jdbc.getJdbcTemplate().execute("CREATE TABLE data_office_preview_object_intents(artifact_id BIGINT,lease_epoch BIGINT,bucket VARCHAR(255),object_key VARCHAR(1024),object_version VARCHAR(255),checksum VARCHAR(64),size_bytes BIGINT,state VARCHAR(24) DEFAULT 'PLANNED',UNIQUE(artifact_id,lease_epoch))");
         var revisions=mock(FileRevisionRepository.class);
-        var revision=mock(FileRevisionRepository.RevisionRecord.class);
+        revision=mock(FileRevisionRepository.RevisionRecord.class);
         when(revision.originalName()).thenReturn("项目报告.docx"); when(revision.checksum()).thenReturn(sha);
         when(revision.status()).thenReturn("READY"); when(revision.sizeBytes()).thenReturn(120L);
         when(revisions.findById(1L,2L,3L)).thenReturn(Optional.of(revision));
@@ -57,6 +58,12 @@ class OfficePreviewIntentTest {
         verify(tasks,times(1)).createOrFind(argThat(task -> task.taskType()==FileTaskStore.TaskType.OFFICE_PREVIEW
             && task.items().getFirst().sourceRevisionId()==3L && task.items().getFirst().sourceChecksum().equals(sha)));
         verify(storage,never()).writeOfficePreview(anyString(),anyString(),any(),anyString());
+    }
+    @Test void nonOfficeRetryIsRejectedBeforeAnyQueueMutation() {
+        when(revision.originalName()).thenReturn("unsupported.pdf");
+        assertThatThrownBy(()->service.retry(1,2,3,sha,7)).isInstanceOf(BusinessException.class)
+            .extracting("code").isEqualTo("OFFICE_PREVIEW_UNSUPPORTED");
+        verifyNoInteractions(tasks);
     }
     @Test void wrongSourceChecksumNeverCreatesIntentOrWritesObject() {
         assertThatThrownBy(() -> service.prepare(1,2,3,"b".repeat(64),7)).isInstanceOf(BusinessException.class)

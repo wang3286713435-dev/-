@@ -133,6 +133,16 @@ public class AssetAccessService {
         );
     }
 
+    @Transactional
+    public void retryOfficePreviewRevision(Long projectId,Long fileId,Long revisionId,String workspaceToken) {
+        WorkspaceAccessContext context=requireWorkspace(projectId,workspaceToken,AssetAccessSession.Action.PREVIEW);
+        AssetAccessSession.Target target=contentGateway.resolveRevision(projectId,fileId,revisionId);
+        if(target==null || !Objects.equals(target.fileId(),fileId)) throw resourceNotFound();
+        workspaceAccess.requireResourceProject(context,target.projectId());
+        contentGateway.retryOfficePreview(target,context.userId());
+        audit.record(projectId,context.userId(),ProjectAuditService.Action.OFFICE_PREVIEW_RETRY,ProjectAuditService.Target.FILE_RESOURCE,fileId);
+    }
+
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthorizedContent open(String rawHandle) {
         if (rawHandle == null || rawHandle.isBlank()) {

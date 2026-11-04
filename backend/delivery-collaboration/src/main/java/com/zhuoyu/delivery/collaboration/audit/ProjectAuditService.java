@@ -309,6 +309,7 @@ public class ProjectAuditService {
         PROJECT_UNIT_DISABLE("collaboration.team.project-unit.disable"),
         MEMBER_DISABLE("collaboration.team.member.disable"),
         ASSET_ACCESS_SESSION_CREATE("collaboration.asset-access.session.create"),
+        OFFICE_PREVIEW_RETRY("collaboration.office-preview.retry"),
         ASSET_ACCESS_OPEN("collaboration.asset-access.open"),
         VIEWER_SESSION_CREATE("collaboration.viewer.session.create"),
         MODEL_CREATE("collaboration.model.create"),
