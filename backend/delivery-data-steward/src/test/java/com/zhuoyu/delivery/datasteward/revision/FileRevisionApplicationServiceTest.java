@@ -196,6 +196,30 @@ class FileRevisionApplicationServiceTest {
     }
 
     @Test
+    void provenObjectificationReusesHistoricalNameButUploadsAndChangedBytesStillConflict() {
+        var existing=revision(31L,2,"READY");
+        when(revisions.findBySourceUploadSession("session-1")).thenReturn(Optional.of(existing));
+        var original=command("session-1",CHECKSUM);
+        var renamed=new FileRevisionApplicationService.FinalizeRevisionCommand(original.projectId(),original.fileId(),original.objectVersionId(),
+            original.sourceUploadSessionId(),"renamed.txt",original.mimeType(),original.sizeBytes(),original.checksum(),
+            original.remark(),original.initialStatus(),original.uploadedBy(),original.uploadedAt());
+        when(revisions.lockReadableObjectVersion(503L,900L,31L)).thenReturn(Optional.of(701L));
+        assertThat(service.finalizeObjectifiedRevision(renamed)).isSameAs(existing);
+        assertThatThrownBy(()->service.finalizeRevision(renamed)).hasFieldOrPropertyWithValue("code","FILE_REVISION_FINALIZE_CONFLICT");
+        assertThatThrownBy(()->service.finalizeObjectifiedRevision(command("session-1","b".repeat(64))))
+            .hasFieldOrPropertyWithValue("code","FILE_REVISION_FINALIZE_CONFLICT");
+        when(revisions.lockReadableObjectVersion(503L,900L,31L)).thenReturn(Optional.of(702L));
+        assertThatThrownBy(()->service.finalizeObjectifiedRevision(renamed)).hasFieldOrPropertyWithValue("code","FILE_REVISION_FINALIZE_CONFLICT");
+        for(var identity:List.of(new Long[]{504L,900L},new Long[]{503L,901L})) {
+            var foreign=new FileRevisionApplicationService.FinalizeRevisionCommand(identity[0],identity[1],701L,"session-1",
+                renamed.originalName(),renamed.mimeType(),renamed.sizeBytes(),renamed.checksum(),renamed.remark(),"READY",1L,Instant.now());
+            assertThatThrownBy(()->service.finalizeObjectifiedRevision(foreign)).hasFieldOrPropertyWithValue("code","FILE_REVISION_FINALIZE_CONFLICT");
+        }
+        verify(revisions,never()).insert(any());
+        verify(bindings,never()).bindCurrent(any(),any(),any(),any(),any(),any(),any());
+    }
+
+    @Test
     void repeatedFinalizeWithDifferentDigestFailsWithConflict() {
         when(revisions.findBySourceUploadSession("session-1"))
             .thenReturn(Optional.of(revision(31L, 2, "READY")));

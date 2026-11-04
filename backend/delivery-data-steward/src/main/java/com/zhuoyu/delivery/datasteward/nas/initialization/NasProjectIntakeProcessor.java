@@ -45,6 +45,8 @@ public final class NasProjectIntakeProcessor {
         this.metadata=repository;this.metadataBoundary=boundary;
     }
 
+    private boolean continuousSync;
+    void configureContinuousSync(boolean enabled){this.continuousSync=enabled;}
 
     public NasProjectIntakeProcessor(NasInitializationApplicationService initialization,NasInitializationRepository runs,
         NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,NasProjectRootScanner scanner,
@@ -170,6 +172,20 @@ public final class NasProjectIntakeProcessor {
                     }
                 }
                 case VERIFY -> {
+                    if(continuousSync) {
+                        var missingLease=withLease(initial,(root,run)-> {
+                            scanner.admitWorkerRoot(Path.of(context.mapping.nasPath()),root.identity(),admitted.admissionId());
+                            inventory.verifyCanonical(initial.runHandle(),root.projectId());
+                            long before=runs.missingCursor(initial.runHandle());
+                            var page=publisher.observeMissing(root.projectId(),initial.actorId(),context.mapping,
+                                initial.runHandle(),epoch,before);
+                            int retiredDirectories=page.cursor()==before ? publisher.retireMissingDirectories(root.projectId(),
+                                initial.actorId(),context.mapping,initial.runHandle(),epoch) : 0;
+                            return page.cursor()>before || retiredDirectories>0 ? runs.checkpoint(root,initial,NasInitializationPhase.VERIFY,
+                                run.progress(),"missing_"+page.cursor()) : null;
+                        });
+                        if(missingLease!=null){current.set(missingLease);break;}
+                    }
                     withLease(initial,(root,run)->{inventory.verifyCanonical(initial.runHandle(),root.projectId());return null;});
                     var manifest=manifest(initial,context.root.projectId(),context.root.latestGeneration());
                     withLease(initial,(root,run)-> {

@@ -6115,7 +6115,6 @@ public class StorageService implements ObjectificationReadPort {
             JOIN data_file_resources file
               ON file.id = version.file_id
              AND file.project_id = :projectId
-             AND file.id <> :sourceFileId
              AND file.deleted = 0
             WHERE object.provider = :provider
               AND object.deleted = 0

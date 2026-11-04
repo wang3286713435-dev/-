@@ -31,14 +31,24 @@ public class NasProjectIntakeWorkerConfiguration {
         @Value("${delivery.nas.initialization.inventory.timeout-ms:5000}") long timeout,
         @Value("${delivery.nas.initialization.worker.page-size:100}") int page,
         @Value("${delivery.nas.initialization.worker.source-refresh.enabled:false}") boolean sourceRefresh,
+        @Value("${delivery.nas.initialization.sync.enabled:false}") boolean continuousSync,
         @Value("${delivery.nas.initialization.worker.temporary-directory:${java.io.tmpdir}/zhuoyu-nas-intake}") String temporary) {
         var port=new PythonPinnedDirectoryPort(mapper,Path.of(helper),helperSha,Path.of(python),pythonSha,Duration.ofMillis(timeout),gate);
         var processor=new NasProjectIntakeProcessor(initialization,runs,inventory,mappings,scanner,
             new ResumableNasInventoryReader(port,ResumableNasInventoryReader.Limits.defaults()),publisher,safety,objects,storage,mapper,Path.of(temporary),page,gate);
         processor.configureSourceRefresh(sourceRefresh);
         processor.configureMetadata(metadata,metadataBoundary);
+        processor.configureContinuousSync(continuousSync);
         return processor;
     }
+    @Bean
+    @ConditionalOnProperty(name="delivery.nas.initialization.sync.enabled",havingValue="true")
+    NasContinuousSyncScheduler nasContinuousSyncScheduler(NasInitializationRepository runs,
+        NasInitializationApplicationService initialization,FileWorkGate gate,
+        @Value("${delivery.nas.initialization.sync.cooldown-seconds:300}") int cooldown) {
+        return new NasContinuousSyncScheduler(runs,initialization,gate,cooldown);
+    }
+
     @Bean(destroyMethod="close") IntakePoller nasProjectIntakePoller(NasProjectIntakeProcessor processor) {return new IntakePoller(processor);}
 
     static final class IntakePoller implements AutoCloseable {

@@ -78,8 +78,15 @@ public class DynamicNasSourceBindingService {
             """,new MapSqlParameterSource("id",existing.id()).addValue("version",existing.rowVersion()).addValue("identity",identity)
                 .addValue("size",size).addValue("mtime",mtime).addValue("checksum",checksum).addValue("state",state).addValue("actor",actor));
         if(changed!=1) throw new BusinessException("NAS_SOURCE_BINDING_CONCURRENT_UPDATE","来源绑定已变化",HttpStatus.CONFLICT);
+        syncLegacySourceState(existing.fileId(), "SOURCE_ACTIVE", 0, actor);
         // The old current revision remains readable until the newly verified object is published.
         return new Observation("EXISTING",existing.fileId(),existing.assetUuid(),digest,identity,null,checksum,2,state);
+    }
+
+    public void recordInventoryIdentityAmbiguity(PathMappingResponse mapping,String identity,String pathDigest,
+        long size,long mtime,long actor) {
+        createGovernance(mapping,null,pathDigest,"AMBIGUOUS_INVENTORY_IDENTITY",
+            findByFileKey(mapping.projectId(),mapping.id(),identity),size,mtime,null,null,actor);
     }
 
     public record InventoryFile(long fileId,String assetUuid) {}

@@ -419,6 +419,31 @@ public class NasInitializationRepository {
         return current;
     }
 
+    java.util.List<SyncCandidate> dueCompleted(int cooldownSeconds, int limit) {
+        if(cooldownSeconds<60 || limit<1 || limit>16) throw new IllegalArgumentException("Invalid synchronization bounds");
+        return jdbc.query("""
+            SELECT root.project_handle,root.row_version,run.run_handle,run.requested_by
+            FROM data_nas_initialization_roots root
+            JOIN data_nas_initialization_runs run ON run.project_id=root.project_id AND run.generation=root.latest_generation
+            JOIN core_projects project ON project.id=root.project_id AND project.deleted=0 AND project.status='ACTIVE'
+              AND COALESCE(project.asset_status,'ACTIVE')<>'ARCHIVED'
+            JOIN data_asset_project_path_mappings mapping ON mapping.id=root.mapping_id AND mapping.project_id=root.project_id
+              AND mapping.deleted=0 AND mapping.enabled=1 AND mapping.provider_code='NAS'
+              AND SHA2(mapping.nas_path,256)=root.mapping_path_digest
+            JOIN core_users actor ON actor.id=run.requested_by AND actor.deleted=0 AND actor.status='ACTIVE' AND actor.account_type='COMPANY'
+            WHERE root.published_generation=root.latest_generation AND run.status='COMPLETED'
+              AND run.updated_at<=TIMESTAMPADD(SECOND,-:cooldown,CURRENT_TIMESTAMP(6))
+              AND NOT EXISTS(SELECT 1 FROM data_nas_initialization_runs active WHERE active.active_project_id=root.project_id)
+              AND EXISTS(SELECT 1 FROM core_user_system_roles assignment JOIN core_system_roles role
+                ON role.id=assignment.system_role_id AND role.deleted=0 AND role.code='SUPER_ADMIN'
+                WHERE assignment.user_id=actor.id AND assignment.deleted=0)
+            ORDER BY run.updated_at,root.project_id LIMIT :limit
+            """,Map.of("cooldown",cooldownSeconds,"limit",limit),(rs,i)->new SyncCandidate(
+                rs.getString(1),rs.getLong(2),rs.getString(3),rs.getLong(4)));
+    }
+
+    record SyncCandidate(String projectHandle,long rootVersion,String completedRun,long actor) {}
+
     java.util.List<Claimable> claimable() {
         return jdbc.query("""
             SELECT root.project_handle,run.run_handle,run.requested_by,run.row_version
@@ -521,6 +546,15 @@ public class NasInitializationRepository {
         if(changed!=1)throw conflict("NAS_INITIALIZATION_LEASE_LOST");
         event(lease.runHandle(),lease.rowVersion()+1,"CHECKPOINT",lease.actorId());
         return new NasInitializationLease(root.handle(),lease.runHandle(),lease.actorId(),lease.epoch(),lease.rowVersion()+1,lease.token());
+    }
+
+    long missingCursor(String run) {
+        String cursor=jdbc.queryForObject("SELECT checkpoint_cursor FROM data_nas_initialization_runs WHERE run_handle=:run",
+            Map.of("run",run),String.class);
+        if(cursor==null || cursor.isEmpty())return 0;
+        if(!cursor.matches("missing_[0-9]{1,19}"))throw conflict("NAS_INTAKE_CHECKPOINT_CORRUPT");
+        try {return Long.parseLong(cursor.substring(8));}
+        catch(NumberFormatException invalid){throw conflict("NAS_INTAKE_CHECKPOINT_CORRUPT");}
     }
 
     void finish(Root root,NasInitializationLease lease,String manifestDigest) {

@@ -88,6 +88,26 @@ public class NasInitializationApplicationService {
         });
     }
 
+    /** A completed generation is the only automatic admission boundary. User pause/cancel/failure wins. */
+    NasInitializationRun synchronizeCompleted(NasInitializationRepository.SyncCandidate candidate) {
+        return inTransaction(() -> {
+            var root=scope(candidate.actor(),candidate.projectHandle());
+            if(root.rowVersion()!=candidate.rootVersion() || root.latestGeneration()!=root.publishedGeneration())
+                throw conflict("NAS_INITIALIZATION_VERSION_CONFLICT");
+            var previous=repository.currentRun(root);
+            if(!previous.runHandle().equals(candidate.completedRun())
+                || previous.status()!=com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.COMPLETED)
+                throw conflict("NAS_INITIALIZATION_STATE_INVALID");
+            var started=repository.start(root,candidate.actor(),candidate.rootVersion(),
+                digest("continuous-sync-"+candidate.completedRun()),
+                digest("RECONCILE:"+candidate.completedRun()+":"+root.identity()+":"+root.rules()),"RECONCILE");
+            if(started.created()) audit.record(root.projectId(),"data-steward","nas.synchronization.start",
+                "NAS_INITIALIZATION_RUN",started.run().runHandle(),candidate.actor(),
+                Map.of("previousRun",candidate.completedRun(),"generation",started.run().generation()));
+            return started.run();
+        });
+    }
+
     NasInitializationRoot rebindVerified(long actor, String handle, long expectedVersion, String identity, String nextPath) {
         return inTransaction(() -> {
             var root = scope(actor, handle);

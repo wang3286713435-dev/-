@@ -396,6 +396,16 @@ public class LogicalDirectoryRepository {
             .stream().findFirst();
     }
 
+    /** Intake paths are byte-exact NAS inventory identities, independent of the database collation. */
+    public Optional<LogicalDirectoryRecord> findActiveIntakePath(Long projectId,String relativePath) {
+        return jdbcTemplate.query("""
+            SELECT id,project_id,parent_id,relative_path,display_name,parent_relative_path,sort_order,directory_mode,root_node,status,row_version
+            FROM data_nas_directory_records WHERE project_id=:projectId AND relative_path_hash=SHA2(:path,256)
+              AND status='ACTIVE' AND deleted=0 LIMIT 1
+            """,new MapSqlParameterSource("projectId",projectId).addValue("path",relativePath),LogicalDirectoryRepository::mapDirectory)
+            .stream().findFirst();
+    }
+
     public void lockDirectory(Long projectId, Long directoryId) {
         jdbcTemplate.query("""
             SELECT id

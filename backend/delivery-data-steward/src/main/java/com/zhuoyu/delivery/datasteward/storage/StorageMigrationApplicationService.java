@@ -6917,7 +6917,6 @@ public class StorageMigrationApplicationService {
                   JOIN data_file_resources project_file
                     ON project_file.id = project_version.file_id
                    AND project_file.project_id = :projectId
-                   AND project_file.id <> :sourceFileId
                    AND project_file.deleted = 0
                   WHERE project_version.storage_object_id = object.id
                     AND project_version.active = 1

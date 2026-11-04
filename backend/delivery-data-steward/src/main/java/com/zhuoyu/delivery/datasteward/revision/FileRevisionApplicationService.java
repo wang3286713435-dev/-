@@ -49,7 +49,7 @@ public class FileRevisionApplicationService {
             .findBySourceUploadSession(command.sourceUploadSessionId())
             .orElse(null);
         if (existing != null) {
-            return requireSameFinalize(existing, command);
+            return requireSameFinalize(existing, command, "OBJECTIFICATION_PROVEN".equals(bindingType));
         }
 
         FileRevisionRepository.FileState file = revisions.lockFile(command.projectId(), command.fileId());
@@ -59,7 +59,7 @@ public class FileRevisionApplicationService {
 
         existing = revisions.findBySourceUploadSession(command.sourceUploadSessionId()).orElse(null);
         if (existing != null) {
-            return requireSameFinalize(existing, command);
+            return requireSameFinalize(existing, command, "OBJECTIFICATION_PROVEN".equals(bindingType));
         }
 
         int revisionNo = revisions.nextRevisionNo(command.projectId(), command.fileId());
@@ -224,15 +224,21 @@ public class FileRevisionApplicationService {
 
     private FileRevisionRepository.RevisionRecord requireSameFinalize(
         FileRevisionRepository.RevisionRecord existing,
-        FinalizeRevisionCommand command
+        FinalizeRevisionCommand command,
+        boolean provenObjectification
     ) {
+        // An immutable revision preserves its historical name when the same NAS file is renamed.
         boolean same = Objects.equals(existing.projectId(), command.projectId())
             && Objects.equals(existing.fileId(), command.fileId())
-            && Objects.equals(existing.originalName(), command.originalName().trim())
+            && (provenObjectification || Objects.equals(existing.originalName(), command.originalName().trim()))
             && Objects.equals(blankToNull(existing.mimeType()), blankToNull(command.mimeType()))
             && existing.sizeBytes() == command.sizeBytes()
             && sameChecksum(existing.checksum(), command.checksum())
             && Objects.equals(blankToNull(existing.remark()), blankToNull(command.remark()));
+        if(same && provenObjectification) {
+            same=revisions.lockReadableObjectVersion(command.projectId(),command.fileId(),existing.id())
+                .filter(command.objectVersionId()::equals).isPresent();
+        }
         if (!same) {
             throw new BusinessException("FILE_REVISION_FINALIZE_CONFLICT",
                 "同一上传会话已使用不同内容完成", HttpStatus.CONFLICT);
