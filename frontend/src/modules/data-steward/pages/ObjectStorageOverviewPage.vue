@@ -9,6 +9,7 @@
       <div class="object-console__header-actions">
         <span v-if="refreshing" class="object-console__refreshing">正在更新</span>
         <el-button v-if="isSuperAdmin" :icon="FolderOpened" @click="nasPanelVisible = true">NAS 项目</el-button>
+        <el-button v-if="isSuperAdmin" text @click="maintenanceVisible = true">高级管理</el-button>
         <el-button v-if="canManage" text @click="openDiagnostics">高级诊断</el-button>
         <el-button :icon="Refresh" :loading="refreshing" @click="refresh">刷新</el-button>
       </div>
@@ -169,6 +170,9 @@
         </el-table>
       </section>
     </template>
+    <el-drawer v-model="maintenanceVisible" title="对象存储高级管理" size="min(640px, 100vw)" destroy-on-close>
+      <FileMaintenancePanel v-if="maintenanceVisible && isSuperAdmin" :key="authStore.currentUser?.userId" />
+    </el-drawer>
     <el-drawer v-model="nasPanelVisible" title="NAS 项目初始化" size="min(1100px, 100vw)" destroy-on-close>
       <NasProjectInitializationPanel v-if="nasPanelVisible && isSuperAdmin" auto-discover @run-started="refresh" />
     </el-drawer>
@@ -199,6 +203,7 @@ import {
   type StorageOverviewSnapshot
 } from '@/modules/data-steward/state/viewSnapshots';
 import { useAuthStore } from '@/stores/auth';
+import FileMaintenancePanel from '@/modules/data-steward/components/FileMaintenancePanel.vue';
 import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
 import ProjectIngestionBatchProgress from '@/modules/data-steward/components/ProjectIngestionBatchProgress.vue';
 
@@ -220,6 +225,7 @@ interface ProjectRow {
 
 const authStore = useAuthStore();
 const nasPanelVisible = ref(false);
+const maintenanceVisible = ref(false);
 const isSuperAdmin = computed(() => (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN'));
 const router = useRouter();
 const cachedStorageSnapshot: StorageOverviewSnapshot | null = readStorageOverviewSnapshot(
