@@ -61,7 +61,7 @@ class NasInitializationSecurityStateTest {
     void allReadSurfacesExposeDeferredWorkWithoutChangingTheV110WaitingCounter() {
         entry(2,"FILE","WAITING",null,40000000000L);
         jdbc.update("UPDATE data_nas_intake_entries SET failure_code='STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED'");
-        for(var run:List.of(runs.run(root,RUN),runs.currentRun(root),
+        for(var run:List.of(runs.runView(root,RUN),runs.currentRun(root),
             runs.currentRuns(List.of(root)).get(7L),runs.history(root,null,10).items().getFirst())) {
             assertThat(run.progress().waiting()).isZero();
             assertThat(run.deferred().available()).isTrue();

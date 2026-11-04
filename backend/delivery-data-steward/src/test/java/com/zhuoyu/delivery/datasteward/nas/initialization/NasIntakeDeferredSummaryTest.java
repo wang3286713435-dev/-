@@ -14,6 +14,48 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 class NasIntakeDeferredSummaryTest {
+    @Test void workerLeaseValidationNeverReadsThePresentationSummary() {
+        var jdbc=mock(NamedParameterJdbcTemplate.class);
+        var reader=mock(NasIntakeDeferredSummaryReader.class);
+        var root=new NasInitializationRepository.Root(7,"nsp_fixture",11,"a".repeat(64),"b".repeat(64),"rules",1,0,0);
+        var run=new com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun(root.handle(),"nsr_fixture",1,5,"INITIALIZE",
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationStatus.RUNNING,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationPhase.OBJECTIFY,
+            com.zhuoyu.delivery.shared.contract.nas.NasInitializationProgress.empty(),Instant.EPOCH,false,false);
+        when(jdbc.query(anyString(),anyMap(),org.mockito.ArgumentMatchers
+            .<org.springframework.jdbc.core.RowMapper<com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun>>any()))
+            .thenReturn(List.of(run));
+        when(jdbc.queryForList(eq("SELECT id FROM core_projects WHERE id=:project FOR UPDATE"),anyMap(),eq(Long.class)))
+            .thenReturn(List.of(7L));
+        when(jdbc.queryForObject(anyString(),any(org.springframework.jdbc.core.namedparam.SqlParameterSource.class),eq(Boolean.class)))
+            .thenReturn(true);
+        when(jdbc.queryForObject(anyString(),anyMap(),eq(Boolean.class))).thenReturn(true);
+        var repository=new NasInitializationRepository(jdbc,reader);
+        boolean active=org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
+        boolean readOnly=org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        try {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+            org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(false);
+            var result=repository.requireLease(root,new NasInitializationLease(root.handle(),run.runHandle(),1,1,5,"fixture-token"));
+            assertThat(result).isEqualTo(run);
+            verifyNoInteractions(reader);
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(active);
+            org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(readOnly);
+        }
+    }
+
+    @Test void aNonTimeoutDatabaseReadFailureAlsoLeavesTheSummaryUnknown() {
+        var jdbc=mock(NamedParameterJdbcTemplate.class);
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("isolated read failure"))
+            .when(jdbc).execute(anyString(),any(org.springframework.jdbc.core.namedparam.SqlParameterSource.class),
+                any(org.springframework.jdbc.core.PreparedStatementCallback.class));
+        var summary=new NasIntakeDeferredSummaryReader(jdbc,34359738368L).read(List.of("run-a")).get("run-a");
+        assertThat(summary.available()).isFalse();
+        assertThat(summary.deferredFiles()).isNull();
+        assertThat(summary.reasons()).isEmpty();
+    }
+
     @Test void productionInjectionUsesTheConfiguredReaderWithoutAnAmbiguousConstructor() {
         try(var context=new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(

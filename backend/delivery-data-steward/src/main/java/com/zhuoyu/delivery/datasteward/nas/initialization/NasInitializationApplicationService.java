@@ -108,7 +108,7 @@ public class NasInitializationApplicationService {
 
     public NasInitializationRun get(long actor, String projectHandle, String runHandle) {
         requireRunHandle(runHandle);
-        return inTransaction(() -> repository.run(scope(actor, projectHandle), runHandle));
+        return inTransaction(() -> repository.runView(scope(actor, projectHandle), runHandle));
     }
 
     public com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage history(long actor, String projectHandle, Long beforeGeneration, int limit) {

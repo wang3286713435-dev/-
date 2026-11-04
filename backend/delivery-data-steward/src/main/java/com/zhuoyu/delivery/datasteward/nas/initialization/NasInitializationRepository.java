@@ -196,7 +196,12 @@ public class NasInitializationRepository {
             WHERE run.run_handle=:handle AND run.project_id=:project
             """, Map.of("handle", handle, "project", root.projectId()), (rs, index) -> runRow(root, rs));
         if (rows.size() != 1) throw conflict("NAS_INITIALIZATION_NOT_FOUND", HttpStatus.NOT_FOUND);
-        return withDeferred(rows).getFirst();
+        return rows.getFirst();
+    }
+
+    // Presentation-only: internal lease/checkpoint paths must keep using the lightweight run().
+    NasInitializationRun runView(Root root, String handle) {
+        return withDeferred(java.util.List.of(run(root,handle))).getFirst();
     }
 
     com.zhuoyu.delivery.shared.contract.nas.NasInitializationRunPage history(Root root, Long beforeGeneration, int limit) {

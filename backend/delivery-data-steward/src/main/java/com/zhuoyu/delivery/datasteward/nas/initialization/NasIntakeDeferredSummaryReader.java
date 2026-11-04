@@ -9,7 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -59,7 +59,7 @@ final class NasIntakeDeferredSummaryReader {
                 }
                 return result;
             });
-        } catch(QueryTimeoutException timeout) {
+        } catch(DataAccessException unavailable) {
             return handles.stream().collect(java.util.stream.Collectors.toUnmodifiableMap(
                 java.util.function.Function.identity(),ignored -> NasInitializationDeferred.unavailable()));
         }

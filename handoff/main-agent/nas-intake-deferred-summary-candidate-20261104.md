@@ -36,3 +36,18 @@ Logs:
 Final read-only HTTP/port check: formal 8080 still listener PID 39371, health UP. No login, formal SQL, SDK, source-body access, NAS/MinIO mutation, policy/Worker change or root-owned U/F3 lifecycle action was performed. The existing frozen d16f1ecb JAR predates these source changes and must not be used as evidence that this fix is running.
 
 Independent source review comes next. Only after that review should one new unified candidate JAR be built. Remaining checks include actual MySQL indexed execution/timeout, combined live OpenAPI generation, controlled employee/admin HTTP summary and browser display. Existing old-V109/V115 compatibility rehearsal and full release prerequisites remain separate and incomplete until their owner reports otherwise.
+
+## Independent Review Correction
+
+The initial product commit is `299a9ff392555dd9e81d203687cd7e15b53857ed`. Independent review found a real P2: its shared internal `run()` path enriched presentation data during lease/checkpoint validation, and non-timeout database failures escaped instead of leaving the optional summary unknown. Do not use that intermediate source as the final candidate.
+
+The narrow follow-up restores lightweight internal `run()`. Only explicit `runView()` used after `ApplicationService.get()` scope authorization, current/current-batch query methods, and authorized history reads enrich the summary. Worker claim/requireLease/checkpoint and management transitions do not aggregate it. Command responses may therefore omit the optional summary until the next explicit status query. Existing project authorization is not bypassed or broadened.
+
+All `DataAccessException` failures of this optional query now become unavailable/count=null; programming/invalid-result errors are not caught. RED reproduced a non-timeout database failure and an unwanted reader call from actual `requireLease()`; the final focused suite is 87/87, no failure/error/skip. The lease test verifies zero interaction with the presentation reader while retaining legacy drain/latest/lease checks.
+
+- Non-timeout RED log: `/private/tmp/nas-deferred-read-failure-red-20261104.log`, SHA `e7307f7589e12dec7eccce454f9d45229ba5d4a7f9be01d1975d2c9a557dbb1c`.
+- Non-timeout GREEN log: `/private/tmp/nas-deferred-read-failure-green-20261104.log`, SHA `dc77b7aee3c53eb311f17e1414e6f46e9f51cf8ccd06ee6e0840db2d83250d9c`.
+- Worker-boundary RED log: `/private/tmp/nas-deferred-worker-boundary-red-20261104.log`, SHA `9f77ba81ef0890b3a3325f21e84cd2d63ac79ddc2259718d88700bbfba6de2a1`.
+- Final focused GREEN log: `/private/tmp/nas-deferred-presentation-boundary-green-20261104.log`, SHA `3fdd27d5cf197bc54f0d7d6975d5e0ca4902aed56d39574970a0bbdeda47a748`.
+
+OpenAPI/generated contracts/frontend source are unchanged by this follow-up. No migration, JAR build, runtime restart or formal operation occurred. Independent re-review still precedes a unified build.
