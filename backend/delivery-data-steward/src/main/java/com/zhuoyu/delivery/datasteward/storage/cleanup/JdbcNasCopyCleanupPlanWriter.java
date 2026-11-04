@@ -190,7 +190,8 @@ final class JdbcNasCopyCleanupPlanWriter {
         for (var item : items.stream().sorted(Comparator.comparing(value -> value.key() == null
             ? "~" + value.objectId() : value.key().digest)).toList()) {
             requireFrozenCurrent(request.projectId, request.cutoffAt, item);
-            NasCopyCleanupPolicy.require(jdbc.queryForList("SELECT item_handle FROM data_nas_copy_cleanup_items WHERE storage_object_id=:object LIMIT 1",
+            NasCopyCleanupPolicy.require(jdbc.queryForList("SELECT item.item_handle FROM data_nas_copy_cleanup_items item "
+                + "WHERE item.storage_object_id=:object AND NOT " + NasCopyCleanupPolicy.UNISSUED_RETAINED_SQL + " LIMIT 1",
                 Map.of("object", item.objectId())).isEmpty(), CONFLICT);
         }
         Instant created = now();
@@ -357,9 +358,10 @@ final class JdbcNasCopyCleanupPlanWriter {
         // The key fence is already locked. SQL may use padded/case-insensitive comparison;
         // compare every bounded candidate exactly in Java, without trimming or decoding locators.
         var candidates = jdbc.queryForList("""
-            SELECT key_digest,bucket,object_key FROM data_nas_copy_cleanup_items
-            WHERE key_digest=:key OR (bucket=:bucket AND object_key=:objectKey) LIMIT 10001
-            """, Map.of("key", key.digest, "bucket", key.bucket, "objectKey", key.objectKey));
+            SELECT item.key_digest,item.bucket,item.object_key FROM data_nas_copy_cleanup_items item
+            WHERE (item.key_digest=:key OR (item.bucket=:bucket AND item.object_key=:objectKey)) AND NOT
+            """ + NasCopyCleanupPolicy.UNISSUED_RETAINED_SQL + " LIMIT 10001",
+            Map.of("key", key.digest, "bucket", key.bucket, "objectKey", key.objectKey));
         NasCopyCleanupPolicy.require(candidates.size() <= 10000 && candidates.stream().noneMatch(row ->
             key.digest.equals(row.get("key_digest")) || key.bucket.equals(text(row.get("bucket")))
                 && key.objectKey.equals(text(row.get("object_key")))), CONFLICT);

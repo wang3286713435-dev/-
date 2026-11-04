@@ -6,9 +6,28 @@ import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 
 final class NasCopyCleanupPolicy {
+    // A retained observation owns no deletion reservation. Never exclude any issued/leased intent.
+    static final String UNISSUED_RETAINED_SQL = """
+        (item.status='RETAINED' AND item.intent_digest IS NULL AND item.lease_epoch=0
+          AND item.lease_token_digest IS NULL AND item.lease_expires_at IS NULL
+          AND item.delete_submitted=0 AND item.delete_acknowledged=0 AND item.absence_confirmed_at IS NULL)
+        """;
+
+    static boolean isUnissuedRetained(Map<String, Object> row) {
+        if (!"RETAINED".equals(row.get("status"))) return false;
+        for (String field : List.of("intent_digest", "lease_token_digest", "lease_expires_at", "absence_confirmed_at"))
+            if (!row.containsKey(field) || row.get(field) != null) return false;
+        for (String field : List.of("lease_epoch", "delete_submitted", "delete_acknowledged")) {
+            if (!(row.get(field) instanceof Number number)) return false;
+            try { if (new java.math.BigDecimal(number.toString()).longValueExact() != 0) return false; }
+            catch (NumberFormatException | ArithmeticException invalid) { return false; }
+        }
+        return true;
+    }
     enum ItemState { READY, RETAINED, DELETE_REQUESTED, OUTCOME_UNKNOWN, ABSENT_CONFIRMED, FAILED }
 
     private NasCopyCleanupPolicy() { }

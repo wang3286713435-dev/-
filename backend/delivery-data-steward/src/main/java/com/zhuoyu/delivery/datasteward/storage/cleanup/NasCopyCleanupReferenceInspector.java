@@ -138,8 +138,10 @@ final class NasCopyCleanupReferenceInspector {
                 SELECT item.*,plan.project_id FROM data_nas_copy_cleanup_items item
                 LEFT JOIN data_nas_copy_cleanup_plans plan ON plan.plan_handle=item.plan_handle
                 WHERE item.storage_object_id=:objectId OR (CAST(item.bucket AS BINARY)=CAST(:bucket AS BINARY)
-                    AND CAST(item.object_key AS BINARY)=CAST(:objectKey AS BINARY)) LIMIT 2
+                    AND CAST(item.object_key AS BINARY)=CAST(:objectKey AS BINARY)) LIMIT 10001
                 """, Map.of("objectId", target.storageObjectId(), "bucket", target.bucket(), "objectKey", target.objectKey()));
+            if (cleanupItems.size() > 10000) return new Inspection("NAS_COPY_REFERENCE_SCAN_INCOMPLETE");
+            cleanupItems = cleanupItems.stream().filter(item -> !NasCopyCleanupPolicy.isUnissuedRetained(item)).toList();
             if (ownItemHandle == null && !cleanupItems.isEmpty()) return new Inspection("NAS_COPY_OTHER_CLEANUP_REFERENCE");
             if (ownItemHandle != null && (cleanupItems.size() != 1
                 || !ownItemMatches(cleanupItems.getFirst(), ownItemHandle, projectId, fileId, target, objects.getFirst(), proof))) {

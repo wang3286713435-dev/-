@@ -47,6 +47,12 @@ Handles use `ncp_<canonical UUID>` and `nci_<canonical UUID>`. A plan expires af
 
 ## States And Recovery
 
+### No-Intent Retained Re-Evaluation
+
+A RETAINED snapshot is an immutable observation, not a permanent reservation. A new request with a new idempotency key may prepare a new immutable plan after the server re-proves the current source, physical identity, references and authority. The old plan/item and its original reason are never rewritten or deleted. Both plans retain their ordinary transactional creation audit.
+
+Only an old RETAINED item with null intent, zero lease epoch, no lease token/expiry, no submitted/acknowledged deletion and no absence receipt is excluded from reservation/reference checks. Missing/unknown execution fields retain the object. READY, FAILED, issued/uncertain/confirmed items and an active key fence still block another plan. Existing command retry semantics do not change. This requires no V115 SQL change.
+
 Plan: DRAFT / RUNNING / PAUSING / PAUSED / COMPLETED / COMPLETED_WITH_ISSUES.
 
 Item: READY / RETAINED / DELETE_REQUESTED / OUTCOME_UNKNOWN / ABSENT_CONFIRMED / FAILED.

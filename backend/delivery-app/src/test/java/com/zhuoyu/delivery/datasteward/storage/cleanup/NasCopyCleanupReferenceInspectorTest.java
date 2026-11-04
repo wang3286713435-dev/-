@@ -256,6 +256,38 @@ class NasCopyCleanupReferenceInspectorTest {
     }
 
     @Test
+    void retainedObservationsWithoutAnyIntentOrLeaseDoNotPoisonAFreshPlanOrItsExactOwner() {
+        var fixture = new Fixture();
+        var retained = new HashMap<String, Object>();
+        retained.put("item_handle", "nci_00000000-0000-0000-0000-000000000002");
+        retained.put("status", "RETAINED");
+        for (String field : List.of("intent_digest", "lease_token_digest", "lease_expires_at", "absence_confirmed_at"))
+            retained.put(field, null);
+        for (String field : List.of("lease_epoch", "delete_submitted", "delete_acknowledged")) retained.put(field, 0);
+        fixture.cleanupItems = List.of(retained);
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+        fixture.cleanupItems = List.of(retained, cleanupItem());
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), OWN, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_REFERENCES_CLEAR");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"intent_digest", "lease_epoch", "lease_token_digest", "lease_expires_at",
+        "delete_submitted", "delete_acknowledged", "absence_confirmed_at"})
+    void aRetainedRowWithMissingExecutionEvidenceIsNotAssumedHarmless(String missing) {
+        var fixture = new Fixture();
+        var retained = new HashMap<String, Object>();
+        retained.put("status", "RETAINED");
+        for (String field : List.of("intent_digest", "lease_token_digest", "lease_expires_at", "absence_confirmed_at")) retained.put(field, null);
+        for (String field : List.of("lease_epoch", "delete_submitted", "delete_acknowledged")) retained.put(field, 0);
+        retained.remove(missing);
+        fixture.cleanupItems = List.of(retained);
+        assertThat(inspector().inspect(7, 9, target(), NOW.minusSeconds(60), null, fixture.proof()).reasonCode())
+            .isEqualTo("NAS_COPY_OTHER_CLEANUP_REFERENCE");
+    }
+
+    @Test
     void onlyTheExactOwnerItemSnapshotCanBeExcludedFromReferences() {
         var fixture = new Fixture();
         fixture.cleanupItems = List.of(cleanupItem());
