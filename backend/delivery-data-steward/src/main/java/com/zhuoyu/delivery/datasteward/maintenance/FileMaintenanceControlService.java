@@ -22,7 +22,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class FileMaintenanceControlService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FileMaintenanceControlService.class);
     public record Command(@NotBlank String runId, @NotBlank String buildSha256, @Positive long expectedVersion) { }
-    public record Status(String runId, String buildSha256, FileWorkGate.Snapshot work) { }
+    public record RecoveryBlocker(String code, String message) { }
+    public record Status(String runId, String buildSha256, FileWorkGate.Snapshot work,
+                         RecoveryBlocker recoveryBlocker) { }
     private final FileMaintenanceRuntime runtime;
     private final SystemRoleApplicationService roles;
     private final AuthorizationMutationLockService authorization;
@@ -115,7 +117,14 @@ public class FileMaintenanceControlService {
         }
     }
 
-    private Status current() { return new Status(runtime.runId(), runtime.buildSha256(), runtime.gate().snapshot()); }
+    private Status current() {
+        var work = runtime.gate().snapshot();
+        RecoveryBlocker blocker = work.mode() == FileWorkGate.Mode.RECOVERY_REQUIRED
+            ? new RecoveryBlocker("FILE_MAINTENANCE_OUTCOME_UNPROVEN",
+                "上次运行或当前执行的文件操作结果尚未核实，文件处理保持关闭。当前任务数为零不代表已安全完成；需要核对持久操作记录后恢复，不能删除状态文件或直接重新开启。")
+            : null;
+        return new Status(runtime.runId(), runtime.buildSha256(), work, blocker);
+    }
 
     private static BusinessException auditUnavailable() {
         return new BusinessException("FILE_MAINTENANCE_AUDIT_UNAVAILABLE",

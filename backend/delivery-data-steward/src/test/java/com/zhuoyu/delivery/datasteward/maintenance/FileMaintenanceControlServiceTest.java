@@ -84,4 +84,22 @@ class FileMaintenanceControlServiceTest {
             assertThat(runtime.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
         }
     }
+    @Test
+    void unknownPreviousRunExplainsWhyZeroActiveWorkCannotResume() {
+        try (var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), "a".repeat(64))) {
+            runtime.gate().resume(runtime.gate().snapshot().rowVersion());
+        }
+        try (var runtime = FileMaintenanceRuntime.open(directory, new ObjectMapper(), "a".repeat(64))) {
+            var service = new FileMaintenanceControlService(runtime, mock(SystemRoleApplicationService.class),
+                mock(AuthorizationMutationLockService.class), mock(AuditLogApplicationService.class),
+                mock(PlatformTransactionManager.class));
+            var status = service.status(1L);
+            assertThat(status.work().activeWork()).isZero();
+            assertThat(status.recoveryBlocker().code()).isEqualTo("FILE_MAINTENANCE_OUTCOME_UNPROVEN");
+            assertThat(status.recoveryBlocker().message()).contains("保持关闭", "当前任务数为零");
+            assertThatThrownBy(() -> runtime.gate().resume(status.work().rowVersion()))
+                .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        }
+    }
+
 }

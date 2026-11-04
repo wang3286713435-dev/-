@@ -26,6 +26,17 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
 
     public record State(long epoch, String runId, String ownerIdentity, FileWorkGate.Mode mode) { }
 
+    /** V2 receipts are the commit source; state.json is a verified, replayable mirror. */
+    private record Receipt(int formatVersion, String previousSha256, State state) { }
+    private record Journal(java.util.Map<Long, State> states, String lastSha256, long lastLegacyEpoch) {
+        Optional<State> latest() { return Optional.ofNullable(states.get((long) states.size())); }
+    }
+    enum CommitBoundary {
+        RECEIPT_TEMPORARY_FORCED, RECEIPT_RENAMED, RECEIPT_DIRECTORY_FORCED,
+        SNAPSHOT_TEMPORARY_FORCED, SNAPSHOT_RENAMED, SNAPSHOT_DIRECTORY_FORCED
+    }
+    private final java.util.function.Consumer<CommitBoundary> commitObserver;
+
     private static final int MAX_STATE_BYTES = 16 * 1024;
     private static final int MAX_JOURNAL_RECORDS = 10_000;
     private final Path directory;
@@ -42,6 +53,13 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
     private boolean closed;
 
     public FileMaintenanceStateStore(Path directory, ObjectMapper mapper) {
+        this(directory, mapper, boundary -> { });
+    }
+
+    // Fault injection is package-private and never configurable in a running platform.
+    FileMaintenanceStateStore(Path directory, ObjectMapper mapper,
+                              java.util.function.Consumer<CommitBoundary> commitObserver) {
+        this.commitObserver = Objects.requireNonNull(commitObserver, "commitObserver");
         FileChannel opened = null;
         FileLock acquired = null;
         try {
@@ -57,7 +75,9 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
             this.lockPath = this.directory.resolve("owner.lock");
             this.statePath = this.directory.resolve("state.json");
             this.journal = this.directory.resolve("journal");
-            this.mapper = Objects.requireNonNull(mapper, "mapper");
+            this.mapper = Objects.requireNonNull(mapper, "mapper").copy()
+                .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
             opened = FileChannel.open(lockPath,
                 Set.of(StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE,
                     LinkOption.NOFOLLOW_LINKS),
@@ -91,16 +111,23 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
             try {
                 requirePrivateFile(statePath);
             } catch (NoSuchFileException missing) {
-                validateJournal(Optional.empty());
-                return Optional.empty();
+                Journal history = readJournal();
+                if (history.lastLegacyEpoch() != 0) throw invalid();
+                return history.latest();
             }
             if (Files.size(statePath) > MAX_STATE_BYTES) throw invalid();
             State state = mapper.readerFor(State.class)
                 .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .readValue(Files.readAllBytes(statePath));
             validate(state);
-            validateJournal(Optional.of(state));
-            return Optional.of(state);
+            Journal history = readJournal();
+            if (history.latest().isEmpty() || !state.equals(history.states().get(state.epoch()))
+                || state.epoch() < history.lastLegacyEpoch()) throw invalid();
+            // A legacy tail still requires exact snapshot equality. Only a complete V2
+            // receipt can prove that a newer commit survived a crash before mirroring.
+            if (history.lastLegacyEpoch() == history.states().size()
+                && state.epoch() != history.states().size()) throw invalid();
+            return history.latest();
         } catch (IOException failure) {
             throw new IllegalStateException("Maintenance control state is unreadable", failure);
         }
@@ -112,34 +139,50 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
             assertOwned();
             validate(next);
             Optional<State> previous = read();
-            if (!previous.filter(next::equals).isPresent()) {
-                if (previous.map(State::epoch).orElse(0L) != expectedEpoch
-                    || next.epoch() != Math.addExact(expectedEpoch, 1L)) {
-                    throw new IllegalStateException("Maintenance control version differs");
-                }
-                byte[] bytes = mapper.writeValueAsBytes(next);
-                if (bytes.length > MAX_STATE_BYTES) throw invalid();
-                temporary = directory.resolve(".state-" + UUID.randomUUID() + ".tmp");
-                writeNew(temporary, bytes);
-                assertOwned();
-                Files.move(temporary, statePath, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-                temporary = null;
-                expectedState = stateIdentity();
+            if (previous.filter(next::equals).isPresent()) {
+                // A prior attempt may have published the receipt but lost its ACK
+                // before directory force. Reaffirm durability before acknowledging.
+                forceDirectory(journal);
+                forceDirectory(directory);
+                return;
             }
-            forceDirectory(directory);
-            byte[] committed = mapper.writeValueAsBytes(next);
-            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(committed));
-            Path receipt = journal.resolve(String.format(java.util.Locale.ROOT, "%020d-%s.json", next.epoch(), digest));
-            if (Files.notExists(receipt, LinkOption.NOFOLLOW_LINKS)) writeNew(receipt, committed);
-            else {
-                requirePrivateFile(receipt);
-                if (Files.size(receipt) > MAX_STATE_BYTES) throw invalid();
-                if (!MessageDigest.isEqual(Files.readAllBytes(receipt), committed)) throw invalid();
+            if (previous.map(State::epoch).orElse(0L) != expectedEpoch
+                || next.epoch() != Math.addExact(expectedEpoch, 1L)) {
+                throw new IllegalStateException("Maintenance control version differs");
             }
-            forceDirectory(journal);
+            Journal history = readJournal();
+            byte[] committed = mapper.writeValueAsBytes(new Receipt(2, history.lastSha256(), next));
+            if (committed.length > MAX_STATE_BYTES) throw invalid();
+            Path receipt = journal.resolve(receiptName(next.epoch(), sha256(committed)));
+            temporary = directory.resolve(".receipt-" + UUID.randomUUID() + ".tmp");
+            writeNew(temporary, committed);
+            commitObserver.accept(CommitBoundary.RECEIPT_TEMPORARY_FORCED);
             assertOwned();
-        } catch (IOException | java.security.NoSuchAlgorithmException failure) {
+            // The private local directory and exclusive owner lock serialize publishers.
+            // A complete, forced temporary is published atomically; a torn temporary is
+            // never a journal entry. There is no overwrite/replacement fallback.
+            if (Files.exists(receipt, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+            Files.move(temporary, receipt, StandardCopyOption.ATOMIC_MOVE);
+            temporary = null;
+            commitObserver.accept(CommitBoundary.RECEIPT_RENAMED);
+            forceDirectory(journal);
+            forceDirectory(directory);
+            commitObserver.accept(CommitBoundary.RECEIPT_DIRECTORY_FORCED);
+
+            byte[] snapshot = mapper.writeValueAsBytes(next);
+            temporary = directory.resolve(".state-" + UUID.randomUUID() + ".tmp");
+            writeNew(temporary, snapshot);
+            commitObserver.accept(CommitBoundary.SNAPSHOT_TEMPORARY_FORCED);
+            assertOwned();
+            Files.move(temporary, statePath, StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING);
+            temporary = null;
+            expectedState = stateIdentity();
+            commitObserver.accept(CommitBoundary.SNAPSHOT_RENAMED);
+            forceDirectory(directory);
+            commitObserver.accept(CommitBoundary.SNAPSHOT_DIRECTORY_FORCED);
+            assertOwned();
+        } catch (IOException failure) {
             throw new IllegalStateException("Maintenance control state could not be committed", failure);
         } finally {
             if (temporary != null) {
@@ -176,37 +219,63 @@ public final class FileMaintenanceStateStore implements AutoCloseable {
 
     private record StateIdentity(Object fileKey, long size, String sha256) { }
 
-    private void validateJournal(Optional<State> current) throws IOException {
-        java.util.Map<Long, State> receipts = new java.util.HashMap<>();
+    private Journal readJournal() throws IOException {
+        java.util.Map<Long, State> states = new java.util.TreeMap<>();
+        java.util.Map<Long, String> digests = new java.util.HashMap<>();
+        java.util.Map<Long, Receipt> modern = new java.util.HashMap<>();
+        long lastLegacyEpoch = 0;
         try (var entries = Files.newDirectoryStream(journal)) {
             for (Path entry : entries) {
-                if (receipts.size() >= MAX_JOURNAL_RECORDS) throw invalid();
+                if (states.size() >= MAX_JOURNAL_RECORDS) throw invalid();
                 String name = entry.getFileName().toString();
                 if (!name.matches("[0-9]{20}-[0-9a-f]{64}\\.json")) throw invalid();
                 requirePrivateFile(entry);
                 if (Files.size(entry) > MAX_STATE_BYTES) throw invalid();
                 byte[] bytes = Files.readAllBytes(entry);
-                State receipt = mapper.readerFor(State.class)
-                    .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(bytes);
-                validate(receipt);
-                String expectedName;
-                try {
-                    expectedName = String.format(java.util.Locale.ROOT, "%020d-%s.json", receipt.epoch(),
-                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
-                } catch (java.security.NoSuchAlgorithmException unavailable) {
-                    throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+                var tree = mapper.readTree(bytes);
+                State state;
+                if (tree.has("formatVersion")) {
+                    Receipt receipt = mapper.readerFor(Receipt.class)
+                        .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(bytes);
+                    if (receipt.formatVersion() != 2 || receipt.previousSha256() == null
+                        || !receipt.previousSha256().matches("[0-9a-f]{64}")) throw invalid();
+                    state = receipt.state();
+                    validate(state);
+                    modern.put(state.epoch(), receipt);
+                } else {
+                    state = mapper.readerFor(State.class)
+                        .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(bytes);
+                    validate(state);
+                    lastLegacyEpoch = Math.max(lastLegacyEpoch, state.epoch());
                 }
-                if (!expectedName.equals(name) || receipts.put(receipt.epoch(), receipt) != null) throw invalid();
+                String digest = sha256(bytes);
+                if (!receiptName(state.epoch(), digest).equals(name)
+                    || states.put(state.epoch(), state) != null) throw invalid();
+                digests.put(state.epoch(), digest);
             }
         }
-        if (current.isEmpty()) {
-            if (!receipts.isEmpty()) throw invalid();
-            return;
+        String previous = "0".repeat(64);
+        boolean v2 = false;
+        for (long epoch = 1; epoch <= states.size(); epoch++) {
+            if (!states.containsKey(epoch)) throw invalid();
+            Receipt receipt = modern.get(epoch);
+            if (receipt != null) {
+                v2 = true;
+                if (!previous.equals(receipt.previousSha256())) throw invalid();
+            } else if (v2) throw invalid();
+            previous = digests.get(epoch);
         }
-        State state = current.get();
-        if (state.epoch() != receipts.size() || !state.equals(receipts.get(state.epoch()))) throw invalid();
-        for (long epoch = 1; epoch <= state.epoch(); epoch++) {
-            if (!receipts.containsKey(epoch)) throw invalid();
+        return new Journal(java.util.Map.copyOf(states), previous, lastLegacyEpoch);
+    }
+
+    private static String receiptName(long epoch, String digest) {
+        return String.format(java.util.Locale.ROOT, "%020d-%s.json", epoch, digest);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 is unavailable", unavailable);
         }
     }
 

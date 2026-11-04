@@ -72,8 +72,9 @@ class FileMaintenanceRuntimeTest {
         }
         java.nio.file.Files.write(directory.resolve("state.json"), old);
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> {
-            try (var ignored = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build)) { }
-        }).isInstanceOf(IllegalStateException.class);
+        try (var recovered = FileMaintenanceRuntime.open(directory, new ObjectMapper(), build)) {
+            assertThat(recovered.gate().snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
+            assertThat(recovered.gate().snapshot().rowVersion()).isEqualTo(3);
+        }
     }
 }
