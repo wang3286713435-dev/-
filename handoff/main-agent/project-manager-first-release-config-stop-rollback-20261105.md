@@ -66,6 +66,28 @@
 
 Office 引擎实际边界：仅支持 doc/docx/xls/xlsx/ppt/pptx，当前实现要求 macOS `/usr/bin/sandbox-exec`，每次转换创建独立 profile，禁止外部网络与宏，仅放行自有目录内的 Unix socket IPC，沙箱失败直接失败，不能降级无沙箱。`BoundedOfficeConverter` 配合服务固定限制源文件 200,000,000 字节、PDF 100,000,000 字节、工作目录 500,000,000 字节、单次 3 分钟。这些是代码限制，不存在本表之外可随意扩大的运行参数。安装路径存在不代替最终运行账号下六格式及沙箱验收；保留先前隔离证据并核对引擎字节和系统环境是否改变。
 
+### 已验证组合的旧生产者关闭清单
+
+以下配置用于 backend tree `5555b64345797f89ffe7b1a2de9a6de96b07c2bd`，不是不区分版本的通用 Spring 配置建议：
+
+```properties
+delivery.asset.nas-scan-patrol.enabled=false
+delivery.asset.job-worker.enabled=false
+delivery.storage.objectification.queue-worker.enabled=false
+delivery.directory.projection.enabled=false
+spring.task.scheduling.enabled=false
+delivery.storage.high-confidence-governance.auto-apply-enabled=false
+delivery.storage.objectification.integrity-sweep.enabled=false
+delivery.storage.governance.read-repair.enabled=false
+delivery.bim-lw.automation.discovery-enabled=false
+```
+
+继续保留上表的新 NAS intake/source-refresh/sync、FileTask 与 Office 开关为 true。不要虚构 `delivery.storage.objectification.autopilot.enabled`：当前旧 autopilot scheduler 直接消费 `spring.task.scheduling.enabled`，而 `DeliverySchedulingConfiguration` 仍显式启用所需调度。最终 N 的脱敏配置已是 scheduling=false，自动 intake 和 Office 实际成功；该组合有真实运行证据。FileDelivery 缓存 Worker 属于交付链，不能当作旧 NAS queue 无差别关闭。
+
+`NasLegacyExecutionFence` 只在 QUEUED/RUNNING/PAUSING/PAUSED 活跃 run 期间互斥，COMPLETED 后会释放；它不是永久阻止旧扫描/校验和/队列的项目归属锁。仅设置旧 autopilot 为 STOPPED 也不够，scheduler 中仍有校验和补算入口。因此必须显式关闭旧生产者，并在清空计划中保留 autopilot 单例的非 RUNNING 状态。
+
+旧 `nas-projects:discover`、`projects:import`、`path-mappings:import` API 仍可能显式创建项目；尤其旧 discovery 未传 dryRun 不能作为只读探针。未发现启动任务自动调用这些入口，不代表已经排除外部旧脚本。停写盘点必须覆盖它们；正式重启后再核实零项目/root/mapping 状态不会被旧调用重建。沿用原 Flyway 历史，不以换空库重跑 V2 代替清空（V2 会创建示例项目）。
+
 ## 3. MinIO 版本与受控访问前置
 
 `StorageService.writeOfficePreview` 1646–1677 在写 PDF 之前调用 `GetBucketVersioning`，要求目标默认桶状态 **ENABLED**；写入返回非空 versionId，再对精确 versionId stat 和全量读回校验 SHA-256。读取预览也必须使用固定版本，不能退回“当前对象同名文件”。
