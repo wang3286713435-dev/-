@@ -2,6 +2,8 @@
 
 Status: PREPARATION_CHECKLIST_ONLY / NO_FORMAL_RELEASE_AUTHORIZATION / NOT_RELEASED.
 
+Subsequent isolated progress is recorded in `nas-intake-cleanup-preflight-supplement-20261104.md`: tiny V114-data -> V115 and same-JAR six-file intake/24 GETs passed and stopped safely. They do not close full-app type debt, formal backup/rollback, full-clone V115, or continuous-sync boundaries. New intake object rows still have NULL physical-version IDs; no formal deletion eligibility is inferred.
+
 This document packages the reviewed source/artifact/evidence references and the remaining release/rollback requirements. It is not an executable release grant, a completed formal backup, an approved deletion list or a claim that all project contents are healthy. No new release/backup/rollback command was executed for this preparation.
 
 ## Scope To Freeze Before Approval
