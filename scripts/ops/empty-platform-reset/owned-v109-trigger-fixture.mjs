@@ -48,7 +48,11 @@ export async function createOwnedV109TriggerFixture(){
     }
     const actual=await f.queryOwned('SELECT TRIGGER_NAME,EVENT_MANIPULATION,EVENT_OBJECT_TABLE,ACTION_TIMING,ACTION_ORDER,HEX(ACTION_STATEMENT),SQL_MODE,CHARACTER_SET_CLIENT,COLLATION_CONNECTION,DATABASE_COLLATION FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY TRIGGER_NAME;');
     const expected=[...profile.rows].sort((a,b)=>a[1].localeCompare(b[1])).map(r=>[r[1],r[2],r[4],...r.slice(5)]);
-    if(JSON.stringify(actual)!==JSON.stringify(expected))throw new Error('INSTALLED_TRIGGER_METADATA_MISMATCH');
+    if(JSON.stringify(actual)!==JSON.stringify(expected)){
+      const differences=actual.flatMap((row,i)=>row.flatMap((value,j)=>value===expected[i]?.[j]?[]:[{row:i,field:j,name:row[0],expected:expected[i]?.[j],actual:value}]));
+      fs.writeFileSync(process.env.OWNED_V82_EVIDENCE+'/v109-metadata-mismatch.json',JSON.stringify({differences},null,2),{mode:0o600});
+      throw new Error('INSTALLED_TRIGGER_METADATA_MISMATCH');
+    }
     return {...f,profile:{...profile,rows:undefined,installedCount:actual.length,installedMetadataSha256:sha(JSON.stringify(actual))}};
   }catch(error){await f.close();throw error;}
 }
