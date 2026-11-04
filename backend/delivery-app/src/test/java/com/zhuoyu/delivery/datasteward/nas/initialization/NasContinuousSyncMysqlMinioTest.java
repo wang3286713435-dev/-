@@ -69,7 +69,7 @@ class NasContinuousSyncMysqlMinioTest {
         source.setUsername("root");source.setPassword(password);source.setMaximumPoolSize(4);source.setMinimumIdle(1);jdbc=new JdbcTemplate(source);
         Files.writeString(evidence.resolve("integration-target.json"),mapper.writeValueAsString(Map.of("schema",schema,"bucket",bucket,"endpoint",endpoint,
             "server",admin.queryForMap("SELECT @@server_uuid AS uuid,@@version AS version"))));
-        Flyway.configure().dataSource(source).locations("classpath:db/migration").target("115").load().migrate();
+        Flyway.configure().dataSource(source).locations("classpath:db/migration").target("118").load().migrate();
     }
     @AfterAll static void cleanup() throws Exception {
         try {if(source!=null)source.close();if(admin!=null&&schema!=null)admin.execute("DROP DATABASE `"+schema+"`");}
@@ -102,6 +102,11 @@ class NasContinuousSyncMysqlMinioTest {
             long mapping=jdbc.queryForObject("SELECT id FROM data_asset_project_path_mappings WHERE project_id=?",Long.class,project);
             tx.execute(ignored->directories.ensureLegacyNasWorkspace(project,"Sync isolated fixture",1L));
             var root=init.register(1,project,mapping,scanner.scan().roots().getFirst().identityDigest(),"sync-test-v1");
+            var metadata = new com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository(named, mapper);
+            var metadataValues = metadata.normalize("Sync isolated fixture", new com.zhuoyu.delivery.shared.contract.nas.NasProjectAttributes(
+                "Sync isolated fixture", new java.math.BigDecimal("38"), new java.math.BigDecimal("10000"), "CNY", "组合验收甲方", null, null));
+            String rootIdentity = scanner.scan().roots().getFirst().identityDigest();
+            tx.executeWithoutResult(ignored -> metadata.freeze(1, project, rootIdentity, "combined-metadata-sync", com.zhuoyu.delivery.shared.contract.nas.NasProjectCreationKind.EXISTING_FOLDER, metadataValues));
             var initial=init.start(1,root.projectHandle(),0,"initial-sync-test","INITIALIZE");
             Path repository=Path.of(System.getenv("NAS_SYNC_REPOSITORY"));Path python=Path.of("/usr/bin/python3").toRealPath();
             Path helper=repository.resolve("scripts/ops/native/nas-project-inventory.py");
@@ -122,8 +127,15 @@ class NasContinuousSyncMysqlMinioTest {
             var safety=new NasGenerationContentSafetyVerifier(named,mock(FieldContentSafetyScanner.class),scanProperties,mapper,
                 sourceHelper.toString(),sha(sourceHelper),python.toString(),sha(python),"",true);
             var processor=new NasProjectIntakeProcessor(init,runs,new NasIntakeInventoryRepository(named,runs),mappings,scanner,reader,publisher,safety,objects,storage,mapper,temporary.resolve("manifests"),100,gate);
+            Path metadataHelper = repository.resolve("scripts/ops/native/nas-project-metadata.py");
+            var metadataBoundary = new com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary(mapper, gate,
+                helper.toString(), sha(helper), metadataHelper.toString(), sha(metadataHelper), python.toString(), sha(python), 5000);
+            processor.configureMetadata(metadata, metadataBoundary);
             processor.configureContinuousSync(true);processor.configureSourceRefresh(true);
             finish(processor,project,initial.runHandle());
+            assertThat(Files.readString(projectPath.resolve("项目属性.json"))).contains("组合验收甲方");
+            assertThat(jdbc.queryForObject("SELECT state FROM data_nas_project_metadata_intents WHERE project_id=?", String.class, project)).isEqualTo("VERIFIED");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_file_resources WHERE project_id=? AND original_name='项目属性.json'", Long.class, project)).isZero();
             long file=jdbc.queryForObject("SELECT id FROM data_file_resources WHERE project_id=? AND original_name='current.txt'",Long.class,project);
             assertThat(count("data_file_revisions",project)).isEqualTo(1);
             long originalObjects=jdbc.queryForObject("SELECT COUNT(*) FROM data_storage_objects WHERE object_key NOT LIKE 'nas-directory-manifests/%'",Long.class);

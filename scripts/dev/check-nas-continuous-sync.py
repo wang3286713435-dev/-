@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import shutil
 import subprocess
 import time
@@ -34,6 +35,11 @@ secret_file('credentials.json', json.dumps(credentials))
 mysql_env = secret_file('mysql.env', 'MYSQL_ROOT_PASSWORD=' + credentials['mysqlPassword'] + '\n')
 minio_env = secret_file('minio.env', 'MINIO_ROOT_USER=' + credentials['minioAccess'] + '\nMINIO_ROOT_PASSWORD=' + credentials['minioSecret'] + '\n')
 owned = []
+child = None
+def stop_signal(*_):
+    raise KeyboardInterrupt()
+signal.signal(signal.SIGTERM, stop_signal)
+(evidence / 'owned-process.json').write_text(json.dumps({'pid': os.getpid(), 'script': str(Path(__file__).resolve()), 'repository': str(repo)}))
 try:
     for kind, image, container_port, mount, env_file, extra in [
         ('mysql', 'mysql:8.0.39', '3306', '/var/lib/mysql', mysql_env, []),
@@ -59,12 +65,20 @@ try:
         raise RuntimeError('Owned MySQL did not become ready')
     env = dict(os.environ, JAVA_HOME=str(args.java_home.resolve()), NAS_SYNC_FIXTURE=str(evidence), NAS_SYNC_REPOSITORY=str(repo))
     with (evidence / 'integration.log').open('w') as log:
-        result = subprocess.run([str(repo / 'backend/mvnw'), '-o', '-f', str(repo / 'backend/pom.xml'), '-pl', 'delivery-app', '-am',
+        child = subprocess.Popen([str(repo / 'backend/mvnw'), '-o', '-f', str(repo / 'backend/pom.xml'), '-pl', 'delivery-app', '-am',
             '-Dtest=NasContinuousSyncMysqlMinioTest,NasContinuousSyncSchedulerTest,FileRevisionApplicationServiceTest,NasProjectIntakeSourceRefreshTest,DynamicNasSourceBindingServiceSafetyTest,StorageServiceProjectObjectReuseTest',
-            '-Dsurefire.failIfNoSpecifiedTests=false', 'test'], cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
+            '-Dsurefire.failIfNoSpecifiedTests=false', 'test'], cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        code = child.wait()
+    if code:
         raise RuntimeError('Acceptance failed; inspect integration.log')
 finally:
+    if child is not None and child.poll() is None:
+        os.killpg(child.pid, signal.SIGTERM)
+        try:
+            child.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
     stopped = []
     for cid in owned:
         actual = json.loads(subprocess.check_output([docker, 'inspect', cid]))[0]
