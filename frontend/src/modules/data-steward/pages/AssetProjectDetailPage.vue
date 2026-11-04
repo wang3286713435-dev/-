@@ -625,11 +625,11 @@
             <dl class="workspace-detail-list">
               <div>
                 <dt>部位树</dt>
-                <dd>{{ initializationStatus?.sectionStatus?.sectionReady ? '已确认' : '待确认' }}</dd>
+                <dd>{{ masterDataSectionReady ? '已确认' : '待确认' }}</dd>
               </div>
               <div>
                 <dt>节点类型</dt>
-                <dd>{{ initializationStatus?.nodeTypeStatus?.nodeTypeReady ? '已锁定' : '待锁定' }}</dd>
+                <dd>{{ masterDataNodeTypesReady ? '已锁定' : '待锁定' }}</dd>
               </div>
               <div>
                 <dt>交付物标准</dt>
@@ -1633,6 +1633,9 @@ const activeFileSubtabKey = computed<FileWorkspaceSubtabKey>(() => {
 const masterDataReady = computed(() =>
   Boolean(initializationStatus.value?.ready || initializationStatus.value?.standardStatus?.deliverableStandardReady)
 );
+const masterDataSectionReady = computed(() => initializationStatus.value?.standardStatus?.hasSectionTree === true);
+const masterDataNodeTypesReady = computed(() => initializationStatus.value?.standardStatus?.hasNodeTypes === true
+  && initializationStatus.value.standardStatus.nodeTypesLocked === true);
 const projectGovernanceMode = computed(() =>
   resolveProjectGovernanceMode(project.value, Number(statistics.value?.fileCount ?? 0))
 );
@@ -1766,8 +1769,8 @@ const documentFileCount = computed(() => {
 });
 const masterDataCompletion = computed(() => {
   const checks = [
-    Boolean(initializationStatus.value?.sectionStatus?.sectionReady),
-    Boolean(initializationStatus.value?.nodeTypeStatus?.nodeTypeReady),
+    masterDataSectionReady.value,
+    masterDataNodeTypesReady.value,
     Boolean(initializationStatus.value?.standardStatus?.deliverableStandardReady),
     masterDataReady.value
   ];
@@ -2035,23 +2038,23 @@ const masterDataSteps = computed(() => [
   {
     index: '1',
     title: '确认部位树',
-    status: initializationStatus.value?.sectionStatus?.sectionReady ? '已完成' : '待确认',
-    done: Boolean(initializationStatus.value?.sectionStatus?.sectionReady),
-    current: !initializationStatus.value?.sectionStatus?.sectionReady
+    status: masterDataSectionReady.value ? '已完成' : '待确认',
+    done: masterDataSectionReady.value,
+    current: !masterDataSectionReady.value
   },
   {
     index: '2',
     title: '锁定节点类型',
-    status: initializationStatus.value?.nodeTypeStatus?.nodeTypeReady ? '已锁定' : '待确认',
-    done: Boolean(initializationStatus.value?.nodeTypeStatus?.nodeTypeReady),
-    current: Boolean(initializationStatus.value?.sectionStatus?.sectionReady) && !initializationStatus.value?.nodeTypeStatus?.nodeTypeReady
+    status: masterDataNodeTypesReady.value ? '已锁定' : '待确认',
+    done: masterDataNodeTypesReady.value,
+    current: masterDataSectionReady.value && !masterDataNodeTypesReady.value
   },
   {
     index: '3',
     title: '配置交付物标准',
     status: initializationStatus.value?.standardStatus?.deliverableStandardReady ? '已配置' : '待配置',
     done: Boolean(initializationStatus.value?.standardStatus?.deliverableStandardReady),
-    current: Boolean(initializationStatus.value?.nodeTypeStatus?.nodeTypeReady) && !initializationStatus.value?.standardStatus?.deliverableStandardReady
+    current: masterDataNodeTypesReady.value && !initializationStatus.value?.standardStatus?.deliverableStandardReady
   },
   {
     index: '4',
@@ -2065,14 +2068,14 @@ const masterDataBlockers = computed<ProjectWorkspaceTab[]>(() => [
   {
     key: 'master-data',
     label: '部位树缺失',
-    value: initializationStatus.value?.sectionStatus?.sectionReady ? '0' : '需确认',
+    value: masterDataSectionReady.value ? '0' : '需确认',
     helper: '影响文件归属和应交目标',
     tab: 'master-data'
   },
   {
     key: 'master-data',
     label: '节点类型待确认',
-    value: initializationStatus.value?.nodeTypeStatus?.nodeTypeReady ? '0' : '需锁定',
+    value: masterDataNodeTypesReady.value ? '0' : '需锁定',
     helper: '影响节点属性和编码规则',
     tab: 'master-data'
   },
