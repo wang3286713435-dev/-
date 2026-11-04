@@ -1,5 +1,6 @@
 import type { FileAction } from '@zhuoyu/platform-contracts';
 
+import { isControlledPreviewSupported } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
 
 export type FileBrowserAvailability = 'AVAILABLE' | 'UNAVAILABLE';
@@ -26,4 +27,10 @@ export function fileBrowserActions(file: FileBrowserFile): FileAction[] {
   return file.access.allowedActions.filter((action) =>
     FM1_FILE_ACTIONS.has(action)
   );
+}
+
+/** Server permission and storage/lifecycle guards also apply to converted Office previews. */
+export function fileBrowserCanPreview(file: FileBrowserFile): boolean {
+  return fileBrowserActions(file).includes('PREVIEW')
+    && isControlledPreviewSupported(file.mimeType, file.name);
 }

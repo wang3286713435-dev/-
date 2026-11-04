@@ -55,3 +55,21 @@ export function isInlinePreviewSupported(mimeType: string | null): boolean {
 export function collaborationAssetContentUrl(handle: string): string {
   return COLLABORATION_ASSET_CONTENT_PATH.replace('{handle}', encodeURIComponent(handle));
 }
+
+const OFFICE_SOURCE_TYPES = new Set([
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+]);
+const OFFICE_SOURCE_EXTENSIONS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']);
+
+/** Eligibility to request a controlled ticket, not to embed the source Office bytes. */
+export function isControlledPreviewSupported(mimeType: string | null, filename: string): boolean {
+  const normalized = mimeType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return isInlinePreviewSupported(mimeType)
+    || OFFICE_SOURCE_TYPES.has(normalized)
+    || (filename.includes('.') && OFFICE_SOURCE_EXTENSIONS.has(filename.split('.').at(-1)?.toLowerCase() ?? ''));
+}

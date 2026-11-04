@@ -75,8 +75,7 @@
 
       <div class="file-detail-actions">
         <button
-          v-if="fileBrowserActions(file).includes('PREVIEW')
-            && isInlinePreviewSupported(file.mimeType)"
+          v-if="fileBrowserCanPreview(file)"
           class="primary-button"
           type="button"
           :disabled="Boolean(actionKey)"
@@ -114,6 +113,7 @@
         :page="versionPage"
         :loading="versionLoading"
         :busy="versionBusy"
+        :can-preview="fileBrowserActions(file).includes('PREVIEW')"
         :can-upload="file.access.allowedActions.includes('UPLOAD_VERSION')"
         :can-switch="file.access.allowedActions.includes('SWITCH_CURRENT')"
         :upload-state="versionUploadState"
@@ -145,9 +145,10 @@ import FileManagerIcon from './FileManagerIcon.vue';
 import FileVersionTimeline from './FileVersionTimeline.vue';
 import {
   fileBrowserActions,
+  fileBrowserCanPreview,
   fileBrowserAvailability
 } from './file-browser-resource';
-import { formatFileSize, isInlinePreviewSupported } from './file-list';
+import { formatFileSize } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
 
 defineProps<{
@@ -197,10 +198,7 @@ function actionLabel(action: FileAction): string {
 function hasVisibleAction(file: FileBrowserFile): boolean {
   const actions = fileBrowserActions(file);
   return actions.includes('DOWNLOAD')
-    || (
-      actions.includes('PREVIEW')
-      && isInlinePreviewSupported(file.mimeType)
-    );
+    || fileBrowserCanPreview(file);
 }
 
 function fileKindLabel(kind: string): string {

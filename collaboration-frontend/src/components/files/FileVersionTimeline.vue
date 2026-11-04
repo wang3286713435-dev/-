@@ -28,7 +28,7 @@
           <time>{{ formatDate(version.uploadedAt) }}</time>
         </div>
         <div class="version-actions">
-          <button type="button" :disabled="busy || !isReadableFileVersion(version.status)" @click="emit('previewVersion', version)">
+          <button type="button" :disabled="busy || !canPreview || !isReadableFileVersion(version.status) || !isControlledPreviewSupported(version.contentType, version.originalName)" @click="emit('previewVersion', version)">
             预览
           </button>
           <button type="button" :disabled="busy || !isReadableFileVersion(version.status)" @click="emit('downloadVersion', version)">
@@ -53,13 +53,14 @@ import type {
   UnifiedFileFileVersionPage
 } from '@zhuoyu/platform-contracts';
 
-import { formatFileSize } from './file-list';
+import { formatFileSize, isControlledPreviewSupported } from './file-list';
 import { isReadableFileVersion } from './file-version-status';
 
 defineProps<{
   page: UnifiedFileFileVersionPage | null;
   loading: boolean;
   busy: boolean;
+  canPreview: boolean;
   canUpload: boolean;
   canSwitch: boolean;
   uploadState: string;

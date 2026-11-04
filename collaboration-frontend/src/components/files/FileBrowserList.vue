@@ -136,7 +136,7 @@
         </span>
         <div class="file-row-actions">
           <button
-            v-if="hasAction(file, 'PREVIEW') && isInlinePreviewSupported(file.mimeType)"
+            v-if="fileBrowserCanPreview(file)"
             class="file-row-action"
             type="button"
             :disabled="Boolean(actionKey)"
@@ -212,12 +212,10 @@ import type { FileAction } from '@zhuoyu/platform-contracts';
 import FileManagerIcon from './FileManagerIcon.vue';
 import {
   fileBrowserActions,
+  fileBrowserCanPreview,
   fileBrowserAvailability
 } from './file-browser-resource';
-import {
-  formatFileSize,
-  isInlinePreviewSupported
-} from './file-list';
+import { formatFileSize } from './file-list';
 import { isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
 import type {
   FileBrowserDirectory,
@@ -293,7 +291,7 @@ function contextActions(resource: BrowserResource): FileAction[] {
     ? fileBrowserActions(resource as FileBrowserFile)
     : resource.access.allowedActions;
   return allowed.filter((action) =>
-    action === 'PREVIEW'
+    (action === 'PREVIEW' && resource.access.resourceType === 'FILE' && fileBrowserCanPreview(resource as FileBrowserFile))
     || action === 'DOWNLOAD'
     || action === 'RENAME'
     || action === 'MOVE'
@@ -328,10 +326,7 @@ function activateResource(resource: BrowserResource): void {
     emit('openModelPreview', file);
     return;
   }
-  if (
-    hasAction(file, 'PREVIEW')
-    && isInlinePreviewSupported(file.mimeType)
-  ) {
+  if (fileBrowserCanPreview(file)) {
     emit('preview', file);
     return;
   }
@@ -465,7 +460,7 @@ function runContextAction(action: FileAction): void {
   const resource = contextMenu.value?.resource;
   closeContextMenu();
   if (!resource) return;
-  if (action === 'PREVIEW' && resource.access.resourceType === 'FILE') {
+  if (action === 'PREVIEW' && resource.access.resourceType === 'FILE' && fileBrowserCanPreview(resource as FileBrowserFile)) {
     emit('preview', resource as FileBrowserFile);
     return;
   }

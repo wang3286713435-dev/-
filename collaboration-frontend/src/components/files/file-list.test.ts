@@ -60,3 +60,20 @@ test('asset access handles stay opaque and are encoded into the controlled same-
     '/api/collaboration/asset-content/ticket%2Fwith%20unsafe%3Fcharacters'
   );
 });
+
+import { isControlledPreviewSupported } from './file-list';
+test('controlled preview accepts six Office source types and NAS extension fallback without declaring inline support', () => {
+  const types = ['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'];
+  ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].forEach((extension, i) => {
+    assert.equal(isControlledPreviewSupported(types[i], `fixture.${extension}`), true);
+    assert.equal(isControlledPreviewSupported('application/octet-stream', `fixture.${extension.toUpperCase()}`), true);
+    assert.equal(isInlinePreviewSupported(types[i]), false);
+  });
+  for (const name of ['unknown.bin', 'macro.docm', 'fixture.docx.exe', 'drawing.dwg']) {
+    assert.equal(isControlledPreviewSupported('application/octet-stream', name), false);
+  }
+  assert.equal(isControlledPreviewSupported(null, 'fixture.docx'), true);
+  assert.equal(isControlledPreviewSupported('text/html', 'unknown.html'), false);
+});

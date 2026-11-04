@@ -75,3 +75,18 @@ test('M1 exposes server-authorized read and management actions for a stored acti
     'TRASH'
   ]);
 });
+
+import { fileBrowserCanPreview } from './file-browser-resource';
+test('Office preview entry requires active stored file and server PREVIEW permission', () => {
+  const file: FileBrowserFile = {
+    name: 'fixture.docx', fileKind: 'DOCUMENT', mimeType: 'application/octet-stream', sizeBytes: 100, updatedAt: null,
+    access: { projectId: '503', resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_STORED',
+      availabilityReason: 'AVAILABLE', allowedActions: ['VIEW', 'PREVIEW'], rowVersion: 1,
+      identity: { fileId: 'lfh_test', revisionId: 'lrh_fixed', directoryId: 'ldh_root', parentId: null, trashEntryId: null, copyTaskId: null, zipTaskId: null, uploadSessionId: null } }
+  };
+  assert.equal(fileBrowserCanPreview(file), true);
+  assert.equal(fileBrowserCanPreview({ ...file, name: 'fixture.exe' }), false);
+  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, allowedActions: ['VIEW'] } }), false);
+  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, storageState: 'NAS_ONLY' } }), false);
+  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, lifecycleState: 'TRASHED' } }), false);
+});

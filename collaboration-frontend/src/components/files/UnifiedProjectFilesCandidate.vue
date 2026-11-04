@@ -195,7 +195,8 @@ import {
   FileDetailRequestGate,
   type FileDetailRequest
 } from './file-detail-request-gate';
-import { fileBrowserActions } from './file-browser-resource';
+import { isControlledPreviewSupported } from './file-list';
+import { fileBrowserActions, fileBrowserCanPreview } from './file-browser-resource';
 import {
   saveFileModelPreviewReturnState,
   takeFileModelPreviewReturnState
@@ -721,6 +722,7 @@ function resetVersionState(): void {
 }
 
 async function previewFile(file: FileBrowserFile): Promise<void> {
+  if (!fileBrowserCanPreview(file)) return;
   failedOfficePreview.value = null;
   const fileId = file.access.identity.fileId;
   if (!fileId || actionKey.value) return;
@@ -862,6 +864,9 @@ async function openFixedVersion(
 ): Promise<void> {
   const fileId = selectedFile.value?.access.identity.fileId;
   if (!fileId || versionBusy.value || !isReadableFileVersion(version.status)) return;
+  if (action === 'PREVIEW' && (!selectedFile.value
+    || !fileBrowserActions(selectedFile.value).includes('PREVIEW')
+    || !isControlledPreviewSupported(version.contentType, version.originalName))) return;
   const generation = versionGeneration;
   const projectId = props.workspace.projectId;
   const workspace = props.workspace;
@@ -923,6 +928,7 @@ async function retryOfficePreview(): Promise<void> {
     await retryUnifiedFileOfficePreview(workspace, target.fileId, target.revisionId);
     if (!current()) { popup?.close(); return; }
     browserError.value = null;
+    versionError.value = null;
     const ticket = await waitForOfficePreview(
       () => issueUnifiedFileRevisionAccessTicket(workspace, target.fileId, target.revisionId, 'PREVIEW'),
       { isCurrent: current, onPending: () => { filePreviewStatus.value = '正在重新生成预览，完成后将自动打开。'; } }
