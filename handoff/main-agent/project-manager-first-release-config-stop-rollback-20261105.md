@@ -133,3 +133,12 @@ delivery.bim-lw.automation.discovery-enabled=false
 三个 helper 均放入该目录，避免发布时依赖可变工作树。原冻结包只有 inventory/metadata 两个 helper，本次额外固定了最终 N 使用的 `nas-objectification-pinned-read.py`，SHA256 为 `506b97409eb47521a3197bc1e063bbf9f0b9237a7f44ab17d29225194362e289`。候选空 MinIO env 文件须由显式 JVM 属性引用，原共享配置文件未改。
 
 这只是可复核的配置准备：属性文件能被 Java 正确解析，不等于最终 Spring 环境优先级、运行账号或公网访问已验收。正式迁移、清空、桶版本能力、维护状态、配置覆盖顺序和用户首次项目导入仍是未完成项。原冻结后端仍为 tree `5555b64345797f89ffe7b1a2de9a6de96b07c2bd` / JAR SHA256 `8a24c43fb661f2f1cdc43f8e230fdf438b93f1be61e8337a6f92a3a48e8f7679`，没有激活新版本。
+
+
+### 05:18 启动覆盖审查补充
+
+随后生成了同一候选目录内的 `candidate-launchagent.plist`，仅为未注册的启动模板；`RunAtLoad=false`、`KeepAlive=false`。没有调用 launchctl 或启动候选服务。模板 SHA256：`73286b53f48b4b0c67cc41cd152164e78953d1a8bf5d6c4da1b34bf73e3caffe`。详细回执为 `launch-shadow-review.json`。
+
+旧启动参数和环境变量有 9 处会覆盖候选属性，其中目录投影、旧对象化队列、旧 NAS 扫描、旧资产 Worker 和旧调度值会重新启用旧生产者。已仅在候选模板移除对应覆盖，45 项候选属性不再被这些继承项遮盖；最终 Spring 解析值仍须在激活前核验。原正式启动文件 SHA256 仍为 `3006b92f81b1d95063020bb15498ff1657f97d42966158b322ee826c89633230`。
+
+用户再次确认挂载后，实读 `/Volumes/zyzn/卓羽智能项目` 可访问，包含 35 个直属目录；这证明挂载恢复，不代表全部文件已经完成导入验收。当前账户实际用量 77%，仍按 79% 暂停线收尾。正式环境未清空、未迁移、未切换。
