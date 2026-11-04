@@ -15,6 +15,7 @@
     :can-forward="controller.canForward"
     :loading="controller.loading"
     :error-message="browserError"
+    :status-message="filePreviewStatus || versionPreviewStatus"
     :directory-drawer-open="directoryDrawerOpen"
     :detail-drawer-open="detailDrawerOpen"
     :can-create-directory="canCreateDirectory"
@@ -183,6 +184,7 @@ import { FileBrowserController } from './file-browser-controller';
 import FileBatchCommandDialog from './FileBatchCommandDialog.vue';
 import FileBatchResultDialog from './FileBatchResultDialog.vue';
 import { FileActionRequestGate } from './file-action-request-gate';
+import { waitForOfficePreview } from './office-preview-wait';
 import {
   FileDetailRequestGate,
   type FileDetailRequest
@@ -294,6 +296,8 @@ let searchRevealGeneration = 0;
 let searchRevealFileId: string | null = null;
 let changePoller: UnifiedFileChangePoller | null = null;
 const actionKey = ref<string | null>(null);
+const filePreviewStatus = ref<string | null>(null);
+const versionPreviewStatus = ref<string | null>(null);
 const fileDeliveryDownloadRetryKeys = new Map<string, string>();
 const actionRequestGate = new FileActionRequestGate();
 const detailRequestGate = new FileDetailRequestGate();
@@ -353,6 +357,7 @@ watch(
     stopTaskPolling();
     actionRequestGate.invalidate();
     actionKey.value = null;
+    filePreviewStatus.value = null;
     resetSelection();
     stopFileChangePolling();
     void replaceWorkspaceAndResumePolling(props.workspace);
@@ -704,12 +709,15 @@ function resetVersionState(): void {
   versionLoading.value = false;
   versionBusy.value = false;
   versionError.value = null;
+  versionPreviewStatus.value = null;
 }
 
 async function previewFile(file: FileBrowserFile): Promise<void> {
   const fileId = file.access.identity.fileId;
   if (!fileId || actionKey.value) return;
   const projectId = props.workspace.projectId;
+  const workspace = props.workspace;
+  const revisionId = file.access.identity.revisionId;
   const requestedActionKey = `preview:${fileId}`;
   const popup = window.open('about:blank', '_blank');
   if (popup) {
@@ -723,13 +731,23 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
   const actionRequest = actionRequestGate.begin(projectId, requestedActionKey);
   browserError.value = null;
   try {
-    const ticket = await issueUnifiedFileAccessTicket(
-      props.workspace,
-      fileId,
-      'PREVIEW'
+    const ticket = await waitForOfficePreview(
+      () => revisionId
+        ? issueUnifiedFileRevisionAccessTicket(workspace, fileId, revisionId, 'PREVIEW')
+        : issueUnifiedFileAccessTicket(workspace, fileId, 'PREVIEW'),
+      {
+        canRetry: Boolean(revisionId),
+        isCurrent: () => active && !popup?.closed && actionRequestGate.isCurrent(
+          actionRequest, props.workspace.projectId, actionKey.value
+        ),
+        onPending: () => {
+          filePreviewStatus.value = '正在生成预览，完成后将自动打开。';
+          showPreviewPending(popup);
+        }
+      }
     );
     if (
-      !active
+      !ticket || !active
       || !actionRequestGate.isCurrent(
         actionRequest,
         props.workspace.projectId,
@@ -763,6 +781,7 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
       actionKey.value
     )) {
       actionKey.value = null;
+      filePreviewStatus.value = null;
     }
   }
 }
@@ -833,17 +852,24 @@ async function openFixedVersion(
   if (!fileId || versionBusy.value || !isReadableFileVersion(version.status)) return;
   const generation = versionGeneration;
   const projectId = props.workspace.projectId;
+  const workspace = props.workspace;
   const popup = action === 'PREVIEW' ? window.open('about:blank', '_blank') : null;
   versionBusy.value = true;
   versionError.value = null;
   try {
-    const ticket = await issueUnifiedFileRevisionAccessTicket(
-      props.workspace,
-      fileId,
-      version.revisionId,
-      action
+    const requestTicket = () => issueUnifiedFileRevisionAccessTicket(
+      workspace, fileId, version.revisionId, action
     );
-    if (!isVersionCurrent(generation, projectId, fileId)) {
+    const ticket = action === 'PREVIEW'
+      ? await waitForOfficePreview(requestTicket, {
+        isCurrent: () => !popup?.closed && isVersionCurrent(generation, projectId, fileId),
+        onPending: () => {
+          versionPreviewStatus.value = '正在生成该版本的预览，完成后将自动打开。';
+          showPreviewPending(popup);
+        }
+      })
+      : await requestTicket();
+    if (!ticket || !isVersionCurrent(generation, projectId, fileId)) {
       popup?.close();
       return;
     }
@@ -859,7 +885,24 @@ async function openFixedVersion(
       versionError.value = friendlyCollaborationError(error);
     }
   } finally {
-    if (isVersionCurrent(generation, projectId, fileId)) versionBusy.value = false;
+    if (isVersionCurrent(generation, projectId, fileId)) {
+      versionBusy.value = false;
+      versionPreviewStatus.value = null;
+    }
+  }
+}
+
+function showPreviewPending(popup: Window | null): void {
+  if (!popup || popup.closed) return;
+  try {
+    popup.opener = null;
+    popup.document.title = '正在生成预览';
+    const notice = popup.document.createElement('p');
+    notice.setAttribute('role', 'status');
+    notice.textContent = '正在生成预览，完成后将自动打开。关闭此页可停止等待。';
+    popup.document.body.replaceChildren(notice);
+  } catch {
+    // The main file list also announces progress if the popup is inaccessible.
   }
 }
 

@@ -89,6 +89,9 @@
         <p v-if="errorMessage" class="file-manager-feedback" role="alert">
           {{ errorMessage }}
         </p>
+        <p v-if="statusMessage" class="file-manager-status" role="status" aria-live="polite">
+          {{ statusMessage }}
+        </p>
 
         <div
           v-if="loading"
@@ -283,6 +286,7 @@ const props = defineProps<{
   canForward: boolean;
   loading: boolean;
   errorMessage: string | null;
+  statusMessage?: string | null;
   directoryDrawerOpen: boolean;
   detailDrawerOpen: boolean;
   canCreateDirectory: boolean;
@@ -537,6 +541,13 @@ const emit = defineEmits<{
   background: #fff7ed;
   border-bottom: 1px solid #fed7aa;
   color: #9a3412;
+  margin: 0;
+  padding: 10px 14px;
+}
+
+.file-manager-status {
+  color: var(--zy-text-secondary, #475569);
+  font-size: 13px;
   margin: 0;
   padding: 10px 14px;
 }
