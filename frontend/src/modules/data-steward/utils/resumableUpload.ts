@@ -67,8 +67,8 @@ export function selectedFilesFromInput(files: FileList | File[]): LocalUploadEnt
 export async function selectedFilesFromDataTransfer(dataTransfer: DataTransfer): Promise<LocalUploadEntry[]> {
   const items = Array.from(dataTransfer.items || []);
   const entries = items
-    .map((item) => (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.())
-    .filter((entry): entry is FileSystemEntry => Boolean(entry));
+    .map((item): DroppedFileSystemEntry | null | undefined => item.webkitGetAsEntry?.())
+    .filter((entry): entry is DroppedFileSystemEntry => entry != null);
   if (!entries.length) return selectedFilesFromInput(dataTransfer.files);
   const files = await Promise.all(entries.map((entry) => walkEntry(entry, '')));
   return files.flat();
@@ -338,15 +338,16 @@ function normalizedRelativePath(file: File) {
   return candidate.replaceAll('\\', '/').replace(/^\/+/, '');
 }
 
-type FileSystemEntry = {
+// The traversal needs only these entry capabilities, not the entire DOM entry API.
+type DroppedFileSystemEntry = {
   isFile: boolean;
   isDirectory: boolean;
   name: string;
   file?: (success: (file: File) => void, error?: (error: DOMException) => void) => void;
-  createReader?: () => { readEntries: (success: (entries: FileSystemEntry[]) => void, error?: (error: DOMException) => void) => void };
+  createReader?: () => { readEntries: (success: (entries: DroppedFileSystemEntry[]) => void, error?: (error: DOMException) => void) => void };
 };
 
-async function walkEntry(entry: FileSystemEntry, parentPath: string): Promise<LocalUploadEntry[]> {
+async function walkEntry(entry: DroppedFileSystemEntry, parentPath: string): Promise<LocalUploadEntry[]> {
   const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
   if (entry.isFile && entry.file) {
     const file = await new Promise<File>((resolve, reject) => entry.file!(resolve, reject));
@@ -354,9 +355,9 @@ async function walkEntry(entry: FileSystemEntry, parentPath: string): Promise<Lo
   }
   if (!entry.isDirectory || !entry.createReader) return [];
   const reader = entry.createReader();
-  const children: FileSystemEntry[] = [];
+  const children: DroppedFileSystemEntry[] = [];
   while (true) {
-    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    const batch = await new Promise<DroppedFileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
     if (!batch.length) break;
     children.push(...batch);
   }

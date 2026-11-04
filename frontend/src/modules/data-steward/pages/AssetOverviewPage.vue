@@ -419,7 +419,6 @@ import { useAuthStore } from '@/stores/auth';
 import {
   archiveAssetProject,
   createLifecycleProject,
-  fetchCatalogProjects,
   fetchAssetProjects,
   fetchAssetQualityOverview,
   fetchAssetStatistics,
@@ -427,8 +426,7 @@ import {
   type AssetProject,
   type AssetQualityOverview,
   type AssetQualityProjectRisk,
-  type AssetStatistics,
-  type CatalogProject
+  type AssetStatistics
 } from '@/modules/data-steward/api/dataSteward';
 import { fetchGlandarReadyModelCatalog } from '@/modules/visualization/api/visualization';
 
@@ -719,39 +717,9 @@ async function loadPage() {
 }
 
 async function loadLaunchpadProjects() {
-  const rows = await fetchAssetProjects(undefined, undefined);
-  if (rows.length) {
-    return rows;
-  }
-  const catalogRows = await fetchCatalogProjects();
-  return catalogRows.map(mapCatalogProject);
-}
-
-function mapCatalogProject(row: CatalogProject): AssetProject {
-  const realNas = row.assetSource === 'NAS_REAL' || row.assetSource === 'REAL_NAS';
-  return {
-    projectId: row.projectId,
-    code: row.projectCode,
-    name: row.projectName,
-    industryType: row.projectStage || null,
-    projectStage: row.projectStage,
-    projectManagerName: null,
-    assetStatus: 'ACTIVE',
-    assetSource: row.assetSource,
-    modelCount: 0,
-    totalSizeBytes: row.totalSizeBytes,
-    lastModelUpdatedAt: null,
-    projectSource: realNas ? 'REAL_NAS' : row.assetSource,
-    projectCategory: realNas ? 'REAL_NAS_PROJECT' : null,
-    onboardingStatus: row.fileCount > 0 ? 'ASSETS_REGISTERED' : 'PATH_MAPPED',
-    fileCount: row.fileCount,
-    dominantFileKinds: [],
-    lastScanAt: null,
-    hasMasterData: false,
-    hasDeliveryStandard: false,
-    governanceReady: false,
-    favorite: false
-  };
+  // This endpoint owns project identity and access capabilities. An empty result is
+  // authoritative; directory catalog rows cannot substitute for authorized projects.
+  return fetchAssetProjects(undefined, undefined);
 }
 
 async function toggleFavorite(row: AssetProject) {

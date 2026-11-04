@@ -717,6 +717,7 @@ import {
   type FileAccessTicket,
   type FileDownloadStrategy,
   type NasOperationRecord,
+  type NasOperationResponse,
   type NasQuarantineRecord,
   type NasWriteTrialStatus,
   type PreviewArtifact
@@ -867,7 +868,8 @@ const contextMenu = reactive({
 const modelPreviewDialogVisible = ref(false);
 const modelPreviewEntry = ref<BrowserEntry | null>(null);
 const previewFallbackDialogVisible = ref(false);
-const previewFallbackTicket = ref<FileAccessTicket | null>(null);
+type AccessTicketLink = Pick<FileAccessTicket, 'accessUrl' | 'expiresAt' | 'fileName'>;
+const previewFallbackTicket = ref<AccessTicketLink | null>(null);
 const previewFallbackFileName = ref('');
 const previewFallbackAction = ref<'PREVIEW' | 'DOWNLOAD'>('PREVIEW');
 const fileAccessOpening = ref(false);
@@ -2047,7 +2049,7 @@ async function refreshBrowserViews(showSuccess = false) {
   }
 }
 
-async function runNasOperation(action: () => Promise<{ operationId: number; message: string; traceId: string }>) {
+async function runNasOperation(action: () => Promise<NasOperationResponse>) {
   if (nasBusy.value) return false;
   nasBusy.value = true;
   try {
@@ -2519,6 +2521,11 @@ async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
     ElMessage.warning(blockedReason || downloadReason);
     return;
   }
+  const fileId = entry.file.fileId;
+  if (fileId == null) {
+    ElMessage.warning('未登记文件需先扫描入库后才能预览或查看详情。');
+    return;
+  }
   rememberFile(entry.file);
   if (isBlenderConvertibleEntry(entry)) {
     await openBlenderPreview(entry);
@@ -2534,11 +2541,11 @@ async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
     return;
   }
   if (preview.previewMode === 'OFFICE_CONVERSION' || preview.previewMode === 'CAD_CONVERSION') {
-    emit('open-preview', entry.file.fileId);
+    emit('open-preview', fileId);
     ElMessage.info(previewActionHint(preview));
     return;
   }
-  emit('open-detail', entry.file.fileId);
+  emit('open-detail', fileId);
 }
 
 async function openGlandarPreviewOrSubmit(entry: FileBrowserEntry) {
@@ -2970,7 +2977,7 @@ function tryOpenBlankPopup() {
   }
 }
 
-function openAccessTicket(ticket: FileAccessTicket, popup: Window | null) {
+function openAccessTicket(ticket: Pick<AccessTicketLink, 'accessUrl'>, popup: Window | null) {
   if (popup) {
     try {
       popup.location.href = ticket.accessUrl;
@@ -2998,7 +3005,7 @@ function closePopupQuietly(popup: Window | null) {
   }
 }
 
-function showAccessFallback(ticket: FileAccessTicket, fileName: string, action: 'PREVIEW' | 'DOWNLOAD') {
+function showAccessFallback(ticket: AccessTicketLink, fileName: string, action: 'PREVIEW' | 'DOWNLOAD') {
   previewFallbackTicket.value = ticket;
   previewFallbackFileName.value = ticket.fileName || fileName;
   previewFallbackAction.value = action;
@@ -3638,8 +3645,9 @@ async function quarantineActiveDirectory() {
 
 async function renameFileAction(row: CatalogFile) {
   const reason = fileWriteDisabledReason(row, 'RENAME');
-  if (reason) {
-    ElMessage.warning(reason);
+  const fileId = row.fileId;
+  if (reason || fileId == null) {
+    ElMessage.warning(reason || '未登记文件需先扫描入库后才能执行此操作。');
     return;
   }
   const { value } = await ElMessageBox.prompt('请输入新的文件名', '重命名文件', {
@@ -3650,24 +3658,26 @@ async function renameFileAction(row: CatalogFile) {
     inputErrorMessage: '名称不能包含路径分隔符或特殊符号'
   });
   await confirmNasOperation('重命名文件', row.fileName, true);
-  await runNasOperation(() => renameNasFile(props.projectId, row.fileId, value));
+  await runNasOperation(() => renameNasFile(props.projectId, fileId, value));
 }
 
 async function moveFileAction(row: CatalogFile) {
   const reason = fileWriteDisabledReason(row, 'MOVE');
-  if (reason) {
-    ElMessage.warning(reason);
+  const fileId = row.fileId;
+  if (reason || fileId == null) {
+    ElMessage.warning(reason || '未登记文件需先扫描入库后才能执行此操作。');
     return;
   }
   const targetDirectory = await promptTargetDirectory('移动文件');
   await confirmNasOperation('移动文件', `${row.fileName} -> ${targetDirectory || '项目根目录'}`, true);
-  await runNasOperation(() => moveNasFile(props.projectId, row.fileId, targetDirectory));
+  await runNasOperation(() => moveNasFile(props.projectId, fileId, targetDirectory));
 }
 
 async function copyFileAction(row: CatalogFile) {
   const reason = fileWriteDisabledReason(row, 'COPY');
-  if (reason) {
-    ElMessage.warning(reason);
+  const fileId = row.fileId;
+  if (reason || fileId == null) {
+    ElMessage.warning(reason || '未登记文件需先扫描入库后才能执行此操作。');
     return;
   }
   const targetDirectory = await promptTargetDirectory('复制文件');
@@ -3682,7 +3692,7 @@ async function copyFileAction(row: CatalogFile) {
   const idempotencyKey = typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `copy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await runNasOperation(() => copyNasFile(props.projectId, row.fileId, {
+  await runNasOperation(() => copyNasFile(props.projectId, fileId, {
     targetDirectory,
     targetName,
     idempotencyKey
@@ -3691,8 +3701,9 @@ async function copyFileAction(row: CatalogFile) {
 
 async function quarantineFileAction(row: CatalogFile) {
   const reason = fileWriteDisabledReason(row, 'TRASH');
-  if (reason) {
-    ElMessage.warning(reason);
+  const fileId = row.fileId;
+  if (reason || fileId == null) {
+    ElMessage.warning(reason || '未登记文件需先扫描入库后才能执行此操作。');
     return;
   }
   const { value } = await ElMessageBox.prompt('可填写删除原因', '删除文件到回收站', {
@@ -3701,7 +3712,7 @@ async function quarantineFileAction(row: CatalogFile) {
     inputPlaceholder: '例如：误传资料，待管理员复核'
   });
   await confirmNasOperation('删除文件到回收站', row.fileName, true);
-  await runNasOperation(() => quarantineNasFile(props.projectId, row.fileId, value));
+  await runNasOperation(() => quarantineNasFile(props.projectId, fileId, value));
 }
 
 async function createBatchDownloadTickets() {
