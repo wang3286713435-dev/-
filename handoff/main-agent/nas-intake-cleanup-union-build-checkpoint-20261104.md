@@ -55,3 +55,9 @@ Result: 98,807 active MINIO+NAS object rows, logical size sum 1,311,571,189,393 
 Private evidence next to the frozen JAR: formal-classification.sql, formal-classification-readonly.py and formal-classification-result.json (result SHA-256 19b828a40161a5e4d36f596a52c561e9ef0d6e7a6d2beff5a445865e80dbaedb). No prepare, formal login, application DML, NAS read, SDK/content GET, deletion or Worker change occurred. Reclaiming referenced copies would require a separate controlled read-source/reference-retirement design; adding named versions alone would not make these records deletable.
 
 Remaining gates are owned runtime/OpenAPI/MySQL/SDK/UNKNOWN and independent acceptance, not the resolved consumer build. No formal release is asserted.
+
+## Final Owned Runtime Closure
+
+The owned runtime and all six exact-copy cleanup cases subsequently passed and the owner stopped its application, proxy and two containers with zero cleanup errors. See `nas-intake-cleanup-final-isolation-20261104.md` for exact receipts, hashes, generated-contract scope and retained resources. This supersedes the runtime-pending statements above only; it does not authorize a formal release or prove continuous NAS synchronization.
+
+Release preparation and unresolved prerequisites are listed in `nas-intake-cleanup-release-readiness-20261104.md`. The default DataHub `vue-tsc --noEmit` entry uses an empty root configuration: its exit zero and Vite build are not a full-app TypeScript acceptance claim. The earlier explicit app-config diagnostics remain an open release-readiness item rather than being concealed by this build checkpoint.
