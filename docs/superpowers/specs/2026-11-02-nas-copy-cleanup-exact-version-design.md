@@ -19,7 +19,7 @@ Unfrozen candidate migration V115 follows the unpublished V110-V113 chain and th
 - A terminal migration is provenance, not a business reference exemption in general. All such rows must agree on the same project/file/source identity; no pending/running migration may exist. Other execution/task references conservatively retain the object.
 - Any other ledger row at the same key conservatively retains the candidate. Unknown/unledgered objects are not enumerated or deleted by this API.
 - The server obtains a fresh full-content proof through `NasGenerationContentSafetyVerifier`; request bodies cannot supply a trusted checksum, filesystem path or a verified flag. Source binding/size/mtime/checksum are frozen in the plan and rechecked before deletion. The descriptor remains owned until the operation ends.
-- Plan and execution both inspect the exact object version. Missing/unversioned identity, provider drift, current-source drift, incomplete scanner coverage or unknown outcome retains the object.
+- Plan and execution both inspect the exact object version. Missing/unversioned identity, provider drift, current-source drift, incomplete reference-scanner coverage or unknown outcome retains the object. NAS regeneration proof is complete content/size/SHA/stable identity evidence, distinct from antivirus coverage; NOT_SCANNED alone is not a new cleanup veto. The shared verifier continues to reject detected malicious content.
 
 ## Publication Fence
 

@@ -91,6 +91,18 @@ class NasCopyCleanupNasProofServiceTest {
     }
 
     @Test
+    void unscannedAntivirusStatusDoesNotReplaceOrBlockTheIndependentCompleteNasProof() throws Exception {
+        when(content.scanState()).thenReturn("NOT_SCANNED");
+        try (var proof = service.prove(7,9,13,5,100,123456,CHECKSUM)) {
+            assertThat(proof.checksum()).isEqualTo(CHECKSUM);
+            proof.requireCurrentSource();
+            verify(content, times(2)).requireTarget(7,9,13,5,100,123456);
+            verify(content).requireCurrentSource();
+        }
+        verify(content).close();
+    }
+
+    @Test
     void wrongProjectOrFrozenMetadataNeverStartsANasRead() {
         assertThatThrownBy(() -> service.prove(8,9,13,5,100,123456,CHECKSUM))
             .hasFieldOrPropertyWithValue("code", "NAS_COPY_SOURCE_CHANGED");
