@@ -62,6 +62,8 @@
 
 浏览器请求还须核对实际 Origin、反向代理 Host/转发头和 `delivery.cors.allowed-origins`；配置 `delivery.collaboration.public-base-url` 不会自动把该地址加入 CORS。隔离真实 HTTP 验收曾因测试专用 loopback Origin 未允许而被安全过滤器拒绝，应仅加入该次 fixture 的精确 Origin，不能关闭 CORS/CSRF 或将其搬到正式配置。正式协同入口仍须 HTTPS、`viewer-cookie-secure=true`，保留真实 Cookie/CSRF 流程；loopback 测试通过不代替公网反向代理及浏览器验收。相关依据：core `config/SecurityConfig`、collaboration `config/CollaborationProductionSafetyValidator`。
 
+冻结 MinIO 配置时，还须绑定 JVM 参数 `-Ddelivery.local-minio-env-file` 到本次发布明确的私有文件（可为空文件，由受控配置提供连接参数）。`StorageProperties` 会优先读此系统属性，否则依次搜索工作目录相邻的 `nas-minio.env` 及用户目录下 `.zhuoyu-delivery/minio.env` 并覆盖配置。不能只核对 properties 文件而漏掉该覆盖来源；不要改动其他服务正在使用的共享文件。
+
 Office 引擎实际边界：仅支持 doc/docx/xls/xlsx/ppt/pptx，当前实现要求 macOS `/usr/bin/sandbox-exec`，每次转换创建独立 profile，禁止外部网络与宏，仅放行自有目录内的 Unix socket IPC，沙箱失败直接失败，不能降级无沙箱。`BoundedOfficeConverter` 配合服务固定限制源文件 200,000,000 字节、PDF 100,000,000 字节、工作目录 500,000,000 字节、单次 3 分钟。这些是代码限制，不存在本表之外可随意扩大的运行参数。安装路径存在不代替最终运行账号下六格式及沙箱验收；保留先前隔离证据并核对引擎字节和系统环境是否改变。
 
 ## 3. MinIO 版本与受控访问前置

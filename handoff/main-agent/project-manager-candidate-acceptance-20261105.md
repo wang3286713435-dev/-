@@ -17,24 +17,25 @@ NAS 业务原件、项目属性文本、账号、配置、操作记录及其他�
 | 新项目真实 HTTP | E/G/K 完整 Spring 应用、真实登录、预检、带属性创建、幂等重试、自动 Worker 完成；TXT+DOCX 共 2 文件、856 字节校验完成 | 迁移自带样例项目仅归档后验证 active=0；不是正式物理清空 |
 | 系统属性文件 | 精确核对项目、目录、意图、内容和文件身份后排除系统文档；G 真实目录接口通过，20 项针对性回归通过 | 不按文件名隐藏外来或被修改的同名文件 |
 | Office 核心 | 六格式引擎专项与真实 MySQL/MinIO 固定 revision、精确对象版本、票据、范围读取、撤权、重启/未知 ACK 场景通过 | 独立 fixture 不能代替正式浏览器 |
-| Office 完整 HTTP | K 真实 Cookie/CSRF、协同进入与目录树、202 等待、固定 revision 票据、真实 PDF HTTP 200 通过 | K 整套测试因员工 probe 契约断言未通过；正在独立闭合该项，不标整体通过 |
-| 当前读取权限 | 10 个真实 MySQL HTTP 场景与 21 项回归：管理员无旧项目角色可读、员工跨项目/全局拒绝、撤成员/归档拒绝、空平台统计为 0 | 实际网络员工成员变更链仍在联测；BIM 历史专用报表不计入已验证范围 |
+| Office 完整 HTTP | 最终 N 真实 Cookie/CSRF、协同进入与目录树、202 等待、固定 revision 票据、真实 PDF HTTP 200（13,197 字节）通过 | 一个合成 DOCX 全链，不替代所有格式及公网员工浏览器 |
+| 当前读取权限 | 10 个真实 MySQL HTTP 场景与 21 项回归；最终 N 真实管理员接口创建员工、未加入两端入口 403、加入后 200、移出后 403；空平台统计为 0 | 这是隔离合成员工；BIM 历史专用报表不计入已验证范围 |
 | 两个前端 | DataHub 显式应用 typecheck、286 测试、生产构建；协同 typecheck、575 测试、生产构建全部通过 | 浏览器 UI fixture 使用模拟 API，不能称正式员工验收 |
-| 清空工具 | main 报告自有 SQL+MinIO 完整演练通过：项目/文件/项目对象为 0，保留无主对象、账号角色、历史记录及其他桶；审计先归档并真实恢复比对 | 冻结提交审阅尚待完成；演练专用备份回执不得用于正式执行 |
+| 清空工具 | main 报告自有 SQL+MinIO canonical 演练通过：项目/文件/项目对象为 0，保留无主对象、账号角色、历史记录及其他桶；审计先归档并真实恢复比对 | 冻结 73529585 审阅发现停写观察、跨库入向 FK、DETACH 后镜像、非 FK 归属等阻断问题，正在修；非 canonical 来源尚未闭合，不能执行正式清空 |
 
-Office 对照发现：I/J fixture 未启用桶版本管理，任务失败；K 使用相同 JAR，仅先对自有桶启用并回读 Enabled 后，完整预览成功。正式应用身份查询版本状态仍为 403，不能据隔离成功宣称正式预览可用。当前泛化错误码掩盖了配置失败，正在窄修稳定诊断分类。
+Office 对照发现：I/J fixture 未启用桶版本管理，任务失败；K 使用相同 JAR，仅先对自有桶启用并回读 Enabled 后，完整预览成功。正式应用身份查询版本状态仍为 403，不能据隔离成功宣称正式预览可用。已合入稳定的版本未启用/无法查询诊断分类，26 项针对性测试通过；协同入口错误回退已修复，78 项回归通过。最终 N 使用两项修复后的同一完整包，结果 `BOOTSTRAP_PASS`，`findings=[]`；组合打包实际运行 114 项 Java 测试及 3 项进程清理测试，均通过。
 
 ## 当前产物与证据位置
 
-- M 候选：`42d33f74`；对应 backend tree：`960661eb9e1c62718192bde726c374f848b359d3`。
-- 对应已打包 JAR SHA-256：`3667f7fa0231a241386cca75039c1a1b517da92f637b92599685f3ce33543158`。后续诊断分类修改会产生新包，不能沿用此 SHA 声称最终验证。
+- M 候选：`2b4101f4`；对应 backend tree：`5555b64345797f89ffe7b1a2de9a6de96b07c2bd`。
+- 最终 N 已验证 JAR SHA-256：`8a24c43fb661f2f1cdc43f8e230fdf438b93f1be61e8337a6f92a3a48e8f7679`。
+- 冻结候选目录：`/Users/vc/.zhuoyu-delivery/releases/project-manager-candidate-20261105-035234/`。已复制并逐项复核 JAR、两个前端产物、两个 NAS helper；没有包含正式配置，没有激活任何服务或替换公开站点。
 - 核心证据根：`/Users/vc/.zhuoyu-delivery/acceptance/project-file-manager-20261102/`，包括 `full-bootstrap-20261105-*`、`combined-sync-metadata-20261105`、`simple-permissions-mysql-20261105`、前端测试/构建日志与 `candidate-static-helper-manifest-20261105.json`。
 - Office 独立组合证据：`/Users/vc/.zhuoyu-delivery/acceptance/office-preview-core-20261105/isolated-20261105-022746/`。
 - 配置、停写与回退要求：`handoff/main-agent/project-manager-first-release-config-stop-rollback-20261105.md`。
 
 ## 尚需闭合
 
-1. 最后员工真实网络成员变更、外部修改属性文档可见性，以及 Office 稳定错误分类的组合验证。
+1. 清空工具审阅问题修复、非 canonical MinIO 来源显式 adapter、COS 物理保留与归属归档、有界大库处理；不得把 canonical 演练推广为完整正式可执行。
 2. 用户确认 NAS 属性更新方式。真实 SMB 不支持已测试的原子交换/排他重命名；当前不能用不安全覆盖代替冲突保护，受管属性编辑保持明确拒绝。
 3. NAS 管理员处理应用身份对指定桶的版本查询权限，并核实版本管理 Enabled；不索取聊天密码，不扩大为整桶删除权限。
 4. 审阅冻结清空工具，正式重新盘点生产者、备份与恢复验证、停写、防自动拉起、fresh 清单、精确执行及受保护数据核对。
