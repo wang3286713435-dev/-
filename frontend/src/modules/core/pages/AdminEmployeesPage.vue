@@ -291,8 +291,8 @@ function errorText(error: unknown, fallback: string) { return error instanceof E
 .section-heading { justify-content: space-between; font-variant-numeric: tabular-nums; }
 .project-options { display: grid; max-height: 360px; overflow-y: auto; }
 .project-options :deep(.el-checkbox) { margin: 0; min-height: 44px; height: auto; padding-block: 8px; }
-.project-options :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; }
-.project-code { display: block; }
+.project-options :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.project-code { display: block; line-height: 1.4; margin-top: 2px; }
 .historical-restrictions { color: var(--zy-text-secondary); font-size: var(--zy-fs-xs); }
 .historical-restrictions summary { cursor: pointer; }
 .historical-restrictions ul { padding-left: 20px; line-height: 1.7; }
