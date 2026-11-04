@@ -25,19 +25,42 @@ function disk(directory,needed,limits){
 }
 function bindingHash(binding){
   if(!binding||Object.getPrototypeOf(binding)!==Object.prototype||!Object.keys(binding).length
+    ||Object.keys(binding).length>64||Object.keys(binding).some(key=>key.length>128)
     ||Object.values(binding).some(value=>typeof value!=='string'||value.length>4096)||bytes(binding).length>16384)fail('PAGE_STORE_INVALID_BINDING');
   return hash(bytes(binding));
+}
+function stringBytes(value,remaining){
+  let size=2;if(value.length+size>remaining)fail('PAGE_STORE_BUDGET');
+  for(let i=0;i<value.length;i++){
+    const c=value.charCodeAt(i);
+    if(c===34||c===92)size+=2;
+    else if(c===8||c===9||c===10||c===12||c===13)size+=2;
+    else if(c<32)size+=6;
+    else if(c<128)size++;
+    else if(c<2048)size+=2;
+    else if(c>=0xd800&&c<=0xdbff&&i+1<value.length&&value.charCodeAt(i+1)>=0xdc00&&value.charCodeAt(i+1)<=0xdfff){size+=4;i++;}
+    else if(c>=0xd800&&c<=0xdfff)size+=6;
+    else size+=3;
+    if(size>remaining)fail('PAGE_STORE_BUDGET');
+  }return size;
 }
 function validate(page,limits){
   if(!page||Object.keys(page).sort().join(',')!=='complete,cursor,nextCursor,rows,stream'||!Array.isArray(page.rows)
     ||page.rows.length>limits.maxRowsPerPage)fail('PAGE_STORE_BUDGET');
+  if(typeof page.stream!=='string'||page.stream.length>128||!/^[A-Za-z0-9_:-]{1,128}$/.test(page.stream)
+    ||typeof page.complete!=='boolean')fail('PAGE_STORE_INVALID_PAGE');
   for(const cursor of [page.cursor,page.nextCursor])if(cursor!==null&&(!Array.isArray(cursor)||!cursor.length||cursor.length>64
     ||cursor.some(value=>typeof value!=='string'||value.length>4096)||bytes(cursor).length>8192))fail('PAGE_STORE_INVALID_CURSOR');
   let rowBytes=0;
   for(const row of page.rows){
-    if(!Array.isArray(row)||row.some(value=>value!==null&&typeof value!=='string'))fail('PAGE_STORE_INVALID_ROW');
-    if(row.length>4096||row.some(value=>typeof value==='string'&&Buffer.byteLength(value)>limits.maxRowBytes))fail('PAGE_STORE_BUDGET');
-    const size=bytes(row).length;if(size>limits.maxRowBytes)fail('PAGE_STORE_BUDGET');rowBytes+=size;
+    if(!Array.isArray(row))fail('PAGE_STORE_INVALID_ROW');if(row.length>4096)fail('PAGE_STORE_BUDGET');
+    let size=3; // brackets plus the row's newline/comma contribution
+    for(let i=0;i<row.length;i++){
+      const value=row[i];if(value!==null&&typeof value!=='string')fail('PAGE_STORE_INVALID_ROW');
+      if(i)size++;size+=value===null?4:stringBytes(value,limits.maxRowBytes-size);
+      if(size>limits.maxRowBytes)fail('PAGE_STORE_BUDGET');
+    }
+    if(size>limits.maxRowBytes)fail('PAGE_STORE_BUDGET');rowBytes+=size;
     if(rowBytes>limits.maxPageBytes)fail('PAGE_STORE_BUDGET');
   }
   if(bytes(page).length>limits.maxPageBytes)fail('PAGE_STORE_BUDGET');

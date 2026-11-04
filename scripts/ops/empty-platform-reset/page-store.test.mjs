@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import {createPageStore,openSealedPageStore} from './page-store.mjs';
 
 const binding={serverUuid:'owned-fixture',schemaDigest:'a'.repeat(64)};
@@ -79,4 +80,13 @@ test('bounded heap traversal handles a store larger than the small test heap',as
   const receipt=store.seal();assert.ok(receipt.totalBytes>32*1024*1024);
   const verified=await openSealedPageStore({directory,expectedSealDigest:receipt.sealDigest,expectedBinding:binding}).verify();
   assert.equal(verified.totalRows,pageCount*rowsPerPage);assert.equal(verified.totalPages,pageCount);
+});
+test('repeated large field references reject before JSON expansion in a small heap',t=>{
+  const directory=fixture(t);
+  const code=`import {createPageStore} from ${JSON.stringify(new URL('./page-store.mjs',import.meta.url).href)};
+    const store=createPageStore({directory:process.argv[1],binding:{source:'owned-test'}});
+    try {store.appendPage({stream:'events',cursor:null,nextCursor:null,complete:true,rows:[Array(4096).fill('x'.repeat(1024*1024))]});process.exitCode=2;}
+    catch(error){process.exitCode=error.message==='PAGE_STORE_BUDGET'?0:3;}`;
+  const result=spawnSync(process.execPath,['--max-old-space-size=32','--input-type=module','-e',code,directory],{encoding:'utf8',timeout:10000,maxBuffer:65536});
+  assert.equal(result.status,0,`Expected bounded rejection, exit=${result.status}, signal=${result.signal}`);
 });
