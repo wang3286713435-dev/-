@@ -52,6 +52,25 @@ public class ResumableUploadModelRoutingService {
         return new RouteResult(modelId, eventId);
     }
 
+    public RouteResult registerStoredSource(RouteCommand command) {
+        requireCommand(command);
+        Long modelId = models.ensureProcessingUploadModel(command.projectId(), command.fileId(),
+            modelName(command.originalName()), command.versionLabel(), command.userId());
+        if (modelId == null || modelId <= 0) {
+            throw new BusinessException("UPLOAD_MODEL_BINDING_FAILED", "模型源文件身份绑定失败", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        var publication = models.publishCurrentReadyRevision(command.projectId(), modelId, command.userId());
+        if (publication.legacy() || !command.revisionId().equals(publication.revisionId())) {
+            throw new BusinessException("UPLOAD_MODEL_BINDING_FAILED", "模型源文件固定版本不一致", HttpStatus.CONFLICT);
+        }
+        Long eventId = events.record("MODEL", command.projectId(), "MODEL_INTEGRATION", String.valueOf(modelId),
+            "model.source.available", command.userId(), "WEB", "模型源文件已保存，尚未提交转换", payload(command, modelId));
+        if (eventId == null || eventId <= 0) {
+            throw new BusinessException("UPLOAD_MODEL_BINDING_FAILED", "模型源文件事件写入失败", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        return new RouteResult(modelId, eventId);
+    }
+
     private String payload(RouteCommand command, Long modelId) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("modelId", modelId);

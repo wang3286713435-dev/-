@@ -29,13 +29,21 @@ public class BimLwV2AttemptClaimRepository
     private final PendingAttemptStarter attempts;
     private final SecureRandom secureRandom;
 
-    @Autowired
     public BimLwV2AttemptClaimRepository(
         NamedParameterJdbcTemplate jdbcTemplate,
         BimLwV2PublicationRepository publicationRepository
     ) {
+        this(jdbcTemplate, publicationRepository, null);
+    }
+
+    @Autowired
+    public BimLwV2AttemptClaimRepository(
+        NamedParameterJdbcTemplate jdbcTemplate,
+        BimLwV2PublicationRepository publicationRepository,
+        BimLwV2TemporaryPreviewPolicy temporaryPreview
+    ) {
         this(
-            request -> findMatchingPendingJobIds(jdbcTemplate, request),
+            request -> findMatchingPendingJobIds(jdbcTemplate, request, temporaryPreview),
             publicationRepository::startPendingAttempt,
             new SecureRandom()
         );
@@ -79,7 +87,8 @@ public class BimLwV2AttemptClaimRepository
                 safe.configDigest(),
                 fencingToken,
                 leaseOwner,
-                safe.leaseSeconds()
+                safe.leaseSeconds(),
+                safe.authenticatedNodeHandle()
             );
             Optional<BimLwV2PublicationRepository.StartedAttempt> started =
                 Objects.requireNonNull(
@@ -94,7 +103,8 @@ public class BimLwV2AttemptClaimRepository
                     fencingToken
                 ),
                 leaseOwner,
-                safe.leaseSeconds()
+                safe.leaseSeconds(),
+                attempt.joinedCallerTransaction()
             )));
         }
         return List.copyOf(claimed);
@@ -120,8 +130,14 @@ public class BimLwV2AttemptClaimRepository
 
     private static List<PendingJobCandidate> findMatchingPendingJobIds(
         NamedParameterJdbcTemplate jdbc,
-        ClaimRequest request
+        ClaimRequest request,
+        BimLwV2TemporaryPreviewPolicy temporaryPreview
     ) {
+        var scope = temporaryPreview == null ? null : temporaryPreview.intakeScope().orElse(null);
+        boolean temporaryAllowed = scope != null && scope.nodeHandle().equals(request.authenticatedNodeHandle())
+            && scope.workerBuildId().equals(request.workerBuildId())
+            && scope.converterVersion().equals(request.converterVersion())
+            && scope.configDigest().equals(request.configDigest());
         return jdbc.query("""
             SELECT job.id AS job_id,
                    cohort.id AS cohort_id,
@@ -244,6 +260,7 @@ public class BimLwV2AttemptClaimRepository
                   1
               ))) IN ('application/ifc', 'application/x-step', 'model/ifc')
               AND (
+                (COALESCE(project.asset_source,'') <> 'TEMPORARY' AND (
                   (
                       job.priority_class = 'AUTO_NORMAL'
                       AND job.request_origin = 'AUTO'
@@ -282,6 +299,18 @@ public class BimLwV2AttemptClaimRepository
                             AND actor.deleted = 0
                       )
                   )
+                ))
+                OR (
+                    :temporaryAllowed = TRUE AND project.asset_source = 'TEMPORARY'
+                    AND job.project_id = :temporaryProjectId AND job.file_id = :temporaryFileId
+                    AND job.revision_id = :temporaryRevisionId
+                    AND job.source_revision_object_id = :temporaryRevisionObjectId
+                    AND job.source_object_version_id = :temporaryObjectVersionId
+                    AND job.source_checksum = :temporaryChecksum AND job.source_size_bytes = :temporarySizeBytes
+                    AND cohort.cohort_key = :temporaryCohortKey
+                    AND job.priority_class = 'MANUAL_HIGH' AND job.request_origin = 'MANUAL'
+                    AND job.requested_by_user_id IS NOT NULL
+                )
               )
             ORDER BY job.priority_rank, job.first_queued_at, job.id
             LIMIT :maxJobs
@@ -293,6 +322,15 @@ public class BimLwV2AttemptClaimRepository
             .addValue("workerBuildId", request.workerBuildId())
             .addValue("converterVersion", request.converterVersion())
             .addValue("configDigest", request.configDigest())
+            .addValue("temporaryAllowed", temporaryAllowed)
+            .addValue("temporaryProjectId", scope == null ? 0L : scope.projectId())
+            .addValue("temporaryFileId", scope == null ? 0L : scope.fileId())
+            .addValue("temporaryRevisionId", scope == null ? 0L : scope.revisionId())
+            .addValue("temporaryRevisionObjectId", scope == null ? 0L : scope.revisionObjectId())
+            .addValue("temporaryObjectVersionId", scope == null ? 0L : scope.objectVersionId())
+            .addValue("temporaryChecksum", scope == null ? "" : scope.sourceChecksum())
+            .addValue("temporarySizeBytes", scope == null ? 0L : scope.sourceSizeBytes())
+            .addValue("temporaryCohortKey", scope == null ? "" : scope.cohortKey())
             .addValue("maxJobs", request.maxJobs()), (row, rowNumber) ->
                 new PendingJobCandidate(
                     row.getLong("job_id"),

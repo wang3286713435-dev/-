@@ -39,6 +39,36 @@ class BimLwV2ReadyPublicationJdbcTest {
     private static final String IDEMPOTENCY_KEY = "ready-publication-500";
 
     @Test
+    void temporaryPublicationRechecksActorAndExactRemoteBindingBeforeAnyReadyWrite() {
+        RecordingJdbc jdbc = new RecordingJdbc(Fixture.initial());
+        var repository = repository(jdbc);
+        var temporary = mock(BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(any(Long.class))).thenReturn(true);
+        when(temporary.assessAttempt(org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(true)))
+            .thenReturn(BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN);
+        repository.setTemporaryPreview(temporary);
+
+        assertThatThrownBy(() -> repository.publishVisualReady(command()))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("Temporary preview");
+        assertThat(jdbc.stateUpdateOrder).isEmpty();
+    }
+
+    @Test
+    void exactTemporaryReadyReplayDoesNotReopenPublicationAuthority() {
+        RecordingJdbc jdbc = new RecordingJdbc(Fixture.replay());
+        var repository = repository(jdbc);
+        var temporary = mock(BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(any(Long.class))).thenReturn(true);
+        repository.setTemporaryPreview(temporary);
+
+        assertThat(repository.publishVisualReady(command()).currentArtifactSetId()).isEqualTo(500L);
+        assertThat(jdbc.stateUpdateOrder).isEmpty();
+        org.mockito.Mockito.verify(temporary, org.mockito.Mockito.never()).assessAttempt(
+            org.mockito.ArgumentMatchers.anyLong(),org.mockito.ArgumentMatchers.anyLong(),org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
     void initialPublicationLocksInGlobalOrderAndComparesJobAttemptArtifactInOrder() {
         RecordingJdbc jdbc = new RecordingJdbc(Fixture.initial());
         BimLwV2PublicationRepository repository = repository(jdbc);
@@ -614,6 +644,12 @@ class BimLwV2ReadyPublicationJdbcTest {
             Map<String, ?> parameters,
             Class<T> requiredType
         ) {
+            if (sql.contains("FROM visualization_bim_lw_artifact_sets artifact")
+                && sql.contains("JOIN visualization_bim_lw_ready_pointers pointer")) {
+                boolean ready = fixture.pointerTargetsArtifact && fixture.jobStatus.equals("READY")
+                    && fixture.attemptStatus.equals("SUCCEEDED") && fixture.artifactStatus.equals("READY");
+                return requiredType.cast(ready ? 1 : 0);
+            }
             if (sql.contains("visualization_bim_lw_component_projection_rows")) {
                 return requiredType.cast(2L);
             }
@@ -644,6 +680,9 @@ class BimLwV2ReadyPublicationJdbcTest {
             Map<String, ?> parameters,
             Class<T> elementType
         ) {
+            if (sql.equals("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'")) {
+                return List.of(); // All ordinary fixtures use the authoritative non-TEMP branch.
+            }
             if (sql.contains("data_file_revision_objects")) {
                 lockOrder.add("canonical");
                 return List.of(elementType.cast(300L));

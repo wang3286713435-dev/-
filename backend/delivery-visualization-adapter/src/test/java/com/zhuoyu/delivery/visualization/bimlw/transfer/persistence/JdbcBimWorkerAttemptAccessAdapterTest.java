@@ -36,6 +36,25 @@ class JdbcBimWorkerAttemptAccessAdapterTest {
     );
 
     @Test
+    void temporaryLeaseAndSourceAccessRecheckCurrentActorAuthority() throws Exception {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        var sourceRow = row(CREDENTIAL);
+        when(jdbc.query(anyString(), anyMap(), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<Object> mapper = invocation.getArgument(2);
+            return List.of(mapper.mapRow(sourceRow, 0));
+        });
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
+        when(temporary.assessRemoteJob(31L, NODE)).thenReturn(
+            com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN);
+        var adapter = new JdbcBimWorkerAttemptAccessAdapter(jdbc, new BimWorkerOpaqueTokenDeriver(TOKEN_KEY), temporary);
+
+        assertThatThrownBy(() -> adapter.authorize(request(CREDENTIAL)))
+            .isInstanceOf(SecurityException.class).hasMessage("attempt ownership is unavailable");
+        verify(temporary).assessRemoteJob(31L, NODE);
+    }
+
+    @Test
     void revalidatesTheCurrentExactMinioSourceWithoutExposingCoordinates()
         throws Exception {
         NamedParameterJdbcTemplate jdbc = mock(

@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,6 +30,12 @@ public class BimLwV2FileSubmissionService {
     private final BimLwV2SubmissionProperties properties;
     private final BimLwV2IfcOnDemandNormalizationRepository normalizer;
     private final BimLwV2PriorityRepository priorities;
+    private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @Autowired
+    public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
+        this.temporaryPreview = temporaryPreview;
+    }
 
     @Autowired
     public BimLwV2FileSubmissionService(
@@ -62,6 +69,7 @@ public class BimLwV2FileSubmissionService {
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SubmissionResult submit(Long userId, Long projectId, Long fileId) {
+        requireOrdinaryProject(projectId);
         BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
         BimLwV2ExistingModelAdoptionService.AdoptedModel source =
             adoption.adopt(userId, projectId, fileId);
@@ -75,9 +83,24 @@ public class BimLwV2FileSubmissionService {
         Long userId,
         ExpectedSubmissionSource expected
     ) {
-        BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
-        BimLwV2ExistingModelAdoptionService.AdoptedModel source =
-            adoption.adoptForPreview(userId, expected.projectId(), expected.fileId());
+        boolean temporary = temporaryPreview != null && temporaryPreview.isTemporaryProject(expected.projectId());
+        BimLwV2SubmissionProperties.SubmissionTarget target;
+        BimLwV2ExistingModelAdoptionService.AdoptedModel source;
+        if (temporary) {
+            var pinned = new BimLwV2TemporaryPreviewPolicy.Source(expected.projectId(), expected.fileId(),
+                expected.revisionId(), expected.sourceRevisionObjectId(), expected.sourceObjectVersionId(),
+                expected.sourceChecksum(), expected.sourceSizeBytes());
+            if (temporaryPreview.assess(userId, pinned, false) != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+                throw new com.zhuoyu.delivery.shared.exception.BusinessException(
+                    "BIM_LW_QUEUE_PAUSED", "临时项目的模型预览准入尚未开放", HttpStatus.CONFLICT);
+            }
+            var scope = temporaryPreview.intakeScope().orElseThrow();
+            target = new BimLwV2SubmissionProperties.SubmissionTarget(scope.workerBuildId(), scope.converterVersion(), scope.configDigest());
+            source = adoption.adoptForTemporaryPreview(userId, pinned);
+        } else {
+            target = properties.target();
+            source = adoption.adoptForPreview(userId, expected.projectId(), expected.fileId());
+        }
         if (!expected.matches(source)) {
             throw new com.zhuoyu.delivery.shared.exception.BusinessException(
                 "BIM_LW_SOURCE_CHANGED",
@@ -96,6 +119,7 @@ public class BimLwV2FileSubmissionService {
         Long projectId,
         Long fileId
     ) {
+        requireOrdinaryProject(projectId);
         BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
         BimLwV2ExistingModelAdoptionService.AdoptedModel source =
             adoption.adoptForAutomation(serviceUserId, projectId, fileId);
@@ -110,6 +134,7 @@ public class BimLwV2FileSubmissionService {
         Long serviceUserId,
         ExpectedSubmissionSource expected
     ) {
+        requireOrdinaryProject(expected.projectId());
         BimLwV2SubmissionProperties.SubmissionTarget target = properties.target();
         BimLwV2ExistingModelAdoptionService.AdoptedModel source =
             adoption.adoptForAutomation(
@@ -226,6 +251,13 @@ public class BimLwV2FileSubmissionService {
             source.versionLabel(),
             "PENDING"
         );
+    }
+
+    private void requireOrdinaryProject(Long projectId) {
+        if (projectId != null && temporaryPreview != null && temporaryPreview.isTemporaryProject(projectId)) {
+            throw new com.zhuoyu.delivery.shared.exception.BusinessException(
+                "BIM_LW_QUEUE_PAUSED", "临时项目模型仅允许通过固定版本预览准入", HttpStatus.CONFLICT);
+        }
     }
 
     private Runnable sourcePreparation(

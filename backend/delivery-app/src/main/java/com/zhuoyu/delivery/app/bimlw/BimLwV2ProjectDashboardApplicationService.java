@@ -32,8 +32,8 @@ public class BimLwV2ProjectDashboardApplicationService {
         Set<ModelPreviewAction> actions,
         boolean canManageProjectPolicy
     ) {
-        ProjectBimLwDashboard base = reader.read(
-            projectId, cursor, pageSize, actions
+        ProjectBimLwDashboard base = reader.readForActor(
+            userId, projectId, cursor, pageSize, actions
         );
         return new ProjectBimLwDashboard(
             base.projectId(), base.summary(), base.items(), base.nextCursor(),

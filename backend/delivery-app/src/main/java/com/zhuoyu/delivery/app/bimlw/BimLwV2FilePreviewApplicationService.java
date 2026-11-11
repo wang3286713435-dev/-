@@ -16,6 +16,7 @@ import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2Expl
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
 import com.zhuoyu.delivery.visualization.bimlw.automation.BimLwV2PriorityRepository;
@@ -43,6 +44,12 @@ public class BimLwV2FilePreviewApplicationService {
     private final UnifiedFileOpaqueCodec codec;
     private final AuditLogApplicationService audit;
     private final BimLwV2PriorityRepository priorities;
+    private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @Autowired
+    public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
+        this.temporaryPreview = temporaryPreview;
+    }
 
     @Autowired
     public BimLwV2FilePreviewApplicationService(
@@ -124,10 +131,13 @@ public class BimLwV2FilePreviewApplicationService {
                 "open-" + source.internalObjectVersionId()
             ).snapshot();
             record(userId, source, "bim-lw-v2.file-preview.reuse-job", current.jobId());
-            return fromJob(source, current, grantedActions);
+            return fromJob(userId, source, current, grantedActions);
         }
         requireAction(grantedActions, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
-        if (!submissionProperties.isEnabled()) {
+        if (isTemporary(source)) {
+            FileModelPreviewResult blocked = temporaryIntakeUnavailable(userId, source, grantedActions, null);
+            if (blocked != null) return blocked;
+        } else if (!submissionProperties.isEnabled()) {
             return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
         }
         try {
@@ -150,7 +160,7 @@ public class BimLwV2FilePreviewApplicationService {
             throw new IllegalStateException("BIM-LW submitted job is not visible");
         }
         record(userId, refreshed, "bim-lw-v2.file-preview.submit", created.get().jobId());
-        return fromJob(refreshed, created.get(), grantedActions);
+        return fromJob(userId, refreshed, created.get(), grantedActions);
     }
 
     public BimLwDtos.PriorityUpdateResult prioritize(
@@ -184,7 +194,7 @@ public class BimLwV2FilePreviewApplicationService {
             userId, source, before, idempotencyKey
         );
         return new BimLwDtos.PriorityUpdateResult(
-            fromJob(source, promotion.snapshot(), grantedActions),
+            fromJob(userId, source, promotion.snapshot(), grantedActions),
             BimLwDtos.PriorityClass.MANUAL_HIGH,
             promotion.promoted()
         );
@@ -196,7 +206,7 @@ public class BimLwV2FilePreviewApplicationService {
         JobSnapshot job,
         String idempotencyKey
     ) {
-        if (priorities == null || !"PENDING".equals(job.status())) {
+        if (isTemporary(source) || priorities == null || !"PENDING".equals(job.status())) {
             return new Promotion(job, false);
         }
         BimLwV2PriorityRepository.PromotionResult result = priorities.promotePending(
@@ -230,8 +240,14 @@ public class BimLwV2FilePreviewApplicationService {
             )) {
             return result(source, ModelPreviewState.READY, grantedActions, null, null);
         }
+        if (isTemporary(source)) {
+            Optional<JobSnapshot> existing = findJob(source);
+            if (existing.isPresent()) return fromJob(userId, source, existing.get(), grantedActions);
+            FileModelPreviewResult blocked = temporaryIntakeUnavailable(userId, source, grantedActions, null);
+            return blocked != null ? blocked : result(source, ModelPreviewState.SOURCE_NOT_READY, grantedActions, null, null);
+        }
         return findJob(source)
-            .map(job -> fromJob(source, job, grantedActions))
+            .map(job -> fromJob(userId, source, job, grantedActions))
             .orElseGet(() -> result(
                 source,
                 submissionProperties.isEnabled()
@@ -270,6 +286,9 @@ public class BimLwV2FilePreviewApplicationService {
                 "当前轻量化任务不可重试",
                 HttpStatus.CONFLICT
             ));
+        if (isTemporary(source)) {
+            throw new BusinessException("BIM_LW_TEMPORARY_RETRY_DISABLED", "临时项目模型重试尚未开放", HttpStatus.CONFLICT);
+        }
         BimLwV2ExplicitRetryPort retry = retryProvider.getIfAvailable();
         if (retry == null) {
             return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
@@ -299,7 +318,7 @@ public class BimLwV2FilePreviewApplicationService {
         JobSnapshot requeued = findJob(source).orElseThrow(() ->
             new IllegalStateException("BIM-LW retried job is not visible"));
         record(userId, source, "bim-lw-v2.file-preview.retry", requeued.jobId());
-        return fromJob(source, requeued, grantedActions);
+        return fromJob(userId, source, requeued, grantedActions);
     }
 
     private Optional<JobSnapshot> findJob(ResolvedSource source) {
@@ -308,10 +327,21 @@ public class BimLwV2FilePreviewApplicationService {
     }
 
     private FileModelPreviewResult fromJob(
+        long userId,
         ResolvedSource source,
         JobSnapshot job,
         Set<ModelPreviewAction> actions
     ) {
+        if (isTemporary(source) && ("PENDING".equals(job.status()) || "QUEUED".equals(job.status()))) {
+            FileModelPreviewResult blocked = temporaryIntakeUnavailable(userId, source, actions, job);
+            if (blocked != null) return blocked;
+            var scope = temporaryPreview.intakeScope().orElseThrow();
+            var decision = temporaryPreview.assessJob(job.jobId(), scope.nodeHandle(), true, false);
+            if (decision != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+                return temporaryDecisionResult(source, actions, job, decision);
+            }
+            return result(source, ModelPreviewState.QUEUED, actions, job, null);
+        }
         ModelPreviewState state = switch (job.status()) {
             case "PENDING", "QUEUED" -> workerAvailability.hasHealthyIfcWorker()
                 ? ModelPreviewState.QUEUED
@@ -323,6 +353,32 @@ public class BimLwV2FilePreviewApplicationService {
             default -> ModelPreviewState.SOURCE_NOT_READY;
         };
         return result(source, state, actions, job, null);
+    }
+
+    private boolean isTemporary(ResolvedSource source) {
+        return temporaryPreview != null && temporaryPreview.isTemporaryProject(source.projectId());
+    }
+
+    private FileModelPreviewResult temporaryIntakeUnavailable(long userId, ResolvedSource source,
+        Set<ModelPreviewAction> actions, JobSnapshot job) {
+        var decision = temporaryPreview.assess(userId, new BimLwV2TemporaryPreviewPolicy.Source(
+            source.projectId(), source.internalFileId(), source.internalRevisionId(), source.internalRevisionObjectId(),
+            source.internalObjectVersionId(), source.checksum(), source.sizeBytes()), false);
+        return decision == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED ? null
+            : temporaryDecisionResult(source, actions, job, decision);
+    }
+
+    private FileModelPreviewResult temporaryDecisionResult(ResolvedSource source, Set<ModelPreviewAction> actions,
+        JobSnapshot job, BimLwV2TemporaryPreviewPolicy.Decision decision) {
+        if (decision == BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN) {
+            throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前账号无权提交此临时项目模型", HttpStatus.FORBIDDEN);
+        }
+        ModelPreviewState state = switch (decision) {
+            case SOURCE_CHANGED -> ModelPreviewState.SOURCE_NOT_READY;
+            case WORKER_UNAVAILABLE -> job == null ? ModelPreviewState.QUEUE_PAUSED : ModelPreviewState.WORKER_UNAVAILABLE;
+            default -> ModelPreviewState.QUEUE_PAUSED;
+        };
+        return result(source, state, Set.of(ModelPreviewAction.VIEW_MODEL), job, null);
     }
 
     private FileModelPreviewResult unavailable(
@@ -375,12 +431,17 @@ public class BimLwV2FilePreviewApplicationService {
             launch.expiresAt(),
             launch.allowedActions()
         );
+        Set<ModelPreviewAction> safeActions = actions;
+        boolean temporary = isTemporary(source);
+        if (temporary && actions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
+            var copy = new java.util.HashSet<>(actions); copy.remove(ModelPreviewAction.RETRY_LIGHTWEIGHT); safeActions = Set.copyOf(copy);
+        }
         return new FileModelPreviewResult(
             Long.toString(source.projectId()),
             source.fileId(),
             source.sourceRevisionId(),
             state,
-            Set.copyOf(actions),
+            Set.copyOf(safeActions),
             modelId,
             revisionId,
             jobId,
@@ -395,7 +456,7 @@ public class BimLwV2FilePreviewApplicationService {
             active && job != null && job.detailPhase() != null
                 ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(job) : null,
-            failed ? "模型轻量化失败，可在确认来源版本后重试" : null,
+            failed ? (temporary ? "模型轻量化失败，当前暂不支持重试" : "模型轻量化失败，可在确认来源版本后重试") : null,
             boundLaunch
         );
     }

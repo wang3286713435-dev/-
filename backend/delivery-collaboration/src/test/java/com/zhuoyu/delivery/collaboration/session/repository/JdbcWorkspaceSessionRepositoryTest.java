@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.collaboration.session.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zhuoyu.delivery.collaboration.session.domain.TokenDigest;
 import com.zhuoyu.delivery.collaboration.session.domain.WorkspaceSession;
@@ -11,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class JdbcWorkspaceSessionRepositoryTest {
 
@@ -73,6 +76,84 @@ class JdbcWorkspaceSessionRepositoryTest {
                 assertThat(session.projectId()).isEqualTo(503L);
                 assertThat(session.memberId()).isEqualTo(81L);
             });
+    }
+
+    @Test
+    void reentryWithChangedMembershipPreservesReferencedRevokedWorkspaceIdentity() {
+        Instant now = Instant.now();
+        String sid = "sid-reentry-with-historical-asset-session";
+        repository.upsertBound(boundSession(TOKEN_DIGEST, sid, 503L, 81L, 4L, now));
+        WorkspaceSession old = repository.findActiveBound(sid, 7L, 9L, 503L, now).orElseThrow();
+        jdbcTemplate.getJdbcTemplate().execute("""
+            ALTER TABLE collab_workspace_sessions
+            ADD CONSTRAINT uk_test_workspace_principal
+                UNIQUE (project_id, id, member_id, user_id, member_auth_version)
+            """);
+        jdbcTemplate.getJdbcTemplate().execute("""
+            CREATE TABLE historical_asset_sessions (
+                id BIGINT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                workspace_session_id BIGINT NOT NULL,
+                member_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                member_auth_version BIGINT NOT NULL,
+                FOREIGN KEY (project_id, workspace_session_id, member_id, user_id, member_auth_version)
+                    REFERENCES collab_workspace_sessions
+                        (project_id, id, member_id, user_id, member_auth_version)
+            )
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO historical_asset_sessions
+                VALUES (1, 503, :workspaceId, 81, 7, 4)
+            """, Map.of("workspaceId", old.id()));
+        assertThat(repository.revokeById(old.id(), now)).isTrue();
+
+        repository.upsertBound(boundSession(
+            TOKEN_DIGEST.substring(0, 42) + "8", sid, 503L, 81L, 5L, now
+        ));
+
+        assertThat(repository.findActiveBound(sid, 7L, 9L, 503L, now))
+            .hasValueSatisfying(current -> {
+                assertThat(current.id()).isNotEqualTo(old.id());
+                assertThat(current.memberAuthVersion()).isEqualTo(5L);
+            });
+        assertThat(repository.findActiveById(old.id(), now)).isEmpty();
+        assertThat(jdbcTemplate.queryForMap("""
+            SELECT member_id, member_auth_version, status, web_session_id
+            FROM collab_workspace_sessions WHERE id = :id
+            """, Map.of("id", old.id())))
+            .containsEntry("MEMBER_ID", 81L)
+            .containsEntry("MEMBER_AUTH_VERSION", 4L)
+            .containsEntry("STATUS", "REVOKED")
+            .containsEntry("WEB_SESSION_ID", null);
+        assertThat(jdbcTemplate.queryForObject(
+            "SELECT workspace_session_id FROM historical_asset_sessions WHERE id = 1",
+            Map.of(), Long.class
+        )).isEqualTo(old.id());
+    }
+
+    @Test
+    void failedReplacementRollsBackRetirementOfTheExistingWorkspace() {
+        Instant now = Instant.now();
+        String sid = "sid-reentry-transaction-rollback";
+        repository.upsertBound(boundSession(TOKEN_DIGEST, sid, 503L, 81L, 4L, now));
+        WorkspaceSession old = repository.findActiveBound(sid, 7L, 9L, 503L, now).orElseThrow();
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(
+            jdbcTemplate.getJdbcTemplate().getDataSource()
+        ));
+
+        assertThatThrownBy(() -> transaction.executeWithoutResult(ignored ->
+            repository.upsertBound(boundSession("x".repeat(44), sid, 503L, 81L, 5L, now))
+        )).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+
+        assertThat(repository.findActiveBound(sid, 7L, 9L, 503L, now))
+            .hasValueSatisfying(current -> {
+                assertThat(current.id()).isEqualTo(old.id());
+                assertThat(current.memberAuthVersion()).isEqualTo(4L);
+            });
+        assertThat(jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM collab_workspace_sessions", Map.of(), Integer.class
+        )).isEqualTo(1);
     }
 
     @Test

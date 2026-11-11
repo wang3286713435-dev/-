@@ -490,6 +490,10 @@ class BimLwV2WorkerConfigurationTest {
                 () -> mock(NamedParameterJdbcTemplate.class)
             )
             .withBean(
+                com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class,
+                () -> mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class)
+            )
+            .withBean(
                 PlatformTransactionManager.class,
                 () -> mock(PlatformTransactionManager.class)
             )

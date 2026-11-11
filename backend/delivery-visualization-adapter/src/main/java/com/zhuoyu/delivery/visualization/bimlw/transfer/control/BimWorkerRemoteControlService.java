@@ -98,7 +98,7 @@ public final class BimWorkerRemoteControlService {
             Objects.requireNonNull(request, "request");
         requireNodeIdentity(authenticatedNodeId, safe.nodeId());
         BimWorkerRemoteControlLedgerPort.ClaimResult result =
-            ledger.claimResult(safe);
+            ledger.claimResult(safe, authenticatedNodeId);
         Instant now = clock.instant();
         if (result.disposition()
             != BimWorkerControlContracts.ClaimDisposition.CLAIMED) {

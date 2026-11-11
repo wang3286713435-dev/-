@@ -30,6 +30,16 @@ public interface BimWorkerRemoteControlLedgerPort {
         );
     }
 
+    default ClaimResult claimResult(
+        BimWorkerControlContracts.AttemptClaimRequest request,
+        String authenticatedNodeHandle
+    ) {
+        if (!Objects.equals(authenticatedNodeHandle, request.nodeId())) {
+            throw new SecurityException("authenticated worker node does not match");
+        }
+        return claimResult(request);
+    }
+
     Optional<ClaimedWork> claim(
         BimWorkerControlContracts.AttemptClaimRequest request
     );

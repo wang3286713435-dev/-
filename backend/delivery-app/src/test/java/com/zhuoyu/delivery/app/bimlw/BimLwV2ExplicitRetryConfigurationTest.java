@@ -15,6 +15,18 @@ import org.springframework.transaction.PlatformTransactionManager;
 class BimLwV2ExplicitRetryConfigurationTest {
 
     @Test
+    void temporaryTargetsAreRejectedAtTheSharedRetryPortBeforeAnyRetryTransaction() {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        var manager = mock(PlatformTransactionManager.class);
+        org.mockito.Mockito.when(jdbc.queryForObject(org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.eq(Integer.class))).thenReturn(1);
+        var retry = new BimLwV2ExplicitRetryConfiguration().bimLwV2ExplicitRetryPort(jdbc, manager, admission());
+        assertThat(retry.requeue(new BimLwV2ExplicitRetryPort.ExplicitRetryCommand(1,2,3,4,5,6,7,8,"a".repeat(64),9)))
+            .isEqualTo(BimLwV2ExplicitRetryPort.ExplicitRetryResult.NOT_ADMITTED);
+        org.mockito.Mockito.verifyNoInteractions(manager);
+    }
+
+    @Test
     void authoritativeAdmissionExposesOnlyTheUserInitiatedRetryPortByDefault() {
         runner()
             .withBean(

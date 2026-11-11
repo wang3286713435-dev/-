@@ -22,6 +22,12 @@ public class CollaborationFileModelPreviewGatewayAdapter
     private final BimLwV2ProjectDashboardApplicationService dashboards;
     private final BimLwV2AutomationPolicyService policies;
     private final AuthorizationGateway authorization;
+    private com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryPreview(
+        com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview
+    ) { this.temporaryPreview = temporaryPreview; }
 
     public CollaborationFileModelPreviewGatewayAdapter(
         BimLwV2FilePreviewApplicationService service,
@@ -88,9 +94,11 @@ public class CollaborationFileModelPreviewGatewayAdapter
         Set<ModelPreviewAction> actions,
         String idempotencyKey
     ) {
-        authorization.requireAllowed(
-            userId, projectId, "VISUALIZATION_LIGHTWEIGHT_REQUEST", "PROJECT"
-        );
+        if (temporaryPreview == null || !temporaryPreview.isTemporaryProject(projectId)) {
+            authorization.requireAllowed(
+                userId, projectId, "VISUALIZATION_LIGHTWEIGHT_REQUEST", "PROJECT"
+            );
+        }
         return service.prioritize(
             userId, projectId, fileId, actions, idempotencyKey
         );

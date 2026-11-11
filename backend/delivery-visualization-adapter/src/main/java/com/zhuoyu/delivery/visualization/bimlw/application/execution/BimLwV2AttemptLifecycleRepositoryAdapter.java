@@ -62,4 +62,9 @@ public final class BimLwV2AttemptLifecycleRepositoryAdapter
             )
         );
     }
+
+    @Override
+    public void markRemoteOutcomeUnknown(BimLwV2AttemptClaim claim) {
+        repository.markRemoteOutcomeUnknown(new BimLwV2AttemptLifecycleRepository.MarkOutcomeUnknownCommand(claim));
+    }
 }

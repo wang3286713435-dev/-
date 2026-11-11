@@ -288,6 +288,21 @@ class JdbcBimWorkerRemoteControlLedgerTest {
     }
 
     @Test
+    void temporaryClaimReplayCannotUseTheLegacyConstructorWithoutAuthenticatedNodeContext() {
+        var access = new BimWorkerAttemptAccessPort() {
+            public AuthorizedAttempt authorize(AuthorizationRequest request) { return authorized(request.binding()); }
+            public boolean requiresAuthenticatedClaimContext(long projectId) { return true; }
+        };
+        var ledger = ledger(new FakeStore(), new RecordingLifecycle(), access, tokens());
+        var request = claimRequest();
+        assertThat(ledger.claimResult(request, request.nodeId()).work()).isNotNull();
+
+        assertThatThrownBy(() -> ledger.claimResult(request))
+            .isInstanceOf(BimWorkerRemoteControlException.class);
+        assertThat(ledger.claimResult(request, request.nodeId()).work()).isNotNull();
+    }
+
+    @Test
     void exactClaimReplayReturnsTheSameHandleAndCredentialAfterRestart() {
         FakeStore store = new FakeStore();
         AtomicInteger claims = new AtomicInteger();

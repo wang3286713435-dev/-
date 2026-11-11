@@ -24,6 +24,9 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import com.zhuoyu.delivery.shared.contract.workspace.ModelFileInventoryDtos.*;
+import com.zhuoyu.delivery.core.auth.infrastructure.WebSessionSecrets;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 
 /** Project-scoped read model over the canonical DataHub and BIM-LW ledgers. */
 @Component
@@ -35,6 +38,14 @@ public class DataHubBimLwV2ProjectDashboardReader {
     private final NamedParameterJdbcTemplate jdbc;
     private final UnifiedFileOpaqueCodec codec;
     private final BimLwV2SubmissionProperties submission;
+    private DataHubUnifiedFileQueryGatewayAdapter inventoryFiles;
+    private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) { this.temporaryPreview = temporaryPreview; }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setInventoryFiles(DataHubUnifiedFileQueryGatewayAdapter files) { this.inventoryFiles = files; }
 
     public DataHubBimLwV2ProjectDashboardReader(
         NamedParameterJdbcTemplate jdbc,
@@ -53,7 +64,14 @@ public class DataHubBimLwV2ProjectDashboardReader {
         int pageSize,
         Set<ModelPreviewAction> grantedActions
     ) {
+        return readForActor(null, projectId, cursor, pageSize, grantedActions);
+    }
+
+    @Transactional(readOnly = true)
+    public ProjectBimLwDashboard readForActor(Long actorUserId, long projectId, String cursor, int pageSize,
+        Set<ModelPreviewAction> grantedActions) {
         Workspace workspace = requireWorkspace(projectId);
+        boolean temporary = temporaryPreview != null && temporaryPreview.isTemporaryProject(projectId);
         int offset = decodeOffset(workspace.namespace(), cursor);
         List<ProjectBimLwItem> all = jdbc.query(
             dashboardSql(),
@@ -108,7 +126,7 @@ public class DataHubBimLwV2ProjectDashboardReader {
                     nullable("cohort_status", row.getObject("cohort_status")),
                     nullable("project_rollout_status", row.getObject("project_rollout_status"))
                 ),
-                grantedActions
+                grantedActions, actorUserId, temporary
             )
         );
         ProjectBimLwSummary summary = summarize(all);
@@ -122,6 +140,83 @@ public class DataHubBimLwV2ProjectDashboardReader {
             Long.toString(projectId), summary,
             List.copyOf(all.subList(safeOffset, end)), next, hasMore
         );
+    }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ModelFileInventoryPage readInventory(long projectId, String cursor, int pageSize, String query,
+        String format, Set<ModelPreviewAction> actions) {
+        return readInventoryForActor(null, projectId, cursor, pageSize, query, format, actions);
+    }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ModelFileInventoryPage readInventoryForActor(Long actorUserId, long projectId, String cursor, int pageSize,
+        String query, String format, Set<ModelPreviewAction> actions) {
+        if (pageSize < 1 || pageSize > 100 || query.length() > 100 || !format.matches("[A-Z0-9]{0,12}")) {
+            throw new BusinessException("MODEL_FILE_INVENTORY_QUERY_INVALID", "模型查询范围无效", HttpStatus.BAD_REQUEST);
+        }
+        Workspace workspace = requireWorkspace(projectId);
+        boolean temporary = temporaryPreview != null && temporaryPreview.isTemporaryProject(projectId);
+        String context = "model-files-v1:" + WebSessionSecrets.sha256Base64Url(query + "\u0000" + format);
+        int offset;
+        try { offset = cursor == null || cursor.isBlank() ? 0 : codec.cursorOffset(workspace.namespace(), context, cursor); }
+        catch (IllegalArgumentException invalid) {
+            throw new BusinessException("MODEL_FILE_INVENTORY_CURSOR_INVALID", "模型列表游标无效", HttpStatus.BAD_REQUEST);
+        }
+        var rows = jdbc.queryForList("SELECT inventory.* FROM (" + dashboardSql(true) + """
+            ) inventory
+            WHERE (:query='' OR LOCATE(LOWER(:query), LOWER(inventory.file_name))>0)
+                AND (:format='' OR UPPER(SUBSTRING_INDEX(COALESCE(inventory.revision_name, inventory.file_name),'.',-1))=:format)
+            ORDER BY LOWER(inventory.file_name), inventory.file_id LIMIT 10001
+            """, new MapSqlParameterSource("projectId", projectId).addValue("query", query).addValue("format", format));
+        if (rows.size() > 10000) throw new BusinessException("MODEL_FILE_INVENTORY_LIMIT", "请缩小查询范围后重试", HttpStatus.UNPROCESSABLE_ENTITY);
+        var formats = new java.util.TreeMap<String, Long>();
+        var states = new java.util.EnumMap<ModelFileInventoryState, Long>(ModelFileInventoryState.class);
+        for (var state : ModelFileInventoryState.values()) states.put(state, 0L);
+        var conversions = new java.util.HashMap<String, ProjectBimLwItem>();
+        var fileStates = new java.util.HashMap<String, ModelFileInventoryState>();
+        var fileFormats = new java.util.HashMap<String, String>();
+        long notLightweighted = 0L;
+        for (var row : rows) {
+            String extension = com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy.extension(
+                firstText(text(row, "revision_name"), text(row, "file_name"))).toUpperCase(Locale.ROOT);
+            formats.merge(extension, 1L, Long::sum);
+            String handle = codec.fileHandle(text(row, "asset_uuid"), workspace.identityMode());
+            fileFormats.put(handle, extension);
+            ModelFileInventoryState state = exactSource(row)
+                ? ModelFileInventoryState.UNSUPPORTED : ModelFileInventoryState.SOURCE_NOT_READY;
+            if ("IFC".equals(extension) || "RVT".equals(extension)) {
+                ProjectBimLwItem item = mapItem(projectId, workspace, row, actions, actorUserId, temporary);
+                conversions.put(handle, item);
+                state = switch (item.state()) {
+                    case READY -> ModelFileInventoryState.READY;
+                    case RUNNING -> ModelFileInventoryState.RUNNING;
+                    case QUEUED -> ModelFileInventoryState.QUEUED;
+                    case FAILED -> ModelFileInventoryState.FAILED;
+                    case SOURCE_NOT_READY -> ModelFileInventoryState.SOURCE_NOT_READY;
+                    case UNSUPPORTED -> ModelFileInventoryState.UNSUPPORTED;
+                    default -> item.jobId() == null ? ModelFileInventoryState.NOT_LIGHTWEIGHTED : ModelFileInventoryState.QUEUED;
+                };
+            }
+            if ("IFC".equals(extension) && state != ModelFileInventoryState.READY) notLightweighted++;
+            fileStates.put(handle, state);
+            states.merge(state, 1L, Long::sum);
+        }
+        int start = Math.min(offset, rows.size());
+        int end = Math.min(start + pageSize, rows.size());
+        var handles = rows.subList(start, end).stream()
+            .map(row -> codec.fileHandle(text(row, "asset_uuid"), workspace.identityMode())).toList();
+        var entries = inventoryFiles.modelFileEntries(projectId, handles).stream().collect(java.util.stream.Collectors.toMap(
+            entry -> entry.access().identity().fileId(), entry -> entry));
+        var items = handles.stream().map(handle -> {
+            var entry = entries.get(handle);
+            if (entry == null) throw notFound();
+            String extension = fileFormats.get(handle);
+            return new ModelFileInventoryItem(entry, extension, "IFC".equals(extension), fileStates.get(handle), conversions.get(handle));
+        }).toList();
+        long ifc = formats.getOrDefault("IFC", 0L), rvt = formats.getOrDefault("RVT", 0L);
+        return new ModelFileInventoryPage(Long.toString(projectId), new ModelFileInventorySummary(rows.size(), ifc, rvt,
+            rows.size()-ifc-rvt, notLightweighted, Map.copyOf(formats), Map.copyOf(states)), items,
+            end < rows.size() ? codec.cursor(workspace.namespace(), context, end) : null, end < rows.size());
     }
 
     private int decodeOffset(String namespace, String cursor) {
@@ -166,7 +261,9 @@ public class DataHubBimLwV2ProjectDashboardReader {
         long projectId,
         Workspace workspace,
         Map<String, Object> row,
-        Set<ModelPreviewAction> grantedActions
+        Set<ModelPreviewAction> grantedActions,
+        Long actorUserId,
+        boolean temporary
     ) {
         long fileId = positive(row.get("file_id"));
         Long revisionId = nullablePositive(row.get("revision_id"));
@@ -181,10 +278,25 @@ public class DataHubBimLwV2ProjectDashboardReader {
         boolean admitted = "APPROVED".equals(text(row, "admission_status"))
             && "APPROVED".equals(text(row, "cohort_status"))
             && "ALLOWED".equals(text(row, "project_rollout_status"));
+        boolean intakeAllowed = submission.isEnabled();
+        if (temporary) {
+            intakeAllowed = actorUserId != null && exact
+                && temporaryPreview.assess(actorUserId, new BimLwV2TemporaryPreviewPolicy.Source(
+                    projectId, fileId, revisionId, positive(row.get("revision_object_id")),
+                    positive(row.get("object_version_id")), text(row, "revision_checksum"),
+                    value(row.get("revision_size_bytes"))), false) == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED;
+            if (intakeAllowed && jobId != null && "PENDING".equals(effectiveJobStatus)) {
+                var scope = temporaryPreview.intakeScope().orElseThrow();
+                admitted = temporaryPreview.assessJob(jobId, scope.nodeHandle(), true, false)
+                    == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED;
+            }
+        }
         ProjectBimLwItemState state = state(
             format, exact, present(row.get("ready_id")),
-            effectiveJobStatus, admitted, submission.isEnabled()
+            effectiveJobStatus, admitted, intakeAllowed
         );
+        if (temporary && state != ProjectBimLwItemState.READY
+            && "PENDING".equals(effectiveJobStatus) && !intakeAllowed) state = ProjectBimLwItemState.QUEUE_PAUSED;
         String fileHandle = codec.fileHandle(
             text(row, "asset_uuid"), workspace.identityMode()
         );
@@ -243,8 +355,9 @@ public class DataHubBimLwV2ProjectDashboardReader {
             active && text(row, "detail_phase") != null
                 ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(text(row, "failure_code")) : null,
-            failed ? "模型轻量化失败，可在确认来源版本后重试" : null,
-            allowedActions(state, grantedActions),
+            failed ? (temporary ? "模型轻量化失败，当前暂不支持重试" : "模型轻量化失败，可在确认来源版本后重试") : null,
+            allowedActions(state, temporary && !intakeAllowed && state != ProjectBimLwItemState.READY
+                ? Set.of() : grantedActions, temporary),
             queuePosition,
             priorityClass,
             requestOrigin,
@@ -285,7 +398,8 @@ public class DataHubBimLwV2ProjectDashboardReader {
 
     private static Set<ModelPreviewAction> allowedActions(
         ProjectBimLwItemState state,
-        Set<ModelPreviewAction> granted
+        Set<ModelPreviewAction> granted,
+        boolean temporary
     ) {
         ModelPreviewAction required = switch (state) {
             case READY -> ModelPreviewAction.VIEW_MODEL;
@@ -294,6 +408,7 @@ public class DataHubBimLwV2ProjectDashboardReader {
             default -> null;
         };
         return required != null && granted.contains(required)
+            && !(temporary && required == ModelPreviewAction.RETRY_LIGHTWEIGHT)
             ? Set.of(required)
             : Set.of();
     }
@@ -344,6 +459,10 @@ public class DataHubBimLwV2ProjectDashboardReader {
     }
 
     private static String dashboardSql() {
+        return dashboardSql(false);
+    }
+
+    private static String dashboardSql(boolean inventory) {
         return """
             SELECT file.id AS file_id, file.asset_uuid,
                    file.original_name AS file_name, file.file_kind,
@@ -482,16 +601,13 @@ public class DataHubBimLwV2ProjectDashboardReader {
               AND file.deleted = 0 AND file.delete_token = 0
               AND file.logical_quarantine_record_id IS NULL
               AND UPPER(COALESCE(file.file_kind, '')) = 'MODEL'
-              AND (
-                  LOWER(COALESCE(revision.original_name, file.original_name)) LIKE '%.ifc'
-                  OR LOWER(COALESCE(revision.original_name, file.original_name)) LIKE '%.rvt'
-              )
+              AND %s
               AND UPPER(COALESCE(file.process_status, 'ACTIVE')) NOT IN (
                   'ARCHIVED', 'QUARANTINED', 'DELETED',
-                  'DELETE_REQUESTED', 'PENDING_DELETE'
+                  'DELETE_REQUESTED', 'PENDING_DELETE', 'CONTENT_VERIFICATION_PENDING'
               )
             ORDER BY LOWER(COALESCE(revision.original_name, file.original_name)), file.id
-            """;
+            """.formatted(inventory ? "1=1" : "(LOWER(COALESCE(revision.original_name, file.original_name)) LIKE '%.ifc' OR LOWER(COALESCE(revision.original_name, file.original_name)) LIKE '%.rvt')");
     }
 
     private static ProjectBimLwSourceFormat format(String name) {

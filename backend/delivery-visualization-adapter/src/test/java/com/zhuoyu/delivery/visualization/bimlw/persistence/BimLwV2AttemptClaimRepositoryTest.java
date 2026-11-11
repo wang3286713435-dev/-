@@ -27,6 +27,48 @@ import org.springframework.stereotype.Repository;
 class BimLwV2AttemptClaimRepositoryTest {
 
     @Test
+    void missingAuthenticatedNodeDisablesOnlyTheTemporaryCandidateBranch() {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        var publications = mock(BimLwV2PublicationRepository.class);
+        var temporary = mock(BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.intakeScope()).thenReturn(Optional.empty());
+        when(jdbc.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class)))
+            .thenReturn(List.of());
+        var repository = new BimLwV2AttemptClaimRepository(jdbc, publications, temporary);
+
+        repository.claimPending(request(1));
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        var parameters = ArgumentCaptor.forClass(MapSqlParameterSource.class);
+        verify(jdbc).query(sql.capture(), parameters.capture(), any(RowMapper.class));
+        assertThat(sql.getValue()).contains("project.asset_source = 'TEMPORARY'", "cohort.cohort_key = :temporaryCohortKey");
+        assertThat(parameters.getValue().getValue("temporaryAllowed")).isEqualTo(false);
+    }
+
+    @Test
+    void preservesTheAuthenticatedFullNodeHandleSeparatelyFromTheLeaseLabel() {
+        ClaimRequest legacy = request(1);
+        assertThat(legacy.authenticatedNodeHandle()).isNull();
+        String node = "bimnode_" + "a".repeat(64);
+        ClaimRequest authenticated = new ClaimRequest(
+            legacy.maxJobs(), legacy.providerId(), legacy.workerBuildId(), legacy.converterVersion(),
+            legacy.providerVersion(), legacy.configDigest(), "unrelated-lease-label", legacy.leaseSeconds(), node
+        );
+        var commands = new ArrayList<BimLwV2PublicationRepository.StartAttemptCommand>();
+        var repository = new BimLwV2AttemptClaimRepository(
+            ignored -> List.of(candidate(11L)),
+            (command, fence) -> { commands.add(command); return Optional.empty(); },
+            new SecureRandom()
+        );
+
+        assertThat(repository.claimPending(authenticated)).isEmpty();
+        assertThat(commands).singleElement().satisfies(command -> {
+            assertThat(command.authenticatedNodeHandle()).isEqualTo(node);
+            assertThat(command.leaseOwner()).startsWith("unrelated-lease-label-");
+        });
+    }
+
+    @Test
     void remainsProxyableAsASpringRepository() {
         assertThat(
             BimLwV2AttemptClaimRepository.class.isAnnotationPresent(

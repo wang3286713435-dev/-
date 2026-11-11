@@ -341,6 +341,23 @@ public class EmployeeManagementRepository {
         }
     }
 
+    public void replaceSingleProjectMembership(Long userId, Long projectId, Long memberRoleId,
+        boolean assigned, Long operatorId) {
+        var parameters = new MapSqlParameterSource("userId", userId).addValue("projectId", projectId)
+            .addValue("roleId", memberRoleId).addValue("operatorId", operatorId);
+        jdbcTemplate.update("""
+            UPDATE core_user_project_roles SET deleted=1, updated_by=:operatorId
+            WHERE user_id=:userId AND project_id=:projectId AND grant_source='MANUAL' AND deleted=0
+            """, parameters);
+        if (assigned) {
+            jdbcTemplate.update("""
+                INSERT INTO core_user_project_roles(user_id, project_id, role_id, grant_source, created_by, updated_by, deleted)
+                VALUES(:userId, :projectId, :roleId, 'MANUAL', :operatorId, :operatorId, 0)
+                ON DUPLICATE KEY UPDATE deleted=0, updated_by=:operatorId
+                """, parameters);
+        }
+    }
+
     public record EmployeeBaseRecord(
         Long userId,
         String username,

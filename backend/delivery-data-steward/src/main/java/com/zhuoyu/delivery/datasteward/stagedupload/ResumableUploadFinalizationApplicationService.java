@@ -24,6 +24,10 @@ public class ResumableUploadFinalizationApplicationService {
     private final ResumableUploadContentSafetyScanner scanner;
     private final ResumableUploadLedgerCommitService commits;
     private final Clock clock;
+    private TemporaryModelUploadPolicy temporaryModelUploads;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) { temporaryModelUploads = policy; }
 
     public ResumableUploadFinalizationApplicationService(
         ProjectAccessApplicationService projectAccess,
@@ -71,9 +75,23 @@ public class ResumableUploadFinalizationApplicationService {
             repository.markRetrying(claim);
             throw exception;
         }
+        String detectedContentType = null;
+        if (temporaryModelUploads != null && temporaryModelUploads.isTemporary(command.projectId())
+            && TemporaryModelUploadPolicy.isModelName(claim.target().originalName())) {
+            try (InputStream input = storage.openResumableUploadObject(object)) {
+                detectedContentType = TemporaryModelUploadPolicy.inspect(claim.target().originalName(), input,
+                    claim.target().declaredSizeBytes());
+            } catch (BusinessException rejected) {
+                repository.markScanRejected(claim, receipt.storageObjectId(), rejected.getCode(), rejected.getMessage(), now);
+                throw rejected;
+            } catch (IOException unavailable) {
+                return new VerificationResult(receipt.storageObjectId(), receipt.state());
+            }
+        }
         ScanResult scan = scan(object, claim.target());
         if (scan.decision() == Decision.SAFE) {
-            repository.markScanPassed(claim, receipt.storageObjectId(), now);
+            if (detectedContentType == null) repository.markScanPassed(claim, receipt.storageObjectId(), now);
+            else repository.markScanPassed(claim, receipt.storageObjectId(), now, detectedContentType);
             ResumableUploadLedgerCommitService.CommitResult committed = commits.commit(
                 new ResumableUploadLedgerCommitService.CommitCommand(
                     command.userId(), command.projectId(), command.sessionId(), command.entryId(), now

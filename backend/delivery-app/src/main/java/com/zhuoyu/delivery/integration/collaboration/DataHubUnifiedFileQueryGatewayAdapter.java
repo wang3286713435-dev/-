@@ -502,6 +502,30 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         return toDetail(workspace, directories, rows.getFirst());
     }
 
+    public List<UnifiedFileDtos.BrowserEntry> modelFileEntries(Long projectId, List<String> fileIds) {
+        if (fileIds.isEmpty()) return List.of();
+        if (fileIds.size() > 100) throw invalidContext();
+        Workspace workspace = requireWorkspace(projectId);
+        List<String> uuids;
+        try {
+            uuids = fileIds.stream().map(id -> codec.assetUuid(id, workspace.identityMode())).distinct().toList();
+        } catch (IllegalArgumentException invalid) { throw invalidContext(); }
+        boolean projected = useProjectedReads(workspace);
+        var parameters = new MapSqlParameterSource("projectId", projectId).addValue("assetUuids", uuids);
+        List<FileRow> rows = jdbcTemplate.query((projected ? PROJECTED_FILE_SELECT : FILE_SELECT)
+            + "\nWHERE " + ACTIVE_FILE + "\nAND f.asset_uuid IN (:assetUuids)", parameters, (rs, n) -> mapFile(rs));
+        if (rows.size() != uuids.size()) throw resourceNotFound();
+        DirectoryIndex index = projected
+            ? loadDirectoryBatchAncestors(workspace, loadFileDirectories(workspace, rows))
+            : loadDirectories(workspace);
+        return rows.stream().map(file -> {
+            var base = toFileEntry(workspace, index, file);
+            return new UnifiedFileDtos.BrowserEntry(base.access(), base.name(), base.extension(), base.mimeType(),
+                base.sizeBytes(), base.revisionNumber(), base.modifiedAt(), false, base.locationLabel(),
+                file.platformAssetCode(), null, null, breadcrumbs(workspace, index, locateDirectory(index, file)));
+        }).toList();
+    }
+
     private UnifiedFileDtos.BrowserPage browse(
         Workspace workspace,
         DirectoryIndex directoryIndex,

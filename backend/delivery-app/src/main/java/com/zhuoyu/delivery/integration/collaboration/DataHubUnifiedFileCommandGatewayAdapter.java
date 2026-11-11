@@ -16,6 +16,7 @@ import com.zhuoyu.delivery.datasteward.nas.repository.LogicalDirectoryRepository
 import com.zhuoyu.delivery.datasteward.revision.FileRevisionApplicationService;
 import com.zhuoyu.delivery.datasteward.revision.FileRevisionRepository;
 import com.zhuoyu.delivery.datasteward.stagedupload.ResumableUploadFacade;
+import com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason;
@@ -56,6 +57,13 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
     private final UnifiedFileAccessTargetGateway accessTargets;
     private final UnifiedFileQueryGateway fileQueries;
     private final UnifiedFileOpaqueCodec codec;
+
+    private TemporaryModelUploadPolicy temporaryModelUploads;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) {
+        this.temporaryModelUploads = policy;
+    }
 
     public DataHubUnifiedFileCommandGatewayAdapter(
         ControlledNasApplicationService nas,
@@ -206,6 +214,12 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
             throw invalidContext();
         }
         FileTarget target = requireFile(projectId, fileId, request.expectedRowVersion());
+        if ("MODEL".equalsIgnoreCase(target.record().fileKind()) && temporaryModelUploads != null
+            && temporaryModelUploads.isTemporary(projectId)
+            && !TemporaryModelUploadPolicy.extension(target.record().originalName())
+                .equals(TemporaryModelUploadPolicy.extension(request.name()))) {
+            throw new BusinessException("FILE_MODEL_EXTENSION_IMMUTABLE", "模型重命名不能改变文件格式", HttpStatus.UNPROCESSABLE_ENTITY);
+        }
         translate(() -> nas.renameFile(
             userId,
             projectId,
@@ -403,7 +417,12 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
             if (entry == null) {
                 throw invalidContext();
             }
-            requireOrdinaryUpload(entry);
+            if (temporaryModelUploads != null && temporaryModelUploads.isTemporary(projectId)
+                && isModelUpload(entry.originalName(), entry.contentType())) {
+                TemporaryModelUploadPolicy.requireSupportedStorageFormat(entry.originalName());
+            } else {
+                requireOrdinaryUpload(entry);
+            }
             requireDirectory(projectId, entry.targetDirectoryId(), entry.expectedTargetRowVersion());
         });
         ResumableUploadFacade.UploadSessionView result = translate(() -> uploads.prepare(

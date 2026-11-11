@@ -13,6 +13,26 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 class AssetPathMappingRepositoryTest {
 
     @Test
+    void temporaryWorkspaceAndManagedIntakeAreBothExcludedFromLegacyPatrol() {
+        NamedParameterJdbcTemplate jdbc = testDatabase();
+        JdbcTemplate schema = jdbc.getJdbcTemplate();
+        Instant dueAt = Instant.parse("2026-11-11T00:00:00Z");
+        for (long project = 1; project <= 3; project++) {
+            insertProject(schema, project, "P" + project, "Workspace " + project,
+                project == 1 ? "TEMPORARY" : "FORMAL");
+            insertMapping(schema, project + 10, project, "/isolated/p" + project);
+            insertPendingBinding(schema, project + 10, project, dueAt);
+        }
+        schema.update("INSERT INTO data_nas_initialization_runs(run_handle,project_id,status) VALUES ('managed',2,'PAUSED')");
+        AssetPathMappingRepository repository = new AssetPathMappingRepository(jdbc);
+
+        assertThat(repository.listEnabledPatrolMappings(10, dueAt, dueAt))
+            .extracting(row -> row.id()).containsExactly(13L);
+        assertThat(repository.listStabilityFollowUpMappings(10, dueAt, dueAt, dueAt))
+            .extracting(row -> row.id()).containsExactly(13L);
+    }
+
+    @Test
     void selectsDueProductionStabilityFollowUpsAndExcludesSampleProjects() {
         NamedParameterJdbcTemplate jdbc = testDatabase();
         JdbcTemplate schema = jdbc.getJdbcTemplate();

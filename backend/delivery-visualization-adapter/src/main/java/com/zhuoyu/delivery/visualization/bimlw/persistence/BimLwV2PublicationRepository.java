@@ -60,8 +60,15 @@ public class BimLwV2PublicationRepository {
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
+    private final BimLwV2TemporaryMetadataTransactions temporaryTransactions;
     private final BimLwV2RetryAdmissionPort rolloutAdmission;
     private boolean submissionEnabled = true;
+    private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @Autowired
+    public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
+        this.temporaryPreview = Objects.requireNonNull(temporaryPreview, "temporaryPreview");
+    }
 
     @Value("${delivery.bim-lw.submission.enabled:false}")
     void setSubmissionEnabled(boolean submissionEnabled) {
@@ -75,6 +82,7 @@ public class BimLwV2PublicationRepository {
         BimLwV2RetryAdmissionPort rolloutAdmission
     ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.temporaryTransactions = new BimLwV2TemporaryMetadataTransactions(jdbcTemplate, transactionManager);
         this.rolloutAdmission = Objects.requireNonNull(
             rolloutAdmission,
             "rolloutAdmission"
@@ -93,6 +101,7 @@ public class BimLwV2PublicationRepository {
         PlatformTransactionManager transactionManager
     ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.temporaryTransactions = new BimLwV2TemporaryMetadataTransactions(jdbcTemplate, transactionManager);
         this.rolloutAdmission = null;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setIsolationLevel(
@@ -131,6 +140,9 @@ public class BimLwV2PublicationRepository {
             command.desiredConfigHash()
         );
         Long result = transactionTemplate.execute(status -> {
+            if (isTemporaryProject(command.projectId())) {
+                throw new IllegalStateException("Temporary preview requires exact rollout admission");
+            }
             sourcePreparation.run();
             return createOrFindJobInTransaction(command);
         });
@@ -183,11 +195,13 @@ public class BimLwV2PublicationRepository {
         );
         OptionalLong result = executeWithLockRetry(
             () -> transactionTemplate.execute(status -> {
+                boolean temporary = isTemporaryProject(command.projectId());
+                if (temporary && !temporaryCommandAllowed(command, true)) return OptionalLong.empty();
                 sourcePreparation.run();
                 long jobId = createOrFindJobInTransaction(command);
                 AdmittedJobTarget target = lockAdmittedJobTarget(jobId);
                 List<ApprovedRollout> rollouts = lockApprovedRollouts(
-                    target.projectId()
+                    target.projectId(), temporary ? temporaryPreview.intakeScope().orElseThrow().cohortKey() : null
                 );
                 if (rollouts.size() != 1) {
                     status.setRollbackOnly();
@@ -275,7 +289,25 @@ public class BimLwV2PublicationRepository {
         }
     }
 
-    private List<ApprovedRollout> lockApprovedRollouts(long projectId) {
+    private boolean isTemporaryProject(long projectId) {
+        if (temporaryPreview != null) return temporaryPreview.isTemporaryProject(projectId);
+        if (!jdbcTemplate.queryForList("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'",
+            Map.of("projectId", projectId), Long.class).isEmpty()) throw new IllegalStateException("Temporary preview policy is required");
+        return false;
+    }
+
+    private boolean temporaryCommandAllowed(CreateJobCommand command, boolean locking) {
+        return command.requestedByUserId() != null
+            && "MANUAL_HIGH".equals(command.priorityClass()) && "MANUAL".equals(command.requestOrigin())
+            && temporaryPreview.assess(command.requestedByUserId(), new BimLwV2TemporaryPreviewPolicy.Source(
+                command.projectId(), command.fileId(), command.revisionId(), command.sourceRevisionObjectId(),
+                command.sourceObjectVersionId(), command.sourceChecksum(), command.sourceSizeBytes()), locking)
+                == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED
+            && temporaryPreview.matchesRuntime(command.projectId(), command.desiredWorkerBuildId(),
+                command.desiredConverterVersion(), command.desiredConfigHash());
+    }
+
+    private List<ApprovedRollout> lockApprovedRollouts(long projectId, String cohortKey) {
         return jdbcTemplate.query("""
             SELECT cohort.id, cohort.cohort_version,
                    cohort.row_version AS cohort_row_version,
@@ -287,10 +319,11 @@ public class BimLwV2PublicationRepository {
              AND rollout_project.project_id = :projectId
             WHERE cohort.status = 'APPROVED'
               AND rollout_project.status = 'ALLOWED'
+              AND (:cohortKey IS NULL OR cohort.cohort_key = :cohortKey)
             ORDER BY cohort.cohort_version DESC, cohort.id DESC
             LIMIT 2
             FOR UPDATE
-            """, Map.of("projectId", projectId), (row, rowNumber) ->
+            """, new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", cohortKey), (row, rowNumber) ->
             new ApprovedRollout(
                 row.getLong("id"), row.getLong("cohort_version"),
                 row.getLong("cohort_row_version"),
@@ -452,6 +485,11 @@ public class BimLwV2PublicationRepository {
             canonical,
             publicationJobState(command, physicalSource)
         );
+        if (isTemporaryProject(command.projectId()) && !temporaryCommandAllowed(command, true)) {
+            throw new com.zhuoyu.delivery.shared.exception.BusinessException(
+                "BIM_LW_QUEUE_PAUSED", "临时项目的模型预览准入已暂停或发生变化",
+                org.springframework.http.HttpStatus.CONFLICT);
+        }
         parameters
             .addValue("sourceStorageObjectId", physicalSource.storageObjectId())
             .addValue(
@@ -548,8 +586,15 @@ public class BimLwV2PublicationRepository {
         AdmissionFence expectedFence,
         boolean requireRolloutAdmission
     ) {
-        Optional<StartedAttempt> result = transactionTemplate.execute(status -> {
+        TargetScope identified = readJobTargetScope(command.jobId());
+        boolean temporary = isTemporaryProject(identified.projectId());
+        org.springframework.transaction.support.TransactionCallback<Optional<StartedAttempt>> work = status -> {
             TargetScope unlockedScope = readJobTargetScope(command.jobId());
+            if (!identified.equals(unlockedScope)) throw new IllegalStateException("BIM-LW target changed before claim transaction");
+            if (isTemporaryProject(unlockedScope.projectId())
+                && (!requireRolloutAdmission || !claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle()))) {
+                return Optional.empty();
+            }
             CanonicalPublicationTarget canonical =
                 lockCanonicalTargetScopeForPublication(unlockedScope);
             DesiredTargetState desiredTarget = lockJob(command.jobId());
@@ -571,6 +616,9 @@ public class BimLwV2PublicationRepository {
                 return Optional.empty();
             }
             verifyDesiredAttemptTarget(desiredTarget, command);
+            if (isTemporaryProject(unlockedScope.projectId()) && !requireRolloutAdmission) {
+                return Optional.empty();
+            }
             if (requireRolloutAdmission) {
                 if (rolloutAdmission == null) {
                     throw new IllegalStateException(
@@ -587,7 +635,7 @@ public class BimLwV2PublicationRepository {
                 if (assessment.decision() != AdmissionDecision.ADMITTED) {
                     return Optional.empty();
                 }
-                if (!claimPolicyAllows(command.jobId())) {
+                if (!claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle())) {
                     return Optional.empty();
                 }
             }
@@ -644,16 +692,21 @@ public class BimLwV2PublicationRepository {
                 throw new IllegalStateException("BIM-LW job lost its startable status");
             }
             return Optional.of(
-                new StartedAttempt(key.longValue(), attemptNo, 1L)
+                new StartedAttempt(key.longValue(), attemptNo, 1L, temporary && !status.isNewTransaction())
             );
-        });
+        };
+        Optional<StartedAttempt> result = temporary ? temporaryTransactions.execute(work) : transactionTemplate.execute(work);
         return Objects.requireNonNull(
             result,
             "BIM-LW attempt transaction result"
         );
     }
 
-    private boolean claimPolicyAllows(long jobId) {
+    boolean claimPolicyAllows(long jobId, long projectId, String authenticatedNodeHandle) {
+        if (isTemporaryProject(projectId)) {
+            return temporaryPreview.assessJob(jobId, authenticatedNodeHandle, true, true)
+                == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED;
+        }
         if (!submissionEnabled) {
             return false;
         }
@@ -759,10 +812,28 @@ public class BimLwV2PublicationRepository {
         });
     }
 
+    private boolean isAlreadyReadyPublication(PublicationIdentity identity) {
+        Integer count = jdbcTemplate.queryForObject("""
+            SELECT COUNT(*) FROM visualization_bim_lw_artifact_sets artifact
+            JOIN visualization_bim_lw_jobs job ON job.id=artifact.job_id
+            JOIN visualization_bim_lw_attempts attempt ON attempt.id=artifact.attempt_id AND attempt.job_id=job.id
+            JOIN visualization_bim_lw_ready_pointers pointer ON pointer.current_artifact_set_id=artifact.id
+            WHERE artifact.id=:artifactSetId AND artifact.job_id=:jobId AND artifact.attempt_id=:attemptId
+              AND artifact.status='READY' AND job.status='READY' AND attempt.status='SUCCEEDED'
+            """, Map.of("artifactSetId", identity.artifactSetId(), "jobId", identity.jobId(), "attemptId", identity.attemptId()), Integer.class);
+        return count != null && count == 1;
+    }
+
     private PublicationResult publishVisualReadyInTransaction(
         PublishReadyCommand command,
         PublicationIdentity identity
     ) {
+        boolean temporary = isTemporaryProject(identity.targetScope().projectId());
+        if (temporary && !isAlreadyReadyPublication(identity)
+            && temporaryPreview.assessAttempt(identity.jobId(), identity.attemptId(), true)
+                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+            throw new IllegalStateException("Temporary preview publication authority is no longer valid");
+        }
         CanonicalPublicationTarget canonical = lockCanonicalTargetScopeForPublication(
             identity.targetScope()
         );
@@ -818,6 +889,13 @@ public class BimLwV2PublicationRepository {
             throw new IllegalStateException(
                 "BIM-LW outbox already exists before READY publication"
             );
+        }
+
+        if (temporaryPreview != null
+            && temporaryPreview.isTemporaryProject(identity.targetScope().projectId())
+            && temporaryPreview.assessAttempt(identity.jobId(), identity.attemptId(), true)
+                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+            throw new IllegalStateException("Temporary preview publication authority is no longer valid");
         }
 
         int jobUpdated = jdbcTemplate.update("""
@@ -1102,6 +1180,9 @@ public class BimLwV2PublicationRepository {
     private CanonicalPublicationTarget lockCanonicalTargetScopeForPublication(
         TargetScope scope
     ) {
+        String locking = isTemporaryProject(scope.projectId())
+            ? " FOR UPDATE OF model, file, revision, source_binding, source_version, source_object"
+            : " FOR UPDATE";
         try {
             return jdbcTemplate.queryForObject("""
                 SELECT project.status AS project_status,
@@ -1172,8 +1253,7 @@ public class BimLwV2PublicationRepository {
                   AND source_binding.object_version_id = :sourceObjectVersionId
                   AND source_binding.id = :sourceRevisionObjectId
                   AND source_version.id = :sourceObjectVersionId
-                FOR UPDATE
-                """, Map.of(
+                """ + locking, Map.of(
                     "projectId", scope.projectId(),
                     "modelId", scope.modelId(),
                     "fileId", scope.fileId(),
@@ -2492,8 +2572,16 @@ public class BimLwV2PublicationRepository {
         String configDigest,
         String fencingToken,
         String leaseOwner,
-        int leaseSeconds
+        int leaseSeconds,
+        String authenticatedNodeHandle
     ) {
+
+        public StartAttemptCommand(long jobId, String providerId, String workerBuildId,
+            String converterVersion, String providerVersion, String configDigest,
+            String fencingToken, String leaseOwner, int leaseSeconds) {
+            this(jobId, providerId, workerBuildId, converterVersion, providerVersion,
+                configDigest, fencingToken, leaseOwner, leaseSeconds, null);
+        }
 
         @Override
         public String toString() {
@@ -2509,7 +2597,8 @@ public class BimLwV2PublicationRepository {
         }
     }
 
-    public record StartedAttempt(long attemptId, int attemptNo, long leaseEpoch) {
+    public record StartedAttempt(long attemptId, int attemptNo, long leaseEpoch, boolean joinedCallerTransaction) {
+        public StartedAttempt(long attemptId, int attemptNo, long leaseEpoch) { this(attemptId, attemptNo, leaseEpoch, false); }
     }
 
     private enum StartPolicy {

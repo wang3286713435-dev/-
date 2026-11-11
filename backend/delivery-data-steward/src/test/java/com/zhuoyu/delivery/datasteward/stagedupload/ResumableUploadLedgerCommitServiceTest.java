@@ -46,6 +46,37 @@ class ResumableUploadLedgerCommitServiceTest {
     );
 
     @Test
+    void temporaryScannedIfcCompletesItsExactStorageReceiptBeforeBecomingAvailable() {
+        Instant now = Instant.parse("2026-08-09T12:00:00Z");
+        var policy = mock(TemporaryModelUploadPolicy.class);
+        when(policy.isTemporary(PROJECT_ID)).thenReturn(true);
+        service.setTemporaryModelUploads(policy);
+        when(projectAccess.requireAccessibleProject(USER_ID, PROJECT_ID)).thenReturn(project());
+        when(uploads.claimForCommit(PROJECT_ID, USER_ID, SESSION_ID, ENTRY_ID, now)).thenReturn(modelClaim());
+        when(directoryResolver.resolveTargetDirectory(PROJECT_ID, DIRECTORY_ID, null, "structure.ifc", USER_ID)).thenReturn(directory());
+        when(files.findActiveFileByDirectoryAndName(PROJECT_ID, DIRECTORY_ID, "structure.ifc")).thenReturn(Optional.empty());
+        when(files.insertObjectUploadedFile(anyString(), eq(PROJECT_ID), eq(DIRECTORY_ID), eq("structure.ifc"), eq("MODEL"),
+            eq("application/ifc"), eq(11L), anyString(), eq("交付/structure.ifc"), eq(CHECKSUM), eq("RESUMABLE_UPLOAD"), eq("V1"), eq(USER_ID)))
+            .thenReturn(92L);
+        when(files.insertActiveObjectVersion(eq(92L), eq(702L), eq("V1"), any(), eq(USER_ID))).thenReturn(213L);
+        when(revisions.finalizeRevision(any())).thenReturn(modelRevision());
+        when(events.record(anyString(), eq(PROJECT_ID), anyString(), anyString(), anyString(), eq(USER_ID),
+            anyString(), anyString(), anyString())).thenReturn(303L);
+        when(uploads.completeTemporaryIfcSource(modelClaim(), 92L, 413L, 213L, now)).thenReturn(true);
+        when(uploads.markAvailable(any(), eq(92L), eq(413L), eq(213L), eq(303L), eq(now))).thenReturn("AVAILABLE");
+
+        assertThat(service.commit(new ResumableUploadLedgerCommitService.CommitCommand(USER_ID, PROJECT_ID, SESSION_ID, ENTRY_ID, now)).state())
+            .isEqualTo("AVAILABLE");
+
+        var order = org.mockito.Mockito.inOrder(uploads, modelRouting);
+        order.verify(uploads).completeTemporaryIfcSource(modelClaim(), 92L, 413L, 213L, now);
+        order.verify(modelRouting).registerStoredSource(any());
+        order.verify(uploads).markAvailable(any(), eq(92L), eq(413L), eq(213L), eq(303L), eq(now));
+        verify(audit).record(eq(PROJECT_ID), eq("data-steward"), eq("file.upload.temporary-ifc-source-ready"),
+            eq("FILE"), eq("92"), eq(USER_ID), any());
+    }
+
+    @Test
     void makesAScannedNewFileVisibleOnlyAfterItsRevisionAndEventAreCommitted() {
         Instant now = Instant.parse("2026-08-09T12:00:00Z");
         when(projectAccess.requireAccessibleProject(USER_ID, PROJECT_ID)).thenReturn(project());
@@ -80,6 +111,7 @@ class ResumableUploadLedgerCommitServiceTest {
         verify(files).insertActiveObjectVersion(eq(91L), eq(701L), eq("V1"), any(), eq(USER_ID));
         verify(audit).record(eq(PROJECT_ID), eq("data-steward"), eq("file.upload.commit"),
             eq("FILE"), eq("91"), eq(USER_ID), any());
+        org.mockito.Mockito.verify(uploads, org.mockito.Mockito.never()).completeTemporaryIfcSource(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -126,6 +158,7 @@ class ResumableUploadLedgerCommitServiceTest {
                 && command.objectVersionId().equals(213L)
                 && command.sourceUploadSessionId().equals(SESSION_ID + ":" + ENTRY_ID)
         ));
+        org.mockito.Mockito.verify(uploads, org.mockito.Mockito.never()).completeTemporaryIfcSource(any(), any(), any(), any(), any());
     }
 
     @Test

@@ -21,6 +21,22 @@ class ResumableUploadModelRoutingServiceTest {
         new ResumableUploadModelRoutingService(models, events);
 
     @Test
+    void storedSourcePublishesTheExactFileRevisionWithoutRequestingConversion() {
+        when(models.ensureProcessingUploadModel(503L, 92L, "structure", "V1", 7L)).thenReturn(812L);
+        when(models.publishCurrentReadyRevision(503L, 812L, 7L))
+            .thenReturn(new ModelIntegrationRepository.PublicationResult(413L, false));
+        when(events.record(eq("MODEL"), eq(503L), eq("MODEL_INTEGRATION"), eq("812"), eq("model.source.available"),
+            eq(7L), eq("WEB"), anyString(), anyString())).thenReturn(304L);
+        service.registerStoredSource(new ResumableUploadModelRoutingService.RouteCommand(7L, 503L, 92L, 413L,
+            213L, "upload-session:81", "structure.ifc", "application/ifc", 11L, CHECKSUM, "V1"));
+        verify(models).publishCurrentReadyRevision(503L, 812L, 7L);
+        org.mockito.Mockito.verify(events, org.mockito.Mockito.never()).record(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            eq("model.lightweight.requested"), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void bindsTheUploadedFileToOneModelAndRequestsLightweightProcessingByExactRevision() {
         when(models.ensureProcessingUploadModel(503L, 92L, "structure", "V1", 7L)).thenReturn(812L);
         when(events.record(

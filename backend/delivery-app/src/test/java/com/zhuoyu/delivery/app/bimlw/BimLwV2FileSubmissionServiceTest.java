@@ -33,6 +33,50 @@ class BimLwV2FileSubmissionServiceTest {
 
     private BimLwV2FileSubmissionService service;
 
+    @Test
+    void legacySubmissionCannotAdoptATemporarySourceOutsideItsExactAdmissionFlow() {
+        var temporary = org.mockito.Mockito.mock(
+            com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(900L)).thenReturn(true);
+        service.setTemporaryPreview(temporary);
+
+        assertThatThrownBy(() -> service.submit(1L, 900L, 901L))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        verifyNoInteractions(adoption, jobs, normalizer);
+    }
+
+    @Test
+    void pinnedTemporaryPreviewUsesItsOwnTargetWithoutEnablingGlobalSubmission() {
+        var temporary = org.mockito.Mockito.mock(
+            com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        var source = new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Source(
+            900L, 901L, 902L, 903L, 904L, "c".repeat(64), 1024L);
+        var scope = new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewProperties.Scope(
+            900L, "bimnode_" + "d".repeat(64), "sha256:" + "a".repeat(64), "ifc-temp-v1", "b".repeat(64),
+            901L, 902L, 903L, 904L, "c".repeat(64), 1024L);
+        when(temporary.isTemporaryProject(900L)).thenReturn(true);
+        when(temporary.assess(1L, source, false)).thenReturn(
+            com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        when(temporary.intakeScope()).thenReturn(java.util.Optional.of(scope));
+        when(adoption.adoptForTemporaryPreview(1L, source)).thenReturn(
+            new BimLwV2ExistingModelAdoptionService.AdoptedModel(900L, 905L, 901L, 902L, 903L, 904L,
+                "c".repeat(64), 1024L, "application/ifc", "IFC", "V1"));
+        when(jobs.createOrFindAdmittedJob(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq("user:1"), org.mockito.ArgumentMatchers.anyString()))
+            .thenReturn(OptionalLong.of(906L));
+        var global = new BimLwV2SubmissionProperties();
+        var service = new BimLwV2FileSubmissionService(adoption, jobs, events, audit, global, normalizer);
+        service.setTemporaryPreview(temporary);
+
+        var result = service.submitExact(1L, new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            900L, 901L, 902L, 903L, 904L, "c".repeat(64), 1024L));
+
+        assertThat(result.jobId()).isEqualTo(906L);
+        assertThat(global.isEnabled()).isFalse();
+        verify(adoption).adoptForTemporaryPreview(1L, source);
+        verify(adoption, org.mockito.Mockito.never()).adoptForPreview(1L, 900L, 901L);
+    }
+
     @BeforeEach
     void setUp() {
         BimLwV2SubmissionProperties properties = new BimLwV2SubmissionProperties();

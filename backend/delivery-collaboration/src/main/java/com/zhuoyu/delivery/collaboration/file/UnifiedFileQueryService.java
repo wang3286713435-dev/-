@@ -175,6 +175,13 @@ public class UnifiedFileQueryService {
         );
     }
 
+    UnifiedFileDtos.BrowserEntry decorateInventoryEntry(WorkspaceAccessContext context, UnifiedFileDtos.BrowserEntry item) {
+        return new UnifiedFileDtos.BrowserEntry(decorateAccess(item.access(), effectiveFileActions(context)),
+            item.name(), item.extension(), item.mimeType(), item.sizeBytes(), item.revisionNumber(),
+            item.modifiedAt(), item.hasChildren(), item.locationLabel(), item.platformAssetCode(),
+            item.matchType(), item.matchedValue(), item.breadcrumbs());
+    }
+
     private UnifiedFileDtos.FileDetail decorateDetail(
         WorkspaceAccessContext context,
         UnifiedFileDtos.FileDetail detail

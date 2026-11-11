@@ -20,8 +20,16 @@ public interface BimLwV2AttemptClaimPort {
         String providerVersion,
         String configDigest,
         String leaseOwnerPrefix,
-        int leaseSeconds
+        int leaseSeconds,
+        String authenticatedNodeHandle
     ) {
+
+        public ClaimRequest(int maxJobs, String providerId, String workerBuildId,
+            String converterVersion, String providerVersion, String configDigest,
+            String leaseOwnerPrefix, int leaseSeconds) {
+            this(maxJobs, providerId, workerBuildId, converterVersion, providerVersion,
+                configDigest, leaseOwnerPrefix, leaseSeconds, null);
+        }
 
         private static final Pattern SHA_256 = Pattern.compile("[0-9a-f]{64}");
         private static final Pattern OWNER_PREFIX = Pattern.compile(
@@ -29,6 +37,10 @@ public interface BimLwV2AttemptClaimPort {
         );
 
         public ClaimRequest {
+            if (authenticatedNodeHandle != null
+                && !authenticatedNodeHandle.matches("bimnode_[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("BIM-LW authenticated node identity is invalid");
+            }
             if (maxJobs < 1 || maxJobs > MAX_BATCH_SIZE) {
                 throw new IllegalArgumentException("BIM-LW claim batch is invalid");
             }
@@ -69,8 +81,12 @@ public interface BimLwV2AttemptClaimPort {
     record ClaimedAttempt(
         BimLwV2AttemptClaim claim,
         String leaseOwner,
-        int leaseSeconds
+        int leaseSeconds,
+        boolean joinedCallerTransaction
     ) {
+        public ClaimedAttempt(BimLwV2AttemptClaim claim, String leaseOwner, int leaseSeconds) {
+            this(claim, leaseOwner, leaseSeconds, false);
+        }
 
         public ClaimedAttempt {
             claim = Objects.requireNonNull(claim, "claim");

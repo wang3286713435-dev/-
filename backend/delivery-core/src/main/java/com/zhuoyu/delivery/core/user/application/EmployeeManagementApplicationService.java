@@ -327,6 +327,33 @@ public class EmployeeManagementApplicationService {
         return getEmployeeDetail(userId);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void setProjectMembership(Long operatorId, Long userId, Long projectId, boolean assigned) {
+        systemRoles.requireSuperAdmin(operatorId);
+        if (!simpleProjectMembership) {
+            throw new BusinessException("CORE_SIMPLE_MEMBERSHIP_REQUIRED", "当前未启用简化项目成员模式", HttpStatus.CONFLICT);
+        }
+        Map<String, Long> roleIds = employeeManagementRepository.resolveActiveTemplateRoleIds(List.of("DELIVERY_MEMBER"));
+        Long roleId = roleIds.get("DELIVERY_MEMBER");
+        if (roleId == null) {
+            throw new BusinessException("CORE_PROJECT_ROLE_INVALID", "项目成员模板尚未就绪", HttpStatus.CONFLICT);
+        }
+        systemRoles.lockManagementWrite(operatorId, List.of(userId));
+        authorizationLocks.lockProjectRoleChange(userId, List.of(projectId), List.of(roleId));
+        EmployeeBaseRecord user = requireEmployee(userId);
+        if (!"ACTIVE".equals(user.status()) || systemRoles.isSuperAdmin(userId)) {
+            throw new BusinessException("CORE_PROJECT_MEMBER_TARGET_INVALID", "只能邀请或移除有效普通员工", HttpStatus.BAD_REQUEST);
+        }
+        var current = employeeManagementRepository.findProjectRoleAssignments(userId).stream()
+            .filter(item -> projectId.equals(item.projectId())).toList();
+        if ((!assigned && current.isEmpty()) || (assigned && current.size() == 1
+            && "DELIVERY_MEMBER".equals(current.getFirst().roleCode()))) return;
+        employeeManagementRepository.replaceSingleProjectMembership(userId, projectId, roleId, assigned, operatorId);
+        systemRoles.invalidateAuthorizationSessions(userId, operatorId);
+        auditLogApplicationService.record(projectId, "core.project.membership.update", "USER", String.valueOf(userId),
+            operatorId, Map.of("assigned", assigned));
+    }
+
     public List<AssignableProjectResponse> listAssignableProjects(Long operatorId) {
         requireManagementPermission(operatorId);
         return employeeManagementRepository.findAllActiveProjects();

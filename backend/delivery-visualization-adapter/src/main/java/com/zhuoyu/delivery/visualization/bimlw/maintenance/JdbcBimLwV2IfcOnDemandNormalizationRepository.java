@@ -15,6 +15,12 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
     implements BimLwV2IfcOnDemandNormalizationRepository {
 
     private final NamedParameterJdbcTemplate jdbc;
+    private com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryPreview(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy policy) {
+        this.temporaryPreview = Objects.requireNonNull(policy);
+    }
 
     public JdbcBimLwV2IfcOnDemandNormalizationRepository(
         NamedParameterJdbcTemplate jdbc
@@ -25,6 +31,11 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
     @Override
     public void normalize(Command command) {
         MapSqlParameterSource parameters = parameters(command);
+        boolean temporary = temporaryProject(command.projectId());
+        if (temporary && !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Temporary IFC normalization requires its caller transaction");
+        }
+        String locking = temporary ? " FOR UPDATE OF model, file, revision, binding, source_version, source_object" : " FOR UPDATE";
         Map<String, Object> row;
         try {
             row = jdbc.queryForMap("""
@@ -92,8 +103,7 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
                   JOIN data_storage_objects source_object
                     ON source_object.id = source_version.storage_object_id
                  WHERE project.id = :projectId
-                 FOR UPDATE
-                """, parameters);
+                """ + locking, parameters);
         } catch (EmptyResultDataAccessException missing) {
             throw rejected("exact IFC source does not exist");
         }
@@ -134,6 +144,13 @@ public class JdbcBimLwV2IfcOnDemandNormalizationRepository
              WHERE id = :storageObjectId AND provider = 'MINIO'
                AND content_type = :legacyMime
             """, parameters), "storage object");
+    }
+
+    private boolean temporaryProject(long projectId) {
+        if (temporaryPreview != null) return temporaryPreview.isTemporaryProject(projectId);
+        if (!jdbc.queryForList("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'",
+            Map.of("projectId", projectId), Long.class).isEmpty()) throw new IllegalStateException("Temporary preview policy is required");
+        return false;
     }
 
     private static void validate(Map<String, Object> row, Command command) {

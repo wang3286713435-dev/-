@@ -86,9 +86,10 @@ public class BimWorkerRemoteGatewayConfiguration {
     @Bean
     JdbcBimWorkerAttemptAccessAdapter bimWorkerAttemptAccess(
         NamedParameterJdbcTemplate jdbc,
-        BimWorkerOpaqueTokenDeriver tokens
+        BimWorkerOpaqueTokenDeriver tokens,
+        com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview
     ) {
-        return new JdbcBimWorkerAttemptAccessAdapter(jdbc, tokens);
+        return new JdbcBimWorkerAttemptAccessAdapter(jdbc, tokens, temporaryPreview);
     }
 
     @Bean

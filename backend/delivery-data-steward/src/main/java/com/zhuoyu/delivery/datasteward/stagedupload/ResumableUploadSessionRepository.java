@@ -219,6 +219,11 @@ public class ResumableUploadSessionRepository {
 
     @Transactional
     public String markScanPassed(FinalizationClaim expected, Long storageObjectId, Instant now) {
+        return markScanPassed(expected, storageObjectId, now, null);
+    }
+
+    @Transactional
+    public String markScanPassed(FinalizationClaim expected, Long storageObjectId, Instant now, String detectedContentType) {
         if (storageObjectId == null || storageObjectId <= 0) {
             throw new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "待扫描对象状态无效", HttpStatus.CONFLICT);
         }
@@ -240,6 +245,18 @@ public class ResumableUploadSessionRepository {
             """, new MapSqlParameterSource("storageObjectId", storageObjectId), Integer.class);
         if (objectCount == null || objectCount != 1) {
             throw new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "待扫描对象状态无效", HttpStatus.CONFLICT);
+        }
+        if (detectedContentType != null) {
+            if (!java.util.Set.of("application/ifc", "model/obj").contains(detectedContentType)) {
+                throw new BusinessException("UPLOAD_MODEL_CONTENT_MISMATCH", "模型内容类型无效", HttpStatus.CONFLICT);
+            }
+            int normalized = jdbcTemplate.update("""
+                UPDATE data_storage_objects SET content_type=:contentType, updated_by=:userId
+                WHERE id=:storageObjectId AND source_provider='RESUMABLE_UPLOAD'
+                    AND storage_state='OBJECT_STORED' AND deleted=0
+                """, new MapSqlParameterSource("contentType", detectedContentType)
+                .addValue("userId", target.userId()).addValue("storageObjectId", storageObjectId));
+            if (normalized != 1) throw new BusinessException("UPLOAD_ENTRY_CHANGED", "上传对象状态已变化", HttpStatus.CONFLICT);
         }
         int updated = jdbcTemplate.update("""
             UPDATE data_file_upload_entries
@@ -325,6 +342,134 @@ public class ResumableUploadSessionRepository {
             throw new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "待提交对象状态无效", HttpStatus.CONFLICT);
         }
         return new CommitClaim(target, reference.storageObjectId(), objects.getFirst(), reference.targetFileId());
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean completeTemporaryIfcSource(CommitClaim expected, Long fileId, Long revisionId,
+        Long platformObjectVersionId, Instant now) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Temporary IFC completion requires the upload commit transaction");
+        }
+        if (expected == null || expected.target() == null || expected.object() == null
+            || fileId == null || fileId <= 0 || revisionId == null || revisionId <= 0
+            || platformObjectVersionId == null || platformObjectVersionId <= 0 || now == null) throw invalidTemporaryIfcSource();
+        var target = expected.target();
+        var object = expected.object();
+        String checksum = temporarySha256(object.checksum());
+        if (!"COMMITTING".equals(target.entryState())
+            || !("PREPARED".equals(target.sessionStatus()) || "UPLOADING".equals(target.sessionStatus()))
+            || target.expiresAt() == null || !target.expiresAt().isAfter(now)
+            || target.projectId() == null || target.projectId() <= 0 || target.userId() == null || target.userId() <= 0
+            || target.sessionId() == null || target.sessionId().isBlank() || target.entryId() == null || target.entryId() <= 0
+            || target.targetDirectoryId() == null || target.targetDirectoryId() <= 0
+            || expected.storageObjectId() == null || expected.storageObjectId() <= 0
+            || !"ifc".equals(TemporaryModelUploadPolicy.extension(target.originalName()))
+            || !"MINIO".equals(object.provider()) || !"application/ifc".equals(object.contentType())
+            || object.bucket() == null || object.bucket().isBlank() || object.objectKey() == null
+            || !object.objectKey().matches("objects/[0-9a-f]{2}/[0-9a-f]{32}")
+            || object.etag() == null || object.etag().isBlank() || object.etag().length() > 200
+            || object.etag().chars().anyMatch(Character::isISOControl)
+            || object.verifiedAt() == null || object.sourceUriDigest() == null
+            || object.sourceUriDigest().isBlank() || checksum == null
+            || !checksum.equals(temporarySha256(target.declaredChecksum()))
+            || object.sizeBytes() == null || object.sizeBytes() <= 0 || object.sizeBytes() != target.declaredSizeBytes()
+            || (object.objectVersionId() != null && !object.objectVersionId().isBlank())) throw invalidTemporaryIfcSource();
+        var parameters = new MapSqlParameterSource("projectId", target.projectId()).addValue("userId", target.userId())
+            .addValue("sessionId", target.sessionId()).addValue("entryId", target.entryId())
+            .addValue("targetDirectoryId", target.targetDirectoryId()).addValue("relativePath", target.requestedRelativePath())
+            .addValue("originalName", target.originalName()).addValue("declaredContentType", target.declaredContentType())
+            .addValue("declaredChecksum", target.declaredChecksum()).addValue("checksum", checksum)
+            .addValue("sizeBytes", object.sizeBytes()).addValue("storageObjectId", expected.storageObjectId())
+            .addValue("fileId", fileId).addValue("revisionId", revisionId).addValue("platformObjectVersionId", platformObjectVersionId)
+            .addValue("sourceUploadId", target.sessionId() + ":" + target.entryId())
+            .addValue("bucket", object.bucket()).addValue("objectKey", object.objectKey()).addValue("etag", object.etag())
+            .addValue("sourceUriDigest", object.sourceUriDigest()).addValue("verifiedAt", Timestamp.from(object.verifiedAt()));
+        // COMMITTING is the existing durable transition after verifier SAFE, not a separate scan receipt.
+        List<String> states = jdbcTemplate.queryForList("""
+            SELECT source.migration_status
+            FROM data_file_upload_sessions session
+            JOIN data_file_upload_entries entry ON entry.session_id=session.id
+            JOIN core_projects project ON project.id=session.project_id
+            JOIN core_users actor ON actor.id=session.user_id
+            JOIN data_project_storage_workspaces workspace ON workspace.project_id=project.id
+            JOIN data_nas_directory_records root ON root.id=workspace.root_directory_id AND root.project_id=project.id
+            JOIN collab_project_spaces space ON space.project_id=project.id
+            JOIN data_file_resources file ON file.id=:fileId AND file.project_id=project.id
+            JOIN data_nas_directory_records parent ON parent.id=file.logical_directory_id AND parent.project_id=project.id
+            JOIN data_file_revisions revision ON revision.id=:revisionId AND revision.project_id=project.id
+              AND revision.file_id=file.id AND file.current_revision_id=revision.id
+            JOIN data_file_revision_objects binding ON binding.project_id=project.id AND binding.file_id=file.id
+              AND binding.revision_id=revision.id AND binding.object_version_id=:platformObjectVersionId
+            JOIN data_file_object_versions version ON version.id=binding.object_version_id AND version.file_id=file.id
+            JOIN data_storage_objects source ON source.id=version.storage_object_id AND source.id=entry.staging_storage_object_id
+            WHERE project.id=:projectId AND project.asset_source='TEMPORARY'
+              AND project.status='ACTIVE' AND project.asset_status='ACTIVE' AND project.deleted=0
+              AND actor.id=:userId AND actor.status='ACTIVE' AND actor.account_type='COMPANY' AND actor.deleted=0
+              AND workspace.deleted=0 AND workspace.storage_mode='OBJECT_PRIMARY' AND workspace.workspace_status='READY'
+              AND root.deleted=0 AND root.status='ACTIVE' AND root.root_node=1 AND root.directory_mode='LOGICAL_OBJECT'
+              AND parent.deleted=0 AND parent.status='ACTIVE' AND parent.directory_mode='LOGICAL_OBJECT'
+              AND space.status='ACTIVE' AND session.id=:sessionId AND session.user_id=:userId
+              AND session.status IN ('PREPARED','UPLOADING') AND session.expires_at>UTC_TIMESTAMP(6)
+              AND entry.id=:entryId AND entry.target_directory_id=:targetDirectoryId
+              AND BINARY entry.requested_relative_path <=> BINARY :relativePath
+              AND BINARY entry.original_name=BINARY :originalName
+              AND BINARY entry.declared_content_type <=> BINARY :declaredContentType
+              AND BINARY entry.declared_checksum=BINARY :declaredChecksum AND entry.declared_size_bytes=:sizeBytes
+              AND (entry.target_file_id IS NULL OR entry.target_file_id=:fileId)
+              AND (entry.target_revision_id IS NULL OR entry.target_revision_id=:revisionId)
+              AND (entry.target_object_version_id IS NULL OR entry.target_object_version_id=:platformObjectVersionId)
+              AND (entry.state='COMMITTING' OR (entry.state='AVAILABLE' AND source.migration_status='COMPLETED'
+                AND entry.target_file_id=:fileId AND entry.target_revision_id=:revisionId
+                AND entry.target_object_version_id=:platformObjectVersionId))
+              AND file.file_kind='MODEL' AND file.deleted=0 AND file.delete_token=0
+              AND file.logical_quarantine_record_id IS NULL AND file.source_state='SOURCE_ACTIVE'
+              AND UPPER(COALESCE(file.process_status,'ACTIVE')) NOT IN ('ARCHIVED','QUARANTINED','DELETED','DELETE_REQUESTED','PENDING_DELETE')
+              AND BINARY file.original_name=BINARY :originalName AND file.mime_type='application/ifc'
+              AND revision.status='READY' AND BINARY revision.source_upload_session_id=BINARY :sourceUploadId
+              AND BINARY revision.original_name=BINARY :originalName AND revision.mime_type='application/ifc'
+              AND binding.current_read=1 AND binding.retired_at IS NULL
+              AND version.active=1 AND version.deleted=0 AND version.delete_token=0
+              AND version.storage_state='OBJECT_STORED' AND version.migration_status='COMPLETED'
+              AND source.id=:storageObjectId AND source.provider='MINIO' AND source.source_provider='RESUMABLE_UPLOAD'
+              AND source.storage_state='OBJECT_STORED' AND source.migration_status IN ('STAGED','COMPLETED')
+              AND source.deleted=0 AND source.delete_token=0 AND source.content_type='application/ifc'
+              AND BINARY source.bucket=BINARY :bucket AND BINARY source.object_key=BINARY :objectKey
+              AND BINARY source.etag=BINARY :etag AND BINARY source.source_uri_digest=BINARY :sourceUriDigest
+              AND source.last_verified_at=:verifiedAt AND (source.object_version IS NULL OR source.object_version='')
+              AND source.exact_source_pin=CONCAT('etag:',LOWER(REPLACE(TRIM(:etag),'"','')))
+              AND LOWER(TRIM(source.checksum))=:checksum AND LOWER(TRIM(revision.checksum))=:checksum
+              AND LOWER(TRIM(version.checksum))=:checksum AND source.size_bytes=:sizeBytes
+              AND revision.size_bytes=:sizeBytes AND version.size_bytes=:sizeBytes AND version.content_type='application/ifc'
+              AND NOT EXISTS (SELECT 1 FROM data_file_object_versions other_version
+                WHERE other_version.storage_object_id=source.id AND other_version.id<>version.id AND other_version.deleted=0)
+              AND NOT EXISTS (SELECT 1 FROM data_file_upload_entries other_entry
+                WHERE other_entry.staging_storage_object_id=source.id AND other_entry.id<>entry.id)
+              AND NOT EXISTS (SELECT 1 FROM data_file_upload_cleanup_tasks cleanup WHERE cleanup.storage_object_id=source.id)
+            FOR UPDATE
+            """, parameters, String.class);
+        if (states.size() != 1) throw invalidTemporaryIfcSource();
+        if ("COMPLETED".equals(states.getFirst())) return false;
+        if (!"STAGED".equals(states.getFirst())) throw invalidTemporaryIfcSource();
+        int updated = jdbcTemplate.update("""
+            UPDATE data_storage_objects SET migration_status='COMPLETED', updated_by=:userId
+            WHERE id=:storageObjectId AND migration_status='STAGED' AND deleted=0 AND delete_token=0
+              AND provider='MINIO' AND source_provider='RESUMABLE_UPLOAD' AND storage_state='OBJECT_STORED'
+              AND BINARY bucket=BINARY :bucket AND BINARY object_key=BINARY :objectKey AND BINARY etag=BINARY :etag
+              AND BINARY source_uri_digest=BINARY :sourceUriDigest AND last_verified_at=:verifiedAt
+              AND LOWER(TRIM(checksum))=:checksum AND size_bytes=:sizeBytes AND content_type='application/ifc'
+            """, parameters);
+        if (updated != 1) throw new BusinessException("UPLOAD_ENTRY_CHANGED", "上传源对象在提交期间发生变化", HttpStatus.CONFLICT);
+        return true;
+    }
+
+    private static BusinessException invalidTemporaryIfcSource() {
+        return new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "临时IFC源文件提交状态不一致，请重新上传", HttpStatus.CONFLICT);
+    }
+
+    private static String temporarySha256(String value) {
+        if (value == null) return null;
+        String normalized = value.trim().toLowerCase(java.util.Locale.ROOT).replaceFirst("^sha256:", "");
+        return normalized.matches("[0-9a-f]{64}") ? normalized : null;
     }
 
     @Transactional
@@ -913,15 +1058,14 @@ public class ResumableUploadSessionRepository {
     }
 
     private static boolean sameTarget(PartTarget expected, PartTarget current) {
+        // Progress may advance while bytes stream; the locked live state is checked separately.
         return Objects.equals(expected.sessionId(), current.sessionId())
             && Objects.equals(expected.projectId(), current.projectId())
             && Objects.equals(expected.userId(), current.userId())
             && Objects.equals(expected.entryId(), current.entryId())
             && expected.declaredSizeBytes() == current.declaredSizeBytes()
             && expected.chunkSizeBytes() == current.chunkSizeBytes()
-            && expected.partCount() == current.partCount()
-            && Objects.equals(expected.sessionStatus(), current.sessionStatus())
-            && Objects.equals(expected.entryState(), current.entryState());
+            && expected.partCount() == current.partCount();
     }
 
     private static void requireWritableTarget(PartTarget target) {

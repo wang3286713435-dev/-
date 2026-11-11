@@ -42,6 +42,102 @@ class BimLwV2FilePreviewApplicationServiceTest {
     private AuditLogApplicationService audit;
     private BimLwV2FilePreviewApplicationService service;
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+    void filePreviewRetryProjectionMatchesTheServerPolicy(boolean isTemporary) {
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(isTemporary);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(7L),any(),org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        service.setTemporaryPreview(temporary); readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()));
+        var opened = service.open(7L,505L,fileHandle(),allActions());
+        var status = service.status(7L,505L,fileHandle(),allActions());
+        assertThat(opened.state()).isEqualTo(BimLwDtos.ModelPreviewState.FAILED);
+        assertThat(status.state()).isEqualTo(BimLwDtos.ModelPreviewState.FAILED);
+        assertThat(opened.allowedActions().contains(BimLwDtos.ModelPreviewAction.RETRY_LIGHTWEIGHT)).isEqualTo(!isTemporary);
+        assertThat(status.allowedActions().contains(BimLwDtos.ModelPreviewAction.RETRY_LIGHTWEIGHT)).isEqualTo(!isTemporary);
+        if (isTemporary) {
+            assertThat(opened.failureSummary()).contains("暂不支持重试");
+            assertThat(status.failureSummary()).contains("暂不支持重试");
+        }
+        verifyNoRetryCall();
+    }
+
+    @Test
+    void pausedTemporaryIntakeKeepsReadyAheadOfThePendingRuntimeJob() {
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(true);
+        service.setTemporaryPreview(temporary); readyIs(true);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(pendingJob()));
+        when(viewer.issueLaunchForSource(7L,505L,74L,73341L,11458L,BimLwV2ViewerSurface.COLLAB)).thenReturn(launch());
+        assertThat(service.open(7L,505L,fileHandle(),allActions()).state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
+        assertThat(service.status(7L,505L,fileHandle(),allActions()).state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
+        verify(temporary,never()).assess(anyLong(),any(),org.mockito.ArgumentMatchers.anyBoolean());
+        verify(submissions,never()).submitExact(anyLong(),any());
+        verifyNoRetryCall();
+    }
+
+    private void verifyNoRetryCall() { org.mockito.Mockito.verifyNoInteractions(retries); }
+
+    @Test
+    void temporaryExplicitRetryIsDisabledOnTheServerUntilItsOwnLifecycleIsReviewed() {
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(true);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(7L), any(), org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        service.setTemporaryPreview(temporary);
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()));
+        assertThatThrownBy(() -> service.retry(7L, 505L, fileHandle(), allActions()))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_TEMPORARY_RETRY_DISABLED");
+        org.mockito.Mockito.verifyNoInteractions(retries);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false, true})
+    void unavailableTemporaryNodeDoesNotInventAnActiveTask(boolean hasJob) {
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(true);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(7L), any(), org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.WORKER_UNAVAILABLE);
+        service.setTemporaryPreview(temporary);
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(hasJob ? Optional.of(pendingJob()) : Optional.empty());
+
+        var result = service.open(7L, 505L, fileHandle(), allActions());
+
+        assertThat(result.state()).isEqualTo(hasJob ? BimLwDtos.ModelPreviewState.WORKER_UNAVAILABLE : BimLwDtos.ModelPreviewState.QUEUE_PAUSED);
+        if (hasJob) { assertThat(result.jobId()).isNotNull(); assertThat(result.pollAfterMs()).isEqualTo(2000); }
+        else { assertThat(result.jobId()).isNull(); assertThat(result.pollAfterMs()).isNull(); }
+        verify(submissions, never()).submitExact(anyLong(), any());
+        verify(workerAvailability, never()).hasHealthyIfcWorker();
+    }
+
+    @Test
+    void temporaryOpenUsesIndependentPinnedAuthorityInsteadOfAnyHealthyWorker() {
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(true);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(7L), any(), org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        when(temporary.intakeScope()).thenReturn(Optional.of(
+            new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewProperties.Scope(
+                505L, "bimnode_" + "a".repeat(64), "sha256:" + "b".repeat(64), "temp-v1", "c".repeat(64),
+                18497L, 73341L, 61964L, 11458L, "b".repeat(64), 1024L)));
+        when(temporary.assessJob(1L, "bimnode_" + "a".repeat(64), true, false))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        service.setTemporaryPreview(temporary);
+        readyIs(false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.empty()).thenReturn(Optional.of(pendingJob()));
+
+        var result = service.open(7L, 505L, fileHandle(), allActions());
+
+        assertThat(submissionProperties.isEnabled()).isFalse();
+        assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
+        verify(submissions).submitExact(7L, source().expectedSubmissionSource());
+        verify(workerAvailability, never()).hasHealthyIfcWorker();
+    }
+
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {

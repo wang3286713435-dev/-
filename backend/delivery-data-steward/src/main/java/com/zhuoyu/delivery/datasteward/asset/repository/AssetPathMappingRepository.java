@@ -176,7 +176,7 @@ public class AssetPathMappingRepository {
               AND m.enabled = 1
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
-              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST')
+              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST', 'TEMPORARY')
               AND UPPER(p.name) NOT LIKE '%样例%'
               AND UPPER(p.name) NOT LIKE '%模板%'
               AND UPPER(p.name) NOT LIKE '%测试%'
@@ -228,7 +228,7 @@ public class AssetPathMappingRepository {
               AND m.enabled = 1
               AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
               AND COALESCE(UPPER(p.asset_status), 'ACTIVE') NOT IN ('ARCHIVED', 'DELETED')
-              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST')
+              AND COALESCE(UPPER(p.asset_source), '') NOT IN ('SAMPLE', 'TEMPLATE', 'TEST', 'AGENT_TEST', 'TEMPORARY')
               AND UPPER(p.name) NOT LIKE '%样例%'
               AND UPPER(p.name) NOT LIKE '%模板%'
               AND UPPER(p.name) NOT LIKE '%测试%'

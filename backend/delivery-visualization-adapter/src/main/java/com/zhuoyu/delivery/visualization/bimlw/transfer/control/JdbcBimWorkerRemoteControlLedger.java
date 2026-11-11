@@ -344,14 +344,35 @@ public final class JdbcBimWorkerRemoteControlLedger
     public ClaimResult claimResult(
         BimWorkerControlContracts.AttemptClaimRequest request
     ) {
+        return claimWithAuthenticatedNode(request, null);
+    }
+
+    @Override
+    public ClaimResult claimResult(
+        BimWorkerControlContracts.AttemptClaimRequest request,
+        String authenticatedNodeHandle
+    ) {
+        if (authenticatedNodeHandle == null
+            || !authenticatedNodeHandle.equals(request.nodeId())) {
+            throw new SecurityException("authenticated worker node does not match");
+        }
+        return claimWithAuthenticatedNode(request, authenticatedNodeHandle);
+    }
+
+    private ClaimResult claimWithAuthenticatedNode(
+        BimWorkerControlContracts.AttemptClaimRequest request,
+        String authenticatedNodeHandle
+    ) {
         BimWorkerControlContracts.AttemptClaimRequest safe =
             Objects.requireNonNull(request, "request");
-        return store.inTransaction(() -> claimInTransaction(safe));
+        return store.inTransaction(() -> claimInTransaction(safe, authenticatedNodeHandle));
     }
 
     private ClaimResult claimInTransaction(
-        BimWorkerControlContracts.AttemptClaimRequest safe
+        BimWorkerControlContracts.AttemptClaimRequest safe,
+        String authenticatedNodeHandle
     ) {
+        if (authenticatedNodeHandle != null) access.lockTemporaryClaimScope(authenticatedNodeHandle);
         NodeRecord node = requireWindowsNodeForClaim(safe.nodeId());
         String requestDigest = BimWorkerRemoteControlRequestDigest.claim(safe);
         RequestReservation replay = reserveRequest(
@@ -362,7 +383,7 @@ public final class JdbcBimWorkerRemoteControlLedger
             true
         );
         if (replay.replayed()) {
-            return replayClaim(node, safe, requestDigest, replay);
+            return replayClaim(node, safe, requestDigest, replay, authenticatedNodeHandle);
         }
         if ("PAUSED".equals(node.status())) {
             store.completeRequest(replay.replayId(), "DRAINED", null);
@@ -382,7 +403,8 @@ public final class JdbcBimWorkerRemoteControlLedger
                 policy.providerVersion(),
                 policy.configDigest(),
                 leaseOwnerPrefix(node.nodeHandle()),
-                policy.leaseSeconds()
+                policy.leaseSeconds(),
+                authenticatedNodeHandle
             ));
         if (claimed.isEmpty()) {
             store.completeRequest(replay.replayId(), "NO_WORK", null);
@@ -394,6 +416,10 @@ public final class JdbcBimWorkerRemoteControlLedger
             );
         }
         BimLwV2AttemptClaimPort.ClaimedAttempt remoteClaim = claimed.getFirst();
+        if (remoteClaim.joinedCallerTransaction()
+            && !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Joined temporary claim requires its metadata caller transaction");
+        }
         String identity = claimTokenIdentity(node, safe, requestDigest);
         String attemptHandle = tokens.derive(
             "bimattempt_",
@@ -421,7 +447,7 @@ public final class JdbcBimWorkerRemoteControlLedger
         try {
             bound = store.bind(command);
         } catch (RuntimeException failure) {
-            compensateFailedBinding(remoteClaim);
+            if (!remoteClaim.joinedCallerTransaction()) compensateFailedBinding(remoteClaim);
             throw new BimWorkerRemoteControlException(
                 BimWorkerErrorCode.ATTEMPT_NOT_AVAILABLE,
                 "worker attempt could not be bound safely"
@@ -437,7 +463,9 @@ public final class JdbcBimWorkerRemoteControlLedger
         BimWorkerAttemptAccessPort.AuthorizedAttempt authorized;
         try {
             authorized = authorize(node.nodeHandle(), binding, credential);
+            requireAuthenticatedClaimContext(authorized, authenticatedNodeHandle);
         } catch (RuntimeException failure) {
+            if (remoteClaim.joinedCallerTransaction()) throw failure;
             store.closeBinding(binding, "REVOKED", "BINDING_AUTHORIZATION_FAILED");
             compensateFailedBinding(remoteClaim);
             throw failure;
@@ -472,6 +500,7 @@ public final class JdbcBimWorkerRemoteControlLedger
     private LeaseResult renewLeaseInTransaction(
         BimWorkerControlContracts.AttemptLeaseRenewRequest safe
     ) {
+        access.lockTemporaryWriteScope(safe.binding().nodeId(), safe.binding().attemptHandle());
         NodeRecord node = requireNode(safe.binding().nodeId());
         RequestReservation replay = reserveRequest(
             node,
@@ -518,6 +547,7 @@ public final class JdbcBimWorkerRemoteControlLedger
     private FinalResult finalStatusInTransaction(
         BimWorkerControlContracts.AttemptFinalReport safe
     ) {
+        access.lockTemporaryWriteScope(safe.binding().nodeId(), safe.binding().attemptHandle());
         NodeRecord node = requireNode(safe.binding().nodeId());
         RequestReservation replay = reserveRequest(
             node,
@@ -557,7 +587,7 @@ public final class JdbcBimWorkerRemoteControlLedger
                 safe.failureCode(),
                 safe.failureSummary()
             );
-            case OUTCOME_UNKNOWN -> lifecycle.markOutcomeUnknown(
+            case OUTCOME_UNKNOWN -> lifecycle.markRemoteOutcomeUnknown(
                 claimOf(authorized)
             );
             case SUCCEEDED, CANCELED, SUPERSEDED -> throw new AssertionError(
@@ -832,6 +862,7 @@ public final class JdbcBimWorkerRemoteControlLedger
         recoverInTransaction(
             BimWorkerControlContracts.AttemptRecoveryRequest safe
         ) {
+        for (var candidate : safe.candidates()) access.lockTemporaryWriteScope(safe.nodeId(), candidate.binding().attemptHandle());
         NodeRecord node = requireRecoverableWindowsNode(safe.nodeId());
         String requestDigest = BimWorkerRemoteControlRequestDigest.recovery(
             safe
@@ -1088,7 +1119,8 @@ public final class JdbcBimWorkerRemoteControlLedger
         NodeRecord node,
         BimWorkerControlContracts.AttemptClaimRequest request,
         String requestDigest,
-        RequestReservation replay
+        RequestReservation replay,
+        String authenticatedNodeHandle
     ) {
         if ("NO_WORK".equals(replay.outcome())) return ClaimResult.noWork();
         if ("DRAINED".equals(replay.outcome())) return ClaimResult.drained();
@@ -1138,6 +1170,7 @@ public final class JdbcBimWorkerRemoteControlLedger
             binding,
             credential
         );
+        requireAuthenticatedClaimContext(authorized, authenticatedNodeHandle);
         return ClaimResult.claimed(claimedWork(
             claimedAttempt(
                 credential,
@@ -1149,6 +1182,15 @@ public final class JdbcBimWorkerRemoteControlLedger
             ),
             recorded.attemptNumber()
         ));
+    }
+
+    private void requireAuthenticatedClaimContext(BimWorkerAttemptAccessPort.AuthorizedAttempt attempt,
+        String authenticatedNodeHandle) {
+        if (access.requiresAuthenticatedClaimContext(attempt.projectId())
+            && !attempt.binding().nodeId().equals(authenticatedNodeHandle)) {
+            throw new BimWorkerRemoteControlException(BimWorkerErrorCode.ATTEMPT_NOT_AVAILABLE,
+                "worker claim requires authenticated node context");
+        }
     }
 
     private RequestReservation reserveRequest(

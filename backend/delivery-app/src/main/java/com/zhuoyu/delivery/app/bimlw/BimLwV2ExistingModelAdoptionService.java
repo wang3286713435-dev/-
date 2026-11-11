@@ -32,6 +32,12 @@ public class BimLwV2ExistingModelAdoptionService {
     private final RevisionObjectRepository revisionObjects;
     private final ModelIntegrationRepository models;
     private final Clock clock;
+    private com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryPreview(
+        com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview
+    ) { this.temporaryPreview = temporaryPreview; }
 
     public BimLwV2ExistingModelAdoptionService(
         ProjectAccessApplicationService projects,
@@ -59,6 +65,17 @@ public class BimLwV2ExistingModelAdoptionService {
     @Transactional
     public AdoptedModel adoptForPreview(Long userId, Long projectId, Long fileId) {
         return adopt(userId, projectId, fileId, MODEL_VIEW);
+    }
+
+    @Transactional
+    public AdoptedModel adoptForTemporaryPreview(long userId,
+        com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Source source) {
+        if (temporaryPreview == null || !temporaryPreview.isTemporaryProject(source.projectId())
+            || temporaryPreview.assess(userId, source, true)
+                != com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+            throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前临时项目模型不可提交", HttpStatus.FORBIDDEN);
+        }
+        return adopt(userId, source.projectId(), source.fileId(), null);
     }
 
     @Transactional

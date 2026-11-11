@@ -42,12 +42,20 @@ public class BimLwV2AttemptLifecycleRepository
 
     private final Ledger ledger;
     private final TransactionRunner transactions;
+    private final NamedParameterJdbcTemplate jdbc;
+    private final BimLwV2TemporaryMetadataTransactions temporaryTransactions;
+    private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+
+    @Autowired
+    public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy policy) { temporaryPreview = Objects.requireNonNull(policy); }
 
     @Autowired
     public BimLwV2AttemptLifecycleRepository(
         NamedParameterJdbcTemplate jdbcTemplate,
         PlatformTransactionManager transactionManager
     ) {
+        this.jdbc = jdbcTemplate;
+        this.temporaryTransactions = new BimLwV2TemporaryMetadataTransactions(jdbcTemplate, transactionManager);
         TransactionTemplate template = new TransactionTemplate(transactionManager);
         template.setPropagationBehavior(
             TransactionDefinition.PROPAGATION_REQUIRES_NEW
@@ -65,6 +73,8 @@ public class BimLwV2AttemptLifecycleRepository
     ) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.transactions = Objects.requireNonNull(transactions, "transactions");
+        this.jdbc = null;
+        this.temporaryTransactions = null;
     }
 
     public void renewLease(RenewLeaseCommand command) {
@@ -74,7 +84,7 @@ public class BimLwV2AttemptLifecycleRepository
         if (safe.leaseSeconds() < 1L || safe.leaseSeconds() > 3600L) {
             throw new IllegalArgumentException("BIM-LW lease duration is invalid");
         }
-        inTransaction(() -> {
+        inTransaction(safe.claim(), () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             verifyOwnedAttempt(lifecycle.attempt(), safe.claim(), leaseOwner, true);
             if (!ledger.renewLease(
@@ -106,7 +116,7 @@ public class BimLwV2AttemptLifecycleRepository
         validateFailureMessage(safe.failureMessage());
         String failureMessage = "BIM-LW processing failed (" + failureCode + ")";
 
-        inTransaction(() -> {
+        inTransaction(safe.claim(), () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             verifyOwnedAttempt(lifecycle.attempt(), safe.claim(), leaseOwner, true);
             if (!ledger.failAttempt(
@@ -198,9 +208,17 @@ public class BimLwV2AttemptLifecycleRepository
     }
 
     public void markOutcomeUnknown(MarkOutcomeUnknownCommand command) {
+        markOutcomeUnknown(command, false);
+    }
+
+    public void markRemoteOutcomeUnknown(MarkOutcomeUnknownCommand command) {
+        markOutcomeUnknown(command, true);
+    }
+
+    private void markOutcomeUnknown(MarkOutcomeUnknownCommand command, boolean remoteMetadataCaller) {
         MarkOutcomeUnknownCommand safe = Objects.requireNonNull(command, "command");
         validateClaim(safe.claim());
-        inTransaction(() -> {
+        Supplier<Boolean> work = () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             AttemptState attempt = lifecycle.attempt();
             verifyExactFence(attempt, safe.claim());
@@ -220,7 +238,9 @@ public class BimLwV2AttemptLifecycleRepository
                 );
             }
             return Boolean.TRUE;
-        });
+        };
+        if (remoteMetadataCaller) inTransaction(safe.claim(), work, false);
+        else inTransaction(work);
     }
 
     private LockedLifecycle lockCurrentLifecycle(BimLwV2AttemptClaim claim) {
@@ -331,6 +351,30 @@ public class BimLwV2AttemptLifecycleRepository
                 "BIM-LW lifecycle transaction returned no result"
             );
         }
+    }
+
+    private void inTransaction(BimLwV2AttemptClaim claim, Supplier<?> work) {
+        inTransaction(claim, work, true);
+    }
+
+    private void inTransaction(BimLwV2AttemptClaim claim, Supplier<?> work, boolean liveLease) {
+        if (jdbc == null) { inTransaction(work); return; }
+        Long projectId = jdbc.queryForObject("SELECT project_id FROM visualization_bim_lw_jobs WHERE id=:jobId",
+            Map.of("jobId", claim.jobId()), Long.class);
+        boolean temporary = temporaryPreview != null ? temporaryPreview.isTemporaryProject(projectId)
+            : !jdbc.queryForList("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'",
+                Map.of("projectId", projectId), Long.class).isEmpty();
+        if (!temporary) { inTransaction(work); return; }
+        if (temporaryPreview == null) throw new IllegalStateException("Temporary preview policy is required");
+        Object result = temporaryTransactions.execute(status -> {
+            var decision = liveLease ? temporaryPreview.assessAttempt(claim.jobId(), claim.attemptId(), true)
+                : temporaryPreview.assessOutcomeUnknownAttempt(claim.jobId(), claim.attemptId(), true);
+            if (decision != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+                throw new IllegalStateException("Temporary attempt authority is no longer valid");
+            }
+            return work.get();
+        });
+        if (result == null) throw new IllegalStateException("Temporary lifecycle transaction returned no result");
     }
 
     public enum AttemptFailureDisposition {

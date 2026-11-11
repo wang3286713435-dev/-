@@ -32,6 +32,12 @@ public class BimLwV2ExplicitRetryConfiguration {
             transactionManager,
             admission
         );
-        return repository::requeue;
+        return command -> {
+            Integer temporary = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'
+                """, java.util.Map.of("projectId", command.projectId()), Integer.class);
+            if (temporary != null && temporary > 0) return BimLwV2ExplicitRetryPort.ExplicitRetryResult.NOT_ADMITTED;
+            return repository.requeue(command);
+        };
     }
 }

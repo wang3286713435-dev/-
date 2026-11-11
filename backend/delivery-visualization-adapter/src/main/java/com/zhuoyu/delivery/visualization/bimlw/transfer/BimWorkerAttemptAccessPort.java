@@ -14,6 +14,12 @@ public interface BimWorkerAttemptAccessPort {
 
     AuthorizedAttempt authorize(AuthorizationRequest request);
 
+    default boolean requiresAuthenticatedClaimContext(long projectId) { return false; }
+
+    default void lockTemporaryClaimScope(String authenticatedNodeHandle) { }
+
+    default void lockTemporaryWriteScope(String authenticatedNodeHandle, String attemptHandle) { }
+
     record AuthorizationRequest(
         String authenticatedNodeId,
         BimWorkerProtocolV1.WorkerBinding binding,

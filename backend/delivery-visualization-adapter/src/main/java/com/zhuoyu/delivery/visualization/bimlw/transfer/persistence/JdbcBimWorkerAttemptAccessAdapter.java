@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.shared.contract.bimlw.worker.BimWorkerAttemptContract
 import com.zhuoyu.delivery.shared.contract.bimlw.worker.BimWorkerProtocolV1;
 import com.zhuoyu.delivery.visualization.bimlw.transfer.BimWorkerAttemptAccessPort;
 import com.zhuoyu.delivery.visualization.bimlw.transfer.BimWorkerOpaqueTokenDeriver;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -26,13 +27,61 @@ public final class JdbcBimWorkerAttemptAccessAdapter
 
     private final NamedParameterJdbcTemplate jdbc;
     private final BimWorkerOpaqueTokenDeriver tokens;
+    private final BimLwV2TemporaryPreviewPolicy temporaryPreview;
 
     public JdbcBimWorkerAttemptAccessAdapter(
         NamedParameterJdbcTemplate jdbc,
         BimWorkerOpaqueTokenDeriver tokens
     ) {
+        this(jdbc, tokens, null);
+    }
+
+    public JdbcBimWorkerAttemptAccessAdapter(NamedParameterJdbcTemplate jdbc,
+        BimWorkerOpaqueTokenDeriver tokens, BimLwV2TemporaryPreviewPolicy temporaryPreview) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc");
         this.tokens = Objects.requireNonNull(tokens, "tokens");
+        this.temporaryPreview = temporaryPreview;
+    }
+
+    @Override
+    public boolean requiresAuthenticatedClaimContext(long projectId) {
+        return isTemporaryProject(projectId);
+    }
+
+    private boolean isTemporaryProject(long projectId) {
+        return temporaryPreview != null ? temporaryPreview.isTemporaryProject(projectId)
+            : !jdbc.queryForList("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'",
+                Map.of("projectId", projectId), Long.class).isEmpty();
+    }
+
+    @Override
+    public void lockTemporaryClaimScope(String authenticatedNodeHandle) {
+        if (temporaryPreview != null) temporaryPreview.lockClaimScope(authenticatedNodeHandle);
+    }
+
+    @Override
+    public void lockTemporaryWriteScope(String authenticatedNodeHandle, String attemptHandle) {
+        var parameters = new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("nodeHandle", authenticatedNodeHandle)
+            .addValue("attemptHandle", attemptHandle);
+        String sql = """
+            SELECT job.id AS job_id,binding.id AS binding_id,binding.row_version,
+                   binding.attempt_id,binding.attempt_lease_epoch,binding.fencing_token_digest,
+                   attempt.lease_epoch,attempt.fencing_token,attempt.lease_owner,attempt.lease_expires_at
+            FROM visualization_bim_worker_attempt_bindings binding
+            JOIN visualization_bim_lw_jobs job ON job.id=binding.job_id
+            JOIN visualization_bim_lw_attempts attempt ON attempt.id=binding.attempt_id AND attempt.job_id=job.id
+            JOIN visualization_bim_worker_nodes node ON node.id=binding.node_id
+            JOIN core_projects project ON project.id=job.project_id
+            WHERE binding.attempt_handle=:attemptHandle AND node.node_handle=:nodeHandle
+              AND project.asset_source='TEMPORARY' AND job.status='RUNNING'
+              AND binding.state='ACTIVE' AND binding.revoked_at IS NULL
+            """;
+        var before = jdbc.queryForList(sql, parameters);
+        if (before.isEmpty()) return;
+        if (before.size()!=1 || temporaryPreview == null
+            || temporaryPreview.assessJob(((Number)before.getFirst().get("job_id")).longValue(), authenticatedNodeHandle, false, true)
+                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED
+            || !before.equals(jdbc.queryForList(sql + " FOR SHARE OF binding, job, attempt, node", parameters))) throw denied();
     }
 
     @Override
@@ -75,6 +124,9 @@ public final class JdbcBimWorkerAttemptAccessAdapter
         if (!binding.equals(safe.binding())) {
             throw denied();
         }
+        if (isTemporaryProject(row.projectId()) && (temporaryPreview == null
+            || temporaryPreview.assessRemoteJob(row.jobId(), safe.authenticatedNodeId())
+                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED)) throw denied();
         String sourceBindingDigest = sha256(
             "BIM_WORKER_EXACT_SOURCE_V1\u0000"
                 + row.jobKey()

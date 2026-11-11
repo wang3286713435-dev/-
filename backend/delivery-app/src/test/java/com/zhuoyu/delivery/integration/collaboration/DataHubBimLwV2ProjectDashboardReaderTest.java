@@ -22,6 +22,146 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
 class DataHubBimLwV2ProjectDashboardReaderTest {
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void inventoryAndDashboardExcludeContentAwaitingVerificationBeforeLoadingFileEntries(boolean inventory) {
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:h2:mem:model_visibility_" + java.util.UUID.randomUUID(), "sa", "");
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
+        // Keep the connection alive for this in-memory fixture only.
+        source.setUrl(source.getUrl() + ";DB_CLOSE_DELAY=-1");
+        jdbc.execute("""
+            CREATE TABLE files (id BIGINT, project_id BIGINT, deleted INT, delete_token BIGINT,
+                logical_quarantine_record_id BIGINT, file_kind VARCHAR(32), process_status VARCHAR(64),
+                scan_status VARCHAR(32), original_name VARCHAR(100))
+            """);
+        jdbc.execute("""
+            INSERT INTO files VALUES
+              (1,505,0,0,NULL,'MODEL','ACTIVE','NOT_SCANNED','available.ifc'),
+              (2,505,0,0,NULL,'MODEL','CONTENT_VERIFICATION_PENDING','NOT_SCANNED','pending.ifc'),
+              (3,505,0,0,10,'MODEL','ACTIVE','INFECTED','quarantined.ifc'),
+              (4,506,0,0,NULL,'MODEL','ACTIVE','NOT_SCANNED','other-project.ifc')
+            """);
+        String sql = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+            DataHubBimLwV2ProjectDashboardReader.class, "dashboardSql", inventory);
+        String visibility = sql.substring(sql.indexOf("WHERE file.project_id"), sql.lastIndexOf("ORDER BY"));
+        var ids = new NamedParameterJdbcTemplate(jdbc).queryForList(
+            "SELECT file.id FROM files file LEFT JOIN files revision ON 1=0 " + visibility,
+            new MapSqlParameterSource("projectId", 505L), Long.class);
+
+        assertThat(ids).containsExactly(1L);
+        jdbc.execute("SHUTDOWN");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "true,true,false,PENDING,READY,VIEW_MODEL",
+        "true,true,true,PENDING,READY,VIEW_MODEL",
+        "true,false,false,PENDING,READY,VIEW_MODEL",
+        "false,true,true,FINAL_FAILED,FAILED,NONE",
+        "false,true,false,RETRYABLE_FAILED,FAILED,NONE",
+        "false,false,true,FINAL_FAILED,FAILED,RETRY_LIGHTWEIGHT",
+        "false,true,false,PENDING,QUEUE_PAUSED,NONE"
+    })
+    void dashboardAndInventoryPreserveReadyAndDoNotAdvertiseTemporaryRetry(boolean ready,
+        boolean isTemporary, boolean intake, String jobStatus, String expectedState, String expectedAction) throws Exception {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        var codec = new UnifiedFileOpaqueCodec();
+        var values = queuedRowWithoutFirstQueuedAt();
+        values.put("job_status",jobStatus);
+        if (ready) values.put("ready_id",1L);
+        when(jdbc.queryForList(anyString(),any(MapSqlParameterSource.class))).thenAnswer(call ->
+            call.getArgument(0,String.class).startsWith("SELECT inventory.*") ? List.of(values)
+                : List.of(Map.of("namespace_key","0123456789abcdef0123456789abcdef","storage_mode","OBJECT_PRIMARY")));
+        var row = mock(ResultSet.class);
+        when(row.getObject(anyString())).thenAnswer(call -> values.get(call.getArgument(0,String.class)));
+        when(jdbc.query(anyString(),any(MapSqlParameterSource.class),any(RowMapper.class))).thenAnswer(call ->
+            List.of(call.getArgument(2,RowMapper.class).mapRow(row,0)));
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(isTemporary);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(700L),any(),org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(intake ? com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED
+                : com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.PAUSED);
+        when(temporary.intakeScope()).thenReturn(java.util.Optional.of(
+            new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewProperties.Scope(
+                505L,"bimnode_"+"a".repeat(64),"sha256:"+"b".repeat(64),"fixture","c".repeat(64),
+                18496L,73342L,61965L,11459L,"a".repeat(64),128L)));
+        when(temporary.assessJob(org.mockito.ArgumentMatchers.anyLong(),anyString(),org.mockito.ArgumentMatchers.eq(true),org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        var submission = new BimLwV2SubmissionProperties(); submission.setEnabled(intake);
+        var reader = new DataHubBimLwV2ProjectDashboardReader(jdbc,codec,submission); reader.setTemporaryPreview(temporary);
+        var files = mock(DataHubUnifiedFileQueryGatewayAdapter.class);
+        var entry = mock(com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.BrowserEntry.class);
+        var access = mock(com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ResourceAccess.class);
+        var identity = mock(com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos.ResourceIdentity.class);
+        when(entry.access()).thenReturn(access); when(access.identity()).thenReturn(identity);
+        String file = codec.fileHandle((String)values.get("asset_uuid"),com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode.CANONICAL);
+        when(identity.fileId()).thenReturn(file);
+        when(files.modelFileEntries(505L,List.of(file))).thenReturn(List.of(entry)); reader.setInventoryFiles(files);
+        Set<ModelPreviewAction> expected = expectedAction.equals("NONE") ? Set.of() : Set.of(ModelPreviewAction.valueOf(expectedAction));
+
+        var dashboard = reader.readForActor(700L,505L,null,20,Set.of(ModelPreviewAction.values()));
+        assertThat(dashboard.items().getFirst().state().name()).isEqualTo(expectedState);
+        assertThat(dashboard.items().getFirst().allowedActions()).isEqualTo(expected);
+        var inventory = reader.readInventoryForActor(700L,505L,null,20,"","",Set.of(ModelPreviewAction.values()));
+        assertThat(inventory.items().getFirst().conversion().state().name()).isEqualTo(expectedState);
+        assertThat(inventory.items().getFirst().conversion().allowedActions()).isEqualTo(expected);
+        if (isTemporary && expectedState.equals("FAILED")) {
+            assertThat(dashboard.items().getFirst().failureSummary()).contains("暂不支持重试");
+            assertThat(inventory.items().getFirst().conversion().failureSummary()).contains("暂不支持重试");
+        }
+        if (ready) {
+            assertThat(dashboard.summary().ready()).isEqualTo(1L);
+            assertThat(inventory.items().getFirst().state().name()).isEqualTo("READY");
+        }
+    }
+
+    @Test
+    void projectTypeIsReadOncePerPageRatherThanOncePerModel() throws Exception {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.queryForList(anyString(), any(MapSqlParameterSource.class))).thenReturn(List.of(Map.of(
+            "namespace_key", "0123456789abcdef0123456789abcdef", "storage_mode", "OBJECT_PRIMARY")));
+        var values = queuedRowWithoutFirstQueuedAt();
+        var row = mock(ResultSet.class);
+        when(row.getObject(anyString())).thenAnswer(call -> values.get(call.getArgument(0, String.class)));
+        when(jdbc.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class))).thenAnswer(call -> {
+            RowMapper<?> mapper = call.getArgument(2, RowMapper.class);
+            return List.of(mapper.mapRow(row, 0), mapper.mapRow(row, 1));
+        });
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        var reader = new DataHubBimLwV2ProjectDashboardReader(jdbc, new UnifiedFileOpaqueCodec(), new BimLwV2SubmissionProperties());
+        reader.setTemporaryPreview(temporary);
+
+        assertThat(reader.readForActor(700L, 505L, null, 20, Set.of(ModelPreviewAction.values())).items()).hasSize(2);
+        org.mockito.Mockito.verify(temporary, org.mockito.Mockito.times(1)).isTemporaryProject(505L);
+    }
+
+    @Test
+    void temporaryInventoryActionsUseTheCurrentActorAndExactSourceRatherThanGlobalSubmission() throws Exception {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.queryForList(anyString(), any(MapSqlParameterSource.class))).thenReturn(List.of(Map.of(
+            "namespace_key", "0123456789abcdef0123456789abcdef", "storage_mode", "OBJECT_PRIMARY")));
+        var values = queuedRowWithoutFirstQueuedAt();
+        values.remove("job_id"); values.remove("job_status");
+        var row = mock(ResultSet.class);
+        when(row.getObject(anyString())).thenAnswer(call -> values.get(call.getArgument(0, String.class)));
+        when(jdbc.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class))).thenAnswer(call -> {
+            RowMapper<?> mapper = call.getArgument(2, RowMapper.class);
+            return List.of(mapper.mapRow(row, 0));
+        });
+        var temporary = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.class);
+        when(temporary.isTemporaryProject(505L)).thenReturn(true);
+        when(temporary.assess(org.mockito.ArgumentMatchers.eq(700L), any(), org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED);
+        var reader = new DataHubBimLwV2ProjectDashboardReader(jdbc, new UnifiedFileOpaqueCodec(), new BimLwV2SubmissionProperties());
+        reader.setTemporaryPreview(temporary);
+
+        var item = reader.readForActor(700L, 505L, null, 20, Set.of(ModelPreviewAction.values())).items().getFirst();
+
+        assertThat(item.state()).isEqualTo(ProjectBimLwItemState.NOT_LIGHTWEIGHTED);
+        assertThat(item.allowedActions()).containsExactly(ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+    }
+
     @Test
     void readsAnEmptyProjectWithoutInventingCountsOrProgress() {
         NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);

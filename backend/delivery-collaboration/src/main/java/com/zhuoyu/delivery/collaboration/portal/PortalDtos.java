@@ -11,8 +11,12 @@ public final class PortalDtos {
         Long projectId,
         String projectCode,
         String projectName,
-        List<String> roleNames
+        List<String> roleNames,
+        String projectType
     ) {
+        public ProjectSummary(Long projectId, String projectCode, String projectName, List<String> roleNames) {
+            this(projectId, projectCode, projectName, roleNames, "PROJECT");
+        }
     }
 
     public record ProjectMember(

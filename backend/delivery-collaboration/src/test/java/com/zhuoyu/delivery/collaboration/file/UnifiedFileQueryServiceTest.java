@@ -87,6 +87,29 @@ class UnifiedFileQueryServiceTest {
     }
 
     @Test
+    void temporaryModelInventoryKeepsScanEvidenceAndDoesNotRegainSharing() {
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, context.memberId())).thenReturn(List.of(
+            new ProjectPermission("FILE", "PREVIEW", DataScope.PROJECT),
+            new ProjectPermission("FILE", "DOWNLOAD", DataScope.PROJECT),
+            new ProjectPermission("FILE", "SHARE", DataScope.PROJECT)
+        ));
+        var safety = new UnifiedFileDtos.ContentSafety(UnifiedFileDtos.IntegrityState.VERIFIED,
+            UnifiedFileDtos.ScanState.NOT_SCANNED, null);
+        var access = new UnifiedFileDtos.ResourceAccess("503", null, "FILE", "ACTIVE", "OBJECT_STORED",
+            com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason.AVAILABLE,
+            Set.of(FileAction.PREVIEW, FileAction.DOWNLOAD, FileAction.SHARE), 3L, safety);
+        var entry = new UnifiedFileDtos.BrowserEntry(access, "model.ifc", "ifc", "application/ifc",
+            12L, 1, null, false, "项目根目录", "FILE-001", null, null, List.of());
+
+        var result = service.decorateInventoryEntry(context, entry);
+
+        assertThat(result.access().contentSafety()).isSameAs(safety);
+        assertThat(result.access().allowedActions()).contains(FileAction.PREVIEW, FileAction.DOWNLOAD)
+            .doesNotContain(FileAction.SHARE);
+        assertThat(result.platformAssetCode()).isEqualTo("FILE-001");
+    }
+
+    @Test
     void rootReturnsCurrentDirectoryAccessWithRealtimeVersionAndEffectiveActions() {
         when(projectRoles.findEffectivePermissions(PROJECT_ID, context.memberId())).thenReturn(
             List.of(

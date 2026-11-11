@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcWorkspaceSessionRepository {
@@ -48,8 +49,28 @@ public class JdbcWorkspaceSessionRepository {
         return Objects.requireNonNull(keyHolder.getKey(), "workspace session id").longValue();
     }
 
+    @Transactional
     public void upsertBound(WorkspaceSession.New session) {
         requireCollaborationBinding(session);
+        // Historical asset/upload sessions retain their immutable principal foreign key.
+        jdbcTemplate.update("""
+            UPDATE collab_workspace_sessions
+            SET web_session_id = NULL,
+                status = 'REVOKED',
+                revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
+            WHERE web_session_id = :webSessionId
+              AND project_id = :projectId
+              AND (
+                  user_id <> :userId
+                  OR account_auth_version IS NULL
+                  OR account_auth_version <> :accountAuthVersion
+                  OR audience IS NULL OR audience <> 'COLLAB'
+                  OR member_id <> :memberId
+                  OR member_auth_version <> :memberAuthVersion
+                  OR status <> 'ACTIVE'
+                  OR expires_at <= CURRENT_TIMESTAMP
+              )
+            """, parameters(session));
         jdbcTemplate.update("""
             INSERT INTO collab_workspace_sessions (
                 token_hash, web_session_id, user_id, account_auth_version, audience,
@@ -60,14 +81,7 @@ public class JdbcWorkspaceSessionRepository {
             )
             ON DUPLICATE KEY UPDATE
                 token_hash = VALUES(token_hash),
-                user_id = VALUES(user_id),
-                account_auth_version = VALUES(account_auth_version),
-                audience = 'COLLAB',
-                member_id = VALUES(member_id),
-                member_auth_version = VALUES(member_auth_version),
-                status = 'ACTIVE',
-                expires_at = VALUES(expires_at),
-                revoked_at = NULL
+                expires_at = VALUES(expires_at)
             """, parameters(session));
     }
 

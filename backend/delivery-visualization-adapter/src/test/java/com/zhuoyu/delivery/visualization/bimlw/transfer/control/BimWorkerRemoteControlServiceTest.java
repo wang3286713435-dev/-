@@ -109,6 +109,22 @@ class BimWorkerRemoteControlServiceTest {
     }
 
     @Test
+    void claimPassesTheServerAuthenticatedNodeSeparatelyToTheLedger() {
+        var ledger = mock(BimWorkerRemoteControlLedgerPort.class);
+        var service = new BimWorkerRemoteControlService(ledger, Clock.fixed(NOW, ZoneOffset.UTC));
+        var request = new BimWorkerControlContracts.AttemptClaimRequest(
+            metadata(), NODE, "c".repeat(64),
+            List.of(BimWorkerNodeContracts.NodeCapability.IFC_OPEN_SOURCE), 0, 1
+        );
+        when(ledger.claimResult(request, NODE))
+            .thenReturn(BimWorkerRemoteControlLedgerPort.ClaimResult.noWork());
+
+        assertThat(service.claim(request, NODE).disposition())
+            .isEqualTo(BimWorkerControlContracts.ClaimDisposition.NO_WORK);
+        verify(ledger).claimResult(request, NODE);
+    }
+
+    @Test
     void returnsDrainedAsANormalClaimDisposition() {
         BimWorkerRemoteControlLedgerPort ledger = mock(
             BimWorkerRemoteControlLedgerPort.class
@@ -125,7 +141,7 @@ class BimWorkerRemoteControlServiceTest {
             0,
             1
         );
-        when(ledger.claimResult(request)).thenReturn(
+        when(ledger.claimResult(request, NODE)).thenReturn(
             BimWorkerRemoteControlLedgerPort.ClaimResult.drained()
         );
 
@@ -162,7 +178,7 @@ class BimWorkerRemoteControlServiceTest {
                 claimedAttempt(),
                 executionDescriptor()
             );
-        when(ledger.claimResult(request)).thenReturn(
+        when(ledger.claimResult(request, NODE)).thenReturn(
             BimWorkerRemoteControlLedgerPort.ClaimResult.claimed(claimed)
         );
 
@@ -173,7 +189,7 @@ class BimWorkerRemoteControlServiceTest {
             .isEqualTo(BimWorkerControlContracts.ClaimDisposition.CLAIMED);
         assertThat(response.claimedAttempt().attemptCredential())
             .isEqualTo(opaque("bimcred_", '2'));
-        verify(ledger).claimResult(request);
+        verify(ledger).claimResult(request, NODE);
     }
 
     @Test

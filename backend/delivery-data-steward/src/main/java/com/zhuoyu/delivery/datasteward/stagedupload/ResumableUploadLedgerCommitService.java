@@ -27,6 +27,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class ResumableUploadLedgerCommitService {
 
     private static final String MODULE_CODE = "data-steward";
+    private TemporaryModelUploadPolicy temporaryModelUploads;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) { temporaryModelUploads = policy; }
 
     private final ProjectAccessApplicationService projectAccess;
     private final AuthorizationGateway authorization;
@@ -70,6 +74,7 @@ public class ResumableUploadLedgerCommitService {
             command.projectId(), command.userId(), command.sessionId(), command.entryId(), command.now()
         );
         boolean model = isModel(claim.target().originalName(), claim.target().declaredContentType());
+        boolean temporary = temporaryModelUploads != null && temporaryModelUploads.isTemporary(command.projectId());
         boolean explicitVersion = "CREATE_REVISION".equals(claim.target().uploadIntent());
         authorization.requireAllowed(
             command.userId(), command.projectId(),
@@ -135,7 +140,7 @@ public class ResumableUploadLedgerCommitService {
         var revision = revisions.finalizeRevision(new FileRevisionApplicationService.FinalizeRevisionCommand(
             command.projectId(), fileId, objectVersionId, sourceUploadId(claim.target()), claim.target().originalName(),
             claim.object().contentType(), claim.object().sizeBytes(), claim.object().checksum(), null,
-            model ? "PROCESSING" : "READY",
+            model && !temporary ? "PROCESSING" : "READY",
             command.userId(), command.now()
         ));
         files.updateObjectVersionLabel(objectVersionId, revision.versionLabel(), command.userId());
@@ -155,11 +160,22 @@ public class ResumableUploadLedgerCommitService {
             Map.of("entryId", claim.target().entryId(), "revisionId", revision.id(), "sizeBytes", claim.object().sizeBytes())
         );
         if (model) {
-            modelRouting.route(new ResumableUploadModelRoutingService.RouteCommand(
+            var route = new ResumableUploadModelRoutingService.RouteCommand(
                 command.userId(), command.projectId(), fileId, revision.id(), objectVersionId,
                 sourceUploadId(claim.target()), claim.target().originalName(), claim.object().contentType(),
                 claim.object().sizeBytes(), claim.object().checksum(), revision.versionLabel()
-            ));
+            );
+            if (!temporary) modelRouting.route(route);
+            else if ("ifc".equals(TemporaryModelUploadPolicy.extension(claim.target().originalName()))) {
+                boolean completed = uploads.completeTemporaryIfcSource(claim, fileId, revision.id(), objectVersionId, command.now());
+                if (completed) {
+                    audit.record(command.projectId(), MODULE_CODE, "file.upload.temporary-ifc-source-ready", "FILE",
+                        String.valueOf(fileId), command.userId(), Map.of("entryId", claim.target().entryId(),
+                            "revisionId", revision.id(), "objectVersionId", objectVersionId,
+                            "previousState", "STAGED", "resultingState", "COMPLETED"));
+                }
+                modelRouting.registerStoredSource(route);
+            }
         }
         String state = uploads.markAvailable(claim, fileId, revision.id(), objectVersionId, eventId, command.now());
         return new CommitResult(fileId, revision.id(), objectVersionId, state);

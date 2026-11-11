@@ -70,9 +70,12 @@ public class CollaborationPortalService {
             .filter(space -> space.status() == ProjectSpace.Status.ACTIVE)
             .ifPresent(ignored -> reconciliation.reconcileMember(projectId, userId)));
         if (projectAuthorization.usesSimpleProjectMembership()) {
-            return projectAccess.listAccessibleProjects(userId).stream()
+            var accessible = projectAccess.listAccessibleProjects(userId);
+            var temporaryIds = repository.findTemporaryProjectIds(accessible.stream().map(project -> project.id()).toList());
+            return accessible.stream()
                 .map(project -> new PortalDtos.ProjectSummary(project.id(), project.code(), project.name(),
-                    List.of("SUPER_ADMIN".equals(project.roleCode()) ? "管理员" : "项目成员")))
+                    List.of("SUPER_ADMIN".equals(project.roleCode()) ? "管理员" : "员工"),
+                    temporaryIds.contains(project.id()) ? "TEMPORARY" : "PROJECT"))
                 .toList();
         }
         return repository.findInternalProjectsForUser(userId);

@@ -21,6 +21,8 @@ public interface BimLwV2AttemptLifecyclePort {
 
     void markOutcomeUnknown(BimLwV2AttemptClaim claim);
 
+    default void markRemoteOutcomeUnknown(BimLwV2AttemptClaim claim) { markOutcomeUnknown(claim); }
+
     enum FailureDisposition {
         RETRYABLE,
         FINAL

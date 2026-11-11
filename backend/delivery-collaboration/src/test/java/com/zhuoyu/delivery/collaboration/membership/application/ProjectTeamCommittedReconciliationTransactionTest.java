@@ -333,6 +333,11 @@ class ProjectTeamCommittedReconciliationTransactionTest {
     static class Config {
 
         @Bean
+        SimpleProjectPermissions simplePermissions() {
+            return new SimpleProjectPermissions(mock(com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway.class));
+        }
+
+        @Bean
         DataSource dataSource() {
             return new DriverManagerDataSource(
                 "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",

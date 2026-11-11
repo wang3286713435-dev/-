@@ -79,6 +79,14 @@ public class JdbcCollaborationPortalRepository {
             """, new MapSqlParameterSource("userId", userId), Long.class);
     }
 
+    public java.util.Set<Long> findTemporaryProjectIds(java.util.Collection<Long> projectIds) {
+        if (projectIds.isEmpty()) return java.util.Set.of();
+        return java.util.Set.copyOf(jdbcTemplate.queryForList("""
+            SELECT id FROM core_projects WHERE id IN (:projectIds)
+                AND asset_source='TEMPORARY' AND deleted=0 AND status='ACTIVE'
+            """, new MapSqlParameterSource("projectIds", projectIds), Long.class));
+    }
+
     public List<PortalDtos.ProjectSummary> findExternalProjectsForUser(Long userId) {
         Map<Long, ProjectAccumulator> projects = new LinkedHashMap<>();
         jdbcTemplate.query("""
