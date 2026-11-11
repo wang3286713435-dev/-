@@ -169,3 +169,10 @@ delivery.bim-lw.automation.discovery-enabled=false
 待执行 8 个脚本为 V110、V111、V112、V113、V114、V115、V117、V118；没有补造 V116，也没有执行 repair、baseline 或迁移。回执为正式清理证据目录 `migration-history-20261105-0533-receipt.json` 与 `migration-checksum-comparison-20261105.json`。
 
 文本级 DDL 清单另存 `pending-migration-ddl-inventory-20261105.json`：8 个脚本新增 13 张表，V115 含 56 个 CREATE TRIGGER 与 8 个 CREATE PROCEDURE。这只是升级文件盘点，不是执行效果证明。现有正式 195 表/16 触发器清理策略绑定升级前 V109；按该策略清空须在新迁移前完成。若改变顺序先升级，必须重新捕获结构、引用和触发器并重新审查计划，不得沿用旧清单。该历史检查不代替备份恢复、数据兼容和实际升级验收。
+
+
+## 2026-11-11 联合发布：V116 不纳入且禁止低号补入
+
+当前共同产品 4d31d141a6715253805eba04849571a248c2f42a 保留已验收的八份待执行迁移 V110、111、112、113、114、115、117、118，不增加或改写其内容。只读文件盘点确认 V116__nas_current_content_bindings.sql 存在于独立原型工作树 /Users/vc/.codex/worktrees/nas-current-retirement-20261104/数字化交付平台/backend/delivery-app/src/main/resources/db/migration/；它属于旧 R 内容退休方案，未纳入管理器冻结基线或本轮共同候选，正式现网历史仍为 V109/106成功/0失败。
+
+本轮保留该原型文件作为历史成果，不将它带入发布，也不为编号连续性补造 V116。V116 作为未发布的历史原型编号不再补入本轮执行链；以后若需要该能力，必须根据届时正式schema重作增量迁移并使用高于正式最大版本的新编号（本轮V118成功后至少V119），不得重新启用低号V116、out-of-order、repair或修改已执行校验和。

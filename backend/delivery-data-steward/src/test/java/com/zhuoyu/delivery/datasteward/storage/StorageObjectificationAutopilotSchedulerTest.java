@@ -5,6 +5,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 
+import com.zhuoyu.delivery.datasteward.asset.application.ProjectAssetReadScope;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageFileSourceGovernanceApplicationService;
 import com.zhuoyu.delivery.datasteward.storage.reconciliation.StorageHighConfidenceSourceGovernanceApplicationService;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,7 @@ class StorageObjectificationAutopilotSchedulerTest {
 
     private ApplicationContextRunner contextRunner() {
         return new ApplicationContextRunner()
+            .withBean(ProjectAssetReadScope.class, () -> mock(ProjectAssetReadScope.class))
             .withBean(StorageMigrationApplicationService.class,
                 () -> mock(StorageMigrationApplicationService.class))
             .withBean(StorageObjectificationFailureReclassificationService.class,
