@@ -111,3 +111,13 @@ r7默认全10模块package于01:43:15 BUILD SUCCESS/exit0，806类、总4666例�
 最终固定JAR：acceptance/project-manager-empty-release-20261111/backend-integration/artifacts/delivery-app-union-final-1bed8cdcdbc6ab29.jar，96,348,878字节，SHA256 1bed8cdcdbc6ab29971259e243ab856981a149f08256f8438e572198c231d57e，0400。源码022ae34356d2c7386eeb6203d266e6ac520fc42c，backend tree81f4cb52e208b7254b819e7dfc1aaaf1db8823f0；provenance/summary/payload comparison同目录已冻结。8份新迁移包内逐件SHA匹配、aggregate b4cabb75b2c891453e1aea9e18b62fe4679554c5b3f4c78344664862e8291595，不含V116，无新配置。
 
 与b021包递归对照469外层/55,148叶项数量一致，无新增删除；只差delivery-data-steward.jar内StorageService类族（只读探测），其它模块/SQL/config字节不变。正式HTTP尚未用最终包运行，不得提前宣称全链完成。main临时接管约5分钟串行候选纯单测/ops窗口；agent只做冻结，无Maven/容器后台，待main回传退出证据后再启动最终HTTP。DataHub激活helper已上传到新staging目录，但尚未执行，live仍旧根；Collab亦未切。UTC17:41独立新回执storage-zero-pre-release-20261112-0141再次确认当前对象/全部版本/marker/multipart均完整0，未修改既有zero回执。
+
+
+### 2026-11-12 02:59 CST：正式零平台后端与 DataHub 修订静态已发布，等待真实页面收口
+
+- 最终固定 1bed8cdc JAR 的联合隔离 HTTP run-d 全通过：NAS 收录/对象化/目录树、DOCX 预览、员工成员资格往返、TEMP 文件链及 EICAR 拒绝；清理自有 Java/三个容器已独立确认。完整最终证据清单 SHA39930e78a453d78b32a5a7d74a1384c38026ef385b1e24c25447fc861af57a66，原失败证据保留。独立六格式 DOC/DOCX/XLS/XLSX/PPT/PPTX 使用真实 LibreOffice 转换全部通过；这是隔离验证，不冒充六格式正式浏览器验收。
+- V115 首次正式迁移因 MySQL binlog=1/trust=0 与应用账号无 SUPER 失败。main 保留失败快照及可认证读取的小备份，在独立克隆完整复现并验证后，以一次性维护身份运行固定 Flyway repair/migrate。仅移除失败迁移的4张空表及唯一指定FK；未改产品SQL、全局trust、应用权限、旧16触发器、NAS。最终118版/114成功/0失败，182用户保留，项目/文件/对象/任务0；旧库完整只读保留。
+- UTC18:42:13 main正式启动两个角色，8080/18443健康UP、实际listener与launch身份一致，均为固定JAR 1bed8cdc。NAS/FileTask/Office新Worker已启用；旧生产者/Autopilot/BIM/TEMP转换仍关闭或PAUSED。receipt：releases/empty-platform-reset-v109-20261112-1794413922280/evidence/combined-active.json。UTC18:43:16独立MinIO GET确认当前对象/全版本/marker/未完成上传均0，版本控制Enabled。NAS源文件未写入；首个真实项目仍由用户导入。
+- DataHub先发布31123静态后，main真实admin登录发现空项目路由误拦超级管理员。精确修复提交aef0f8f77ec94fc0a1da66449bc938768510689c，仅router与真实守卫测试；复用simpleEmployeeIdentity，员工/OWNER/PROJECT_ADMIN不获豁免。red→green、10新增回归、296全量测试及typecheck/build通过。
+- DataHub修订r3于UTC18:57:41实际单站切换至 /opt/zhuoyu-datahub/releases/project-manager-aef0f8f7-20261112；123新文件+344旧独有assets=467，逐件SHA验证、nginx检查及reload通过。index SHAe44c43ad2e43a3e5f82e925272dad04bddd9498d79cf17a1c1db0cedd2c4bc66。UTC18:58:24公网首页/login/catalog均200 no-store，新app/目录页/CSS/polyfill严格SHA一致；HTML仅精确归一化既有唯一Cloudflare beacon后与冻结index全字节匹配，保留原始hash，不伪称原始HTML相同。匿名projects API正确401。证据 acceptance/project-manager-empty-release-20261111/datahub-static-r3/。
+- 剩余：main复用真实admin会话刷新验收零项目与新增项目两个入口（不提交项目），随后由Collab Root独占发布已冻结6e41 r2包，复核正式两站及零项目/零副本。未完成前不宣布整体验收完成。当前实际额度17%，79%暂停线不变。
