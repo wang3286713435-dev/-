@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
@@ -66,7 +67,9 @@ class BimLwV2E1IfcRegenerationScriptContractTest {
     @Test
     void realFormalGuardLifecyclePassesAndPreservesChangedSnapshotFailureJson()
         throws Exception {
-        Result lifecycle = run(FORMAL_LIFECYCLE, "--self-test");
+        // This compiles the native fixture and completes 16 lifecycle scenarios;
+        // the scenario deadlines are enforced inside the unchanged script.
+        Result lifecycle = run(FORMAL_LIFECYCLE, "--self-test", 120);
 
         assertThat(lifecycle.exitCode()).isZero();
         assertThat(lifecycle.output())
@@ -220,21 +223,40 @@ class BimLwV2E1IfcRegenerationScriptContractTest {
     }
 
     private static Result run(Path script, String argument) throws Exception {
-        Process process = new ProcessBuilder(
-            "/bin/bash",
-            "-p",
-            script.toAbsolutePath().normalize().toString(),
-            argument
-        )
-            .redirectErrorStream(true)
-            .start();
-        boolean finished = process.waitFor(30, TimeUnit.SECONDS);
-        if (!finished) process.destroyForcibly();
-        assertThat(finished).isTrue();
-        return new Result(
-            process.exitValue(),
-            new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
-        );
+        return run(script, argument, 30);
+    }
+
+    private static Result run(Path script, String argument, long timeoutSeconds) throws Exception {
+        Path output = Files.createTempFile("ifc-contract-output-", ".log",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Process process = new ProcessBuilder(
+                "/bin/bash",
+                "-p",
+                script.toAbsolutePath().normalize().toString(),
+                argument
+            )
+                .redirectErrorStream(true)
+                .redirectOutput(output.toFile())
+                .start();
+            try {
+                assertThat(process.waitFor(timeoutSeconds, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                if (process.isAlive()) {
+                    var descendants = process.descendants().toList();
+                    descendants.reversed().stream().filter(ProcessHandle::isAlive)
+                        .forEach(ProcessHandle::destroy);
+                    process.destroy();
+                    if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
+                    descendants.reversed().stream().filter(ProcessHandle::isAlive)
+                        .forEach(ProcessHandle::destroyForcibly);
+                    process.waitFor(5, TimeUnit.SECONDS);
+                }
+            }
+            return new Result(process.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
+        } finally {
+            Files.deleteIfExists(output);
+        }
     }
 
     private record Result(int exitCode, String output) {}

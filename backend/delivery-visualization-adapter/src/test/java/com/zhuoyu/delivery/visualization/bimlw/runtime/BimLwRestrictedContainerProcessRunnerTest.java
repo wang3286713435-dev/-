@@ -1431,13 +1431,19 @@ class BimLwRestrictedContainerProcessRunnerTest {
                 "fragments-process-failed-output-" + caseName
             )
         );
-        BimLwRestrictedContainerProcessRunner runner = runner(
-            FakeProcess.exited(
-                exitCode,
-                stdoutJson.getBytes(StandardCharsets.UTF_8),
-                new byte[0]
+        // These cases verify error classification, not deadlines. Leave time for
+        // local recovery evidence and cleanup without masking the asserted error.
+        BimLwRestrictedContainerProcessRunner runner = new BimLwRestrictedContainerProcessRunner(
+            new LifecycleDaemon(
+                FakeProcess.exited(
+                    exitCode,
+                    stdoutJson.getBytes(StandardCharsets.UTF_8),
+                    new byte[0]
+                ),
+                FakeProcess.exited(0, new byte[0], new byte[0])
             ),
-            FakeProcess.exited(0, new byte[0], new byte[0])
+            runtimeIdentity(),
+            Duration.ofSeconds(10)
         );
 
         assertThatThrownBy(() -> runner.run(

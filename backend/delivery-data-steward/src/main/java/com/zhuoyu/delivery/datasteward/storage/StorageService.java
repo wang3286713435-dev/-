@@ -4922,74 +4922,44 @@ public class StorageService implements ObjectificationReadPort {
                 false,
                 false,
                 false,
-                false,
+                null,
                 endpointType,
                 "NOT_CONFIGURED",
                 "对象存储未完整配置，不能启动真实项目对象化。"
             );
         }
-        boolean reachable = false;
-        boolean readable = false;
-        boolean writable = false;
         try {
             MinioClient client = minioClient(config);
             String bucket = defaultBucket(providerCode);
-            ensureBucket(client, bucket);
-            reachable = true;
-            readable = true;
-
-            String smokeObjectKey = "smoke/readiness/" + UUID.randomUUID() + ".txt";
-            byte[] payload = ("readiness:" + Instant.now()).getBytes(StandardCharsets.UTF_8);
-            client.putObject(PutObjectArgs.builder()
-                .bucket(bucket)
-                .object(smokeObjectKey)
-                .contentType("text/plain")
-                .stream(new ByteArrayInputStream(payload), payload.length, -1)
-                .build());
-            StatObjectResponse stat = client.statObject(StatObjectArgs.builder()
-                .bucket(bucket)
-                .object(smokeObjectKey)
-                .build());
-            writable = stat.size() == payload.length;
-            client.removeObject(RemoveObjectArgs.builder()
-                .bucket(bucket)
-                .object(smokeObjectKey)
-                .build());
-        } catch (Exception exception) {
-            if (!reachable) {
+            // A status request must not create object versions or deletion markers.
+            // Bucket access does not establish write permission; keep it unknown.
+            if (!client.bucketExists(BucketExistsArgs.builder().bucket(bucket).build())) {
                 return new StorageProviderReadinessResponse(
-                    providerCode,
-                    true,
-                    false,
-                    false,
-                    false,
-                    endpointType,
-                    "UNREACHABLE",
-                    "对象存储当前不可达或凭证不可用。"
+                    providerCode, true, true, false, null, endpointType,
+                    "BUCKET_MISSING", "对象存储桶尚未创建；健康检查不会自动创建，写入能力未验证。"
                 );
             }
+        } catch (Exception exception) {
+            return new StorageProviderReadinessResponse(
+                providerCode, true, false, false, null, endpointType,
+                "UNREACHABLE", "对象存储当前不可达或凭证不可用，写入能力未验证。"
+            );
         }
         String readinessStatus;
         String message;
         if ("LOCAL_DEV_MINIO".equals(endpointType)) {
             readinessStatus = "LOCAL_DEV_ONLY";
             message = "本机开发对象存储可用，但尚未确认 NAS 侧 MinIO，不能启动真实全项目对象化。";
-        } else if (!writable) {
-            readinessStatus = "WRITE_UNAVAILABLE";
-            message = "对象存储可访问，但写入探测未通过。";
-        } else if ("NAS_SIDE_MINIO".equals(endpointType)) {
-            readinessStatus = "READY";
-            message = "NAS 侧 MinIO 已通过只读/写入探测，可用于 M3G 后续受控对象化。";
         } else {
-            readinessStatus = "READY";
-            message = "对象存储已通过探测，但 endpoint 类型未能自动归类，请运维确认后再启动真实对象化。";
+            readinessStatus = "READ_ONLY_READY";
+            message = "对象存储桶可访问；健康检查仅查询桶状态，文件读写能力未验证。";
         }
         return new StorageProviderReadinessResponse(
             providerCode,
             true,
-            reachable,
-            readable,
-            writable,
+            true,
+            true,
+            null,
             endpointType,
             readinessStatus,
             message
