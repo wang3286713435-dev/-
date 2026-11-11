@@ -93,3 +93,21 @@ main整库NAS加密备份r1因每16KiB查SMB状态过慢而精确停止，保留
 - 清理解码与DataHub只读状态中文提示提交31123b0d9eca5853bb33d0b18e163edd2a2e3c49；前端pnpm build含typecheck exit0，冻结123文件12,821,073B。新归档SHAda3e531bed1e4ad3a5d0fe981e3d409286f93e77265d8dc53affb5da9ed899cf；远端stage /opt/zhuoyu-datahub/releases/project-manager-31123b0d-20261112，123新+286旧独有chunks=409，index SHAda8b369a242fea2f3ab58e9acb26ae555945e34d4df8336f44192a31c44ea392。live仍旧根，Collab未切；此前2b410静态候选不再是最终候选。
 - 完整backend r3为412类2679项1失败0错误12skip，原IFC JSON错误契约受1秒测试夹具预算影响；仅7个非超时契约夹具预算改10秒，针对性7例通过，所有产品预算和专用超时测试不变。r4 clean为296类1828项1失败0错误8skip，StorageServiceCleanupTimeoutTest原样1.0139秒失败；单例原样复核@Timeout5秒亦失败（case18.48秒，断言耗时8.125秒），不得淡化成只差14ms。当前agent执行默认全reactor ./mvnw package（无clean/排除/skip/retry），该原样测试本轮0.424秒已过，但全量尚未结束，不能提前称全绿。
 - 下一步：全reactor通过→冻结新的共同JAR/迁移指纹→完成包含三次readiness保持存储0的完整隔离HTTP→main一次切共同JAR/新活动DB/配置→root只切DataHub静态→Collab Root切协同静态→实际API零项目及启动后MinIO仍0。旧b021 JAR不含只读修复，不发布。首个真实项目仍由用户自行导入。当前额度11%，79%停止规则不变。
+
+
+### 2026-11-12 最终回归夹具修复续记
+
+r5默认package实际806类4666例、1failure/0error/360条件skip，前9模块成功；唯一app失败是未改16场景离线生命周期脚本在外层waitFor(30s)超时。有效原环境单独测量自然完成45.986秒，PASS16/FAIL0/externalResourcesTouched=false，无剩余fixture目录；最初另一次嵌套TMPDIR测量被guard拒绝，证据保留且不用于解释原失败。只将该case外层预算改120秒，所有场景/产品deadline保留，测试helper日志改0600临时文件重定向+finally清理，超时精确回收自有后代。定向16场景JUnit通过。StorageService只读修复及5测试、7个IFC错误契约夹具、此生命周期夹具合计4文件提交b26287046948c172bd32f1fa21b81cdec70243e1。
+
+r6默认package实际412类2679例、0failure/1error/12skip，唯一为interrupt合同测试在runningAfterAttestation.get(1s)准备握手超时，尚未触发被测interrupt；该例r5曾通过。只改该Future等待为5秒（仍必须真实完成），finally精确回收本例worker，runner2秒/join2秒/错误码/双absence断言均保留。所属55例全部通过，精确单文件提交022ae34356d2c7386eeb6203d266e6ac520fc42c。当前r7默认全reactor package进行中，无clean/排除/skip/retry；若再新失败先诊断，不自动无限全量循环。
+
+当前正式服务仍停、专用桶实际0、最终新JAR/完整HTTP/正式切换尚未完成。正常主profile的@EnableScheduling不受spring.task.scheduling.enabled=false控制；该false只关闭旧Autopilot，新NAS/sync/FileTask/Office由独立enabled开关注册，已窄核源码。NAS实际挂载、expected-store-name/smbfs、Python SHA均与候选匹配。额度最新13%，监控仍ACTIVE每5分钟、79%停止；goal卡仍旧paused但本轮用户明确恢复授权有效，没有伪称goal状态active。
+
+
+### 2026-11-12 01:44 CST：完整打包成功，固定最终JAR
+
+r7默认全10模块package于01:43:15 BUILD SUCCESS/exit0，806类、总4666例（含360条件skip，实际执行4306），0failure/0error；无clean/排除/skip参数/retry。捕获的6个PID+启动时间身份全部独立回读不存在，未发信号，证据full-package-r7-process-exit-readback.json。此前r4/r5/r6失败证据保留，不改写为成功。
+
+最终固定JAR：acceptance/project-manager-empty-release-20261111/backend-integration/artifacts/delivery-app-union-final-1bed8cdcdbc6ab29.jar，96,348,878字节，SHA256 1bed8cdcdbc6ab29971259e243ab856981a149f08256f8438e572198c231d57e，0400。源码022ae34356d2c7386eeb6203d266e6ac520fc42c，backend tree81f4cb52e208b7254b819e7dfc1aaaf1db8823f0；provenance/summary/payload comparison同目录已冻结。8份新迁移包内逐件SHA匹配、aggregate b4cabb75b2c891453e1aea9e18b62fe4679554c5b3f4c78344664862e8291595，不含V116，无新配置。
+
+与b021包递归对照469外层/55,148叶项数量一致，无新增删除；只差delivery-data-steward.jar内StorageService类族（只读探测），其它模块/SQL/config字节不变。正式HTTP尚未用最终包运行，不得提前宣称全链完成。main临时接管约5分钟串行候选纯单测/ops窗口；agent只做冻结，无Maven/容器后台，待main回传退出证据后再启动最终HTTP。DataHub激活helper已上传到新staging目录，但尚未执行，live仍旧根；Collab亦未切。UTC17:41独立新回执storage-zero-pre-release-20261112-0141再次确认当前对象/全部版本/marker/multipart均完整0，未修改既有zero回执。
