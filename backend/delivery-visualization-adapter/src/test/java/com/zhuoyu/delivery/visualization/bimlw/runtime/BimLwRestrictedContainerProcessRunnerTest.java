@@ -950,19 +950,28 @@ class BimLwRestrictedContainerProcessRunnerTest {
                 observed.set(failure);
             }
         });
-        runningAfterAttestation.get(1L, TimeUnit.SECONDS);
+        try {
+            // Wait for the fixture handshake before triggering the interruption.
+            // The runner's two-second execution budget is unchanged.
+            runningAfterAttestation.get(5L, TimeUnit.SECONDS);
 
-        worker.interrupt();
-        worker.join(2_000L);
+            worker.interrupt();
+            worker.join(2_000L);
 
-        assertThat(worker.isAlive()).isFalse();
-        assertThat(observed.get())
-            .isInstanceOf(BimLwRestrictedContainerRuntimeException.class)
-            .hasMessage("BIM_LW_IFC_EVIDENCE_INTERRUPTED");
-        assertThat(conversion.killed.get()).isTrue();
-        assertThat(daemon.requests)
-            .extracting(request -> request.arguments().get(1))
-            .containsSubsequence("inspect", "rm", "ps", "ps");
+            assertThat(worker.isAlive()).isFalse();
+            assertThat(observed.get())
+                .isInstanceOf(BimLwRestrictedContainerRuntimeException.class)
+                .hasMessage("BIM_LW_IFC_EVIDENCE_INTERRUPTED");
+            assertThat(conversion.killed.get()).isTrue();
+            assertThat(daemon.requests)
+                .extracting(request -> request.arguments().get(1))
+                .containsSubsequence("inspect", "rm", "ps", "ps");
+        } finally {
+            if (worker.isAlive()) {
+                worker.interrupt();
+                worker.join(2_000L);
+            }
+        }
     }
 
     @Test
