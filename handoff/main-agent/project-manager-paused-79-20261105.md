@@ -70,3 +70,26 @@ DataHub 单站候选已远端暂存（没有正式切换）：/opt/zhuoyu-datahu
 2026-11-11 后续验证：全量 r2 的旧IFC两测试类出现短预算超时，原样两类92项复核20 failures/2 errors且失败集合变化；两测试类和对应runtime与TEMP产品SHA一致，不在81文件产品改动内。自有线程快照在lstat/toRealPath/launch fence，本地小文件fsync探针很快，不能武断归因为fsync。未改IFC产品/测试，未称全量通过。main请求备份期间不再启动额外Maven，root遵守；agent只以固定b021做联合HTTP run-b（session10033），后续reactor方案待IO安全点。
 
 main整库NAS加密备份r1因每16KiB查SMB状态过慢而精确停止，保留加密partial/key/audit，原库不变。r2新key/nonce及缓冲改进继续。root明确收敛交付前置：旧库完整保留只读为主恢复边界；优先完成账号/权限/配置等必要可解密档案，不把完整旧测试数据加密档案或全量恢复演练变成无限交付阻断。正式持续停写仍未确认，MinIO零删除，DataHub静态仅暂存未切换。
+
+## 2026-11-12 凌晨（UTC 11 日 16 时前后）继续状态
+
+- 调度器测试 fixture 两行修复及此前文档已提交 `05f0a61241ef5f734086fca72be14032406973b3`，产品相对4d31不变。未改两个旧IFC runtime测试或产品。
+- 可选全库备份 r2 也已精确停止：main回执Node57715/child57720/container mysqldump56455均不存在，root归档大表SELECT=0；root独立核Node/child absent，load从106降至15.95。r1保留269,788,200B、r2保留544,467,768B纯密文partial及本机key/failure审计，完整历史加密档案未完成，不是正式归零门禁。原数据库完整保留作为主回退档案；必要小档案在最终停写/重复制后串行完成。
+- 联合HTTP run-b因180秒启动期限失败，日志实际持续完成Flyway并到Filter注册，没有产品异常栈；Java/三容器/私有目录已清理。只将私有fixture启动等待改为420秒。
+- run-c（固定b021，目录backend-integration/http-union-20261111-c）实际通过NAS Worker两文件、Office PDF200、员工成员资格往返、外部metadata编辑，TEMP创建/重放、单IFC prepare/part/finalize、filetree/model inventory均200。随后私有SQL证据JSON解析失败；已定位mysql batch转义，用HEX(JSON_OBJECT)解码修复，不改产品。尚未完成存储字节/版本证据、EICAR拒绝、TEMP成员权限，不能标整套PASS。余下接口契约已静态核对，证据run-c-parser-and-remaining-contract-audit.json。
+- run-c Java63334、三个精确CID、privateRoot已清理并独立核验。本线程无运行Maven/容器。main已收到IO窗口，先精确停旧两个服务/限制旧专用DB账号写入/最终复制/必要小档案，随后给root持续停写回执。未收到回执前root不删MinIO。
+- main提供Windows Worker fresh状态：本地23:53–54 Manual/Stopped/PID0、精确Worker进程0、运行WSL发行版0；未启动或改证书。旧Mac8080/18443在最后main状态中仍未停止，18444两条CRL受保护。
+- main正在落成小型cutover入口。独立窄审只读到了6行guard及12行测试（模块SHA5478ec2aa7197d82ab59986326bb85ed8d7c90d4345d800e49893adf8b957550）：仅能评价minioHandoff严格false才可旧版本回退、进程/端口/health三项一致的停止判断；不能把它称完整执行器审查通过。root不接管main执行权。
+- DataHub静态仍只有远端暂存，未切live软链；激活辅助脚本仅在本机private datahub-static/activate_remote.py，未上传/执行。旧MinIO仍未发删除。当前账户实际周用量7%，79%停止规则不变。
+
+
+## 2026-11-12 01:08 CST：实际专用 MinIO 清零，最终软件验证未完成
+
+- main 已于 UTC 16:19:14 精确停旧 8080/18443、禁用两个旧 launch label，并将旧 DataHub 专用 DB 身份降为 SELECT/SHOW VIEW；18444 CRL、共享数据库、其他系统保持原样。持续停写证据与永久阻止旧可写回退交接在 releases/empty-platform-reset-v109-20261112-1794413922280/evidence。minio-handoff.json SHA9ad4b965fc05481123b06f5d31d1000db501f27fadc826ea40048e7ca33cc165，明确 minioHandoff=true。旧 DB 完整只读保留，不得恢复旧生产者。
+- 新活动 schema delivery_platform_active_20261111_1794407612132 的停写后最终保留快照已通过；final-freeze.json SHAe2214d86f269f764d12fc33d3c17e10240cf3386466299820897f760ad26aa7d。必要加密档案1,742,293字节，AES-GCM+gzip认证回读通过，archive SHAa35131ea7965e3aed97e4d76b4b77805f3870a88bfeeb1877f89f50a59072c87。并非全旧库恢复演练，不再等待全量测试档案。
+- 停写清单发现10个明确 smoke/readiness UUID 键（每个37B版本+marker），来源为 StorageService.providerReadiness 的写式探测。逐键分类和允许清单已冻结；不是隔离 fixture 污染，也没有证据把它归因于 actuator/health。backend agent 已将存储检查改为 bucketExists 只读，不再 PUT/stat/remove/createBucket；5例新测试通过，writable=null，不伪报写入可用，旧迁移写门槛未放宽。
+- 第一轮删除 journal001 ACK96,539后完整复核仍有剩余，已停止且不声称成功。根因：MinIO encoding-type=url 的 Key/NextKeyMarker 应按表单语义解码（原始+为空格、%2B为真正+），旧 unquote错误且影响分页；VersionId保持不解码。修正 unquote_plus(strict)并拒绝坏编码，18模拟测试全过。官方 mc只读HEAD验证正确空格键存在、旧加号键不存在；保留原始XML页及旧执行源码SHA，不修改旧证据。
+- 新完整冻结002清单33,519旧null版本、0 marker、0 multipart（原始35页）；scope SHA66b8278673e0e6ff8306069a658d91a5d747f3a1672b547342796795d2a1a0ed。新dry-run全匹配、fresh multipart和停写/交接守卫通过后，journal002独立执行68批，最终完整版本列举实际0。UTC17:08:24再独立GET验证当前对象0、全部版本0、marker0、未完成上传0，版本控制Enabled。权威回执：acceptance/project-manager-empty-release-20261111/minio-delete-20261112-002/independent-zero-receipt.json；complete.json SHA36863c1a144a9943a9005a9cc93bf3c22dea1839243870cac88b91c339232c3d。NAS项目源文件没有写入。
+- 清理解码与DataHub只读状态中文提示提交31123b0d9eca5853bb33d0b18e163edd2a2e3c49；前端pnpm build含typecheck exit0，冻结123文件12,821,073B。新归档SHAda3e531bed1e4ad3a5d0fe981e3d409286f93e77265d8dc53affb5da9ed899cf；远端stage /opt/zhuoyu-datahub/releases/project-manager-31123b0d-20261112，123新+286旧独有chunks=409，index SHAda8b369a242fea2f3ab58e9acb26ae555945e34d4df8336f44192a31c44ea392。live仍旧根，Collab未切；此前2b410静态候选不再是最终候选。
+- 完整backend r3为412类2679项1失败0错误12skip，原IFC JSON错误契约受1秒测试夹具预算影响；仅7个非超时契约夹具预算改10秒，针对性7例通过，所有产品预算和专用超时测试不变。r4 clean为296类1828项1失败0错误8skip，StorageServiceCleanupTimeoutTest原样1.0139秒失败；单例原样复核@Timeout5秒亦失败（case18.48秒，断言耗时8.125秒），不得淡化成只差14ms。当前agent执行默认全reactor ./mvnw package（无clean/排除/skip/retry），该原样测试本轮0.424秒已过，但全量尚未结束，不能提前称全绿。
+- 下一步：全reactor通过→冻结新的共同JAR/迁移指纹→完成包含三次readiness保持存储0的完整隔离HTTP→main一次切共同JAR/新活动DB/配置→root只切DataHub静态→Collab Root切协同静态→实际API零项目及启动后MinIO仍0。旧b021 JAR不含只读修复，不发布。首个真实项目仍由用户自行导入。当前额度11%，79%停止规则不变。
