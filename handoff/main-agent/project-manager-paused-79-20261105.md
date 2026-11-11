@@ -130,3 +130,12 @@ main真实管理员复验r3：首页零项目及新增两个选项PASS；随后�
 Collab首轮静态切换后立即origin仍旧index，owner保护自动回滚且归还Nginx窗口，后端无影响。main串行授权root发布DataHub r4；UTC19:07:17成功CAS至/opt/zhuoyu-datahub/releases/project-manager-ab1d1497-20261112，123新+402旧独有assets=525逐件校验，nginx-t/reload通过。config SHA33e1e7d6213ebba12166e9160d6d63f03192b0f51048b6d17aeb27fb696407ff；index SHA54df8861dfd66948485c2069dd0486131a01b4e2f391b3536f6a0b61a725b6ea；入口app-C3gONOYL.js SHA0b3430a54eb7cb35b2f3202acc14e573b0b61a959189cf8a9f68019ead9b7431。UTC19:08:40 origin实际HTTP80与公网严格读回通过，公网仅精确剔除唯一既有CF beacon后核index，其余assets原字节核SHA。最初origin误试443证书拒绝，未绕过，按实际listen80纠正并留记录。
 
 证据acceptance/project-manager-empty-release-20261111/datahub-static-r4/{manifest,remote-stage-receipt,activation-receipt,public-readback}.json。静态回退点为r3 aef0f8f7，存在旧管理中心bug；不可回旧可写后端。Nginx窗口已归还main安排Collab重试；root无运行自有进程。仍待main真实管理员三条管理入口与Collab发布最终回执，未冒称整体验收完成。UTC19:01:34最新专用MinIO GET完整0/0/0/0，NAS无写入，未代导项目。
+
+
+### 2026-11-12 03:14 CST：本轮空平台交付收口，待用户首个真实项目验收
+
+main实际浏览器确认r4员工页加载5个当前可见账号，未编辑；新增项目→添加已有项目实际加载35个NAS项目文件夹，与直接只读root35一致（03:13:31）。全部checkbox未选，未预检/创建/导入。新NAS初始化入口正常；旧M3诊断的历史暂停/阻断文案不作为新链失败，也不称旧诊断内容全PASS。质量诊断仅18路由测试覆盖，未扩展正式旧M3验收。
+
+Collab owner/main已确认冻结6e41 r2真实发布且公网index/入口严格hash通过。DataHub r4保持ab1d1497；后端固定1bed8cdc正常运行。root于UTC19:14:28再次GET-only完整核对专用MinIO对象/版本/marker/multipart全0，Enabled；证据storage-zero-final-user-import-ready-20261112/receipt.json。NAS源文件未写入，首个真实项目由用户选择导入。
+
+最终交接：acceptance/project-manager-empty-release-20261111/EMPTY-PLATFORM-USER-IMPORT-HANDOFF.json。产品部署/隔离链路/真实管理员空平台和目录选择入口已核实，不冒称用户真实项目的对象化、协同目录树和Office预览已经验收。协同实际登录若main尚未完成，则仍需其既有用户登录请求完成；不再重复索要。当前无root自有运行进程，不再新增产品/构建。监控最新用户配置为20%停止线（替代历史79%），最新实读17%；goal卡仍paused，用户本轮恢复授权与卡片状态分开记录。
