@@ -495,6 +495,9 @@ router.onError(() => {
 
 function hasEmployeeManagementPermission() {
   const authStore = useAuthStore();
+  if (simpleEmployeeIdentity(authStore.currentUser?.systemRoleCodes ?? []) === 'admin') {
+    return true;
+  }
   const permissions = authStore.currentUser?.permissions ?? [];
   return permissions.includes('CORE_USER_MANAGE') || permissions.includes('CORE_PROJECT_ROLE_MANAGE');
 }
