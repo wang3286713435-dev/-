@@ -29,9 +29,9 @@
         <p>{{ readiness?.message || '正在读取对象存储 readiness。' }}</p>
       </article>
       <article class="readiness-card">
-        <span>读写探测</span>
-        <strong>{{ readiness?.readable && readiness?.writable ? '可读写' : '未完全通过' }}</strong>
-        <p>只做专用 smoke 探测，不返回服务地址、底层对象定位信息或密钥。</p>
+        <span>存储检查</span>
+        <strong>{{ readiness?.readinessStatus === 'READ_ONLY_READY' ? '连接正常，写入未测试' : readiness?.readable && readiness?.writable ? '可读写' : '待确认' }}</strong>
+        <p>{{ readiness?.readinessStatus === 'READ_ONLY_READY' ? '仅检查连接，不创建测试文件；写入结果以实际文件任务为准。' : '查看存储连接及读写检查结果。' }}</p>
       </article>
       <article class="readiness-card">
         <span>NAS 台账巡检</span>
@@ -3842,6 +3842,8 @@ function endpointTypeLabel(value: string | null | undefined) {
 function readinessStatusLabel(value: string | null | undefined) {
   return ({
     READY: '已就绪',
+    READ_ONLY_READY: '连接正常',
+    BUCKET_MISSING: '存储空间未配置',
     NOT_CONFIGURED: '未配置',
     UNREACHABLE: '不可达',
     LOCAL_DEV_ONLY: '仅本机开发',
@@ -3852,7 +3854,7 @@ function readinessStatusLabel(value: string | null | undefined) {
 function readinessTagType(value: string | null | undefined) {
   if (value === 'READY') return 'success';
   if (value === 'LOCAL_DEV_ONLY' || value === 'WRITE_UNAVAILABLE') return 'warning';
-  if (value === 'NOT_CONFIGURED' || value === 'UNREACHABLE') return 'danger';
+  if (value === 'NOT_CONFIGURED' || value === 'UNREACHABLE' || value === 'BUCKET_MISSING') return 'danger';
   return 'info';
 }
 

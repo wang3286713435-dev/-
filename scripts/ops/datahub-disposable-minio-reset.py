@@ -14,6 +14,7 @@ Scope JSON (private file, absolute paths):
   allowedProjectIds: [503, ...]
   allowedProjectPrefixes: ["projects/503/files/", "projects/3/uploads/", ...]
   allowedPrefixes: ["objects/", "derivatives/", "staging/"]
+  allowedReadinessProbeKeys: ["smoke/readiness/<exact UUID>.txt"]  # optional, no wildcards
   lastModifiedCutoff: ISO UTC timestamp
   manifest: {path, sha256, rows, complete: true, afterDrain: true}
   plist: {path, sha256}
@@ -117,6 +118,12 @@ def validate_scope(scope):
     require(isinstance(prefixes, list) and len(prefixes) == len(set(prefixes)) and
             set(prefixes) <= {"objects/", "derivatives/", "staging/"},
             "INVALID_PREFIX_ALLOWLIST")
+    probes = scope.get("allowedReadinessProbeKeys", [])
+    require(isinstance(probes, list) and len(probes) <= 100 and
+            all(isinstance(k, str) and re.fullmatch(
+                r"smoke/readiness/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt", k)
+                for k in probes) and len(probes) == len(set(probes)),
+            "INVALID_PROBE_ALLOWLIST")
     timestamp(scope.get("lastModifiedCutoff"))
     m = scope.get("manifest", {})
     require(m.get("complete") is True and m.get("afterDrain") is True,
@@ -144,6 +151,7 @@ def normalize_row(row, scope):
                    any(key.startswith(p) for p in scope["allowedProjectPrefixes"]))
     allowed |= any(key.startswith(prefix) and len(key) > len(prefix)
                    for prefix in scope["allowedPrefixes"])
+    allowed |= key in scope.get("allowedReadinessProbeKeys", [])
     require(allowed, "OBJECT_KEY_OUT_OF_SCOPE")
     require(timestamp(row.get("lastModified")) <= timestamp(scope["lastModifiedCutoff"]),
             "OBJECT_NEWER_THAN_SCOPE")
@@ -246,6 +254,17 @@ def value(el, name):
     return el.findtext("{*}" + name)
 
 
+def decode_url_key(encoded):
+    # MinIO SDKs decode encoding-type=url with form semantics. Decode once:
+    # '+' is a space; '%2B' is a literal plus; '%252B' remains the text '%2B'.
+    require(isinstance(encoded, str) and not re.search(r"%(?![0-9A-Fa-f]{2})", encoded),
+            "INVALID_URL_ENCODED_KEY")
+    try:
+        return urllib.parse.unquote_plus(encoded, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise Refused("INVALID_URL_ENCODED_KEY") from None
+
+
 class S3:
     def __init__(self, access, secret):
         self.access, self.secret = access, secret
@@ -301,7 +320,7 @@ def list_versions(client, gate):
             kind = el.tag.split("}")[-1]
             if kind not in ("Version", "DeleteMarker"):
                 continue
-            key, version = urllib.parse.unquote(value(el, "Key") or ""), value(el, "VersionId")
+            key, version = decode_url_key(value(el, "Key") or ""), value(el, "VersionId")
             require(key and version and (key, version) not in seen, "INVALID_LIST_VERSION")
             seen.add((key, version))
             row = {"type": kind, "key": key, "versionId": version,
@@ -317,7 +336,7 @@ def list_versions(client, gate):
             return result
         key_marker, version_marker = value(root, "NextKeyMarker"), value(root, "NextVersionIdMarker")
         require(key_marker is not None and version_marker is not None, "MISSING_LIST_CURSOR")
-        pair = (urllib.parse.unquote(key_marker), version_marker)
+        pair = (decode_url_key(key_marker), version_marker)
         require(pair not in cursors, "REPEATED_LIST_CURSOR")
         cursors.add(pair)
         cursor = {"key-marker": pair[0], "version-id-marker": pair[1]}

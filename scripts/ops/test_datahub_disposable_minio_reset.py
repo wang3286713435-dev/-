@@ -89,6 +89,23 @@ class CleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(reset.Refused, "PINNED_FILE_CHANGED"):
             reset.load_manifest(self.scope)
 
+    def test_readiness_probe_allowlist_is_exact_and_still_checks_version_and_cutoff(self):
+        key = "smoke/readiness/012499c6-eb8c-491a-9eb8-dc4e27bc339e.txt"
+        self.scope["allowedReadinessProbeKeys"] = [key]
+        reset.validate_scope(self.scope)
+        row = {**self.rows[0], "key": key}
+        self.assertEqual(reset.normalize_row(row, self.scope)["key"], key)
+        for change in ({"key": key.replace("012499c6", "112499c6")},
+                       {"versionId": ""}, {"lastModified": "2026-11-12T00:00:00Z"}):
+            with self.subTest(change=change), self.assertRaises(reset.Refused):
+                reset.normalize_row({**row, **change}, self.scope)
+
+    def test_readiness_probe_scope_rejects_wildcards_non_probe_paths_and_duplicates(self):
+        key = "smoke/readiness/012499c6-eb8c-491a-9eb8-dc4e27bc339e.txt"
+        for keys in (["smoke/readiness/*"], ["objects/a"], [key, key], ["smoke/readiness/../a"]):
+            with self.subTest(keys=keys), self.assertRaisesRegex(reset.Refused, "INVALID_PROBE_ALLOWLIST"):
+                reset.validate_scope({**self.scope, "allowedReadinessProbeKeys": keys})
+
     def test_key_kind_project_version_and_cutoff_fail_closed(self):
         bad = [("key", "other/system"), ("key", "projects/504/files/a"),
                ("key", "projects/503/uploads/a"), ("versionId", ""), ("versionId", None),
@@ -149,6 +166,32 @@ class CleanupTests(unittest.TestCase):
         root.remove(root.find("{*}IsTruncated"))
         client.request.return_value = root
         with self.assertRaisesRegex(reset.Refused, "MISSING_LIST_COMPLETENESS"):
+            reset.list_versions(client, lambda: None)
+
+    def test_listing_decodes_form_encoded_spaces_and_literal_plus_in_keys_and_cursor(self):
+        row = {**self.rows[0], "key": "projects/503/files/含 + %2B 空格.txt", "versionId": "%2B+opaque"}
+        first = self.xml_listing([row], truncated="true")
+        encoded = reset.urllib.parse.quote_plus(row["key"], safe="")
+        first.find("{*}Version/{*}Key").text = encoded
+        ns = "{" + reset.NS + "}"
+        ET.SubElement(first, ns + "NextKeyMarker").text = encoded
+        ET.SubElement(first, ns + "NextVersionIdMarker").text = row["versionId"]
+        client = Mock()
+        client.request.side_effect = [first, self.xml_listing([])]
+        actual = reset.list_versions(client, lambda: None)[0]
+        self.assertEqual(actual["key"], row["key"])
+        self.assertEqual(actual["versionId"], row["versionId"])
+        self.assertEqual(client.request.call_args_list[1].args[1]["key-marker"], row["key"])
+        self.assertEqual(client.request.call_args_list[1].args[1]["version-id-marker"], row["versionId"])
+
+    def test_listing_refuses_missing_encoding_and_malformed_encoded_keys(self):
+        for encoded in ("broken%2", "bad%FF"):
+            with self.subTest(encoded=encoded), self.assertRaises(reset.Refused):
+                reset.decode_url_key(encoded)
+        root = self.xml_listing(self.rows)
+        root.remove(root.find("{*}EncodingType"))
+        client = Mock(); client.request.return_value = root
+        with self.assertRaisesRegex(reset.Refused, "UNEXPECTED_LIST_RESPONSE"):
             reset.list_versions(client, lambda: None)
 
     def test_signed_request_has_md5_and_http_403_is_not_retried(self):
