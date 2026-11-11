@@ -121,3 +121,12 @@ r7默认全10模块package于01:43:15 BUILD SUCCESS/exit0，806类、总4666例�
 - DataHub先发布31123静态后，main真实admin登录发现空项目路由误拦超级管理员。精确修复提交aef0f8f77ec94fc0a1da66449bc938768510689c，仅router与真实守卫测试；复用simpleEmployeeIdentity，员工/OWNER/PROJECT_ADMIN不获豁免。red→green、10新增回归、296全量测试及typecheck/build通过。
 - DataHub修订r3于UTC18:57:41实际单站切换至 /opt/zhuoyu-datahub/releases/project-manager-aef0f8f7-20261112；123新文件+344旧独有assets=467，逐件SHA验证、nginx检查及reload通过。index SHAe44c43ad2e43a3e5f82e925272dad04bddd9498d79cf17a1c1db0cedd2c4bc66。UTC18:58:24公网首页/login/catalog均200 no-store，新app/目录页/CSS/polyfill严格SHA一致；HTML仅精确归一化既有唯一Cloudflare beacon后与冻结index全字节匹配，保留原始hash，不伪称原始HTML相同。匿名projects API正确401。证据 acceptance/project-manager-empty-release-20261111/datahub-static-r3/。
 - 剩余：main复用真实admin会话刷新验收零项目与新增项目两个入口（不提交项目），随后由Collab Root独占发布已冻结6e41 r2包，复核正式两站及零项目/零副本。未完成前不宣布整体验收完成。当前实际额度17%，79%暂停线不变。
+
+
+### 2026-11-12 03:09 CST：DataHub r4 管理员管理入口补齐并发布
+
+main真实管理员复验r3：首页零项目及新增两个选项PASS；随后发现adminOnly员工/存储诊断仍被旧权限码判定挡回首页。不能将首页通过当作管理中心通过。仅router统一helper增加strict SUPER_ADMIN豁免；默认管理员fixture改permissions=[]，直接遍历实际3条adminOnly路由（员工/质量诊断/存储诊断），普通员工/假角色无权限继续拒绝。提交ab1d149722288011f7396c1d8f4396c6ff016ad9；Red→Green、18路由case、全量304/304、typecheck/build通过。
+
+Collab首轮静态切换后立即origin仍旧index，owner保护自动回滚且归还Nginx窗口，后端无影响。main串行授权root发布DataHub r4；UTC19:07:17成功CAS至/opt/zhuoyu-datahub/releases/project-manager-ab1d1497-20261112，123新+402旧独有assets=525逐件校验，nginx-t/reload通过。config SHA33e1e7d6213ebba12166e9160d6d63f03192b0f51048b6d17aeb27fb696407ff；index SHA54df8861dfd66948485c2069dd0486131a01b4e2f391b3536f6a0b61a725b6ea；入口app-C3gONOYL.js SHA0b3430a54eb7cb35b2f3202acc14e573b0b61a959189cf8a9f68019ead9b7431。UTC19:08:40 origin实际HTTP80与公网严格读回通过，公网仅精确剔除唯一既有CF beacon后核index，其余assets原字节核SHA。最初origin误试443证书拒绝，未绕过，按实际listen80纠正并留记录。
+
+证据acceptance/project-manager-empty-release-20261111/datahub-static-r4/{manifest,remote-stage-receipt,activation-receipt,public-readback}.json。静态回退点为r3 aef0f8f7，存在旧管理中心bug；不可回旧可写后端。Nginx窗口已归还main安排Collab重试；root无运行自有进程。仍待main真实管理员三条管理入口与Collab发布最终回执，未冒称整体验收完成。UTC19:01:34最新专用MinIO GET完整0/0/0/0，NAS无写入，未代导项目。
