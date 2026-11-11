@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 
 import { useAuthStore } from '@/stores/auth';
 import { canUseReadRepair } from '@/modules/data-steward/utils/fileReadRepairWorkflow';
+import { simpleEmployeeIdentity } from '@/modules/core/utils/simpleProjectMembership';
 
 const loadAppLayout = () => import('@/modules/core/layout/AppLayout.vue');
 const loadAssetCatalogPage = () => import('@/modules/data-steward/pages/AssetCatalogPage.vue');
@@ -425,7 +426,9 @@ router.beforeEach(async (to) => {
     }
   }
 
-  const noProjectUser = authStore.isAuthenticated && authStore.currentUser?.projects.length === 0;
+  const noProjectUser = authStore.isAuthenticated
+    && authStore.currentUser?.projects.length === 0
+    && simpleEmployeeIdentity(authStore.currentUser.systemRoleCodes) !== 'admin';
 
   if (to.meta.guestOnly && authStore.isAuthenticated) {
     return { name: noProjectUser ? 'access-pending' : 'data-steward-catalog' };
