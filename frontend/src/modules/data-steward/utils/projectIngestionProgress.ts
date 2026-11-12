@@ -54,8 +54,12 @@ export function buildProjectIngestionProgress(
     empty,
     stale,
     deferred,
-    stateLabel: snapshot.state === 'COMPLETED' && !completed ? '等待结果确认'
+    stateLabel: snapshot.state === 'QUEUED' && valid && (snapshot.discoveredFiles > 0 || known)
+      ? '等待继续处理'
+      : snapshot.state === 'COMPLETED' && !completed ? '等待结果确认'
       : STATE_LABELS[snapshot.state] ?? '状态待确认',
+    inventoryNotice: valid && !known && ['DISCOVER', 'INVENTORY', 'DISCOVERING'].includes(snapshot.phase)
+      ? '先清点并校验目录，再上传到对象存储；扫描期间可用数为 0 属于正常阶段。' : '',
     notice: !valid ? '进度数据暂不一致，等待重新核对。'
       : stale ? `状态尚未更新，以下为最近一次已确认的进度。${options.loadError || ''}` : '',
     tone: (!valid ? 'danger' : stale || snapshot.failedFiles > 0 ? 'warning'
@@ -80,7 +84,9 @@ export function buildProjectIngestionProgress(
     discoveryText: !valid ? '等待服务器重新核对文件清单' : empty ? '扫描完成，目录为空' : known && snapshot.totalFiles === 0
       ? `扫描完成，本轮没有待接入文件；已按规则排除 ${snapshot.excludedFiles.toLocaleString('zh-CN')} 个`
       : known ? '文件清单已确定'
-      : `正在发现文件，已发现 ${snapshot.discoveredFiles.toLocaleString('zh-CN')} 个`
+      : snapshot.state === 'RUNNING' && !stale
+        ? `正在清点目录，已发现 ${snapshot.discoveredFiles.toLocaleString('zh-CN')} 个条目`
+        : `已发现 ${snapshot.discoveredFiles.toLocaleString('zh-CN')} 个目录条目，文件清单尚未确定`
   };
 }
 

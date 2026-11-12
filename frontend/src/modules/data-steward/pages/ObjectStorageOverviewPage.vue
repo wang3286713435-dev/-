@@ -4,12 +4,11 @@
       <div>
         <span class="object-console__eyebrow">资产治理</span>
         <h1>对象存储</h1>
-        <p>查看已收录文件的对象化进度与后台运行状态。</p>
+        <p>查看各项目文件的清点、校验与入库进度。</p>
       </div>
       <div class="object-console__header-actions">
         <span v-if="refreshing" class="object-console__refreshing">正在更新</span>
         <el-button v-if="isSuperAdmin" :icon="FolderOpened" @click="nasPanelVisible = true">NAS 项目</el-button>
-        <el-button v-if="isSuperAdmin" text @click="maintenanceVisible = true">高级管理</el-button>
         <el-button v-if="canManage" text @click="openDiagnostics">高级诊断</el-button>
         <el-button :icon="Refresh" :loading="refreshing" @click="refresh">刷新</el-button>
       </div>
@@ -21,158 +20,138 @@
       <ProjectIngestionBatchProgress v-else-if="ingestionProjectsLoaded" :projects="ingestionProjects" @manage="openProject" />
     </section>
 
-    <el-alert
-      v-if="loadState === 'error'"
-      :title="loadError || '对象化状态暂时无法加载'"
-      type="error"
-      :closable="false"
-      show-icon
-    >
-      <template #default>
-        <el-button text type="primary" @click="refresh">重新加载</el-button>
+    <details class="object-console__legacy" @toggle="onLegacyToggle">
+      <summary>高级历史统计（旧任务）</summary>
+      <p class="object-console__legacy-note">此处仅展示旧对象化任务及历史台账，不代表上方项目接入任务的运行状态。新项目请以上方进度为准。</p>
+      <template v-if="legacyVisible">
+        <el-button text :loading="legacyRefreshing" @click="loadLegacyHistory">刷新历史统计</el-button>
+        <el-alert
+          v-if="loadState === 'error'"
+          :title="loadError || '对象化状态暂时无法加载'"
+          type="error"
+          :closable="false"
+          show-icon
+        >
+          <template #default>
+            <el-button text type="primary" @click="loadLegacyHistory">重新加载</el-button>
+          </template>
+        </el-alert>
+
+        <div v-if="loadState === 'loading' && !hasSnapshot" class="object-console__loading">
+          <el-skeleton :rows="8" animated />
+        </div>
+
+        <template v-else-if="hasSnapshot">
+          <section class="object-console__status-band">
+            <div class="object-console__state">
+              <span class="object-console__state-dot" :class="`is-${stateTone}`" aria-hidden="true"></span>
+              <div>
+                <span>旧任务状态</span>
+                <strong>{{ stateLabel }}</strong>
+                <small>{{ stateDescription }}</small>
+              </div>
+            </div>
+            <div class="object-console__progress">
+              <div>
+                <span>已收录文件对象化率</span>
+                <strong>{{ formatPercent(overallRate) }}%</strong>
+              </div>
+              <el-progress :percentage="overallRate" :stroke-width="10" :show-text="false" />
+            </div>
+
+          </section>
+
+          <section class="object-console__metrics" aria-label="对象化概览">
+            <article>
+              <span>已对象化</span>
+              <strong>{{ formatCount(summary.objectStoredFiles) }}</strong>
+            </article>
+            <article>
+              <span>待对象化</span>
+              <strong>{{ formatCount(summary.pendingFiles) }}</strong>
+            </article>
+            <article>
+              <span>失败池</span>
+              <strong>{{ formatCount(summary.failurePoolFiles) }}</strong>
+            </article>
+            <article>
+              <span>待治理</span>
+              <strong>{{ formatCount(summary.governanceItemCount) }}</strong>
+            </article>
+          </section>
+
+          <section class="object-console__runtime">
+            <div>
+              <span>当前项目</span>
+              <strong>{{ projectLabel(autopilot?.currentProject) }}</strong>
+              <small>{{ currentTaskLabel }}</small>
+            </div>
+            <div>
+              <span>下一项目</span>
+              <strong>{{ projectLabel(autopilot?.nextProject) }}</strong>
+              <small>{{ nextProjectHint }}</small>
+            </div>
+            <div>
+              <span>最近心跳</span>
+              <strong>{{ formatDate(autopilot?.lastHeartbeatAt) }}</strong>
+              <small>{{ recentHourLabel }}</small>
+            </div>
+            <div>
+              <span>动态预计剩余</span>
+              <strong>{{ formatDuration(autopilot?.recentHour?.estimatedRemainingSeconds) }}</strong>
+              <small>随处理速度持续更新</small>
+            </div>
+          </section>
+
+          <section class="object-console__projects">
+            <header>
+              <div>
+                <h2>已收录文件统计</h2>
+                <span>{{ projectRows.length }} 个已收录项目</span>
+              </div>
+              <el-button text type="primary" @click="openQuality">查看待治理问题</el-button>
+            </header>
+            <el-table :data="projectRows" row-key="projectId" empty-text="暂无项目数据">
+              <el-table-column label="项目" min-width="220">
+                <template #default="{ row }">
+                  <div class="object-console__project-name">
+                    <strong>{{ row.projectName }}</strong>
+                    <span>{{ row.projectCode }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="130">
+                <template #default="{ row }">
+                  <el-tag :type="projectStatusTone(row.status)" effect="plain">
+                    {{ projectStatusLabel(row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="文件" width="110" align="right">
+                <template #default="{ row }">{{ formatCount(row.totalFiles) }}</template>
+              </el-table-column>
+              <el-table-column label="已对象化" width="120" align="right">
+                <template #default="{ row }">{{ formatCount(row.objectStoredFiles) }}</template>
+              </el-table-column>
+              <el-table-column label="待对象化" width="120" align="right">
+                <template #default="{ row }">{{ formatCount(row.pendingFiles) }}</template>
+              </el-table-column>
+              <el-table-column label="失败 / 治理" width="130" align="right">
+                <template #default="{ row }">{{ formatCount(row.failureFiles) }} / {{ formatCount(row.governanceFiles) }}</template>
+              </el-table-column>
+              <el-table-column label="进度" min-width="180">
+                <template #default="{ row }">
+                  <div class="object-console__row-progress">
+                    <el-progress :percentage="row.rate" :stroke-width="7" :show-text="false" />
+                    <span>{{ formatPercent(row.rate) }}%</span>
+                  </div>
+                </template>
+              </el-table-column>
+            </el-table>
+          </section>
+        </template>
       </template>
-    </el-alert>
-
-    <div v-if="loadState === 'loading' && !hasSnapshot" class="object-console__loading">
-      <el-skeleton :rows="8" animated />
-    </div>
-
-    <template v-else-if="hasSnapshot">
-      <section class="object-console__status-band">
-        <div class="object-console__state">
-          <span class="object-console__state-dot" :class="`is-${stateTone}`" aria-hidden="true"></span>
-          <div>
-            <span>当前状态</span>
-            <strong>{{ stateLabel }}</strong>
-            <small>{{ stateDescription }}</small>
-          </div>
-        </div>
-        <div class="object-console__progress">
-          <div>
-            <span>已收录文件对象化率</span>
-            <strong>{{ formatPercent(overallRate) }}%</strong>
-          </div>
-          <el-progress :percentage="overallRate" :stroke-width="10" :show-text="false" />
-        </div>
-        <div v-if="canManage" class="object-console__controls">
-          <el-button
-            v-if="configuredStatus === 'STOPPED'"
-            type="primary"
-            :loading="actionLoading"
-            @click="runAction('start')"
-          >
-            开始
-          </el-button>
-          <el-button
-            v-if="configuredStatus === 'RUNNING'"
-            :loading="actionLoading"
-            @click="runAction('pause')"
-          >
-            暂停
-          </el-button>
-          <el-button
-            v-if="configuredStatus === 'PAUSED'"
-            type="primary"
-            :loading="actionLoading"
-            @click="runAction('resume')"
-          >
-            继续
-          </el-button>
-        </div>
-      </section>
-
-      <section class="object-console__metrics" aria-label="对象化概览">
-        <article>
-          <span>已对象化</span>
-          <strong>{{ formatCount(summary.objectStoredFiles) }}</strong>
-        </article>
-        <article>
-          <span>待对象化</span>
-          <strong>{{ formatCount(summary.pendingFiles) }}</strong>
-        </article>
-        <article>
-          <span>失败池</span>
-          <strong>{{ formatCount(summary.failurePoolFiles) }}</strong>
-        </article>
-        <article>
-          <span>待治理</span>
-          <strong>{{ formatCount(summary.governanceItemCount) }}</strong>
-        </article>
-      </section>
-
-      <section class="object-console__runtime">
-        <div>
-          <span>当前项目</span>
-          <strong>{{ projectLabel(autopilot?.currentProject) }}</strong>
-          <small>{{ currentTaskLabel }}</small>
-        </div>
-        <div>
-          <span>下一项目</span>
-          <strong>{{ projectLabel(autopilot?.nextProject) }}</strong>
-          <small>{{ nextProjectHint }}</small>
-        </div>
-        <div>
-          <span>最近心跳</span>
-          <strong>{{ formatDate(autopilot?.lastHeartbeatAt) }}</strong>
-          <small>{{ recentHourLabel }}</small>
-        </div>
-        <div>
-          <span>动态预计剩余</span>
-          <strong>{{ formatDuration(autopilot?.recentHour?.estimatedRemainingSeconds) }}</strong>
-          <small>随处理速度持续更新</small>
-        </div>
-      </section>
-
-      <section class="object-console__projects">
-        <header>
-          <div>
-            <h2>已收录文件统计</h2>
-            <span>{{ projectRows.length }} 个已收录项目</span>
-          </div>
-          <el-button text type="primary" @click="openQuality">查看待治理问题</el-button>
-        </header>
-        <el-table :data="projectRows" row-key="projectId" empty-text="暂无项目数据">
-          <el-table-column label="项目" min-width="220">
-            <template #default="{ row }">
-              <div class="object-console__project-name">
-                <strong>{{ row.projectName }}</strong>
-                <span>{{ row.projectCode }}</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="130">
-            <template #default="{ row }">
-              <el-tag :type="projectStatusTone(row.status)" effect="plain">
-                {{ projectStatusLabel(row.status) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="文件" width="110" align="right">
-            <template #default="{ row }">{{ formatCount(row.totalFiles) }}</template>
-          </el-table-column>
-          <el-table-column label="已对象化" width="120" align="right">
-            <template #default="{ row }">{{ formatCount(row.objectStoredFiles) }}</template>
-          </el-table-column>
-          <el-table-column label="待对象化" width="120" align="right">
-            <template #default="{ row }">{{ formatCount(row.pendingFiles) }}</template>
-          </el-table-column>
-          <el-table-column label="失败 / 治理" width="130" align="right">
-            <template #default="{ row }">{{ formatCount(row.failureFiles) }} / {{ formatCount(row.governanceFiles) }}</template>
-          </el-table-column>
-          <el-table-column label="进度" min-width="180">
-            <template #default="{ row }">
-              <div class="object-console__row-progress">
-                <el-progress :percentage="row.rate" :stroke-width="7" :show-text="false" />
-                <span>{{ formatPercent(row.rate) }}%</span>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </section>
-    </template>
-    <el-drawer v-model="maintenanceVisible" title="对象存储高级管理" size="min(640px, 100vw)" destroy-on-close>
-      <FileMaintenancePanel v-if="maintenanceVisible && isSuperAdmin" :key="authStore.currentUser?.userId" />
-    </el-drawer>
+    </details>
     <el-drawer v-model="nasPanelVisible" title="NAS 项目初始化" size="min(1100px, 100vw)" destroy-on-close>
       <NasProjectInitializationPanel v-if="nasPanelVisible && isSuperAdmin" auto-discover @run-started="refresh" />
     </el-drawer>
@@ -182,16 +161,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { FolderOpened, Refresh } from '@element-plus/icons-vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRouter } from 'vue-router';
 
 import {
   fetchAssetProjects,
   fetchStorageObjectificationAutopilotStatus,
   fetchStorageObjectificationCoverage,
-  pauseStorageObjectificationAutopilot,
-  resumeStorageObjectificationAutopilot,
-  startStorageObjectificationAutopilot,
   type ProjectStorageObjectificationCoverage,
   type StorageObjectificationAutopilotProject,
   type StorageObjectificationAutopilotStatus,
@@ -199,16 +174,13 @@ import {
 } from '@/modules/data-steward/api/dataSteward';
 import {
   readStorageOverviewSnapshot,
-  writeStorageOverviewSnapshot,
-  type StorageOverviewSnapshot
+  writeStorageOverviewSnapshot
 } from '@/modules/data-steward/state/viewSnapshots';
 import { useAuthStore } from '@/stores/auth';
-import FileMaintenancePanel from '@/modules/data-steward/components/FileMaintenancePanel.vue';
 import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
 import ProjectIngestionBatchProgress from '@/modules/data-steward/components/ProjectIngestionBatchProgress.vue';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
-type AutopilotAction = 'start' | 'pause' | 'resume';
 
 interface ProjectRow {
   projectId: number;
@@ -225,18 +197,16 @@ interface ProjectRow {
 
 const authStore = useAuthStore();
 const nasPanelVisible = ref(false);
-const maintenanceVisible = ref(false);
 const isSuperAdmin = computed(() => (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN'));
 const router = useRouter();
-const cachedStorageSnapshot: StorageOverviewSnapshot | null = readStorageOverviewSnapshot(
-  authStore.currentUser?.userId
-);
-const coverage = ref<StorageObjectificationCoverageReport | null>(cachedStorageSnapshot?.coverage ?? null);
-const autopilot = ref<StorageObjectificationAutopilotStatus | null>(cachedStorageSnapshot?.autopilot ?? null);
-const loadState = ref<LoadState>(cachedStorageSnapshot ? 'ready' : 'idle');
+const coverage = ref<StorageObjectificationCoverageReport | null>(null);
+const autopilot = ref<StorageObjectificationAutopilotStatus | null>(null);
+const loadState = ref<LoadState>('idle');
+const legacyVisible = ref(false);
+const legacyRefreshing = ref(false);
+let legacyInitialized = false;
 const loadError = ref('');
 const refreshing = ref(false);
-const actionLoading = ref(false);
 const ingestionProjects = ref<Array<{ projectId: number; projectName: string }>>([]);
 const ingestionProjectsLoaded = ref(false);
 const ingestionProjectsError = ref('');
@@ -247,11 +217,11 @@ function openProject(projectId: number) {
 
 const permissions = computed(() => authStore.currentUser?.permissions ?? []);
 const canManage = computed(() => (
-  permissions.value.includes('CORE_USER_MANAGE')
+  isSuperAdmin.value
+  || permissions.value.includes('CORE_USER_MANAGE')
   || permissions.value.includes('CORE_PROJECT_ROLE_MANAGE')
 ));
 const hasSnapshot = computed(() => Boolean(coverage.value || autopilot.value));
-const configuredStatus = computed(() => autopilot.value?.configuredStatus ?? 'STOPPED');
 const overallRate = computed(() => clampPercent(
   coverage.value?.summary.overallObjectificationRate
   ?? autopilot.value?.objectificationCoverageRate
@@ -284,7 +254,7 @@ const stateDescription = computed(() => {
   if (autopilot.value?.lastOutcomeMessage) return autopilot.value.lastOutcomeMessage;
   if (autopilot.value?.currentTask) return `正在处理 ${autopilot.value.currentTask.fileName}`;
   if (autopilot.value?.configuredStatus === 'RUNNING') return '等待下一个符合条件的文件任务';
-  return '后台对象化未在推进';
+  return '旧对象化任务未启动；新项目接入进度见上方';
 });
 const currentTaskLabel = computed(() => {
   const task = autopilot.value?.currentTask;
@@ -323,87 +293,50 @@ onMounted(refresh);
 
 async function refresh() {
   if (refreshing.value) return;
-  if (!hasSnapshot.value) loadState.value = 'loading';
   refreshing.value = true;
+  try {
+    const projects = await fetchAssetProjects();
+    ingestionProjects.value = projects.map(project => ({ projectId: project.projectId, projectName: project.name }));
+    ingestionProjectsLoaded.value = true;
+    ingestionProjectsError.value = '';
+  } catch (error) {
+    ingestionProjectsError.value = '项目列表暂时无法更新，请重试';
+    const failure = error as { status?: number; response?: { status?: number } } | null;
+    const status = failure?.status ?? failure?.response?.status;
+    if (status === 401 || status === 403) { ingestionProjects.value = []; ingestionProjectsLoaded.value = false; }
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+async function onLegacyToggle(event: Event) {
+  legacyVisible.value = (event.currentTarget as HTMLDetailsElement).open;
+  if (legacyVisible.value) await loadLegacyHistory();
+}
+
+async function loadLegacyHistory() {
+  if (!legacyVisible.value || legacyRefreshing.value) return;
+  if (!legacyInitialized) {
+    legacyInitialized = true;
+    const cached = readStorageOverviewSnapshot(authStore.currentUser?.userId);
+    coverage.value = cached?.coverage ?? null;
+    autopilot.value = cached?.autopilot ?? null;
+  }
+  if (!hasSnapshot.value) loadState.value = 'loading';
+  legacyRefreshing.value = true;
   loadError.value = '';
   const requests: Array<Promise<unknown>> = [fetchStorageObjectificationCoverage()];
   if (canManage.value) requests.push(fetchStorageObjectificationAutopilotStatus());
-  const projectsIndex = requests.length;
-  requests.push(fetchAssetProjects());
   const results = await Promise.allSettled(requests);
-  const nextCoverage = results[0];
-  const nextAutopilot = canManage.value ? results[1] : null;
-  const nextProjects = results[projectsIndex];
-  if (nextProjects?.status === 'fulfilled') {
-    ingestionProjects.value = (nextProjects.value as Awaited<ReturnType<typeof fetchAssetProjects>>)
-      .map(project => ({ projectId: project.projectId, projectName: project.name }));
-    ingestionProjectsLoaded.value = true;
-    ingestionProjectsError.value = '';
-  } else {
-    ingestionProjectsError.value = '项目列表暂时无法更新，请重试';
-    const status = nextProjects?.status === 'rejected' ? nextProjects.reason?.status ?? nextProjects.reason?.response?.status : undefined;
-    if (status === 401 || status === 403) { ingestionProjects.value = []; ingestionProjectsLoaded.value = false; }
-  }
-
-  if (nextCoverage?.status === 'fulfilled') coverage.value = nextCoverage.value as StorageObjectificationCoverageReport;
-  if (nextAutopilot?.status === 'fulfilled') autopilot.value = nextAutopilot.value as StorageObjectificationAutopilotStatus;
-
-  const errors = results
-    .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-    .map((result) => errorMessage(result.reason, '状态加载失败'));
-
+  if (results[0]?.status === 'fulfilled') coverage.value = results[0].value as StorageObjectificationCoverageReport;
+  if (results[1]?.status === 'fulfilled') autopilot.value = results[1].value as StorageObjectificationAutopilotStatus;
+  const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
   if (hasSnapshot.value) {
-    writeStorageOverviewSnapshot(authStore.currentUser?.userId, {
-      coverage: coverage.value,
-      autopilot: autopilot.value,
-      savedAt: Date.now()
-    });
-    loadState.value = 'ready';
-    if (errors.length) loadError.value = errors[0];
-  } else {
-    loadError.value = errors[0] ?? '对象化状态暂时无法加载';
-    loadState.value = 'error';
+    writeStorageOverviewSnapshot(authStore.currentUser?.userId, { coverage: coverage.value, autopilot: autopilot.value, savedAt: Date.now() });
   }
-  refreshing.value = false;
-}
-
-async function runAction(action: AutopilotAction) {
-  if (!canManage.value) return;
-  const copy = {
-    start: ['开启自动对象化？', '平台将继续按项目顺序处理符合条件的文件。'],
-    pause: ['暂停自动对象化？', '当前结果会保留，后台不再创建新的项目任务。'],
-    resume: ['继续自动对象化？', '平台将从持久化队列继续推进。']
-  } as const;
-  try {
-    await ElMessageBox.confirm(copy[action][1], copy[action][0], {
-      type: 'warning',
-      confirmButtonText: '确认',
-      cancelButtonText: '取消'
-    });
-  } catch {
-    return;
-  }
-
-  actionLoading.value = true;
-  try {
-    const result = action === 'start'
-      ? await startStorageObjectificationAutopilot()
-      : action === 'pause'
-        ? await pauseStorageObjectificationAutopilot()
-        : await resumeStorageObjectificationAutopilot();
-    autopilot.value = result;
-    writeStorageOverviewSnapshot(authStore.currentUser?.userId, {
-      coverage: coverage.value,
-      autopilot: result,
-      savedAt: Date.now()
-    });
-    ElMessage.success(action === 'pause' ? '自动对象化已暂停' : '自动对象化已开始');
-    await refresh();
-  } catch (error) {
-    ElMessage.error(errorMessage(error, '操作失败'));
-  } finally {
-    actionLoading.value = false;
-  }
+  loadError.value = errors.length ? errorMessage(errors[0].reason, '历史统计暂时无法加载') : '';
+  loadState.value = errors.length || !hasSnapshot.value ? 'error' : 'ready';
+  legacyRefreshing.value = false;
 }
 
 function coverageProjectRow(project: ProjectStorageObjectificationCoverage): ProjectRow {
@@ -549,6 +482,11 @@ function errorMessage(error: unknown, fallback: string) {
   font-size: 12px;
 }
 
+.object-console__legacy { min-width: 0; border-top: 1px solid var(--el-border-color-lighter); padding-top: 12px; }
+.object-console__legacy > summary { cursor: pointer; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.8; }
+.object-console__legacy > summary:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 4px; }
+.object-console__legacy-note { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
+
 .object-console__loading {
   padding: 24px;
   border: 1px solid #dbe3ef;
@@ -558,7 +496,7 @@ function errorMessage(error: unknown, fallback: string) {
 
 .object-console__status-band {
   display: grid;
-  grid-template-columns: minmax(260px, 1.3fr) minmax(280px, 1fr) auto;
+  grid-template-columns: minmax(260px, 1.3fr) minmax(280px, 1fr);
   gap: 24px;
   padding: 20px;
   border: 1px solid #dbe3ef;
@@ -627,11 +565,6 @@ function errorMessage(error: unknown, fallback: string) {
   color: #172033;
   font-size: 24px;
   letter-spacing: 0;
-}
-
-.object-console__controls {
-  display: flex;
-  align-items: center;
 }
 
 .object-console__metrics,
@@ -730,11 +663,6 @@ function errorMessage(error: unknown, fallback: string) {
 @media (max-width: 1024px) {
   .object-console__status-band {
     grid-template-columns: minmax(0, 1fr) minmax(260px, 1fr);
-  }
-
-  .object-console__controls {
-    grid-column: 1 / -1;
-    justify-content: flex-end;
   }
 
   .object-console__metrics,

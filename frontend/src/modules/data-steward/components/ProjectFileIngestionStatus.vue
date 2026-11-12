@@ -30,6 +30,7 @@
     <p v-if="actionError" role="alert">{{ actionError }}</p>
     <section v-if="managed && state.projectHandle && state.canInitialize" aria-label="接入运行记录">
       <h3>运行记录</h3>
+      <p>记录按加载时点显示，可刷新查看最新状态。</p>
       <el-button text :loading="history.state.busy" @click="history.refresh">刷新记录</el-button>
       <p v-if="history.state.error" role="status">{{ history.state.error }}</p>
       <el-table :data="history.state.items" empty-text="暂无运行记录">

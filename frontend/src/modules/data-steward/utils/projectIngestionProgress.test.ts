@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 
 import { buildProjectIngestionProgress, type ProjectIngestionSnapshot } from './projectIngestionProgress';
 
@@ -14,6 +15,39 @@ function snapshot(overrides: Partial<ProjectIngestionSnapshot> = {}): ProjectIng
     ...overrides
   };
 }
+
+test('compact project progress keeps the actual phase and update time visible', () => {
+  const source = readFileSync(new URL('../components/ProjectIngestionProgress.vue', import.meta.url), 'utf8');
+  const footer = source.match(/<footer\b[^>]*>/)?.[0];
+  assert.ok(footer);
+  assert.doesNotMatch(footer, /compact/);
+  assert.match(source, /DISCOVER:\s*'清点并校验目录'/);
+  assert.match(source, /INVENTORY:\s*'清点并校验目录'/);
+  assert.match(source, /RECONCILE:\s*'登记目录与文件'/);
+});
+
+test('a queued scan with measured progress waits to continue rather than pretending it never started', () => {
+  const view = buildProjectIngestionProgress(snapshot({ state: 'QUEUED', phase: 'INVENTORY', discoveredFiles: 5992 }));
+  assert.equal(view.stateLabel, '等待继续处理');
+  assert.equal(view.discoveryText, '已发现 5,992 个目录条目，文件清单尚未确定');
+  assert.equal(view.files.percentage, null);
+  assert.match(view.inventoryNotice, /先清点并校验目录，再上传到对象存储/);
+  assert.equal(buildProjectIngestionProgress(snapshot({ state: 'QUEUED', discoveredFiles: 0,
+    discoveredBytes: 0, waitingFiles: 0, excludedFiles: 0 })).stateLabel, '等待接入');
+});
+
+test('nonrunning and stale scans retain observed entries without claiming active discovery', () => {
+  for (const state of ['QUEUED', 'PAUSED', 'PAUSING', 'FAILED', 'CANCELLED', 'BLOCKED']) {
+    const view = buildProjectIngestionProgress(snapshot({ state }));
+    assert.equal(view.discoveryText, '已发现 12 个目录条目，文件清单尚未确定');
+    assert.equal(view.files.percentage, null);
+    assert.equal(view.completed, false);
+  }
+  assert.equal(buildProjectIngestionProgress(snapshot(), { stale: true }).discoveryText,
+    '已发现 12 个目录条目，文件清单尚未确定');
+  const complete = buildProjectIngestionProgress(snapshot({ discoveryComplete: true, totalFiles: 12, totalBytes: 8192 }));
+  assert.equal(complete.inventoryNotice, '');
+});
 
 test('deferred reasons explain capacity and resource waits without presenting them as content failures', () => {
   const view = buildProjectIngestionProgress(snapshot({ waitingFiles: 0, deferred: {
@@ -51,7 +85,7 @@ test('discovery with an unknown denominator never presents a percentage or compl
   assert.equal(view.files.percentageLabel, '总量待确认');
   assert.equal(view.bytes.percentage, null);
   assert.equal(view.completed, false);
-  assert.equal(view.discoveryText, '正在发现文件，已发现 12 个');
+  assert.equal(view.discoveryText, '正在清点目录，已发现 12 个条目');
 });
 
 test('known totals use only verified files and bytes, keeping failed items in the denominator', () => {

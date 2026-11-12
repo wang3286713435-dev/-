@@ -18,6 +18,7 @@
       {{ view.notice }}
     </p>
     <p class="project-ingestion-progress__discovery">{{ view.discoveryText }}</p>
+    <p v-if="view.inventoryNotice" class="project-ingestion-progress__inventory-note">{{ view.inventoryNotice }}</p>
 
     <div class="project-ingestion-progress__measures">
       <div class="project-ingestion-progress__measure">
@@ -82,7 +83,7 @@
     </div>
 
     <p v-if="snapshot.lastError" class="project-ingestion-progress__error">{{ snapshot.lastError }}</p>
-    <footer v-if="!compact" class="project-ingestion-progress__footer">
+    <footer class="project-ingestion-progress__footer">
       <span v-if="phaseLabel">{{ phaseLabel }}</span>
       <time v-if="updatedAtLabel" :datetime="snapshot.updatedAt || undefined">更新于 {{ updatedAtLabel }}</time>
       <span v-else>更新时间待确认</span>
@@ -110,9 +111,9 @@ const view = computed(() => buildProjectIngestionProgress(props.snapshot, {
 }));
 
 const phaseLabels: Record<string, string> = {
-  QUEUED: '等待后台开始', DISCOVERING: '发现项目文件', INVENTORY: '发现项目文件',
+  QUEUED: '等待后台开始', DISCOVER: '清点并校验目录', DISCOVERING: '清点并校验目录', INVENTORY: '清点并校验目录',
   STABILIZE: '等待源文件稳定', WAITING_SOURCE_STABILITY: '等待源文件稳定',
-  RECONCILE: '核对文件清单', OBJECTIFYING: '存入对象存储', OBJECTIFY: '存入对象存储',
+  RECONCILE: '登记目录与文件', OBJECTIFYING: '存入对象存储', OBJECTIFY: '存入对象存储',
   VERIFYING: '核对入库结果', VERIFY: '核对入库结果', COMPLETED: '本轮接入结束',
   HEALTHY: '本轮接入结束'
 };
@@ -151,6 +152,7 @@ function count(value: number): string {
 
 .project-ingestion-progress__header > strong { margin-right: auto; font-size: 1rem; }
 .project-ingestion-progress__discovery { margin: 0.75rem 0; color: var(--el-text-color-regular); }
+.project-ingestion-progress__inventory-note { margin: 0.5rem 0; color: var(--el-text-color-secondary); font-size: 0.8125rem; line-height: 1.6; }
 .project-ingestion-progress__bytes { margin: 0.5rem 0 0; color: var(--el-text-color-regular); font-size: 0.8125rem; }
 .project-ingestion-progress__measures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
 .project-ingestion-progress__measure { min-width: 0; }

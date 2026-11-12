@@ -70,7 +70,7 @@ test('real SFC recovery mode has no allowed action and role revocation hides con
     view.auth.currentUser.systemRoleCodes = ['EMPLOYEE']; await view.settle(); assert.equal(view.button('恢复文件处理'), undefined);
   } finally { view.app.unmount(); }
 });
-test('compiled page keeps management outside summary/loading branches', () => {
+test('compiled overview does not expose disabled maintenance or legacy worker commands', () => {
   const page = readFileSync(new URL('../../src/modules/data-steward/pages/ObjectStorageOverviewPage.vue', import.meta.url), 'utf8');
   const ast = parse(page).descriptor.template?.ast;
   assert.ok(ast);
@@ -85,9 +85,9 @@ test('compiled page keeps management outside summary/loading branches', () => {
     for (const child of n.children ?? []) visit(child, chain);
   }
   visit(ast);
-  assert.deepEqual(found.entry, [['isSuperAdmin']]);
-  assert.deepEqual(found.panel, [['maintenanceVisible && isSuperAdmin']]);
-  assert.match(page, /runAction\('pause'\)/); // Existing autopilot remains its own command.
+  assert.deepEqual(found.entry, []);
+  assert.deepEqual(found.panel, []);
+  assert.doesNotMatch(page, /runAction\(|startStorageObjectificationAutopilot|pauseStorageObjectificationAutopilot|resumeStorageObjectificationAutopilot/);
 });
 
 test('changing administrator during confirmation cannot carry the old confirmation to a new identity', async () => {
