@@ -87,8 +87,12 @@ public final class NasProjectIntakeProcessor {
 
     private void process(NasInitializationLease initial) {
         var current=new java.util.concurrent.atomic.AtomicReference<>(initial);
+        var diagnosticPhase=new java.util.concurrent.atomic.AtomicReference<NasInitializationPhase>();
         try {
-            var context=withLease(initial,(root,run)->new Context(root,run.phase(),mappings.requireById(root.mappingId())));
+            var context=withLease(initial,(root,run)-> {
+                diagnosticPhase.set(run.phase());
+                return new Context(root,run.phase(),mappings.requireById(root.mappingId()));
+            });
             long epoch=inventory.epoch(initial.runHandle());
             AdmittedRoot admitted=source(()->scanner.admitWorkerRoot(Path.of(context.mapping.nasPath()),context.root.identity(),
                 initial.runHandle()+":"+context.root.latestGeneration()+":"+epoch));
@@ -204,7 +208,8 @@ public final class NasProjectIntakeProcessor {
         } catch(Exception failure) {
             var lease=current.get();
             String code=failure instanceof BusinessException business?business.getCode():"NAS_INTAKE_PROCESSING_FAILED";
-            LOG.warn("NAS intake quantum stopped run={} code={}",lease.runHandle(),code);
+            LOG.warn("NAS intake quantum stopped run={} code={} phase={} diagnostic={}",lease.runHandle(),code,
+                diagnosticPhase.get()==null?"CONTEXT":diagnosticPhase.get().name(),NasIntakeFailureDiagnostic.summarize(failure));
             boolean temporary=Set.of("NAS_INITIALIZATION_SOURCE_BUSY","NAS_INITIALIZATION_SOURCE_TIMEOUT","NAS_INITIALIZATION_SOURCE_UNAVAILABLE",
                 "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY").contains(code);
             try {withLease(lease,(root,run)->{
