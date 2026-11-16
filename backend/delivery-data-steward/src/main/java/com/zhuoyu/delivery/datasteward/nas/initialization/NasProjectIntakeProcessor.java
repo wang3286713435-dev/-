@@ -17,11 +17,16 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.transaction.TransactionSystemException;
 
 /** One bounded quantum. A fresh instance/JVM resumes the same private inventory and canonical records. */
 public final class NasProjectIntakeProcessor {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(NasProjectIntakeProcessor.class);
     private static final ScheduledThreadPoolExecutor HEARTBEATS=heartbeats();
+    private static final String LEASE_CHECK_TIMEOUT = "NAS_INTAKE_LEASE_CHECK_TIMEOUT";
     private final NasInitializationApplicationService initialization;
     private final NasInitializationRepository runs;
     private final NasIntakeInventoryRepository inventory;
@@ -89,7 +94,7 @@ public final class NasProjectIntakeProcessor {
         var current=new java.util.concurrent.atomic.AtomicReference<>(initial);
         var diagnosticPhase=new java.util.concurrent.atomic.AtomicReference<NasInitializationPhase>();
         try {
-            var context=withLease(initial,(root,run)-> {
+            var context=withPreflightLease(initial,(root,run)-> {
                 diagnosticPhase.set(run.phase());
                 return new Context(root,run.phase(),mappings.requireById(root.mappingId()));
             });
@@ -211,7 +216,8 @@ public final class NasProjectIntakeProcessor {
             LOG.warn("NAS intake quantum stopped run={} code={} phase={} diagnostic={}",lease.runHandle(),code,
                 diagnosticPhase.get()==null?"CONTEXT":diagnosticPhase.get().name(),NasIntakeFailureDiagnostic.summarize(failure));
             boolean temporary=Set.of("NAS_INITIALIZATION_SOURCE_BUSY","NAS_INITIALIZATION_SOURCE_TIMEOUT","NAS_INITIALIZATION_SOURCE_UNAVAILABLE",
-                "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY").contains(code);
+                "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY",
+                LEASE_CHECK_TIMEOUT).contains(code);
             try {withLease(lease,(root,run)->{
                 inventory.failure(lease.runHandle(),code,temporary);
                 if(temporary){runs.delay(lease,30);runs.yield(lease);}else runs.fail(lease);
@@ -223,7 +229,7 @@ public final class NasProjectIntakeProcessor {
 
     ResumableNasInventoryReader prepareMetadata(NasInitializationLease lease,AdmittedRoot admitted,long project) {
         if(metadata==null)return reader; // Compatible legacy wiring; production always configures this boundary.
-        var outcome=withLease(lease,(root,run)-> {
+        var outcome=withPreflightLease(lease,(root,run)-> {
             var intent=metadata.lock(project,root.identity());
             if(intent==null)return new MetadataOutcome(null,null,null);
             try {
@@ -316,6 +322,25 @@ public final class NasProjectIntakeProcessor {
     private <T> T withLease(NasInitializationLease lease,
         java.util.function.BiFunction<NasInitializationRepository.Root,NasInitializationRun,T> action) {
         try(var work=gate.open(FileWorkGate.Kind.NAS_SCAN)) {return initialization.withLease(lease,action);}
+    }
+
+    private <T> T withPreflightLease(NasInitializationLease lease,
+        BiFunction<NasInitializationRepository.Root, NasInitializationRun, T> action) {
+        var entered = new AtomicBoolean();
+        try {
+            return withLease(lease, (root, run) -> {
+                entered.set(true);
+                return action.apply(root, run);
+            });
+        } catch (RuntimeException failure) {
+            // Spring retains the application exception separately when rollback itself failed.
+            Throwable original = failure instanceof TransactionSystemException transaction
+                ? transaction.getApplicationException() : failure;
+            if (!entered.get() && original instanceof QueryTimeoutException) {
+                throw NasInitializationRepository.conflict(LEASE_CHECK_TIMEOUT);
+            }
+            throw failure;
+        }
     }
 
     private <T> T source(Callable<T> action) throws Exception {
