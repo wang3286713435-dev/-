@@ -74,6 +74,14 @@ public final class BoundedOfficeConverter {
             checkSignature(input, source.extension());
             Path profile = Files.createDirectories(workspace.resolve("profile/user"));
             Files.writeString(profile.resolve("registrymodifications.xcu"), PROFILE);
+            // The headless converter needs the macOS CJK fallback in /Library/Fonts.
+            Path fontConfig = workspace.resolve("fonts.conf");
+            Files.writeString(fontConfig, """
+                <fontconfig>
+                  <dir>/Library/Fonts</dir>
+                  <cachedir prefix="xdg">fontconfig</cachedir>
+                </fontconfig>
+                """);
             Path output = Files.createDirectory(workspace.resolve("output"));
             Path temporary = Files.createDirectory(workspace.resolve("tmp"));
             // Unix socket paths are limited to 104 bytes on macOS; keep only IPC in a short private directory.
@@ -88,6 +96,7 @@ public final class BoundedOfficeConverter {
             builder.environment().put("TMPDIR", temporary + "/");
             builder.environment().put("LANG", "en_US.UTF-8");
             builder.environment().put("SAL_USE_VCLPLUGIN", "svp");
+            builder.environment().put("FONTCONFIG_FILE", fontConfig.toString());
             process = builder.start();
             owned.add(process.toHandle());
             while (true) {

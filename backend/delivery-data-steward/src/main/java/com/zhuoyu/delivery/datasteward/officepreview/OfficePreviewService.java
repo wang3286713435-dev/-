@@ -36,7 +36,7 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
         PlatformTransactionManager transactions,
         @Value("${delivery.office-preview.executable:}") String executable,
         @Value("${delivery.office-preview.work-root:}") String workRoot,
-        @Value("${delivery.office-preview.engine-profile:libreoffice-26.8.2/pdf-v1}") String profile) {
+        @Value("${delivery.office-preview.engine-profile:libreoffice-26.8.2/pdf-v2}") String profile) {
         if (executable.isBlank() || workRoot.isBlank()) throw new IllegalArgumentException("Office engine and private work root are required");
         this.jdbc=jdbc; this.revisions=revisions; this.sources=sources; this.storage=storage; this.tasks=tasks;
         this.profile=profile;
