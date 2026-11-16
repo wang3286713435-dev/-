@@ -426,6 +426,11 @@ public class StorageService implements ObjectificationReadPort {
     }
 
     public StoredResource openStoredObject(Long storageObjectId, String fallbackContentType) {
+        return openStoredObject(storageObjectId, fallbackContentType, null);
+    }
+
+    private StoredResource openStoredObject(Long storageObjectId, String fallbackContentType,
+                                            ExactObjectVersion fixedVersion) {
         StorageReference reference = jdbcTemplate.query("""
             SELECT provider, bucket, object_key
             FROM data_storage_objects
@@ -441,6 +446,13 @@ public class StorageService implements ObjectificationReadPort {
         try {
             StatObjectResponse stat = provider.client().statObject(StatObjectArgs.builder()
                 .bucket(reference.bucket()).object(reference.objectKey()).build());
+            if (fixedVersion != null && fixedVersion.sizeBytes() != null && fixedVersion.sizeBytes() >= 0
+                && stat.size() != fixedVersion.sizeBytes()) {
+                if (stat.size() < 0 || !hasText(stat.etag()) || !hasText(stat.headers().get("x-amz-request-id"))) {
+                    throw fixedVersionReadUnavailable();
+                }
+                throw recordFixedVersionRepair(fixedVersion);
+            }
             verifyMinimalRange(
                 provider.client(), reference.bucket(), reference.objectKey(), stat.size());
             String contentType = hasText(stat.contentType()) ? stat.contentType()
@@ -451,7 +463,15 @@ public class StorageService implements ObjectificationReadPort {
                 contentType, stat.size(), reference.provider(), "OBJECT_STORED", "OBJECT_STORAGE",
                 false, "fallback_disabled", "OBJECT_READABLE", true,
                 "预览产物已通过受控对象存储入口读取。");
+        } catch (BusinessException exception) {
+            throw exception;
         } catch (Exception exception) {
+            if (fixedVersion != null) {
+                if (confirmedMissingObject(exception)) {
+                    throw recordFixedVersionRepair(fixedVersion);
+                }
+                throw fixedVersionReadUnavailable();
+            }
             throw new BusinessException("ASSET_OBJECT_NOT_READABLE",
                 "预览产物不存在或不可读取。", HttpStatus.PRECONDITION_FAILED);
         }
@@ -672,13 +692,43 @@ public class StorageService implements ObjectificationReadPort {
             throw new BusinessException("STORAGE_OBJECT_VERSION_CHECKSUM_MISMATCH",
                 "固定对象版本校验失败", HttpStatus.CONFLICT);
         }
-        try {
-            return openStoredObject(version.storageObjectId(),
-                hasText(version.contentType()) ? version.contentType() : fallbackContentType);
-        } catch (BusinessException exception) {
-            markObjectRepairRequired(version.objectVersionId());
-            throw objectBodyUnavailable();
+        return openStoredObject(version.storageObjectId(),
+            hasText(version.contentType()) ? version.contentType() : fallbackContentType, version);
+    }
+
+    private boolean confirmedMissingObject(Exception failure) {
+        if (!(failure instanceof ErrorResponseException response)
+            || response.response() == null || response.response().code() != 404
+            || response.errorResponse() == null) {
+            return false;
         }
+        var error = response.errorResponse();
+        // A generic gateway 404 can be translated to NoSuchKey by the S3 client.
+        if (!hasText(error.requestId()) && !hasText(response.response().header("x-amz-request-id"))) {
+            return false;
+        }
+        return "NoSuchKey".equals(error.code()) || "NoSuchObject".equals(error.code())
+            || "NoSuchVersion".equals(error.code());
+    }
+
+    private BusinessException recordFixedVersionRepair(ExactObjectVersion version) {
+        int changed = jdbcTemplate.update("""
+            UPDATE data_file_object_versions
+            SET storage_state = 'OBJECT_REPAIR_REQUIRED', migration_status = 'FAILED'
+            WHERE id = :objectVersionId AND storage_object_id = :storageObjectId
+              AND deleted = 0 AND storage_state = 'OBJECT_STORED'
+            """, new MapSqlParameterSource("objectVersionId", version.objectVersionId())
+            .addValue("storageObjectId", version.storageObjectId()));
+        if (changed == 0) {
+            return new BusinessException("STORAGE_OBJECT_VERSION_NOT_READABLE",
+                "固定对象版本状态已变更，请刷新后重试。", HttpStatus.CONFLICT);
+        }
+        return objectBodyUnavailable();
+    }
+
+    private static BusinessException fixedVersionReadUnavailable() {
+        return new BusinessException("STORAGE_OBJECT_READ_TEMPORARILY_UNAVAILABLE",
+            "暂时无法从对象存储读取文件，请稍后重试。", HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     private StoredResource openObjectReadable(
