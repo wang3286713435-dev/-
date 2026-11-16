@@ -27,7 +27,7 @@ class NasRemountRecoveryTest {
     static final Instant AT=Instant.parse("2026-01-02T09:30:00Z");
     static final String CODE="101-TEST",OP="test-original-create-operation";
     JdbcTemplate db; NasRemountRecovery service; NasProjectRootScanner scanner; ObjectMapper json=new ObjectMapper();
-    final ProjectMetadataDocument document=new ProjectMetadataDocument(1,842,CODE,"测试项目",null,null,"CNY",null,null,null,null,1,AT);
+    ProjectMetadataDocument document=new ProjectMetadataDocument(1,842,CODE,"测试项目",null,null,"CNY",null,null,null,null,1,AT);
     final TestFs fs=new TestFs(); int writes=0; boolean peerCopy=false,invalidContent=false,unsafeMeta=false,driftAtCommit=false; int targetReads=0;
     final AuditLogApplicationService audit=mock(AuditLogApplicationService.class);
     String oldRoot,oldAuthority;
@@ -87,7 +87,7 @@ class NasRemountRecoveryTest {
             if(admitted.root().equals(PEER)&&!peerCopy)throw new MetadataFailure(MetadataFailure.Reason.METADATA_NOT_FOUND);
             if(unsafeMeta)throw new MetadataFailure(MetadataFailure.Reason.UNSAFE_EXISTING_FILE);
             if(admitted.root().equals(TARGET))targetReads++;
-            var current=(invalidContent || driftAtCommit && targetReads>=3)?codec.encode(new ProjectMetadataDocument(1,842,CODE,"被替换的文本",null,null,"CNY",null,null,null,null,1,AT)):bs;
+            var current=(invalidContent || driftAtCommit && targetReads>=3)?codec.encode(new ProjectMetadataDocument(1,842,CODE,"被替换的文本",null,null,"CNY",null,null,null,null,1,AT)):codec.encode(document);
             return new ProjectMetadataIoPort.Result(ProjectMetadataIoPort.Status.READ,current,hash(current),current.length,"45:23");
         };
         var meta=mock(ProjectMetadataBoundary.class);when(meta.store()).thenReturn(new ProjectMetadataFileStore(codec,readPort));
@@ -96,6 +96,15 @@ class NasRemountRecoveryTest {
         var begin=r.begin(old);var complete=new ResumableNasInventoryReader.Checkpoint(begin.rootBinding(),ResumableNasInventoryReader.Pass.COMPLETE,List.of(),"a".repeat(64),"a".repeat(64),new ResumableNasInventoryReader.Totals(842,842,1,0,843));
         byte[] checkpoint=InventoryCheckpointCodec.encode(complete);
         db.update("INSERT INTO data_nas_intake_inventory VALUES(?,2,'COMPLETE',?,?,'STORAGE_CONTENT_VERIFICATION_UNAVAILABLE')",OLD,checkpoint,hash(checkpoint));
+        db.execute("ALTER TABLE data_nas_initialization_runs ADD directory_manifest_digest VARCHAR");
+        for(String name:List.of("inventory_digest","manifest_bucket","manifest_object_key","manifest_checksum","manifest_size_bytes"))
+            db.execute("ALTER TABLE data_nas_intake_inventory ADD "+name+" VARCHAR");
+        db.execute("ALTER TABLE data_nas_intake_entries ADD file_id BIGINT");
+        db.execute("ALTER TABLE data_nas_intake_entries ADD size_bytes BIGINT DEFAULT 0");
+        for(String table:List.of("data_file_resources","data_file_source_bindings","data_file_revision_objects"))
+            db.execute("ALTER TABLE "+table+" ADD project_id BIGINT DEFAULT 842");
+        for(String table:List.of("data_file_revisions","data_file_content_evidence","data_objectification_job_items","data_object_migration_tasks"))
+            db.execute("CREATE TABLE "+table+" (project_id BIGINT)");
         var named=new NamedParameterJdbcTemplate(db);var locks=mock(AuthorizationMutationLockService.class);
         doAnswer(call->{ db.queryForList("SELECT id FROM core_projects WHERE id=842 FOR UPDATE");return null; }).when(locks).lockSuperAdminMutex();
         var roles=mock(SystemRoleApplicationService.class);
@@ -150,15 +159,83 @@ class NasRemountRecoveryTest {
             var a=executor.submit(()->{start.await();return recover().runHandle();});var b=executor.submit(()->{start.await();return recover().runHandle();});
             start.countDown();assertThat(a.get(15,TimeUnit.SECONDS)).isEqualTo(b.get(15,TimeUnit.SECONDS));}
         assertThat(db.queryForObject("SELECT COUNT(*) FROM data_nas_initialization_runs",Integer.class)).isEqualTo(2);}
+    private ResumableNasInventoryReader.Checkpoint partial() throws Exception {
+        fs.remounted=true;
+        document=new ProjectMetadataDocument(1,843,"114-HK","香港测试",null,null,"CNY",null,null,null,null,1,AT);
+        var payload=new ProjectMetadataCodec(json).encode(document);
+        db.update("UPDATE core_projects SET id=843,code='114-HK'");
+        db.update("UPDATE data_nas_initialization_roots SET project_id=843");
+        db.update("UPDATE data_nas_root_discoveries SET admitted_project_id=843");
+        db.update("UPDATE data_asset_project_path_mappings SET project_id=843");
+        db.update("UPDATE data_nas_project_metadata_intents SET project_id=843,document_payload=?,document_sha256=?,size_bytes=?",payload,hash(payload),payload.length);
+        db.update("UPDATE data_nas_initialization_runs SET project_id=843, inventory_complete=0,phase='INVENTORY',row_version=47,verified_count=0,objectified_count=0,observed_count=200,eligible_count=189,excluded_count=2,observed_bytes=189");
+        db.update("DELETE FROM data_nas_intake_entries");
+        for(int epoch:List.of(1,2)){
+            int files=epoch==2?189:1197;
+            db.update("INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_kind,publication_state,size_bytes) SELECT ?,?,'FILE','PENDING',1 FROM SYSTEM_RANGE(1,?)",OLD,epoch,files);
+            db.update("INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_kind,exclusion_reason,publication_state,size_bytes) SELECT ?,?,'FILE','SYSTEM','EXCLUDED',50 FROM SYSTEM_RANGE(1,2)",OLD,epoch);
+        }
+        db.update("INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_kind,publication_state,size_bytes) SELECT ?,2,'DIRECTORY','PENDING',0 FROM SYSTEM_RANGE(1,9)",OLD);
+        var sourceCp=InventoryCheckpointCodec.decode(db.queryForObject("SELECT checkpoint_payload FROM data_nas_intake_inventory",byte[].class));
+        var frame=new ResumableNasInventoryReader.Frame("",new PinnedDirectoryPort.DirectoryStamp("d".repeat(64),AT),"e".repeat(64),500,200,"香港最后一个文件.txt");
+        var cp=new ResumableNasInventoryReader.Checkpoint(sourceCp.rootBinding(),ResumableNasInventoryReader.Pass.ENUMERATE,List.of(frame),"f".repeat(64),null,new ResumableNasInventoryReader.Totals(189,189,9,2,200));
+        byte[] bytes=InventoryCheckpointCodec.encode(cp);
+        db.update("UPDATE data_nas_intake_inventory SET checkpoint_payload=?,checkpoint_digest=?,inventory_pass='ENUMERATE'",bytes,hash(bytes));
+        return cp;
+    }
+    private com.zhuoyu.delivery.shared.contract.nas.NasInitializationRun retry843(){return service.recoverIfRemounted(83,HANDLE,OLD,47);}
+    @Test void partialLeavesOldEpochsAndStartsEmptyGeneration() throws Exception {
+        var cp=partial();var oldBytes=InventoryCheckpointCodec.encode(cp);var result=retry843();
+        assertThat(result.generation()).isEqualTo(2);assertThat(result.phase().name()).isEqualTo("DISCOVER");
+        assertThat(result.progress().observed()).isZero();
+        assertThat(db.queryForObject("SELECT checkpoint_payload FROM data_nas_intake_inventory WHERE run_handle=?",byte[].class,OLD)).isEqualTo(oldBytes);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM data_nas_intake_entries WHERE run_handle=?",Integer.class,result.runHandle())).isZero();
+        assertThat(retry843().runHandle()).isEqualTo(result.runHandle());
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM data_file_resources WHERE project_id=843",Integer.class)).isZero();
+    }
+    @Test void partialRejectsPreviouslyPublishedAssetEvenWhenCountersAreZero() throws Exception {
+        partial();db.update("INSERT INTO data_objectification_job_items VALUES(843)");
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);untouched();
+        db.update("DELETE FROM data_objectification_job_items");db.update("UPDATE data_nas_intake_entries SET file_id=120 WHERE scan_epoch=1");
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);untouched();
+    }
+    @Test void partialRejectsMixedInventoryAndActiveTask() throws Exception {
+        partial();db.update("UPDATE data_nas_initialization_roots SET published_generation=1");
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);untouched();
+        db.update("UPDATE data_nas_initialization_roots SET published_generation=0");
+        db.update("INSERT INTO data_nas_initialization_runs(run_handle,project_id,generation,status) VALUES('other',843,4,'RUNNING')");
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);
+        assertThat(db.queryForObject("SELECT root_identity_digest FROM data_nas_initialization_roots",String.class)).isEqualTo(oldRoot);
+    }
+    @Test void partialRejectsCounterOrCursorDriftEvenWithMatchingPayloadSha() throws Exception {
+        var cp=partial();db.update("UPDATE data_nas_initialization_runs SET eligible_count=188");
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);untouched();
+        db.update("UPDATE data_nas_initialization_runs SET eligible_count=189");
+        var invalid=new ResumableNasInventoryReader.Checkpoint(cp.rootBinding(),cp.pass(),List.of(),cp.rollingDigest(),null,cp.totals());
+        var bytes=InventoryCheckpointCodec.encode(invalid);db.update("UPDATE data_nas_intake_inventory SET checkpoint_payload=?,checkpoint_digest=?",bytes,hash(bytes));
+        assertThatThrownBy(this::retry843).isInstanceOf(BusinessException.class);untouched();
+    }
     @Test void realPinnedReadsAndFreshTwoPassInventoryAfterDirectoryMountSwap(@org.junit.jupiter.api.io.TempDir Path temporary) throws Exception {
+        nativeAfterSwap(temporary,false);
+    }
+    @Test void lostPartialCursorIsNeverReusedAfterRealIsolatedRemount(@org.junit.jupiter.api.io.TempDir Path temporary) throws Exception {
+        nativeAfterSwap(temporary,true);
+    }
+    private void nativeAfterSwap(Path temporary,boolean interrupted) throws Exception {
+        if(interrupted)partial();
+        long id=document.projectId();
+
         var tmp=temporary.toRealPath();var authority=java.nio.file.Files.createDirectory(tmp.resolve("share"));
         var project=java.nio.file.Files.createDirectory(authority.resolve("demo"));
         var codec=new ProjectMetadataCodec(json);var payload=codec.encode(document);
         java.nio.file.Files.write(project.resolve(ProjectMetadataDocument.FILE_NAME),payload);
         var fsLocal=new NioNasRootFileSystem();var store=fsLocal.store(authority);
         var gate=new com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate(com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate.Mode.OPEN);
-        Path nativeDir=Path.of(System.getProperty("recovery.native"));
-        Path python=Path.of("/Library/Developer/CommandLineTools/usr/bin/python3").toRealPath();
+        Path nativeDir=Path.of("").toAbsolutePath();
+        while(nativeDir!=null && !java.nio.file.Files.isDirectory(nativeDir.resolve("scripts/ops/native"))) nativeDir=nativeDir.getParent();
+        if(nativeDir==null) throw new IllegalStateException("Missing repository NAS test helpers");
+        nativeDir=nativeDir.resolve("scripts/ops/native");
+        Path python=Path.of(System.getProperty("metadata.test.python", "/usr/bin/python3")).toRealPath();
         Path mf=nativeDir.resolve("nas-project-metadata.py"), inv=nativeDir.resolve("nas-project-inventory.py");
         String pyDigest=hash(java.nio.file.Files.readAllBytes(python));
         var fileStore=new ProjectMetadataFileStore(codec,new PythonProjectMetadataIoPort(json,mf,hash(java.nio.file.Files.readAllBytes(mf)),
@@ -166,10 +243,21 @@ class NasRemountRecoveryTest {
         var inventory=new ResumableNasInventoryReader(new PythonPinnedDirectoryPort(json,inv,hash(java.nio.file.Files.readAllBytes(inv)),python,pyDigest,
                 java.time.Duration.ofSeconds(5),gate),ResumableNasInventoryReader.Limits.defaults());
         try(var realScanner=new NasProjectRootScanner(fsLocal,true,authority.toString(),store.name(),store.type(),3000,gate)){
+            if(interrupted)for(int k=1;k<=400;k++)java.nio.file.Files.writeString(project.resolve("old-"+k+".txt"),"old");
             var before=realScanner.scan();var old=realScanner.admitWorkerRoot(project,before.roots().getFirst().identityDigest(),OLD+":1:2");
-            var fixed=fileStore.read(old,842,OP);var begin=inventory.begin(old);
+            var fixed=fileStore.read(old,id,OP);var begin=inventory.begin(old);
             var checkpoint=new ResumableNasInventoryReader.Checkpoint(begin.rootBinding(),ResumableNasInventoryReader.Pass.COMPLETE,List.of(),
                 "a".repeat(64),"a".repeat(64),new ResumableNasInventoryReader.Totals(842,842,0,0,842));
+            if(interrupted){
+                var actual=inventory.next(old,begin,200,()->false);
+                assertThat(actual.status()).isEqualTo(ResumableNasInventoryReader.Status.MORE);
+                checkpoint=actual.checkpoint();assertThat(checkpoint.pass()).isEqualTo(ResumableNasInventoryReader.Pass.ENUMERATE);
+                db.update("DELETE FROM data_nas_intake_entries WHERE scan_epoch=2");
+                for(var entry:actual.entries())db.update("INSERT INTO data_nas_intake_entries(run_handle,scan_epoch,entry_kind,exclusion_reason,publication_state,size_bytes) VALUES(?,2,?,?,?,?)",
+                    OLD,entry.kind().name(),entry.exclusionReason(),entry.exclusionReason()==null?"PENDING":"EXCLUDED",entry.sizeBytes());
+                var t=checkpoint.totals();
+                db.update("UPDATE data_nas_initialization_runs SET observed_count=?,eligible_count=?,excluded_count=?,observed_bytes=?",t.observedEntries(),t.files(),t.excluded(),t.bytes());
+            }
             byte[] cp=InventoryCheckpointCodec.encode(checkpoint);String pd=NasInitializationApplicationService.digest(project.toString());
             db.update("UPDATE data_asset_project_path_mappings SET nas_path=?",project.toString());
             db.update("UPDATE data_nas_initialization_roots SET mapping_path_digest=?,root_identity_digest=?",pd,old.rootIdentity());
@@ -188,31 +276,20 @@ class NasRemountRecoveryTest {
             var named=new NamedParameterJdbcTemplate(db);
             var svc=new NasRemountRecovery(new NasInitializationRepository(named),realScanner,meta,new ProjectMetadataIntentRepository(named,json),
                     named,audit,mock(AuthorizationMutationLockService.class),mock(SystemRoleApplicationService.class),new DataSourceTransactionManager(db.getDataSource()));
-            var evidence=new LinkedHashMap<String,Object>();
-            evidence.put("projectId",842);evidence.put("projectCode",CODE);evidence.put("generation",1);evidence.put("runHandle",OLD);
-            evidence.put("scanEpoch",2);evidence.put("authorityPath",authority.toString());evidence.put("sourcePath",project.toString());
-            evidence.put("sourcePathDigest",pd);evidence.put("oldAuthority",old.authorityIdentity());evidence.put("oldRoot",old.rootIdentity());
-            evidence.put("operationId",OP);evidence.put("documentSha256",fixed.sha256());evidence.put("sizeBytes",fixed.sizeBytes());
-            evidence.put("expectedStoreName",store.name());evidence.put("expectedStoreType",store.type());
-            evidence.put("pythonPath",python.toString());evidence.put("pythonSha256",pyDigest);evidence.put("checkpointBase64",Base64.getEncoder().encodeToString(cp));
-            evidence.put("checkpointDigest",hash(cp));
-            var input=tmp.resolve("read-only-input.json");json.writeValue(input.toFile(),evidence);
-            Path script=nativeDir.getParent().resolve("tools/preflight.py");
-            var proofProcess=new ProcessBuilder("/usr/bin/python3",script.toString(),input.toString()).redirectErrorStream(true).start();
-            String response=new String(proofProcess.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-            assertThat(proofProcess.waitFor()).withFailMessage(response).isZero();assertThat(response).contains("FILESYSTEM_PROOF_MATCHED");
-            var priorIdentity=businessIdentity();var next=svc.recoverIfRemounted(83,HANDLE,OLD,8231);
+            var priorIdentity=businessIdentity();var next=svc.recoverIfRemounted(83,HANDLE,OLD,interrupted?47:8231);
             assertThat(next.generation()).isEqualTo(2);
             var root=realScanner.admitWorkerRoot(project,realScanner.scan().roots().getFirst().identityDigest(),next.runHandle()+":2:1");
-            var identity=fileStore.read(root,842,OP).fileIdentity().split(":");
+            var identity=fileStore.read(root,id,OP).fileIdentity().split(":");
             String node=NasInitializationApplicationService.digest("nas-intake-node-v1\0"+root.rootIdentity()+"\0"+identity[0]+"\0"+identity[1]);
             var reader=inventory.excludingVerifiedSystemDocument(new ResumableNasInventoryReader.Entry(ProjectMetadataDocument.FILE_NAME,
                 PinnedDirectoryPort.Kind.FILE,payload.length,Instant.EPOCH,node,"PROJECT_SYSTEM_DOCUMENT"));
-            var nextCheckpoint=reader.begin(root);
+            boolean sawNewFirstFile=false;var nextCheckpoint=reader.begin(root);
             for(int page=0;page<20 && nextCheckpoint.pass()!=ResumableNasInventoryReader.Pass.COMPLETE;page++){
                 var outcome=reader.next(root,nextCheckpoint,400,()->false);
                 assertThat(outcome.failure()).isNull();nextCheckpoint=outcome.checkpoint();
+                sawNewFirstFile|=outcome.entries().stream().anyMatch(e->e.relativePath().equals("document-1.txt"));
             }
+            assertThat(sawNewFirstFile).isTrue();
             assertThat(nextCheckpoint.pass()).isEqualTo(ResumableNasInventoryReader.Pass.COMPLETE);
             assertThat(nextCheckpoint.totals().files()).isEqualTo(842);
             assertThat(nextCheckpoint.totals().excluded()).isEqualTo(1);

@@ -56,7 +56,7 @@ public final class ResumableNasInventoryReader {
     public Page next(AdmittedRoot root, Checkpoint checkpoint, int limit, BooleanSupplier cancelled) {
         validateRoot(root); Objects.requireNonNull(cancelled);
         if (limit < 1 || limit > limits.maxPageEntries) throw new IllegalArgumentException("Invalid inventory page size");
-        try { validateCheckpoint(root, checkpoint); }
+        try { validateCheckpoint(root, checkpoint, limits.maxDepth); }
         catch (IllegalArgumentException | ArithmeticException invalid) { return failed(checkpoint, Failure.INVALID_CHECKPOINT); }
         if (checkpoint.pass == Pass.COMPLETE) return new Page(List.of(), checkpoint, Status.COMPLETE, null);
         var frontier = new ArrayList<>(checkpoint.frontier);
@@ -183,9 +183,9 @@ public final class ResumableNasInventoryReader {
             throw new IllegalArgumentException("Server-admitted root required");
         }
     }
-    private void validateCheckpoint(AdmittedRoot root, Checkpoint checkpoint) {
+    private static void validateCheckpoint(AdmittedRoot root, Checkpoint checkpoint, int maxDepth) {
         if (checkpoint == null || !binding(root).equals(checkpoint.rootBinding) || checkpoint.pass == null || !hex(checkpoint.rollingDigest)
-            || checkpoint.totals == null || checkpoint.frontier.size() > limits.maxDepth
+            || checkpoint.totals == null || checkpoint.frontier.size() > maxDepth
             || checkpoint.pass == Pass.COMPLETE != checkpoint.frontier.isEmpty()
             || checkpoint.pass == Pass.COMPLETE && !checkpoint.rollingDigest.equals(checkpoint.enumeratedDigest)
             || checkpoint.pass != Pass.ENUMERATE && !hex(checkpoint.enumeratedDigest)
@@ -219,9 +219,9 @@ public final class ResumableNasInventoryReader {
     private static String seed(AdmittedRoot root) { return append("", "nas-intake-inventory-v1", binding(root)); }
     private static String finishDigest(String digest, Totals totals) { return append(digest, "TOTALS", Long.toString(totals.files),
         Long.toString(totals.bytes), Long.toString(totals.directories), Long.toString(totals.excluded), Long.toString(totals.observedEntries)); }
-    public static boolean hasBinding(String checkpointBinding, AdmittedRoot root) {
+    public static void verifyHistorical(AdmittedRoot root, Checkpoint checkpoint) {
         validateRoot(root);
-        return binding(root).equals(checkpointBinding);
+        validateCheckpoint(root,checkpoint,256); // The persisted codec permits up to 256 frames.
     }
 
     private static String binding(AdmittedRoot root) { return append("", root.admissionId(), root.authority().toString(), root.root().toString(),

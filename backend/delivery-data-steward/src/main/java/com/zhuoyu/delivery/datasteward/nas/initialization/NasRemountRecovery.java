@@ -67,7 +67,7 @@ public class NasRemountRecovery {
         var prior=runs.run(root,failedRun);
         if(!prior.canRetry() || prior.rowVersion()!=expectedRunVersion)throw conflict("NAS_REMOUNT_INELIGIBLE");
         if(!path.equals(registeredPath(root,false)))throw conflict("NAS_REMOUNT_MAPPING_CHANGED");
-        var proof=anchor(root,failedRun,expectedRunVersion);
+        var proof=anchor(root,failedRun,expectedRunVersion,false);
         var evidence=stableEvidence(scanner,metadata.store(),root.projectId(),root.latestGeneration(),root.identity(),
                 path,snapshot,proof,failedRun);
 
@@ -80,7 +80,7 @@ public class NasRemountRecovery {
             var done=successor(current,requestKey);
             if(done!=null) return done;
             if(!root.equals(current) || !path.equals(registeredPath(current,true)) ||
-                    !proof.equals(anchor(current,failedRun,expectedRunVersion)))throw conflict("NAS_REMOUNT_STATE_CHANGED");
+                    !proof.equals(anchor(current,failedRun,expectedRunVersion,true)))throw conflict("NAS_REMOUNT_STATE_CHANGED");
             var intent=intents.lock(root.projectId(),root.identity());
             if(intent==null || !"VERIFIED".equals(intent.state()) || !proof.sha.equals(intent.sha256())
                 || !proof.fileIdentity.equals(intent.fileIdentity()) || !proof.operation.equals(intent.operationId())
@@ -152,32 +152,75 @@ public class NasRemountRecovery {
     private static String pathKey(Path p) { return Normalizer.normalize(p.normalize().toString(),Normalizer.Form.NFC).toLowerCase(Locale.ROOT); }
 
     record Anchor(String code,String operation,String sha,long size,String fileIdentity,long intentVersion,
-                          String oldAuthority,long epoch,String checkpointBinding) {}
-    private Anchor anchor(NasInitializationRepository.Root root,String failed,long expected) {
+                          String oldAuthority,long epoch,ResumableNasInventoryReader.Checkpoint checkpoint,String checkpointDigest) {}
+    private Anchor anchor(NasInitializationRepository.Root root,String failed,long expected,boolean lock) {
         var data=db.query("""
             SELECT p.code,i.operation_id,i.document_sha256,i.size_bytes,i.file_identity,i.row_version,
-                   v.scan_epoch,v.checkpoint_payload,v.checkpoint_digest
+                   v.scan_epoch,v.checkpoint_payload,v.checkpoint_digest,v.inventory_pass,r.observed_count,r.eligible_count,
+                   r.excluded_count,r.observed_bytes
             FROM data_nas_initialization_runs r JOIN data_nas_intake_inventory v ON v.run_handle=r.run_handle
             JOIN data_nas_project_metadata_intents i ON i.project_id=r.project_id AND i.root_identity_digest=r.root_identity_digest
             JOIN core_projects p ON p.id=r.project_id
             WHERE r.run_handle=:run AND r.generation=:generation AND r.project_id=:p AND r.row_version=:rv
-              AND r.status='FAILED' AND r.inventory_complete=1 AND v.inventory_pass='COMPLETE' AND r.root_identity_digest=:old
+              AND r.status='FAILED' AND r.root_identity_digest=:old AND (
+                (r.inventory_complete=1 AND v.inventory_pass='COMPLETE') OR
+                (r.generation=1 AND r.mode='INITIALIZE' AND r.phase='INVENTORY' AND r.inventory_complete=0 AND v.inventory_pass='ENUMERATE'
+                 AND r.objectified_count=0 AND r.verified_count=0 AND r.verified_bytes=0 AND COALESCE(r.transferred_bytes,0)=0
+                 AND r.total_file_count IS NULL AND r.total_size_bytes IS NULL AND r.directory_manifest_digest IS NULL
+                 AND v.inventory_digest IS NULL AND v.manifest_bucket IS NULL AND v.manifest_object_key IS NULL
+                 AND v.manifest_checksum IS NULL AND v.manifest_size_bytes IS NULL))
               AND i.state='VERIFIED' AND i.file_identity IS NOT NULL AND i.size_bytes IS NOT NULL
               AND p.status='ACTIVE' AND p.deleted=0 AND COALESCE(p.asset_status,'ACTIVE')<>'ARCHIVED'
             """,Map.of("run",failed,"generation",root.latestGeneration(),"p",root.projectId(),"rv",expected,"old",root.identity()),(rs,i)-> {
                 byte[] bytes=rs.getBytes(8);
                 if(!hash(bytes).equals(rs.getString(9)))throw conflict("NAS_INTAKE_CHECKPOINT_CORRUPT");
                 var checkpoint=InventoryCheckpointCodec.decode(bytes);
-                if(checkpoint.pass()!=ResumableNasInventoryReader.Pass.COMPLETE)throw conflict("NAS_INTAKE_CHECKPOINT_CORRUPT");
-                return new Anchor(rs.getString(1),rs.getString(2),rs.getString(3),rs.getLong(4),rs.getString(5),rs.getLong(6),null,rs.getLong(7),checkpoint.rootBinding());
+                if(!checkpoint.pass().name().equals(rs.getString("inventory_pass")))throw conflict("NAS_INTAKE_CHECKPOINT_CORRUPT");
+                if(checkpoint.pass()==ResumableNasInventoryReader.Pass.ENUMERATE){
+                    var t=checkpoint.totals();
+                    if(root.publishedGeneration()!=0 || t.observedEntries()!=rs.getLong("observed_count") || t.files()!=rs.getLong("eligible_count")
+                        || t.excluded()!=rs.getLong("excluded_count") || t.bytes()!=rs.getLong("observed_bytes"))throw conflict("NAS_REMOUNT_PARTIAL_LEDGER_CHANGED");
+                }
+                return new Anchor(rs.getString(1),rs.getString(2),rs.getString(3),rs.getLong(4),rs.getString(5),rs.getLong(6),null,rs.getLong(7),checkpoint,rs.getString("checkpoint_digest"));
             });
         var authorities=db.queryForList("""
             SELECT DISTINCT authority_identity_digest FROM data_nas_root_discoveries
             WHERE admitted_project_id=:p AND root_identity_digest=:old AND source_path_digest=:path
             """,Map.of("p",root.projectId(),"old",root.identity(),"path",root.mappingDigest()),String.class);
         if(data.size()!=1 || authorities.size()!=1)throw conflict("NAS_REMOUNT_PRIOR_PROOF_UNAVAILABLE");
-        var a=data.getFirst();return new Anchor(a.code,a.operation,a.sha,a.size,a.fileIdentity,a.intentVersion,authorities.getFirst(),a.epoch,a.checkpointBinding);
+        var a=data.getFirst();
+        if(a.checkpoint.pass()==ResumableNasInventoryReader.Pass.ENUMERATE)requireUnpublished(root.projectId(),failed,a.epoch,a.checkpoint.totals(),lock);
+        return new Anchor(a.code,a.operation,a.sha,a.size,a.fileIdentity,a.intentVersion,authorities.getFirst(),a.epoch,a.checkpoint,a.checkpointDigest);
     }
+    private void requireUnpublished(long project,String run,long epoch,ResumableNasInventoryReader.Totals totals,boolean lock) {
+        var params=Map.of("p",project,"r",run,"e",epoch);
+        // Lock indexed project ranges on the commit pass. Include soft-deleted evidence.
+        for(String table:List.of("data_file_resources","data_file_source_bindings","data_file_revisions","data_file_revision_objects",
+                "data_file_content_evidence","data_objectification_job_items","data_object_migration_tasks")){
+            if(!db.queryForList("SELECT project_id FROM "+table+" WHERE project_id=:p LIMIT 1"+(lock?" FOR UPDATE":""),params).isEmpty())
+                throw conflict("NAS_REMOUNT_PARTIAL_ALREADY_PUBLISHED");
+        }
+        if(!db.queryForList("""
+            SELECT run_handle FROM data_nas_initialization_runs WHERE project_id=:p AND (run_handle<>:r OR active_project_id IS NOT NULL) LIMIT 1
+            """+(lock?" FOR UPDATE":""),params).isEmpty()) throw conflict("NAS_REMOUNT_PARTIAL_ALREADY_PUBLISHED");
+        if(!db.queryForList("""
+            SELECT run_handle FROM data_nas_intake_entries WHERE run_handle=:r AND
+               (file_id IS NOT NULL OR publication_state NOT IN ('PENDING','EXCLUDED')
+                 OR (publication_state='EXCLUDED')<>(exclusion_reason IS NOT NULL)) LIMIT 1
+            """+(lock?" FOR UPDATE":""),params).isEmpty())throw conflict("NAS_REMOUNT_PARTIAL_ALREADY_PUBLISHED");
+        var counts=db.queryForMap("""
+            SELECT COUNT(*) AS observations,
+              COALESCE(SUM(CASE WHEN entry_kind='FILE' AND exclusion_reason IS NULL THEN 1 ELSE 0 END),0) AS files,
+              COALESCE(SUM(CASE WHEN entry_kind='DIRECTORY' AND exclusion_reason IS NULL THEN 1 ELSE 0 END),0) AS dirs,
+              COALESCE(SUM(CASE WHEN exclusion_reason IS NOT NULL THEN 1 ELSE 0 END),0) AS exclusions,
+              COALESCE(SUM(CASE WHEN entry_kind='FILE' AND exclusion_reason IS NULL THEN size_bytes ELSE 0 END),0) AS bytes
+            FROM data_nas_intake_entries WHERE run_handle=:r AND scan_epoch=:e
+            """,params);
+        if(number(counts,"observations")!=totals.observedEntries() || number(counts,"files")!=totals.files()
+            || number(counts,"dirs")!=totals.directories() || number(counts,"exclusions")!=totals.excluded()
+            || number(counts,"bytes")!=totals.bytes())throw conflict("NAS_REMOUNT_PARTIAL_LEDGER_CHANGED");
+    }
+    private static long number(Map<String,Object> counts,String key){return ((Number)counts.get(key)).longValue();}
     static String hash(byte[] bytes) {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
@@ -206,7 +249,8 @@ public class NasRemountRecovery {
         if(!next.authorityIdentity().equals(snapshot.authorityIdentityDigest()) || next.authorityIdentity().equals(anchor.oldAuthority))
             throw conflict("NAS_REMOUNT_AUTHORITY_UNCHANGED");
         var original=new AdmittedRoot(next.admissionId(),next.authority(),path,anchor.oldAuthority,oldIdentity,next.storeName(),next.storeType());
-        if(!ResumableNasInventoryReader.hasBinding(anchor.checkpointBinding,original))throw conflict("NAS_REMOUNT_STORE_CHANGED");
+        try {ResumableNasInventoryReader.verifyHistorical(original,anchor.checkpoint);}
+        catch(IllegalArgumentException | ArithmeticException invalid){throw conflict("NAS_REMOUNT_INVALID_PRIOR_CHECKPOINT");}
         try {
             var file=store.read(next,project,anchor.operation);
             if(file.document().projectId()!=project || !anchor.code.equals(file.document().projectCode()) ||
