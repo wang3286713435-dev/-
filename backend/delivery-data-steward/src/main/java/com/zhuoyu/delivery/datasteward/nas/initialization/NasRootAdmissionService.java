@@ -37,6 +37,11 @@ public class NasRootAdmissionService {
     private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata;
     private com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary metadataBoundary;
 
+    private NasRemountRecovery remountRecovery;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureRemountRecovery(NasRemountRecovery recovery) { this.remountRecovery = recovery; }
+
     @org.springframework.beans.factory.annotation.Autowired
     void configureMetadata(com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataIntentRepository metadata,
         com.zhuoyu.delivery.datasteward.nas.metadata.ProjectMetadataBoundary boundary) {
@@ -251,6 +256,10 @@ public class NasRootAdmissionService {
             || runHandle == null || !runHandle.matches("nsr_[a-f0-9-]{36}") || expected < 0)
             throw conflict("NAS_INITIALIZATION_REQUEST_INVALID", HttpStatus.BAD_REQUEST);
         roles.requireSuperAdmin(actor);
+        if (remountRecovery != null) {
+            var recovered = remountRecovery.recoverIfRemounted(actor, projectHandle, runHandle, expected);
+            if (recovered != null) return recovered;
+        }
         return inTransaction(actor, () -> {
             var path = repository.mappingPath(projectHandle);
             var matches = scanner.scan().roots().stream().filter(root -> root.path().equals(path)).toList();

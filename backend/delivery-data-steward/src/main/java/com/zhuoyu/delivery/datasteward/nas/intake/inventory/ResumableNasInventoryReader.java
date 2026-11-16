@@ -219,6 +219,11 @@ public final class ResumableNasInventoryReader {
     private static String seed(AdmittedRoot root) { return append("", "nas-intake-inventory-v1", binding(root)); }
     private static String finishDigest(String digest, Totals totals) { return append(digest, "TOTALS", Long.toString(totals.files),
         Long.toString(totals.bytes), Long.toString(totals.directories), Long.toString(totals.excluded), Long.toString(totals.observedEntries)); }
+    public static boolean hasBinding(String checkpointBinding, AdmittedRoot root) {
+        validateRoot(root);
+        return binding(root).equals(checkpointBinding);
+    }
+
     private static String binding(AdmittedRoot root) { return append("", root.admissionId(), root.authority().toString(), root.root().toString(),
         root.authorityIdentity(), root.rootIdentity(), root.storeName(), root.storeType()); }
     private static String append(String previous, String... parts) {
