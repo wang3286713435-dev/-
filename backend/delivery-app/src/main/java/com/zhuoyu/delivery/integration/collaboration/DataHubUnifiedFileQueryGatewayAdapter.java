@@ -504,6 +504,24 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         return toDetail(workspace, directories, rows.getFirst());
     }
 
+    @Override
+    public Map<String, String> readyFileRevisions(Long projectId, FileDirectoryIdentityMode mode, Map<String, String> selected) {
+        if (selected.isEmpty()) return Map.of();
+        var uuids = selected.keySet().stream().map(id -> codec.assetUuid(id, mode)).toList();
+        Map<String, String> ready = new HashMap<>();
+        jdbcTemplate.query(com.zhuoyu.delivery.visualization.bimlw.viewer.JdbcBimLwV2ViewerStore.readyFilePageSql(),
+            Map.of("projectId", projectId, "assetUuids", uuids), rs -> {
+                var currentMode = "OBJECT_PRIMARY".equalsIgnoreCase(rs.getString("storage_mode"))
+                    ? FileDirectoryIdentityMode.CANONICAL : FileDirectoryIdentityMode.LEGACY_HYBRID;
+                if (currentMode != mode || !DataHubBimLwV2FilePreviewSourceResolver.supportedIfc(
+                    rs.getString("file_kind"), rs.getString("name"), rs.getString("mime_type"))) return;
+                var fileId = codec.fileHandle(rs.getString("asset_uuid"), mode);
+                var revisionId = codec.revisionHandle(rs.getString("namespace_key"), rs.getLong("revision_id"), mode);
+                if (revisionId.equals(selected.get(fileId))) ready.put(fileId, revisionId);
+            });
+        return ready;
+    }
+
     public List<UnifiedFileDtos.BrowserEntry> modelFileEntries(Long projectId, List<String> fileIds) {
         if (fileIds.isEmpty()) return List.of();
         if (fileIds.size() > 100) throw invalidContext();

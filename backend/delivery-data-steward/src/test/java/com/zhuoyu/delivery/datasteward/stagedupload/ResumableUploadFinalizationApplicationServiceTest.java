@@ -57,6 +57,19 @@ class ResumableUploadFinalizationApplicationServiceTest {
     }
 
     @Test
+    void deniedUploadDoesNotEvenResolveItsParts() {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        org.mockito.Mockito.doThrow(new BusinessException("TEST_FORBIDDEN", "Fixture denial",
+            org.springframework.http.HttpStatus.FORBIDDEN))
+            .when(authorization).requireAllowed(7L, 503L, FileAction.UPLOAD.permissionCode(), "PROJECT");
+
+        assertThatThrownBy(() -> service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ))).isInstanceOf(BusinessException.class).hasFieldOrPropertyWithValue("code", "TEST_FORBIDDEN");
+        org.mockito.Mockito.verifyNoInteractions(repository, storage, scanner, commits);
+    }
+
+    @Test
     void composesOnlyTheStoredPartsOfTheAuthorizedUploadEntry() throws Exception {
         when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
         when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))

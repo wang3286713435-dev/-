@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerAction;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifact;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCode;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCatalog;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ComponentPage;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ComponentRow;
@@ -25,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.text.Normalizer;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -312,7 +314,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.SessionRecord session = requireViewerSession(
             userId, projectId, sessionHandle, surface
         );
-        var artifacts = store.listArtifacts(session.artifactSetId()).stream()
+        var artifacts = authorizedArtifacts(session).stream()
             .sorted(Comparator.comparing(record -> record.artifactCode().ordinal()))
             .map(record -> new ViewerArtifact(
                 artifactHandle(session, record),
@@ -341,7 +343,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.SessionRecord session = requireViewerSession(
             projectId, sessionHandle, surface
         );
-        var artifacts = store.listArtifacts(session.artifactSetId()).stream()
+        var artifacts = authorizedArtifacts(session).stream()
             .sorted(Comparator.comparing(record -> record.artifactCode().ordinal()))
             .map(record -> new ViewerArtifact(
                 artifactHandle(session, record),
@@ -617,7 +619,7 @@ public class BimLwV2ViewerAccessService {
         BimLwV2ViewerStore.SessionRecord session,
         String artifactHandle
     ) {
-        return store.listArtifacts(session.artifactSetId()).stream()
+        return authorizedArtifacts(session).stream()
             .filter(record -> artifactHandle(session, record).equals(artifactHandle))
             .findFirst()
             .orElseThrow(() -> new BusinessException(
@@ -625,6 +627,13 @@ public class BimLwV2ViewerAccessService {
                 "轻量化产物不存在或无权读取",
                 HttpStatus.NOT_FOUND
             ));
+    }
+
+    private List<BimLwV2ViewerStore.ArtifactRecord> authorizedArtifacts(BimLwV2ViewerStore.SessionRecord session) {
+        boolean full = interactive(session);
+        return store.listArtifacts(session.artifactSetId()).stream()
+            .filter(record -> full || record.artifactCode() == ViewerArtifactCode.FRAGMENTS_MODEL)
+            .toList();
     }
 
     private static String normalizeSearch(String search) {

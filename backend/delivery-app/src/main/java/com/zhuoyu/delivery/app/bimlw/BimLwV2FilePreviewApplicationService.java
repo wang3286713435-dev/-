@@ -31,6 +31,12 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class BimLwV2FilePreviewApplicationService {
+    private MacLegacyIfcAdmission legacyMac;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setLegacyMac(MacLegacyIfcAdmission legacyMac) {
+        this.legacyMac = legacyMac;
+    }
 
     private static final int POLL_AFTER_MS = 2_000;
     private static final int PROGRESS_STALE_AFTER_MS = 120_000;
@@ -120,7 +126,7 @@ public class BimLwV2FilePreviewApplicationService {
         Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId
     ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
-        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
+        ResolvedSource source = selectedPreviewSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) return unavailable;
 
@@ -144,6 +150,7 @@ public class BimLwV2FilePreviewApplicationService {
             return result(source, ModelPreviewState.READY, grantedActions, null, launch);
         }
 
+        if (hasMacRoute(source) && expectedSourceRevisionId == null) throw sourceChanged();
         Optional<JobSnapshot> existing = findJob(source);
         if (existing.isPresent()) {
             JobSnapshot current = promoteIfPending(
@@ -154,14 +161,20 @@ public class BimLwV2FilePreviewApplicationService {
             return fromJob(userId, source, current, grantedActions);
         }
         requireAction(grantedActions, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
-        if (isTemporary(source)) {
+        boolean legacy = source.requiresIfcNormalization();
+        if (legacy) {
+            if (!legacyMac.eligible(userId, source.expectedSubmissionSource(), source.internalStorageObjectId())) {
+                return result(source, ModelPreviewState.QUEUE_PAUSED, Set.of(ModelPreviewAction.VIEW_MODEL), null, null);
+            }
+        } else if (isTemporary(source)) {
             FileModelPreviewResult blocked = temporaryIntakeUnavailable(userId, source, grantedActions, null);
             if (blocked != null) return blocked;
         } else if (!submissionProperties.isEnabled()) {
             return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
         }
         try {
-            submissions.submitExact(userId, source.expectedSubmissionSource());
+            if (legacy) legacyMac.submit(userId, source.expectedSubmissionSource(), source.internalStorageObjectId(), source.sourceMimeType());
+            else submissions.submitExact(userId, source.expectedSubmissionSource());
         } catch (BusinessException queuePaused) {
             if ("BIM_LW_QUEUE_PAUSED".equals(queuePaused.getCode())) {
                 return result(
@@ -210,6 +223,7 @@ public class BimLwV2FilePreviewApplicationService {
                 unavailable, BimLwDtos.PriorityClass.MANUAL_HIGH, false
             );
         }
+        if (hasMacRoute(source) && expectedSourceRevisionId == null) throw sourceChanged();
         Optional<JobSnapshot> existing = findJob(source);
         if (existing.isEmpty()) {
             FileModelPreviewResult created = open(
@@ -265,7 +279,7 @@ public class BimLwV2FilePreviewApplicationService {
         Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId
     ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
-        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
+        ResolvedSource source = selectedPreviewSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) return unavailable;
         if (source.internalModelId() != null
@@ -277,6 +291,12 @@ public class BimLwV2FilePreviewApplicationService {
                 source.internalObjectVersionId()
             )) {
             return result(source, ModelPreviewState.READY, grantedActions, null, null);
+        }
+        if (source.requiresIfcNormalization()) {
+            boolean eligible = grantedActions.contains(ModelPreviewAction.SUBMIT_LIGHTWEIGHT)
+                && legacyMac.eligible(userId, source.expectedSubmissionSource(), source.internalStorageObjectId());
+            return result(source, eligible ? ModelPreviewState.SOURCE_NOT_READY : ModelPreviewState.QUEUE_PAUSED,
+                eligible ? grantedActions : Set.of(ModelPreviewAction.VIEW_MODEL), null, null);
         }
         if (isTemporary(source)) {
             Optional<JobSnapshot> existing = findJob(source);
@@ -395,6 +415,16 @@ public class BimLwV2FilePreviewApplicationService {
         return source;
     }
 
+    private ResolvedSource selectedPreviewSource(long projectId, String fileId, String expectedSourceRevisionId) {
+        if (legacyMac == null || expectedSourceRevisionId == null
+            || macRoute == null || !macRoute.assignedTo(projectId)) {
+            return selectedSource(projectId, fileId, expectedSourceRevisionId);
+        }
+        var source = sources.resolve(projectId, fileId, true);
+        if (!expectedSourceRevisionId.equals(source.sourceRevisionId())) throw sourceChanged();
+        return source;
+    }
+
     private static BusinessException sourceChanged() {
         return new BusinessException("BIM_LW_SOURCE_CHANGED",
             "所选模型版本已变化，请返回文件列表刷新后重新选择", HttpStatus.CONFLICT);
@@ -461,7 +491,7 @@ public class BimLwV2FilePreviewApplicationService {
     private FileModelPreviewResult temporaryDecisionResult(ResolvedSource source, Set<ModelPreviewAction> actions,
         JobSnapshot job, BimLwV2TemporaryPreviewPolicy.Decision decision) {
         if (decision == BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN) {
-            throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前账号无权提交此临时项目模型", HttpStatus.FORBIDDEN);
+            throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前账号无权提交此项目模型", HttpStatus.FORBIDDEN);
         }
         ModelPreviewState state = switch (decision) {
             case SOURCE_CHANGED -> ModelPreviewState.SOURCE_NOT_READY;
@@ -526,10 +556,11 @@ public class BimLwV2FilePreviewApplicationService {
             launch.expiresAt(),
             launch.allowedActions()
         );
-        Set<ModelPreviewAction> safeActions = actions;
+        Set<ModelPreviewAction> safeActions = state == ModelPreviewState.READY && hasMacRoute(source)
+            ? Set.of(ModelPreviewAction.VIEW_MODEL) : actions;
         boolean temporary = isTemporary(source);
-        if (temporary && !macRetryable && actions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
-            var copy = new java.util.HashSet<>(actions); copy.remove(ModelPreviewAction.RETRY_LIGHTWEIGHT); safeActions = Set.copyOf(copy);
+        if (temporary && !macRetryable && safeActions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
+            var copy = new java.util.HashSet<>(safeActions); copy.remove(ModelPreviewAction.RETRY_LIGHTWEIGHT); safeActions = Set.copyOf(copy);
         }
         return new FileModelPreviewResult(
             Long.toString(source.projectId()),

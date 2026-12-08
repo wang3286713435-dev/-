@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.dao.DuplicateKeyException;
@@ -18,6 +19,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class ResumableUploadSessionRepository {
+    private static final String IFC_SCAN_BINDING = """
+        SHA2(CONCAT_WS(CHAR(0), o.id, o.bucket, o.object_key, o.exact_source_pin,
+            LOWER(TRIM(o.checksum)), o.size_bytes), 256)
+        """;
+
+    private static final int MAX_READ_ROWS = ResumableUploadPolicy.MAX_BATCH_FILE_COUNT + Math.toIntExact(
+        (ResumableUploadPolicy.MAX_BATCH_SIZE_BYTES + ResumableUploadPolicy.DEFAULT_CHUNK_SIZE_BYTES - 1)
+            / ResumableUploadPolicy.DEFAULT_CHUNK_SIZE_BYTES
+    );
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
@@ -129,13 +139,54 @@ public class ResumableUploadSessionRepository {
     }
 
     public SessionSnapshot readSession(Long projectId, Long userId, String sessionId) {
-        StoredSession session = findById(projectId, userId, sessionId, false);
-        return new SessionSnapshot(
-            session.id(), session.projectId(), session.status(), session.expiresAt(), findEntries(session.id()).stream()
-                .map(entry -> new SessionEntrySnapshot(
-                    entry, listReceivedPartNumbers(entry.entryId())
-                )).toList()
-        );
+        // One statement gives the declaration and receipts the same MVCC snapshot without locking writers.
+        return jdbcTemplate.query("""
+            SELECT session.id AS session_id, session.project_id, session.status AS session_status, session.expires_at,
+                   entry.id AS entry_id, entry.entry_ordinal, entry.target_directory_id, entry.requested_relative_path,
+                   entry.original_name, entry.declared_content_type, entry.declared_size_bytes, entry.declared_checksum,
+                   entry.chunk_size_bytes, entry.part_count, entry.state AS entry_state,
+                   part.part_number, part.size_bytes AS part_size_bytes, part.checksum AS part_checksum
+            FROM data_file_upload_sessions session
+            LEFT JOIN data_file_upload_entries entry ON entry.session_id = session.id
+            LEFT JOIN data_file_upload_parts part ON part.entry_id = entry.id AND part.status = 'STORED'
+            WHERE session.id = :sessionId AND session.project_id = :projectId AND session.user_id = :userId
+            ORDER BY entry.entry_ordinal, part.part_number
+            LIMIT :rowLimit
+            """, new MapSqlParameterSource("sessionId", sessionId).addValue("projectId", projectId)
+                .addValue("userId", userId).addValue("rowLimit", MAX_READ_ROWS + 1), rows -> {
+                if (!rows.next()) throw new BusinessException(
+                    "UPLOAD_SESSION_NOT_FOUND", "上传会话不存在或不属于当前项目", HttpStatus.NOT_FOUND
+                );
+                String id = rows.getString("session_id");
+                Long project = rows.getLong("project_id");
+                String state = rows.getString("session_status");
+                Instant expiresAt = rows.getTimestamp("expires_at").toInstant();
+                var entries = new LinkedHashMap<Long, PreparedEntry>();
+                var parts = new LinkedHashMap<Long, List<ReceivedPartSnapshot>>();
+                int count = 0;
+                do {
+                    if (++count > MAX_READ_ROWS) throw new BusinessException(
+                        "UPLOAD_BATCH_LIMIT_EXCEEDED", "上传会话记录超过允许的读取范围", HttpStatus.CONFLICT
+                    );
+                    Long entryId = rows.getObject("entry_id", Long.class);
+                    if (entryId == null) continue;
+                    if (!entries.containsKey(entryId)) {
+                        entries.put(entryId, new PreparedEntry(entryId, rows.getInt("entry_ordinal"),
+                            rows.getLong("target_directory_id"), rows.getString("requested_relative_path"),
+                            rows.getString("original_name"), rows.getString("declared_content_type"),
+                            rows.getLong("declared_size_bytes"), rows.getString("declared_checksum"),
+                            rows.getLong("chunk_size_bytes"), rows.getInt("part_count"), rows.getString("entry_state")));
+                        parts.put(entryId, new ArrayList<>());
+                    }
+                    Integer number = rows.getObject("part_number", Integer.class);
+                    if (number != null) parts.get(entryId).add(new ReceivedPartSnapshot(
+                        number, rows.getLong("part_size_bytes"), rows.getString("part_checksum")));
+                } while (rows.next());
+                return new SessionSnapshot(id, project, state, expiresAt, entries.values().stream().map(entry -> {
+                    var received = List.copyOf(parts.get(entry.entryId()));
+                    return new SessionEntrySnapshot(entry, received.stream().map(ReceivedPartSnapshot::partNumber).toList(), received);
+                }).toList());
+            });
     }
 
     @Transactional
@@ -274,6 +325,79 @@ public class ResumableUploadSessionRepository {
     }
 
     @Transactional
+    public void markPinnedIfcScanPassed(FinalizationClaim expected, Long storageObjectId,
+        StorageService.ObjectWriteResult scanned, Instant now) {
+        markScanPassed(expected, storageObjectId, now, null);
+        String pin = scanned.objectVersionId();
+        if (pin == null || pin.isBlank()) {
+            pin = "etag:" + scanned.etag().trim().replace("\"", "").toLowerCase(java.util.Locale.ROOT);
+        }
+        int updated = jdbcTemplate.update("""
+            UPDATE data_file_upload_entries entry
+            JOIN data_storage_objects o ON o.id=entry.staging_storage_object_id
+            SET entry.ifc_scan_binding_sha256 = %s
+            WHERE entry.id=:entry AND entry.session_id=:session AND entry.state='COMMITTING'
+              AND entry.ifc_scan_binding_sha256 IS NULL AND o.id=:object
+              AND o.deleted=0 AND o.delete_token=0 AND o.provider='MINIO' AND o.source_provider='RESUMABLE_UPLOAD'
+              AND o.storage_state='OBJECT_STORED' AND o.migration_status='STAGED' AND o.content_type='application/ifc'
+              AND BINARY o.bucket=BINARY :bucket AND BINARY o.object_key=BINARY :key
+              AND BINARY o.exact_source_pin=BINARY :pin AND o.size_bytes=:size
+              AND LOWER(TRIM(o.checksum))=LOWER(:checksum)
+            """.formatted(IFC_SCAN_BINDING), new MapSqlParameterSource("entry", expected.target().entryId())
+            .addValue("session", expected.target().sessionId()).addValue("object", storageObjectId)
+            .addValue("bucket", scanned.bucket()).addValue("key", scanned.objectKey())
+            .addValue("pin", pin).addValue("size", scanned.sizeBytes()).addValue("checksum", scanned.checksum()));
+        if (updated != 1) throw ifcSourceChanged();
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public java.util.Optional<OrdinaryIfcQualification> lockOrdinaryIfcQualification(CommitClaim claim) {
+        var rows = jdbcTemplate.query("""
+            SELECT entry.ifc_scan_binding_sha256, entry.ifc_conflict_file_row_version,
+                   CASE WHEN o.deleted=0 AND o.delete_token=0 AND o.provider='MINIO'
+                        AND o.source_provider='RESUMABLE_UPLOAD' AND o.storage_state='OBJECT_STORED'
+                        AND o.migration_status='STAGED' AND o.content_type='application/ifc'
+                        AND o.exact_source_pin IS NOT NULL AND o.size_bytes=entry.declared_size_bytes
+                        AND LOWER(TRIM(o.checksum))=LOWER(entry.declared_checksum)
+                        THEN %s END AS current_binding
+            FROM data_file_upload_entries entry
+            JOIN data_storage_objects o ON o.id=entry.staging_storage_object_id
+            WHERE entry.id=:entry AND entry.session_id=:session AND entry.state='COMMITTING' AND o.id=:object
+            FOR UPDATE
+            """.formatted(IFC_SCAN_BINDING), new MapSqlParameterSource("entry", claim.target().entryId())
+            .addValue("session", claim.target().sessionId()).addValue("object", claim.storageObjectId()), (rs, n) ->
+                new IfcScanRow(rs.getString("ifc_scan_binding_sha256"), rs.getString("current_binding"),
+                    rs.getObject("ifc_conflict_file_row_version", Long.class)));
+        if (rows.size() != 1) throw ifcSourceChanged();
+        var row = rows.getFirst();
+        if (row.scannedBinding() == null) return java.util.Optional.empty();
+        if (!row.scannedBinding().equals(row.currentBinding())) throw ifcSourceChanged();
+        return java.util.Optional.of(new OrdinaryIfcQualification(row.conflictFileRowVersion()));
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void completeOrdinaryIfcSource(CommitClaim claim) {
+        int updated = jdbcTemplate.update("""
+            UPDATE data_storage_objects o
+            JOIN data_file_upload_entries entry ON entry.staging_storage_object_id=o.id
+            SET o.migration_status='COMPLETED', o.updated_by=:actor
+            WHERE entry.id=:entry AND entry.session_id=:session AND entry.state='COMMITTING'
+              AND o.id=:object AND o.migration_status='STAGED' AND entry.ifc_scan_binding_sha256=%s
+            """.formatted(IFC_SCAN_BINDING), new MapSqlParameterSource("entry", claim.target().entryId())
+            .addValue("session", claim.target().sessionId()).addValue("object", claim.storageObjectId())
+            .addValue("actor", claim.target().userId()));
+        if (updated != 1) throw ifcSourceChanged();
+    }
+
+    private static BusinessException ifcSourceChanged() {
+        return new BusinessException("UPLOAD_IFC_SOURCE_CHANGED", "已扫描的 IFC 固定来源发生变化", HttpStatus.CONFLICT);
+    }
+
+    public record OrdinaryIfcQualification(Long conflictFileRowVersion) {}
+
+    private record IfcScanRow(String scannedBinding, String currentBinding, Long conflictFileRowVersion) {}
+
+    @Transactional
     public CommitClaim claimForCommit(
         Long projectId,
         Long userId,
@@ -295,6 +419,7 @@ public class ResumableUploadSessionRepository {
               AND storage_state = 'OBJECT_STORED'
               AND deleted = 0
             LIMIT 1
+            FOR UPDATE
             """, new MapSqlParameterSource("storageObjectId", reference.storageObjectId()), (rs, rowNum) ->
                 new StorageService.ObjectWriteResult(
                     rs.getString("provider"), rs.getString("bucket"), rs.getString("object_key"),
@@ -512,12 +637,18 @@ public class ResumableUploadSessionRepository {
 
     @Transactional
     public String markWaitingForConflict(CommitClaim expected, Long existingFileId, Instant now) {
+        return markWaitingForConflict(expected, existingFileId, null, now);
+    }
+
+    @Transactional
+    public String markWaitingForConflict(CommitClaim expected, Long existingFileId, Long ifcFileRowVersion, Instant now) {
         if (existingFileId == null || existingFileId <= 0) {
             throw new BusinessException("UPLOAD_CONFLICT_TARGET_INVALID", "同名文件状态无效", HttpStatus.CONFLICT);
         }
         int updated = jdbcTemplate.update("""
             UPDATE data_file_upload_entries
             SET target_file_id = :existingFileId,
+                ifc_conflict_file_row_version = :ifcFileRowVersion,
                 state = 'WAITING_FOR_CONFLICT',
                 row_version = row_version + 1
             WHERE id = :entryId
@@ -526,6 +657,7 @@ public class ResumableUploadSessionRepository {
               AND state = 'COMMITTING'
             """, new MapSqlParameterSource()
             .addValue("existingFileId", existingFileId)
+            .addValue("ifcFileRowVersion", ifcFileRowVersion)
             .addValue("entryId", expected.target().entryId())
             .addValue("sessionId", expected.target().sessionId())
             .addValue("storageObjectId", expected.storageObjectId()));
@@ -795,16 +927,6 @@ public class ResumableUploadSessionRepository {
             .addValue("targetFileId", targetFileId)
             .addValue("expectedFileRowVersion", expectedFileRowVersion), Integer.class);
         return count != null && count == 1;
-    }
-
-    private List<Integer> listReceivedPartNumbers(Long entryId) {
-        return jdbcTemplate.queryForList("""
-            SELECT part_number
-            FROM data_file_upload_parts
-            WHERE entry_id = :entryId
-              AND status = 'STORED'
-            ORDER BY part_number ASC
-            """, new MapSqlParameterSource("entryId", entryId), Integer.class);
     }
 
     private CommitEntryReference commitEntryReference(Long entryId) {
@@ -1251,7 +1373,15 @@ public class ResumableUploadSessionRepository {
     ) {
     }
 
-    public record SessionEntrySnapshot(PreparedEntry entry, List<Integer> receivedPartNumbers) {
+    public record SessionEntrySnapshot(
+        PreparedEntry entry, List<Integer> receivedPartNumbers, List<ReceivedPartSnapshot> receivedParts
+    ) {
+        public SessionEntrySnapshot(PreparedEntry entry, List<Integer> receivedPartNumbers) {
+            this(entry, receivedPartNumbers, List.of());
+        }
+    }
+
+    public record ReceivedPartSnapshot(int partNumber, long sizeBytes, String checksum) {
     }
 
     public record PartTarget(

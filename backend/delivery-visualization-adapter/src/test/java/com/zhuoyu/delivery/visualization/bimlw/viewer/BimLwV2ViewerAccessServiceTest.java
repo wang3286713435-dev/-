@@ -283,6 +283,34 @@ class BimLwV2ViewerAccessServiceTest {
     }
 
     @Test
+    void geometryOnlyCatalogAndPreviouslyIssuedSidecarHandlesAreFilteredOnBothSessionPaths() {
+        String ticket = "bimsession_session";
+        var surface = BimLwV2ViewerSurface.DATAHUB;
+        when(tokens.digest(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> {
+            String input = call.getArgument(0);
+            return input.equals(ticket) ? "d".repeat(64)
+                : "%064x".formatted(Integer.toUnsignedLong(input.hashCode()));
+        });
+        when(store.requireSession("d".repeat(64), USER, PROJECT, surface, NOW)).thenReturn(session(3L));
+        when(store.requireSessionByHandle("d".repeat(64), PROJECT, surface, NOW)).thenReturn(session(3L));
+        var full = service.catalog(USER, PROJECT, ticket, surface);
+        when(previewStore.requireFixedReady(PROJECT, MODEL, REVISION, ReadinessLevel.INTERACTIVE_READY, false))
+            .thenThrow(new BusinessException("BIM_LW_INTERACTIVE_NOT_READY", "no projection", org.springframework.http.HttpStatus.CONFLICT));
+        assertThat(service.catalog(USER, PROJECT, ticket, surface).artifacts())
+            .extracting(item -> item.artifactCode()).containsExactly(ViewerArtifactCode.FRAGMENTS_MODEL);
+        assertThat(service.catalogWithViewerSession(PROJECT, ticket, surface).artifacts())
+            .extracting(item -> item.artifactCode()).containsExactly(ViewerArtifactCode.FRAGMENTS_MODEL);
+        for (var item : full.artifacts()) {
+            if (item.artifactCode() == ViewerArtifactCode.FRAGMENTS_MODEL) continue;
+            assertThatThrownBy(() -> service.probeArtifact(USER, PROJECT, ticket, item.artifactHandle(), surface))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_VIEWER_ARTIFACT_NOT_FOUND");
+            assertThatThrownBy(() -> service.openArtifactWithViewerSession(PROJECT, ticket, item.artifactHandle(), surface, "bytes=0-0"))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_VIEWER_ARTIFACT_NOT_FOUND");
+        }
+        org.mockito.Mockito.verifyNoInteractions(storage);
+    }
+
+    @Test
     void catalogFailsClosedWhenReadyPointerMovesAfterSessionCreation() {
         when(store.requireSession(
             "d".repeat(64), USER, PROJECT, BimLwV2ViewerSurface.DATAHUB, NOW

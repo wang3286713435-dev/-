@@ -29,13 +29,18 @@ final class BimLwV2TemporaryMacAuthority {
     }
 
     Decision forSubmission(long requester, SourcePin expected, RuntimePin runtime) {
+        return forSubmission(requester, expected, runtime, false);
+    }
+
+    Decision forSubmission(long requester, SourcePin expected, RuntimePin runtime, boolean legacy) {
         requireWriteTransaction();
         var grant = activeRoute(expected).orElse(null);
         if (grant == null || !grant.intakeEnabled()) return PAUSED;
         if (requester <= 0) return FORBIDDEN;
         if (!expected.equals(grant.source()) || !runtime.equals(grant.runtime())) return SOURCE_CHANGED;
         // Submission is independent of the local execution slot being busy.
-        return temporary.assessMacCandidateSource(requester, grant.source(), grant.cohortKey());
+        return legacy ? temporary.assessLegacyMacCandidateSource(requester, grant.source(), grant.cohortKey(), true)
+            : temporary.assessMacCandidateSource(requester, grant.source(), grant.cohortKey());
     }
 
     Decision forClaim(JobPin expected, BimLwV2AttemptOwnershipProbe slot) {

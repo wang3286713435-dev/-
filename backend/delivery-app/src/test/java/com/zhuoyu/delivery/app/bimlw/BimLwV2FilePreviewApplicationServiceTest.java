@@ -60,6 +60,38 @@ class BimLwV2FilePreviewApplicationServiceTest {
     private BimLwV2FilePreviewApplicationService service;
 
     @Test
+    void nonPilotProjectAllowsReadyAndRequiresExactRevisionForMacWrites() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        var other = new ResolvedSource(SourceKind.ELIGIBLE, 971L, fileHandle(), source().sourceRevisionId(),
+            145_124L, 125_108L, 113_737L, 112_821L, 9_001L, "b".repeat(64), 1_024L, "application/ifc",
+            74L, "bmm_" + "c".repeat(64), "bmr_" + "d".repeat(64), null, null);
+        when(sources.resolve(971L, fileHandle())).thenReturn(other);
+        when(route.assignedTo(971L)).thenReturn(true);
+        when(route.assess(7L, other.expectedSubmissionSource().policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED,
+                new BimLwMacManualRoute.Target("sha256:" + "e".repeat(64), "mac-ifc", "f".repeat(64), 8, 1)));
+        when(jobs.find(other.exactSource())).thenReturn(Optional.empty());
+
+        var status = service.status(7L, 971L, fileHandle(), allActions(), other.sourceRevisionId());
+        assertThat(status.allowedActions()).contains(BimLwDtos.ModelPreviewAction.VIEW_MODEL, BimLwDtos.ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        assertThatThrownBy(() -> service.open(7L, 971L, fileHandle(), allActions(), null))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        assertThatThrownBy(() -> service.prioritize(7L, 971L, fileHandle(), allActions(), "request", null))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        verify(submissions, never()).submitExact(anyLong(), any());
+        org.mockito.Mockito.verifyNoInteractions(retries);
+
+        when(viewer.isReadyForSource(7L, 971L, 74L, 125_108L, 112_821L)).thenReturn(true);
+        when(viewer.issueLaunchForSource(7L, 971L, 74L, 125_108L, 112_821L, BimLwV2ViewerSurface.COLLAB))
+            .thenReturn(launch());
+        var existing = service.open(7L, 971L, fileHandle(), allActions(), other.sourceRevisionId());
+        assertThat(existing.state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
+        assertThat(existing.viewerLaunch()).isNotNull();
+        assertThat(existing.allowedActions()).containsExactly(BimLwDtos.ModelPreviewAction.VIEW_MODEL);
+    }
+
+    @Test
     void selectedMacFileQueuesOnceAndPollingReusesItEvenWithWindowsOff() {
         var route = mock(BimLwMacManualRoute.class);
         service.setMacRoute(route);
@@ -96,6 +128,54 @@ class BimLwV2FilePreviewApplicationServiceTest {
         when(jobs.find(source().exactSource())).thenReturn(Optional.of(pendingJob()));
         var pending = service.status(7L, 505L, fileHandle(), allActions());
         assertThat(pending.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUE_PAUSED);
+        org.mockito.Mockito.verifyNoInteractions(submissions, workerAvailability);
+    }
+
+    @Test
+    void historicalTextIfcRequiresExplicitPinnedSelectionAndStatusDoesNotReadOrSubmitIt() {
+        var route = mock(BimLwMacManualRoute.class);
+        var legacy = mock(MacLegacyIfcAdmission.class);
+        service.setLegacyMac(legacy);
+        service.setMacRoute(route);
+        when(route.assignedTo(842L)).thenReturn(true);
+        var selected = new ResolvedSource(SourceKind.ELIGIBLE, 842L, fileHandle(), source().sourceRevisionId(),
+            145_123L, 125_107L, 113_736L, 112_820L, 9_001L, "b".repeat(64), 1_024L, "text/plain",
+            null, null, null, null, null);
+        when(sources.resolve(842L, fileHandle(), true)).thenReturn(selected);
+        when(legacy.eligible(7L, selected.expectedSubmissionSource(), 9_001L)).thenReturn(true);
+        var status = service.status(7L, 842L, fileHandle(), allActions(), selected.sourceRevisionId());
+        assertThat(status.sourceRevisionId()).isEqualTo(selected.sourceRevisionId());
+        assertThat(status.allowedActions()).contains(BimLwDtos.ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        assertThatThrownBy(() -> service.open(7L, 842L, fileHandle(), allActions(), "crh_" + "0".repeat(64)))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_SOURCE_CHANGED");
+        verify(legacy, never()).submit(anyLong(), any(), anyLong());
+        org.mockito.Mockito.verifyNoInteractions(submissions);
+    }
+
+    @Test
+    void ordinaryMacProjectAdvertisesThePinnedSourceButNeverSubmitsFromStatus() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        var selected = new ResolvedSource(SourceKind.ELIGIBLE, 842L, fileHandle(), source().sourceRevisionId(),
+            145_123L, 125_107L, 113_736L, 112_820L, 9_001L, "b".repeat(64), 1_024L, "application/ifc", 74L,
+            "bmm_" + "c".repeat(64), "bmr_" + "d".repeat(64), null, null);
+        when(sources.resolve(842L, fileHandle())).thenReturn(selected);
+        when(route.assignedTo(842L)).thenReturn(true);
+        when(route.assess(7L, selected.expectedSubmissionSource().policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED,
+                new BimLwMacManualRoute.Target("sha256:" + "e".repeat(64), "mac-ifc", "f".repeat(64), 8, 1)),
+                new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN, null));
+        when(jobs.find(selected.exactSource())).thenReturn(Optional.empty());
+
+        var eligible = service.status(7L, 842L, fileHandle(), allActions(), selected.sourceRevisionId());
+        assertThat(eligible.state()).isEqualTo(BimLwDtos.ModelPreviewState.SOURCE_NOT_READY);
+        assertThat(eligible.sourceRevisionId()).isEqualTo(selected.sourceRevisionId());
+        assertThat(eligible.allowedActions()).contains(
+            BimLwDtos.ModelPreviewAction.VIEW_MODEL, BimLwDtos.ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        assertThatThrownBy(() -> service.status(7L, 842L, fileHandle(), allActions(), selected.sourceRevisionId()))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("COLLABORATION_PERMISSION_DENIED");
+        assertThatThrownBy(() -> service.open(7L, 842L, fileHandle(), allActions(), "crh_" + "0".repeat(64)))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_SOURCE_CHANGED");
         org.mockito.Mockito.verifyNoInteractions(submissions, workerAvailability);
     }
 

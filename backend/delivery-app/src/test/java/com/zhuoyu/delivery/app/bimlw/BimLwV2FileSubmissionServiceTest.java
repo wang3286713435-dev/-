@@ -37,6 +37,24 @@ class BimLwV2FileSubmissionServiceTest {
     private BimLwV2FileSubmissionService service;
 
     @Test
+    void c842ScopeAndAssignmentBlockDirectAndSuccessorCallsBeforeAdoption() {
+        var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        when(route.assignedTo(842L)).thenReturn(true, true, false);
+        var other = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            842L, 145_123L, 125_107L, 113_736L, 112_821L, "c".repeat(64), 1024);
+        var exact = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            842L, 145_123L, 125_107L, 113_736L, 112_820L, "c".repeat(64), 1024);
+        assertThatThrownBy(() -> service.submitExact(7L, other)).isInstanceOfSatisfying(BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
+        assertThatThrownBy(() -> service.submitMacSuccessor(7L, other, 18L, () -> {}))
+            .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
+        assertThatThrownBy(() -> service.submitExact(7L, exact)).isInstanceOfSatisfying(BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
+        verifyNoInteractions(adoption, jobs, events, normalizer);
+    }
+
+    @Test
     void selectedMacTargetUsesNormalAdmittedManualJobWithItsOwnExactSourceAndBuild() {
         var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
         var windows = org.mockito.Mockito.mock(BimLwV2TemporaryPreviewPolicy.class);

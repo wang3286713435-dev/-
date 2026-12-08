@@ -56,6 +56,44 @@ class BimLwMacScopedConsumerTest {
         assertThat(targets.get(0).fencingToken()).isNotEqualTo(targets.get(1).fencingToken());
     }
 
+    @Test void anAuditedPoolConsumesTwoProjectsSeriallyIncludingTheFirstReleaseCallback() {
+        var pool = new Scope(41, SCOPE.cohortKey(), SCOPE.cohortVersion(), SCOPE.workerBuildId(),
+            SCOPE.converterVersion(), SCOPE.configDigest(), true);
+        var holder = new AtomicReference<BimLwMacScopedConsumer>();
+        var selected = new AtomicReference<>(work(41, 721));
+        var seen = new ArrayList<String>();
+        holder.set(new BimLwMacScopedConsumer(pool, "provider", "test-lease", 60, ROOT,
+            () -> Optional.of(selected.get()), () -> {}, (job, cmd, root) -> {
+                long project = job.identity().projectId();
+                seen.add("claim-" + project);
+                if (project == 41) {
+                    selected.set(work(42, 721));
+                    holder.get().runOnce();
+                }
+                seen.add("release-" + project);
+            }));
+        holder.get().runOnce();
+        holder.get().runOnce();
+        assertThat(seen).containsExactly("claim-41", "release-41", "claim-42", "release-42");
+    }
+
+    @Test void generalPoolAcceptsNewProjectsAndRejectsAnotherCohortBeforeHostAdmission() {
+        var pool = new Scope(0, SCOPE.cohortKey(), SCOPE.cohortVersion(), SCOPE.workerBuildId(),
+            SCOPE.converterVersion(), SCOPE.configDigest(), true);
+        var selected = new AtomicReference<>(work(971, 722));
+        var seen = new ArrayList<Long>();
+        var host = new AtomicInteger();
+        var consumer = new BimLwMacScopedConsumer(pool, "provider", "test-lease", 60, ROOT, () -> Optional.of(selected.get()),
+            host::incrementAndGet, (job, cmd, root) -> seen.add(job.identity().projectId()));
+        assertThatThrownBy(consumer::runOnce).isInstanceOf(IllegalStateException.class);
+        assertThat(host.get()).isZero();
+        selected.set(work(971, 721));
+        consumer.runOnce();
+        selected.set(work(972, 721));
+        consumer.runOnce();
+        assertThat(seen).containsExactly(971L, 972L);
+    }
+
     private static PendingWork work(long project, long cohortVersion) {
         return new PendingWork(new ExactPendingIdentity(1, project, 2, 3, 4, 5, 6, 7, "version", "b".repeat(64), 8, 1),
             new AdmissionFence(9, cohortVersion, 0, 0, 10, 0));

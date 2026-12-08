@@ -43,7 +43,7 @@ class DataHubBimLwV2ProjectDashboardReaderTest {
               (4,506,0,0,NULL,'MODEL','ACTIVE','NOT_SCANNED','other-project.ifc')
             """);
         String sql = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
-            DataHubBimLwV2ProjectDashboardReader.class, "dashboardSql", inventory);
+            DataHubBimLwV2ProjectDashboardReader.class, "dashboardSql", inventory, false);
         String visibility = sql.substring(sql.indexOf("WHERE file.project_id"), sql.lastIndexOf("ORDER BY"));
         var ids = new NamedParameterJdbcTemplate(jdbc).queryForList(
             "SELECT file.id FROM files file LEFT JOIN files revision ON 1=0 " + visibility,
@@ -115,6 +115,60 @@ class DataHubBimLwV2ProjectDashboardReaderTest {
             assertThat(dashboard.summary().ready()).isEqualTo(1L);
             assertThat(inventory.items().getFirst().state().name()).isEqualTo("READY");
         }
+    }
+
+    @Test
+    void legacyMacDocumentRowsUseTheSelectedRevisionAndAuthorizationOnTheDisplayedPage() throws Exception {
+        var jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.queryForList(anyString(), any(MapSqlParameterSource.class))).thenReturn(List.of(Map.of(
+            "namespace_key", "0123456789abcdef0123456789abcdef", "storage_mode", "LEGACY_HYBRID")));
+        var values = queuedRowWithoutFirstQueuedAt();
+        values.put("file_id", 145_123L);
+        values.put("revision_id", 125_107L);
+        values.put("revision_object_id", 113_736L);
+        values.put("object_version_id", 112_820L);
+        values.remove("job_id");
+        values.remove("job_status");
+        values.put("file_kind", "DOCUMENT");
+        for (String key : List.of("file_mime_type", "revision_mime_type", "version_mime", "object_mime")) {
+            values.put(key, "text/plain");
+        }
+        var row = mock(ResultSet.class);
+        when(row.getObject(anyString())).thenAnswer(call -> values.get(call.getArgument(0, String.class)));
+        when(jdbc.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class))).thenAnswer(call -> {
+            RowMapper<?> mapper = call.getArgument(2, RowMapper.class);
+            return List.of(mapper.mapRow(row, 0), mapper.mapRow(row, 1));
+        });
+        var mac = mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.class);
+        when(mac.assignedTo(842L)).thenReturn(true);
+        when(mac.legacyCandidate(org.mockito.ArgumentMatchers.eq(700L), any(), org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(java.util.Optional.of(
+                new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.LegacyCandidate(11_459L, "etag:fixture", 1, 2)));
+        var reader = new DataHubBimLwV2ProjectDashboardReader(jdbc, new UnifiedFileOpaqueCodec(), new BimLwV2SubmissionProperties());
+        reader.setMacRoute(mac);
+        org.springframework.test.util.ReflectionTestUtils.setField(reader, "legacyPlainIfcEnabled", true);
+        var actions = Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        assertThat(reader.readForActor(700L, 842L, null, 1, actions).items().getFirst().allowedActions())
+            .containsExactly(ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        org.mockito.Mockito.verify(mac, org.mockito.Mockito.times(1))
+            .legacyCandidate(org.mockito.ArgumentMatchers.eq(700L), any(), org.mockito.ArgumentMatchers.eq(false));
+        values.put("object_mime", "application/octet-stream");
+        assertThat(reader.readForActor(700L, 842L, null, 1, actions).items().getFirst().allowedActions()).isEmpty();
+        for (String key : List.of("file_mime_type", "revision_mime_type", "version_mime", "object_mime")) {
+            values.put(key, "application/ifc");
+        }
+        values.put("revision_id", 125_108L);
+        assertThat(reader.readForActor(700L, 842L, null, 1, actions).items().getFirst().allowedActions())
+            .containsExactly(ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
+        var selection = org.mockito.ArgumentCaptor.forClass(
+            com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Source.class);
+        org.mockito.Mockito.verify(mac, org.mockito.Mockito.times(2))
+            .legacyCandidate(org.mockito.ArgumentMatchers.eq(700L), selection.capture(), org.mockito.ArgumentMatchers.eq(false));
+        assertThat(selection.getValue().revisionId()).isEqualTo(125_108L);
+        values.put("revision_mime_type", "application/x-step");
+        assertThat(reader.readForActor(700L, 842L, null, 1, actions).items().getFirst().allowedActions()).isEmpty();
+        org.mockito.Mockito.verify(mac, org.mockito.Mockito.never())
+            .assess(org.mockito.ArgumentMatchers.eq(700L), any(), org.mockito.ArgumentMatchers.eq(false));
     }
 
     @Test

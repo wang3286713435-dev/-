@@ -6,10 +6,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
-/** Uses the existing cohort, admissions and leases. This component never writes to a ledger. */
+/** Coordinates Mac routing with the existing audited admissions and leases. */
 final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledger {
     private final NamedParameterJdbcTemplate jdbc;
     private final BimLwMacRouteSettings settings;
@@ -29,6 +30,11 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
     // Retain ownership of a paused or removed route; callers may not fall back to a different worker.
     boolean assignedTo(long projectId) {
         if (projectId <= 0 || !settings.hasPointer()) return false;
+        if (settings.auditedProjectPool() && jdbc.queryForList("""
+            SELECT c.id FROM visualization_bim_lw_rollout_cohorts c
+            JOIN core_projects project ON project.id=:projectId
+            WHERE c.cohort_key=:cohortKey AND c.cohort_version=:epoch AND c.stage='GENERAL'
+            """, routeParams(projectId), Long.class).size() == 1) return true;
         return jdbc.queryForList("""
             SELECT p.project_id
             """ + COHORT_FROM + " WHERE project.id=:projectId AND c.cohort_key=:cohortKey AND c.cohort_version=:epoch",
@@ -37,9 +43,40 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
 
     Optional<Assignment> audited(long projectId, boolean lock) {
         if (!settings.hasPointer()) return Optional.empty();
-        var rows = jdbc.query(AUDITED_ROUTE + (lock ? " FOR SHARE OF c, p" : ""), routeParams(projectId),
+        var params = routeParams(projectId);
+        var rows = jdbc.query(AUDITED_ROUTE + (lock ? " FOR SHARE OF c, p" : ""), params,
             (row, i) -> new Assignment(row.getLong("id"), row.getLong("cohort_version"), row.getLong("project_audit")));
-        return unique(rows);
+        if (!rows.isEmpty() || !settings.auditedProjectPool()) return unique(rows);
+        return unique(jdbc.query(GENERAL_UNREGISTERED + (lock ? " FOR SHARE OF c" : ""), params,
+            (row, i) -> new Assignment(row.getLong("id"), row.getLong("cohort_version"), row.getLong("cohort_audit"))));
+    }
+
+    boolean recordProjectForAdmission(long projectId, long cohortId, String actor) {
+        var params = routeParams(projectId).addValue("cohortId", cohortId);
+        var explicit = jdbc.queryForList("""
+            SELECT p.project_id FROM visualization_bim_lw_rollout_cohort_projects p
+            WHERE p.cohort_id=:cohortId AND p.project_id=:projectId FOR SHARE
+            """, params, Long.class);
+        if (!explicit.isEmpty()) return audited(projectId, true)
+            .filter(current -> current.cohortId() == cohortId).isPresent();
+        if (!settings.auditedProjectPool()) return false;
+        if (jdbc.queryForList("SELECT general.id FROM (" + GENERAL_UNREGISTERED + ") general WHERE general.id=:cohortId",
+                params, Long.class).size() != 1) return false;
+        params.addValue("actor", actor).addValue("reason", "Project recorded by GENERAL Mac admission")
+            .addValue("event", UUID.randomUUID().toString());
+        jdbc.update("""
+            INSERT INTO visualization_bim_lw_rollout_cohort_projects
+                (cohort_id,cohort_version,project_id,status,row_version,approved_by,approval_reason)
+            VALUES (:cohortId,:epoch,:projectId,'ALLOWED',0,:actor,:reason)
+            """, params);
+        jdbc.update("""
+            INSERT INTO visualization_bim_lw_rollout_decisions
+                (event_id,idempotency_key,cohort_id,project_id,scope_type,decision_type,resulting_status,
+                 resulting_row_version,actor_principal,reason)
+            VALUES (:event,SHA2(CONCAT('mac-general-project:',:cohortId,':',:projectId),256),:cohortId,:projectId,
+                'PROJECT','PROJECT_ALLOWED','ALLOWED',0,:actor,:reason)
+            """, params);
+        return true;
     }
 
     Optional<SourcePin> physical(Source selection) {
@@ -165,7 +202,7 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
     }
 
     @Override public Optional<CommittedReady> readCommittedReady(JobPin expected, long pointerId) {
-        return ready.read(expected, pointerId, settings.cleanupNodeIdHash());
+        return ready.read(expected, pointerId, settings.cleanupNodeIdHash(), settings.auditedProjectPool());
     }
 
     private JobPin job(ResultSet row) throws SQLException {
@@ -181,12 +218,13 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
 
     private MapSqlParameterSource routeParams(long projectId) {
         return new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", settings.cohortKey())
-            .addValue("epoch", settings.cohortVersion());
+            .addValue("epoch", settings.cohortVersion()).addValue("pool", settings.auditedProjectPool());
     }
     private MapSqlParameterSource jobParams(long jobId) {
         return new MapSqlParameterSource("jobId", jobId).addValue("cohortKey", settings.cohortKey())
             .addValue("epoch", settings.cohortVersion()).addValue("build", settings.workerBuildId())
-            .addValue("converter", settings.converterVersion()).addValue("config", settings.configDigest());
+            .addValue("converter", settings.converterVersion()).addValue("config", settings.configDigest())
+            .addValue("pool", settings.auditedProjectPool());
     }
     private static <T> Optional<T> unique(List<T> rows) {
         return rows.size() == 1 ? Optional.of(rows.get(0)) : Optional.empty();
@@ -196,7 +234,9 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
     private static final String COHORT_FROM = """
         FROM visualization_bim_lw_rollout_cohorts c
         JOIN visualization_bim_lw_rollout_cohort_projects p ON p.cohort_id=c.id AND p.cohort_version=c.cohort_version
-        JOIN core_projects project ON project.id=p.project_id AND project.asset_source='TEMPORARY'
+        JOIN core_projects project ON project.id=p.project_id
+          AND (project.asset_source='TEMPORARY' OR (:pool AND
+               (project.asset_source='NAS_INITIALIZATION' OR c.stage='GENERAL')))
         """;
     private static final String AUDITED_ROUTE = "SELECT c.id, c.cohort_version, pd.id AS project_audit " + COHORT_FROM + """
         JOIN visualization_bim_lw_rollout_decisions cd ON cd.id=(
@@ -211,6 +251,21 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
           AND cd.resulting_row_version=c.row_version AND pd.decision_type='PROJECT_ALLOWED'
           AND pd.resulting_status=p.status AND pd.resulting_row_version=p.row_version
         """;
+    private static final String GENERAL_UNREGISTERED = """
+        SELECT c.id,c.cohort_version,cd.id AS cohort_audit
+        FROM visualization_bim_lw_rollout_cohorts c JOIN core_projects pr ON pr.id=:projectId
+        JOIN visualization_bim_lw_rollout_decisions cd ON cd.id=(
+            SELECT MAX(d.id) FROM visualization_bim_lw_rollout_decisions d
+            WHERE d.cohort_id=c.id AND d.scope_type='COHORT' AND d.project_id IS NULL AND d.admission_id IS NULL)
+        WHERE c.cohort_key=:cohortKey AND c.cohort_version=:epoch AND c.stage='GENERAL' AND c.status='APPROVED'
+          AND pr.deleted=0 AND pr.status='ACTIVE' AND pr.asset_status='ACTIVE'
+          AND cd.decision_type IN ('COHORT_APPROVED','COHORT_RESUMED') AND cd.resulting_status=c.status
+          AND cd.resulting_row_version=c.row_version
+          AND NOT EXISTS (SELECT 1 FROM visualization_bim_lw_rollout_cohort_projects p
+              WHERE p.cohort_id=c.id AND p.project_id=pr.id)
+          AND NOT EXISTS (SELECT 1 FROM visualization_bim_lw_rollout_decisions d
+              WHERE d.cohort_id=c.id AND d.scope_type='PROJECT' AND d.project_id=pr.id)
+        """;
     private static final String JOB_FROM = """
         FROM visualization_bim_lw_jobs job
         JOIN visualization_bim_lw_rollout_admissions ad ON ad.job_id=job.id AND ad.project_id=job.project_id
@@ -220,7 +275,8 @@ final class JdbcBimLwMacRouteLedger implements BimLwV2TemporaryMacAuthority.Ledg
           AND ad.desired_worker_build_id=job.desired_worker_build_id AND ad.desired_converter_version=job.desired_converter_version
           AND ad.desired_config_hash=job.desired_config_hash AND ad.target_generation=job.target_generation
         JOIN visualization_bim_lw_rollout_cohorts c ON c.id=ad.cohort_id AND c.cohort_version=ad.cohort_version
-        JOIN core_projects pr ON pr.id=job.project_id AND pr.asset_source='TEMPORARY'
+        JOIN core_projects pr ON pr.id=job.project_id
+          AND (pr.asset_source='TEMPORARY' OR (:pool AND (pr.asset_source='NAS_INITIALIZATION' OR c.stage='GENERAL')))
         """;
     private static final String JOB_AUTHORIZED_SOURCE = """
         SELECT job.id, job.status, job.project_id, job.model_id, job.file_id, job.revision_id, job.requested_by_user_id,

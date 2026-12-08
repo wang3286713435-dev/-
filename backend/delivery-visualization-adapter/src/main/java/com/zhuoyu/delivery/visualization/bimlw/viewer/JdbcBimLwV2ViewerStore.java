@@ -241,6 +241,51 @@ public class JdbcBimLwV2ViewerStore implements BimLwV2ViewerStore {
                    projection.row_count AS component_count,
                    artifact.artifact_set_digest,
                    artifact.ready_at
+            """ + READY_MODEL_FROM;
+    }
+
+    // The file browser must use the same complete, fixed READY target as the Viewer catalog.
+    public static String readyFilePageSql() {
+        return """
+            SELECT selected.asset_uuid, selected.revision_id, workspace.namespace_key,
+                   workspace.storage_mode, selected.file_kind, selected.name, selected.mime_type
+            FROM (
+                SELECT pointer.project_id, file.asset_uuid, pointer.revision_id, file.file_kind,
+                       COALESCE(NULLIF(revision.original_name,''),file.original_name) AS name,
+                       COALESCE(NULLIF(revision.mime_type,''),file.mime_type) AS mime_type
+            """ + READY_MODEL_FROM + """
+                AND file.asset_uuid IN (:assetUuids)
+                AND file.process_status='PROCESSED'
+                AND model.delete_token=0 AND source_version.delete_token=0
+                AND revision.size_bytes>0 AND revision.size_bytes=source_version.size_bytes
+                AND LOWER(revision.checksum) REGEXP '^[0-9a-f]{64}$'
+                AND LOWER(revision.checksum)=LOWER(source_version.checksum)
+                AND EXISTS (
+                    SELECT 1 FROM data_storage_objects src WHERE src.id=source_version.storage_object_id
+                      AND src.deleted=0 AND src.delete_token=0 AND src.provider='MINIO'
+                      AND src.storage_state='OBJECT_STORED' AND src.size_bytes=revision.size_bytes
+                      AND LOWER(src.checksum)=LOWER(revision.checksum)
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM data_model_integrations other WHERE other.project_id=file.project_id
+                      AND other.model_file_id=file.id AND other.published_revision_id=revision.id
+                      AND other.deleted=0 AND other.delete_token=0 AND other.archived_at IS NULL AND other.id<>model.id
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM data_file_revision_objects other WHERE other.project_id=file.project_id
+                      AND other.file_id=file.id AND other.revision_id=revision.id
+                      AND other.current_read=1 AND other.retired_at IS NULL AND other.id<>binding.id
+                )
+            ) selected
+            JOIN data_project_storage_workspaces workspace ON workspace.project_id=selected.project_id
+                AND workspace.deleted=0 AND workspace.delete_token=0
+            GROUP BY selected.asset_uuid, selected.revision_id, workspace.namespace_key, workspace.storage_mode,
+                     selected.file_kind, selected.name, selected.mime_type
+            HAVING COUNT(*)=1
+            """;
+    }
+
+    private static final String READY_MODEL_FROM = """
             FROM visualization_bim_lw_ready_pointers pointer
             JOIN visualization_bim_lw_artifact_sets artifact
               ON artifact.id = pointer.current_artifact_set_id
@@ -355,7 +400,6 @@ public class JdbcBimLwV2ViewerStore implements BimLwV2ViewerStore {
                     AND slot.verification_status = 'VERIFIED'
               )
             """;
-    }
 
     @Override
     public List<ArtifactRecord> listArtifacts(long artifactSetId) {

@@ -19,7 +19,7 @@ class BimLwV2AdmittedJobContractTest {
 
         assertThat(source)
             .contains("createOrFindAdmittedJob")
-            .contains("createOrFindJobInTransaction(command)")
+            .contains("createOrFindJobInTransaction(command, macTarget)")
             .contains("status.setRollbackOnly()")
             .contains("INSERT INTO visualization_bim_lw_rollout_admissions")
             .contains("'ADMISSION', 'ADMISSION_APPROVED'")

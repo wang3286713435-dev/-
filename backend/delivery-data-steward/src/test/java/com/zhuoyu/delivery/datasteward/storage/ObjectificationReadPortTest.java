@@ -54,6 +54,44 @@ class ObjectificationReadPortTest {
     private ExactSourceGrantTestSupport.Pair capabilities;
     private StorageService service;
 
+    @Test
+    void resumableScanReadUsesOnlyTheExactPhysicalPin() throws Exception {
+        String etag = "a".repeat(32) + "-2";
+        String key = "objects/ab/" + "b".repeat(32);
+        var byEtag = new StorageService.ObjectWriteResult("MINIO", "isolated", key, etag, CHECKSUM,
+            "application/ifc", SIZE_BYTES, CHECKSUM, Instant.EPOCH);
+        try (var response = mock(GetObjectResponse.class)) {
+            when(client.getObject(any(GetObjectArgs.class))).thenReturn(response);
+            assertThat(service.openPinnedResumableUploadObject(byEtag)).isSameAs(response);
+            var arguments = ArgumentCaptor.forClass(GetObjectArgs.class);
+            verify(client).getObject(arguments.capture());
+            assertThat(arguments.getValue().matchETag()).isEqualTo(etag);
+            assertThat(arguments.getValue().versionId()).isNull();
+        }
+    }
+
+    @Test
+    void resumableScanReadDoesNotFallBackAfterPinnedReadFailure() throws Exception {
+        var source = new StorageService.ObjectWriteResult("MINIO", "isolated", "objects/ab/" + "b".repeat(32),
+            "a".repeat(32), CHECKSUM, "application/ifc", SIZE_BYTES, CHECKSUM, Instant.EPOCH, PHYSICAL_VERSION_ID);
+        when(client.getObject(any(GetObjectArgs.class))).thenThrow(new IOException("isolated storage rejection"));
+        assertThatThrownBy(() -> service.openPinnedResumableUploadObject(source)).isInstanceOf(BusinessException.class)
+            .hasFieldOrPropertyWithValue("code", "UPLOAD_FINAL_STORAGE_UNAVAILABLE");
+        var arguments = ArgumentCaptor.forClass(GetObjectArgs.class);
+        verify(client).getObject(arguments.capture());
+        assertThat(arguments.getValue().versionId()).isEqualTo(PHYSICAL_VERSION_ID);
+        assertThat(arguments.getValue().matchETag()).isNull();
+    }
+
+    @Test
+    void resumableScanReadRejectsMissingOrWeakPinBeforeStorageAccess() throws Exception {
+        var source = new StorageService.ObjectWriteResult("MINIO", "isolated", "objects/ab/" + "b".repeat(32),
+            "W/\"weak\"", CHECKSUM, "application/ifc", SIZE_BYTES, CHECKSUM, Instant.EPOCH);
+        assertThatThrownBy(() -> service.openPinnedResumableUploadObject(source)).isInstanceOf(BusinessException.class)
+            .hasFieldOrPropertyWithValue("code", "UPLOAD_FINAL_OBJECT_INVALID");
+        verify(client, never()).getObject(any(GetObjectArgs.class));
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         properties = new StorageProperties();
@@ -415,6 +453,36 @@ class ObjectificationReadPortTest {
         assertThat(getArgs.getValue().versionId())
             .isEqualTo(PHYSICAL_VERSION_ID);
         assertThat(getArgs.getValue().object()).isEqualTo(OBJECT_KEY);
+        verify(jdbcTemplate, never()).update(any(String.class), any(SqlParameterSource.class));
+    }
+
+    @Test
+    void legacyIfcPreflightPreservesPinnedEtagAndReadsNoMoreThanOnePrefix() throws Exception {
+        String pin = "etag:isolated-etag";
+        ResultSet row = pinnedObject(false, CHECKSUM);
+        when(row.getString("original_name")).thenReturn("fixture.ifc");
+        when(row.getString("physical_object_version_id")).thenReturn(pin);
+        for (String column : List.of("revision_mime_type", "version_content_type", "object_content_type", "content_type")) {
+            when(row.getString(column)).thenReturn("text/plain");
+        }
+        usePinnedObject(row);
+        Headers headers = new Headers.Builder().add("Content-Length", String.valueOf(SIZE_BYTES))
+            .add("ETag", "isolated-etag").add("Content-Type", "text/plain")
+            .add("Last-Modified", "Sat, 25 Jul 2026 03:00:00 GMT").build();
+        when(client.statObject(any())).thenReturn(new StatObjectResponse(headers, "isolated", null, OBJECT_KEY));
+        when(client.getObject(any())).thenReturn(new GetObjectResponse(headers, "isolated", null, OBJECT_KEY,
+            new ByteArrayInputStream(new byte[(int) SIZE_BYTES])));
+        var binding = new ExactSourceBinding(PROJECT_ID, FILE_ID, 9001L, 9101L, OBJECT_VERSION_ID, STORAGE_OBJECT_ID,
+            pin, CHECKSUM, SIZE_BYTES, "text/plain", "IFC");
+        var prefix = service.readPinnedLegacyIfcPrefix(binding);
+        assertThat(prefix.bytes()).hasSize((int) SIZE_BYTES);
+        assertThat(prefix.physicalMime()).isEqualTo("text/plain");
+        var get = ArgumentCaptor.forClass(GetObjectArgs.class);
+        verify(client).getObject(get.capture());
+        assertThat(get.getValue().object()).isEqualTo(OBJECT_KEY);
+        assertThat(get.getValue().offset()).isZero();
+        assertThat(get.getValue().length()).isEqualTo(SIZE_BYTES);
+        assertThat(get.getValue().matchETag()).isEqualTo("isolated-etag");
         verify(jdbcTemplate, never()).update(any(String.class), any(SqlParameterSource.class));
     }
 

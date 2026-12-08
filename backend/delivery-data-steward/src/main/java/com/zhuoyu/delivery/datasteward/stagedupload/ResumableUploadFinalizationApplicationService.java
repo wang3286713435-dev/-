@@ -57,10 +57,13 @@ public class ResumableUploadFinalizationApplicationService {
         ResumableUploadSessionRepository.FinalizationClaim claim = repository.claimForVerification(
             command.projectId(), command.userId(), command.sessionId(), command.entryId(), now
         );
+        boolean temporary = temporaryModelUploads != null && temporaryModelUploads.isTemporary(command.projectId());
+        boolean ordinaryIfc = !temporary && "ifc".equals(TemporaryModelUploadPolicy.extension(claim.target().originalName()));
         StorageService.ObjectWriteResult object;
         try {
             object = storage.composeResumableUploadObject(
-                claim.parts(), claim.target().originalName(), claim.target().declaredContentType(),
+                claim.parts(), claim.target().originalName(),
+                ordinaryIfc ? "application/ifc" : claim.target().declaredContentType(),
                 claim.target().declaredSizeBytes(), claim.target().declaredChecksum()
             );
         } catch (RuntimeException exception) {
@@ -76,7 +79,7 @@ public class ResumableUploadFinalizationApplicationService {
             throw exception;
         }
         String detectedContentType = null;
-        if (temporaryModelUploads != null && temporaryModelUploads.isTemporary(command.projectId())
+        if (temporary
             && TemporaryModelUploadPolicy.isModelName(claim.target().originalName())) {
             try (InputStream input = storage.openResumableUploadObject(object)) {
                 detectedContentType = TemporaryModelUploadPolicy.inspect(claim.target().originalName(), input,
@@ -88,9 +91,26 @@ public class ResumableUploadFinalizationApplicationService {
                 return new VerificationResult(receipt.storageObjectId(), receipt.state());
             }
         }
-        ScanResult scan = scan(object, claim.target());
+        ScanResult scan;
+        if (ordinaryIfc) {
+            try {
+                scan = PinnedResumableIfcScan.scan(storage, scanner, object, claim.target().originalName());
+            } catch (BusinessException exception) {
+                if ("UPLOAD_MODEL_CONTENT_MISMATCH".equals(exception.getCode())
+                    || "UPLOAD_FINAL_CHECKSUM_MISMATCH".equals(exception.getCode())) {
+                    repository.markScanRejected(claim, receipt.storageObjectId(), exception.getCode(), exception.getMessage(), now);
+                    throw exception;
+                }
+                return new VerificationResult(receipt.storageObjectId(), receipt.state());
+            } catch (IOException unavailable) {
+                return new VerificationResult(receipt.storageObjectId(), receipt.state());
+            }
+        } else {
+            scan = scan(object, claim.target());
+        }
         if (scan.decision() == Decision.SAFE) {
-            if (detectedContentType == null) repository.markScanPassed(claim, receipt.storageObjectId(), now);
+            if (ordinaryIfc) repository.markPinnedIfcScanPassed(claim, receipt.storageObjectId(), object, now);
+            else if (detectedContentType == null) repository.markScanPassed(claim, receipt.storageObjectId(), now);
             else repository.markScanPassed(claim, receipt.storageObjectId(), now, detectedContentType);
             ResumableUploadLedgerCommitService.CommitResult committed = commits.commit(
                 new ResumableUploadLedgerCommitService.CommitCommand(

@@ -65,6 +65,7 @@ public class BimLwV2PublicationRepository {
     private final TransactionTemplate transactionTemplate;
     private final BimLwV2TemporaryMetadataTransactions temporaryTransactions;
     private final BimLwV2RetryAdmissionPort rolloutAdmission;
+    private final TransactionTemplate callerAdmissionTransaction;
     private boolean submissionEnabled = true;
     private BimLwV2TemporaryPreviewPolicy temporaryPreview;
     private BimLwMacManualRoute macManualRoute;
@@ -97,6 +98,7 @@ public class BimLwV2PublicationRepository {
             "rolloutAdmission"
         );
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.callerAdmissionTransaction = mandatoryTransaction(transactionManager);
         this.transactionTemplate.setIsolationLevel(
             TransactionDefinition.ISOLATION_READ_COMMITTED
         );
@@ -113,6 +115,7 @@ public class BimLwV2PublicationRepository {
         this.temporaryTransactions = new BimLwV2TemporaryMetadataTransactions(jdbcTemplate, transactionManager);
         this.rolloutAdmission = null;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.callerAdmissionTransaction = mandatoryTransaction(transactionManager);
         this.transactionTemplate.setIsolationLevel(
             TransactionDefinition.ISOLATION_READ_COMMITTED
         );
@@ -123,6 +126,12 @@ public class BimLwV2PublicationRepository {
 
     public static Set<String> requiredArtifactSlots() {
         return REQUIRED_ARTIFACT_SLOTS;
+    }
+
+    private static TransactionTemplate mandatoryTransaction(PlatformTransactionManager manager) {
+        var template = new TransactionTemplate(manager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
+        return template;
     }
 
     public long createOrFindJob(CreateJobCommand command) {
@@ -149,8 +158,9 @@ public class BimLwV2PublicationRepository {
             command.desiredConfigHash()
         );
         Long result = transactionTemplate.execute(status -> {
-            if (isTemporaryProject(command.projectId())) {
-                throw new IllegalStateException("Temporary preview requires exact rollout admission");
+            if (isTemporaryProject(command.projectId())
+                || macAssigned(command.projectId())) {
+                throw new IllegalStateException("This preview requires exact rollout admission");
             }
             sourcePreparation.run();
             return createOrFindJobInTransaction(command, null);
@@ -186,6 +196,28 @@ public class BimLwV2PublicationRepository {
         String actorPrincipal,
         String reason
     ) {
+        return createOrFindAdmittedJob(command, sourcePreparation, actorPrincipal, reason, false, false);
+    }
+
+    public OptionalLong createOrFindQualifiedLegacyMacJob(CreateJobCommand command, String actorPrincipal, String reason) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+            || TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            throw new IllegalStateException("Legacy Mac admission requires its caller write transaction");
+        }
+        return createOrFindAdmittedJob(command, () -> {}, actorPrincipal, reason, true, true);
+    }
+
+    public OptionalLong createOrFindMacJob(CreateJobCommand command, Runnable prepare, String actor, String reason) {
+        return createOrFindAdmittedJob(command, prepare, actor, reason, true, false);
+    }
+
+    public <T> T inMacAdmissionTransaction(Supplier<T> work) {
+        return executeWithLockRetry(() -> transactionTemplate.execute(status -> work.get()),
+            ADMITTED_JOB_LOCK_ATTEMPTS, BimLwV2PublicationRepository::backoffAfterLockContention);
+    }
+
+    private OptionalLong createOrFindAdmittedJob(CreateJobCommand command, Runnable sourcePreparation,
+        String actorPrincipal, String reason, boolean callerOwnsTransaction, boolean qualifiedLegacy) {
         Objects.requireNonNull(command, "command");
         Objects.requireNonNull(sourcePreparation, "sourcePreparation");
         String actor = requireAuditText("actorPrincipal", actorPrincipal, 128);
@@ -202,15 +234,21 @@ public class BimLwV2PublicationRepository {
             command.desiredConverterVersion(),
             command.desiredConfigHash()
         );
-        OptionalLong result = executeWithLockRetry(
-            () -> transactionTemplate.execute(status -> {
+        var template = callerOwnsTransaction ? callerAdmissionTransaction : transactionTemplate;
+        Supplier<OptionalLong> attempt = () -> template.execute(status -> {
                 boolean temporary = isTemporaryProject(command.projectId());
-                boolean mac = temporary && macAssigned(command.projectId());
+                boolean mac = macAssigned(command.projectId());
                 BimLwMacManualRoute.Target macTarget = mac ? assessMacSubmission(command) : null;
-                if (mac ? macTarget == null : temporary && !temporaryCommandAllowed(command, true)) {
+                if (mac && macTarget == null
+                    || !mac && (callerOwnsTransaction || temporary && !temporaryCommandAllowed(command, true))) {
                     return OptionalLong.empty();
                 }
+                if (qualifiedLegacy && !hasQualifiedLegacyEvidence(command)) return OptionalLong.empty();
                 sourcePreparation.run();
+                if (mac && !macManualRoute.recordProjectForAdmission(command.projectId(), macTarget, actor)) {
+                    status.setRollbackOnly();
+                    return OptionalLong.empty();
+                }
                 long jobId = createOrFindJobInTransaction(command, macTarget);
                 AdmittedJobTarget target = lockAdmittedJobTarget(jobId);
                 List<ApprovedRollout> rollouts = lockApprovedRollouts(
@@ -238,11 +276,28 @@ public class BimLwV2PublicationRepository {
                 }
                 insertAdmission(rollout, target, actor, safeReason);
                 return OptionalLong.of(jobId);
-            }),
-            ADMITTED_JOB_LOCK_ATTEMPTS,
-            BimLwV2PublicationRepository::backoffAfterLockContention
-        );
+            });
+        // Retrying inside an already-failed caller transaction cannot recover a deadlock.
+        OptionalLong result = callerOwnsTransaction ? attempt.get()
+            : executeWithLockRetry(attempt, ADMITTED_JOB_LOCK_ATTEMPTS, BimLwV2PublicationRepository::backoffAfterLockContention);
         return result == null ? OptionalLong.empty() : result;
+    }
+
+    private boolean hasQualifiedLegacyEvidence(CreateJobCommand command) {
+        return jdbcTemplate.queryForList("""
+            SELECT evidence.revision_object_id
+            FROM visualization_bim_lw_mac_legacy_ifc_evidence evidence
+            JOIN data_file_object_versions version ON version.id=evidence.object_version_id
+                AND version.file_id=evidence.file_id AND version.storage_object_id=evidence.storage_object_id
+            JOIN data_storage_objects object ON object.id=evidence.storage_object_id
+                AND evidence.physical_pin_digest=SHA2(object.exact_source_pin,256)
+            WHERE evidence.project_id=:project AND evidence.file_id=:file AND evidence.revision_id=:revision
+                AND evidence.revision_object_id=:binding AND evidence.object_version_id=:version
+                AND evidence.source_checksum=:checksum AND evidence.source_size=:size
+            """, new MapSqlParameterSource("project",command.projectId()).addValue("file",command.fileId())
+                .addValue("revision",command.revisionId()).addValue("binding",command.sourceRevisionObjectId())
+                .addValue("version",command.sourceObjectVersionId()).addValue("checksum",command.sourceChecksum())
+                .addValue("size",command.sourceSizeBytes()), Long.class).size() == 1;
     }
 
     static <T> T executeWithLockRetry(
@@ -363,8 +418,8 @@ public class BimLwV2PublicationRepository {
               AND (:cohortVersion IS NULL OR cohort.cohort_version = :cohortVersion)
             ORDER BY cohort.cohort_version DESC, cohort.id DESC
             LIMIT 2
-            FOR UPDATE
-            """, new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", cohortKey)
+            """ + (cohortVersion == null ? " FOR UPDATE" : " FOR SHARE OF cohort, rollout_project"),
+            new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", cohortKey)
                 .addValue("cohortVersion", cohortVersion), (row, rowNumber) ->
             new ApprovedRollout(
                 row.getLong("id"), row.getLong("cohort_version"),
@@ -527,9 +582,9 @@ public class BimLwV2PublicationRepository {
             canonical,
             publicationJobState(command, physicalSource)
         );
-        if (isTemporaryProject(command.projectId()) && (macTarget != null
-            ? !macTarget.equals(assessMacSubmission(command))
-            : macAssigned(command.projectId()) || !temporaryCommandAllowed(command, true))) {
+        if (macTarget != null ? !macTarget.equals(assessMacSubmission(command))
+            : macAssigned(command.projectId()) ||
+                (isTemporaryProject(command.projectId()) && !temporaryCommandAllowed(command, true))) {
             throw new com.zhuoyu.delivery.shared.exception.BusinessException(
                 "BIM_LW_QUEUE_PAUSED", "临时项目的模型预览准入已暂停或发生变化",
                 org.springframework.http.HttpStatus.CONFLICT);
@@ -674,8 +729,8 @@ public class BimLwV2PublicationRepository {
             }
             TargetScope unlockedScope = readJobTargetScope(command.jobId());
             if (!identified.equals(unlockedScope)) throw new IllegalStateException("BIM-LW target changed before claim transaction");
-            boolean mac = temporary && macAssigned(unlockedScope.projectId());
-            if (mac && exact == null) return Optional.empty();
+            boolean mac = macAssigned(unlockedScope.projectId());
+            if (mac != (exact != null)) return Optional.empty();
             if (temporary && !mac
                 && (!requireRolloutAdmission || !claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle()))) {
                 return Optional.empty();
@@ -793,8 +848,8 @@ public class BimLwV2PublicationRepository {
     }
 
     boolean claimPolicyAllows(long jobId, long projectId, String authenticatedNodeHandle) {
+        if (macAssigned(projectId)) return false;
         if (isTemporaryProject(projectId)) {
-            if (macAssigned(projectId)) return false;
             return temporaryPreview.assessJob(jobId, authenticatedNodeHandle, true, true)
                 == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED;
         }
@@ -943,12 +998,13 @@ public class BimLwV2PublicationRepository {
     ) {
         boolean temporary = isTemporaryProject(identity.targetScope().projectId());
         if (mac != null) {
-            if (!temporary || !macAssigned(identity.targetScope().projectId())
+            if (!macAssigned(identity.targetScope().projectId())
                 || identity.jobId() != mac.expected().jobId() || identity.attemptId() != mac.claim().attemptId()
                 || !mac.expected().matches(identity.targetScope())) {
                 throw new IllegalStateException("BIM-LW Mac publication identity changed");
             }
-        } else if (temporary && !isAlreadyReadyPublication(identity)) {
+        } else if ((temporary || macAssigned(identity.targetScope().projectId())) && !isAlreadyReadyPublication(identity)) {
+            if (macAssigned(identity.targetScope().projectId())) throw new IllegalStateException("Exact Mac publication required");
             requireLegacyTemporaryPublication(identity);
         }
         CanonicalPublicationTarget canonical = lockCanonicalTargetScopeForPublication(
@@ -1311,7 +1367,7 @@ public class BimLwV2PublicationRepository {
     private CanonicalPublicationTarget lockCanonicalTargetScopeForPublication(
         TargetScope scope
     ) {
-        String locking = isTemporaryProject(scope.projectId())
+        String locking = (isTemporaryProject(scope.projectId()) || macAssigned(scope.projectId()))
             ? " FOR UPDATE OF model, file, revision, source_binding, source_version, source_object"
             : " FOR UPDATE";
         try {

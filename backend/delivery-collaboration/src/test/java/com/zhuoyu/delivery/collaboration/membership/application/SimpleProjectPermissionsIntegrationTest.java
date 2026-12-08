@@ -110,4 +110,14 @@ class SimpleProjectPermissionsIntegrationTest {
         jdbc.update("INSERT INTO core_user_project_denials VALUES(8,503,0)");
         assertThat(roles.findEffectivePermissions(503L,18L)).isEmpty();
     }
+    @Test void ordinaryProjectMemberGetsCanonicalCollabBimViewUntilExplicitDenial() {
+        jdbc.update("INSERT INTO core_permissions VALUES(10,'BIM:VIEW_LIGHTWEIGHT:PROJECT','BIM view',0)");
+        var view = new ProjectPermission("BIM","VIEW",DataScope.PROJECT);
+        assertThat(authorization.isAllowed(8L,503L,"BIM:VIEW_LIGHTWEIGHT:PROJECT","PROJECT")).isTrue();
+        assertThat(roles.findEffectivePermissions(503L,18L)).contains(view)
+            .doesNotContain(new ProjectPermission("BIM","VIEW_LIGHTWEIGHT",DataScope.PROJECT));
+        assertThat(roles.findEffectivePermissions(504L,18L)).doesNotContain(view);
+        jdbc.update("INSERT INTO core_user_permission_denials VALUES(8,503,10,0)");
+        assertThat(roles.findEffectivePermissions(503L,18L)).doesNotContain(view);
+    }
 }

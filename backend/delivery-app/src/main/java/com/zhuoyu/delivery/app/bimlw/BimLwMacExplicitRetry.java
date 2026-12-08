@@ -9,12 +9,13 @@ import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2Retr
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort.AdmissionSnapshot;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
 import java.util.function.Function;
+import java.util.function.LongPredicate;
 import java.util.function.ToLongFunction;
 import org.springframework.http.HttpStatus;
 
 /** An employee can return one finished local job to its original queue after the previous worker has released it. */
 final class BimLwMacExplicitRetry {
-    private final long projectId;
+    private final LongPredicate projectScope;
     private final BimLwMacManualRoute route;
     private final BimLwMacSingleClaimCoordinator.Slots slots;
     private final BimLwV2RetryAdmissionPort admission;
@@ -22,7 +23,12 @@ final class BimLwMacExplicitRetry {
 
     BimLwMacExplicitRetry(long projectId, BimLwMacManualRoute route, BimLwMacSingleClaimCoordinator.Slots slots,
                           BimLwV2RetryAdmissionPort admission, Function<BimLwV2RetryAdmissionPort, BimLwV2ExplicitRetryPort> repository) {
-        this.projectId = projectId;
+        this(id -> id == projectId, route, slots, admission, repository);
+    }
+
+    BimLwMacExplicitRetry(LongPredicate projectScope, BimLwMacManualRoute route, BimLwMacSingleClaimCoordinator.Slots slots,
+                          BimLwV2RetryAdmissionPort admission, Function<BimLwV2RetryAdmissionPort, BimLwV2ExplicitRetryPort> repository) {
+        this.projectScope = projectScope;
         this.route = route;
         this.slots = slots;
         this.admission = admission;
@@ -30,13 +36,13 @@ final class BimLwMacExplicitRetry {
     }
 
     boolean canRetry(long userId, ExplicitRetryCommand command) {
-        return command.projectId() == projectId && route.retryIdentity(userId, command, false).isPresent();
+        return projectScope.test(command.projectId()) && route.retryIdentity(userId, command, false).isPresent();
     }
 
     record Outcome(ExplicitRetryResult result, long jobId) { }
 
     Outcome requeue(long userId, ExplicitRetryCommand command, ToLongFunction<Runnable> submitSuccessor) {
-        if (command.projectId() != projectId) return new Outcome(ExplicitRetryResult.NOT_ADMITTED, command.jobId());
+        if (!projectScope.test(command.projectId())) return new Outcome(ExplicitRetryResult.NOT_ADMITTED, command.jobId());
         var selected = route.retryIdentity(userId, command, false);
         if (selected.isEmpty()) return new Outcome(ExplicitRetryResult.NOT_RETRYABLE, command.jobId());
         // Never change a terminal row while an earlier attempt or crash recovery still needs it to prove cleanup.

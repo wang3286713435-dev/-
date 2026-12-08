@@ -78,6 +78,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.zhuoyu.delivery.datasteward.storage.port.ExactSourceBinding;
 
 @Service
 @FileWork(FileWorkGate.Kind.SOURCE_IO)
@@ -1345,6 +1346,29 @@ public class StorageService implements ObjectificationReadPort {
         } catch (Exception exception) {
             throw new BusinessException("UPLOAD_FINAL_STORAGE_UNAVAILABLE",
                 "对象存储暂不可用，文件尚未完成", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+    }
+
+    public InputStream openPinnedResumableUploadObject(ObjectWriteResult object) {
+        if (object == null || !"MINIO".equals(object.provider()) || !hasText(object.bucket())
+            || !hasText(object.objectKey()) || !object.objectKey().matches("objects/[0-9a-f]{2}/[0-9a-f]{32}")) {
+            throw new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "待扫描对象状态无效", HttpStatus.CONFLICT);
+        }
+        GetObjectArgs.Builder request = GetObjectArgs.builder().bucket(object.bucket()).object(object.objectKey());
+        if (hasText(object.objectVersionId())) {
+            request.versionId(object.objectVersionId());
+        } else {
+            String etag = normalizeEtag(object.etag());
+            if (etag == null || !etag.matches("[0-9a-f]{32}(?:-[1-9][0-9]*)?")) {
+                throw new BusinessException("UPLOAD_FINAL_OBJECT_INVALID", "待扫描对象缺少可核验版本", HttpStatus.CONFLICT);
+            }
+            request.matchETag(etag);
+        }
+        try {
+            return providerFor("MINIO").client().getObject(request.build());
+        } catch (Exception exception) {
+            throw new BusinessException("UPLOAD_FINAL_STORAGE_UNAVAILABLE", "固定版本的待扫描对象暂不可用",
+                HttpStatus.SERVICE_UNAVAILABLE);
         }
     }
 
@@ -5488,7 +5512,56 @@ public class StorageService implements ObjectificationReadPort {
         );
     }
 
+    /**
+     * Bounded internal preflight. The application caller must first authorize the explicit
+     * employee request and then recheck the same binding before making any write.
+     */
+    public LegacyIfcPrefix readPinnedLegacyIfcPrefix(ExactSourceBinding binding) {
+        if (!"IFC".equals(binding.sourceFormat())
+            || !("text/plain".equals(binding.mimeType()) || "application/ifc".equals(binding.mimeType()))) {
+            throw new IllegalArgumentException("A fixed legacy IFC binding is required");
+        }
+        PinnedObjectVersion pinned = loadPinnedObject(binding, true);
+        var verified = statPinnedObject(binding, pinned, true, null);
+        int length = (int) Math.min(binding.sizeBytes(), 16 * 1024L);
+        try (var response = verified.client().getObject(exactSourceGetObjectArgs(pinned, 0, length))) {
+            byte[] prefix = response.readNBytes(length);
+            if (prefix.length == length) {
+                return new LegacyIfcPrefix(prefix, verified.contentType());
+            }
+        } catch (Exception exception) {
+            // The provider exception contains internal storage coordinates.
+        }
+        throw new BusinessException("OBJECTIFIED_SOURCE_UNAVAILABLE",
+            "对象化源文件头不存在或不可读取。", HttpStatus.PRECONDITION_FAILED);
+    }
+
+    public record LegacyIfcPrefix(byte[] bytes, String physicalMime) {
+        public LegacyIfcPrefix { bytes = bytes.clone(); }
+        @Override public byte[] bytes() { return bytes.clone(); }
+    }
+
     private VerifiedPinnedObject verifyPinnedObject(ExactSourceGrant grant) {
+        var binding = new ExactSourceBinding(grant.projectId(), grant.fileId(), grant.revisionId(),
+            grant.sourceRevisionObjectId(), grant.sourceObjectVersionId(), grant.storageObjectId(),
+            grant.physicalObjectVersionId(), grant.checksum(), grant.sizeBytes(), grant.mimeType(), grant.sourceFormat());
+        return statPinnedObject(binding, loadPinnedObject(binding, false), false, grant);
+    }
+
+    private PinnedObjectVersion loadPinnedObject(ExactSourceBinding binding, boolean legacyHead) {
+        String scope = legacyHead ? """
+              AND project.status = 'ACTIVE' AND project.asset_status = 'ACTIVE'
+              AND file.delete_token = 0 AND file.file_kind IN ('MODEL','DOCUMENT')
+              AND LOWER(COALESCE(NULLIF(revision.original_name,''),file.original_name)) LIKE '%.ifc'
+              AND file.process_status = 'PROCESSED' AND file.source_state = 'SOURCE_ACTIVE'
+              AND file.logical_quarantine_record_id IS NULL
+              AND object_version.delete_token = 0 AND storage_object.delete_token = 0
+              AND file.mime_type=:preflightMime AND revision.mime_type=:preflightMime
+              AND object_version.content_type=:preflightMime AND storage_object.content_type=:preflightMime
+              AND (:preflightMime='text/plain' OR file.file_kind='DOCUMENT')
+              AND (SELECT COUNT(*) FROM data_file_object_versions reference_version
+                   WHERE reference_version.storage_object_id = storage_object.id) = 1
+            """ : "";
         List<PinnedObjectVersion> rows = jdbcTemplate.query("""
             SELECT file.project_id,
                    file.id AS file_id,
@@ -5550,20 +5623,22 @@ public class StorageService implements ObjectificationReadPort {
               AND object_version.id = :objectVersionId
               AND storage_object.id = :storageObjectId
               AND storage_object.exact_source_pin = :physicalObjectVersionId
+            """ + scope + """
             LIMIT 1
             """, new MapSqlParameterSource()
-            .addValue("projectId", grant.projectId())
-            .addValue("fileId", grant.fileId())
-            .addValue("revisionId", grant.revisionId())
+            .addValue("projectId", binding.projectId())
+            .addValue("preflightMime", binding.mimeType())
+            .addValue("fileId", binding.fileId())
+            .addValue("revisionId", binding.revisionId())
             .addValue(
                 "sourceRevisionObjectId",
-                grant.sourceRevisionObjectId()
+                binding.sourceRevisionObjectId()
             )
-            .addValue("objectVersionId", grant.sourceObjectVersionId())
-            .addValue("storageObjectId", grant.storageObjectId())
+            .addValue("objectVersionId", binding.sourceObjectVersionId())
+            .addValue("storageObjectId", binding.storageObjectId())
             .addValue(
                 "physicalObjectVersionId",
-                grant.physicalObjectVersionId()
+                binding.physicalObjectVersionId()
             ), (rs, rowNum) -> {
                 Timestamp verifiedAt = rs.getTimestamp("last_verified_at");
                 Timestamp retiredAt = rs.getTimestamp(
@@ -5615,8 +5690,12 @@ public class StorageService implements ObjectificationReadPort {
                 "OBJECTIFIED_SOURCE_NOT_FOUND",
                 "对象化源文件版本不存在或不属于当前项目。",
                 HttpStatus.NOT_FOUND));
-        validatePinnedObject(pinned, grant);
+        validatePinnedObject(pinned, binding);
+        return pinned;
+    }
 
+    private VerifiedPinnedObject statPinnedObject(ExactSourceBinding binding, PinnedObjectVersion pinned,
+        boolean legacyHead, ExactSourceGrant grant) {
         ObjectStorageProvider provider = providerFor(pinned.provider());
         try {
             StatObjectResponse stat = provider.client().statObject(
@@ -5639,9 +5718,12 @@ public class StorageService implements ObjectificationReadPort {
                     HttpStatus.CONFLICT);
             }
             String contentType = normalizeSourceMimeType(stat.contentType());
-            if (legacyIfcPhysicalMime(grant, pinned, contentType)) {
-                contentType = normalizeSourceMimeType(grant.mimeType());
-            } else if (!matchesMimeType(grant.mimeType(), contentType)) {
+            if (!legacyHead && (legacyIfcPhysicalMime(binding, pinned, contentType)
+                || attestedLegacyTextIfc(grant, binding, contentType))) {
+                contentType = normalizeSourceMimeType(binding.mimeType());
+            } else if (legacyHead && "text/plain".equals(binding.mimeType())
+                ? !("text/plain".equals(contentType) || isGenericSourceMimeType(contentType))
+                : !matchesMimeType(binding.mimeType(), contentType)) {
                 throw new BusinessException(
                     "OBJECTIFIED_SOURCE_MIME_MISMATCH",
                     "对象化源文件 MIME 校验失败。",
@@ -5657,6 +5739,35 @@ public class StorageService implements ObjectificationReadPort {
                 "对象化源文件不存在或不可读取。",
                 HttpStatus.PRECONDITION_FAILED);
         }
+    }
+
+    private boolean attestedLegacyTextIfc(ExactSourceGrant grant, ExactSourceBinding binding, String physicalMime) {
+        if (!"text/plain".equals(physicalMime) || grant == null
+            || !"bim-lw-v2-source-materialization".equals(grant.audience())
+            || !"application/ifc".equals(binding.mimeType()) || !"IFC".equals(binding.sourceFormat())) return false;
+        var args = new MapSqlParameterSource("binding", binding.sourceRevisionObjectId())
+            .addValue("project", binding.projectId()).addValue("file", binding.fileId())
+            .addValue("revision", binding.revisionId()).addValue("version", binding.sourceObjectVersionId())
+            .addValue("object", binding.storageObjectId()).addValue("pin", binding.physicalObjectVersionId())
+            .addValue("checksum", binding.checksum()).addValue("size", binding.sizeBytes())
+            .addValue("job", grant.jobId()).addValue("attempt", grant.attemptId())
+            .addValue("epoch", grant.leaseEpoch()).addValue("fence", grant.fencingTokenDigest());
+        return jdbcTemplate.queryForList("""
+            SELECT e.revision_object_id
+            FROM visualization_bim_lw_mac_legacy_ifc_evidence e
+            JOIN visualization_bim_lw_jobs j ON j.id=:job AND j.project_id=e.project_id AND j.file_id=e.file_id
+                AND j.revision_id=e.revision_id AND j.source_revision_object_id=e.revision_object_id
+                AND j.source_object_version_id=e.object_version_id AND j.source_storage_object_id=e.storage_object_id
+                AND j.source_checksum=e.source_checksum AND j.source_size_bytes=e.source_size
+                AND BINARY j.source_physical_object_version_id=BINARY :pin
+            JOIN visualization_bim_lw_attempts a ON a.job_id=j.id AND a.id=:attempt AND a.active_job_id=j.id
+                AND a.lease_epoch=:epoch AND SHA2(a.fencing_token,256)=:fence AND a.lease_expires_at>UTC_TIMESTAMP(6)
+            WHERE j.status='RUNNING' AND j.request_origin='MANUAL' AND j.priority_class='MANUAL_HIGH'
+              AND NOT EXISTS (SELECT 1 FROM visualization_bim_worker_attempt_bindings b WHERE b.attempt_id=a.id)
+              AND e.revision_object_id=:binding AND e.project_id=:project AND e.file_id=:file AND e.revision_id=:revision
+              AND e.object_version_id=:version AND e.storage_object_id=:object AND e.source_checksum=:checksum
+              AND e.source_size=:size AND e.physical_pin_digest=SHA2(:pin,256) AND e.physical_mime='text/plain'
+            """, args, Long.class).size() == 1;
     }
 
     private static GetObjectArgs exactSourceGetObjectArgs(
@@ -5733,7 +5844,7 @@ public class StorageService implements ObjectificationReadPort {
 
     private void validatePinnedObject(
         PinnedObjectVersion pinned,
-        ExactSourceGrant grant
+        ExactSourceBinding grant
     ) {
         if (pinned.projectId() != grant.projectId()
             || pinned.fileId() != grant.fileId()
@@ -5886,7 +5997,7 @@ public class StorageService implements ObjectificationReadPort {
     }
 
     private boolean legacyIfcPhysicalMime(
-        ExactSourceGrant grant,
+        ExactSourceBinding grant,
         PinnedObjectVersion pinned,
         String physicalContentType
     ) {

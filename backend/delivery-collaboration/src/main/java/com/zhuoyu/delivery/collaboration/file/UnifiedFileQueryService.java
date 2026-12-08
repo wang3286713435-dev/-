@@ -13,6 +13,8 @@ import com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
@@ -23,6 +25,8 @@ public class UnifiedFileQueryService {
 
     private static final ProjectPermission FILE_VIEW =
         new ProjectPermission("FILE", "VIEW", DataScope.PROJECT);
+    private static final ProjectPermission BIM_VIEW =
+        new ProjectPermission("BIM", "VIEW", DataScope.PROJECT);
 
     private final WorkspaceAccessService workspaceAccess;
     private final UnifiedFileQueryGateway gateway;
@@ -131,7 +135,12 @@ public class UnifiedFileQueryService {
             workspaceToken,
             FILE_VIEW
         );
-        UnifiedFileDtos.FileDetail detail = gateway.detail(projectId, fileId);
+        return detailForAuthorizedWorkspace(context, fileId);
+    }
+
+    /** For a server-held grant after the original bound session was revalidated. */
+    public UnifiedFileDtos.FileDetail detailForAuthorizedWorkspace(WorkspaceAccessContext context, String fileId) {
+        UnifiedFileDtos.FileDetail detail = gateway.detail(context.projectId(), fileId);
         if (detail == null
             || detail.access() == null
             || detail.access().identity() == null
@@ -149,7 +158,26 @@ public class UnifiedFileQueryService {
         WorkspaceAccessContext context,
         UnifiedFileDtos.BrowserPage page
     ) {
-        Set<FileAction> effective = effectiveFileActions(context);
+        var permissions = effectivePermissions(context);
+        Set<FileAction> effective = effectiveFileActions(permissions);
+        var selected = new LinkedHashMap<String, String>();
+        if (page.items() != null && permissions.stream().anyMatch(p -> p.covers(BIM_VIEW))) {
+            for (var item : page.items()) {
+                var access = item.access();
+                var id = access.identity();
+                if ("FILE".equals(access.resourceType()) && "ACTIVE".equals(access.lifecycleState())
+                    && "OBJECT_STORED".equals(access.storageState())
+                    && (access.availabilityReason() == FileAvailabilityReason.AVAILABLE
+                        || access.availabilityReason() == FileAvailabilityReason.UNSUPPORTED_PREVIEW)
+                    && access.allowedActions() != null && access.allowedActions().contains(FileAction.VIEW)
+                    && (access.contentSafety() == null || access.contentSafety().scanState() != UnifiedFileDtos.ScanState.REJECTED)
+                    && "ifc".equalsIgnoreCase(item.extension()) && id != null && id.fileId() != null && id.revisionId() != null) {
+                    selected.put(id.fileId(), id.revisionId());
+                }
+            }
+        }
+        Map<String,String> ready = selected.isEmpty() ? Map.of()
+            : gateway.readyFileRevisions(context.projectId(), page.identityMode(), selected);
         List<UnifiedFileDtos.BrowserEntry> items = page.items() == null
             ? List.of()
             : page.items().stream().map(item -> new UnifiedFileDtos.BrowserEntry(
@@ -165,7 +193,8 @@ public class UnifiedFileQueryService {
                 item.platformAssetCode(),
                 item.matchType(),
                 item.matchedValue(),
-                item.breadcrumbs()
+                item.breadcrumbs(),
+                readyMatch(item, selected, ready) ? Boolean.TRUE : null
             )).toList();
         return new UnifiedFileDtos.BrowserPage(
             page.projectId(), page.directoryId(),
@@ -197,13 +226,25 @@ public class UnifiedFileQueryService {
         );
     }
 
+    private static boolean readyMatch(UnifiedFileDtos.BrowserEntry item, Map<String,String> selected, Map<String,String> ready) {
+        var identity = item.access().identity();
+        return identity != null && identity.fileId() != null && identity.revisionId() != null
+            && identity.revisionId().equals(selected.get(identity.fileId()))
+            && identity.revisionId().equals(ready.get(identity.fileId()));
+    }
+
+    private List<ProjectPermission> effectivePermissions(WorkspaceAccessContext context) {
+        return context.memberType() == ProjectMembership.MemberType.INTERNAL
+            ? projectRoles.findEffectivePermissions(context.projectId(), context.memberId()) : List.of();
+    }
+
     private Set<FileAction> effectiveFileActions(WorkspaceAccessContext context) {
-        if (context.memberType() != ProjectMembership.MemberType.INTERNAL) {
-            return EnumSet.of(FileAction.VIEW);
-        }
+        return effectiveFileActions(effectivePermissions(context));
+    }
+
+    private static Set<FileAction> effectiveFileActions(List<ProjectPermission> permissions) {
         EnumSet<FileAction> actions = EnumSet.of(FileAction.VIEW);
-        projectRoles.findEffectivePermissions(context.projectId(), context.memberId())
-            .stream()
+        permissions.stream()
             .filter(permission -> "FILE".equals(permission.moduleCode()))
             .map(ProjectPermission::actionCode)
             .forEach(action -> {

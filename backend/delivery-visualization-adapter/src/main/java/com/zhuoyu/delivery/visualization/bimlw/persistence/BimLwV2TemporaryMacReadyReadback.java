@@ -17,6 +17,10 @@ final class BimLwV2TemporaryMacReadyReadback {
     }
 
     Optional<CommittedReady> read(JobPin expected, long pointerId, String cleanupNode) {
+        return read(expected, pointerId, cleanupNode, false);
+    }
+
+    Optional<CommittedReady> read(JobPin expected, long pointerId, String cleanupNode, boolean pool) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Temporary Mac READY readback requires an independent committed read");
         }
@@ -31,7 +35,7 @@ final class BimLwV2TemporaryMacReadyReadback {
             .addValue("bytes", source.sizeBytes()).addValue("cohortKey", expected.cohortKey())
             .addValue("build", expected.runtime().workerBuildId()).addValue("converter", expected.runtime().converterVersion())
             .addValue("config", expected.runtime().configDigest()).addValue("routeEpoch", expected.routeEpoch())
-            .addValue("cleanupNode", cleanupNode);
+            .addValue("cleanupNode", cleanupNode).addValue("pool", pool);
         var rows = jdbc.query("""
             SELECT pointer.id, pointer.pointer_epoch, asset.id AS asset_id,
                    attempt.id AS attempt_id, attempt.lease_epoch, SHA2(attempt.fencing_token,256) AS fence_digest
@@ -51,7 +55,9 @@ final class BimLwV2TemporaryMacReadyReadback {
             JOIN visualization_bim_lw_rollout_cohorts cohort ON cohort.id=admission.cohort_id
               AND cohort.cohort_version=admission.cohort_version AND cohort.cohort_key=:cohortKey AND cohort.cohort_version=:routeEpoch
             JOIN core_projects project ON project.id=job.project_id
-              AND project.asset_source='TEMPORARY' AND project.status='ACTIVE' AND project.asset_status='ACTIVE' AND project.deleted=0
+              AND (project.asset_source='TEMPORARY' OR (:pool AND
+                  (project.asset_source='NAS_INITIALIZATION' OR cohort.stage='GENERAL')))
+              AND project.status='ACTIVE' AND project.asset_status='ACTIVE' AND project.deleted=0
             JOIN data_model_integrations model ON model.id=job.model_id AND model.project_id=job.project_id
               AND model.model_file_id=job.file_id AND model.published_revision_id=job.revision_id
               AND model.status='PUBLISHED' AND model.deleted=0 AND model.delete_token=0 AND model.archived_at IS NULL

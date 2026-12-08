@@ -418,15 +418,15 @@ public class BimLwV2AttemptLifecycleRepository
         if (jdbc == null) { inTransaction(work); return; }
         Long projectId = jdbc.queryForObject("SELECT project_id FROM visualization_bim_lw_jobs WHERE id=:jobId",
             Map.of("jobId", claim.jobId()), Long.class);
+        if (macManualRoute != null && macManualRoute.assignedTo(projectId)) {
+            throw new IllegalStateException("Mac attempt requires its exact lifecycle guard");
+        }
         boolean temporary = temporaryPreview != null ? temporaryPreview.isTemporaryProject(projectId)
             : !jdbc.queryForList("SELECT id FROM core_projects WHERE id=:projectId AND asset_source='TEMPORARY'",
                 Map.of("projectId", projectId), Long.class).isEmpty();
         if (!temporary) { inTransaction(work); return; }
         if (temporaryPreview == null) throw new IllegalStateException("Temporary preview policy is required");
         Object result = temporaryTransactions.execute(status -> {
-            if (macManualRoute != null && macManualRoute.assignedTo(projectId)) {
-                throw new IllegalStateException("Mac attempt requires its exact lifecycle guard");
-            }
             var decision = liveLease ? temporaryPreview.assessAttempt(claim.jobId(), claim.attemptId(), true)
                 : temporaryPreview.assessOutcomeUnknownAttempt(claim.jobId(), claim.attemptId(), true);
             if (decision != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {

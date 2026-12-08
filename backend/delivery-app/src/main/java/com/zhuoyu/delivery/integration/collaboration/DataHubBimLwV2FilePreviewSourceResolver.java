@@ -37,6 +37,11 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
 
     @Transactional(readOnly = true)
     public ResolvedSource resolve(Long projectId, String fileId) {
+        return resolve(projectId, fileId, false);
+    }
+
+    @Transactional(readOnly = true)
+    public ResolvedSource resolve(Long projectId, String fileId, boolean allowLegacyMacSelection) {
         Workspace workspace = requireWorkspace(projectId);
         String assetUuid;
         try {
@@ -61,12 +66,14 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
                    version.id AS object_version_id,
                    version.checksum AS object_version_checksum,
                    version.size_bytes AS object_version_size_bytes,
+                   version.content_type AS object_version_mime,
                    version.storage_state,
                    version.active AS object_version_active,
                    object.id AS storage_object_id,
                    object.provider AS object_provider,
                    object.checksum AS object_checksum,
                    object.size_bytes AS object_size_bytes,
+                   object.content_type AS object_mime,
                    object.storage_state AS object_storage_state,
                    model.id AS model_id
             FROM data_file_resources file
@@ -122,7 +129,11 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
             : codec.revisionHandle(
                 workspace.namespace(), internalRevisionId, workspace.identityMode()
             );
-        if (!supportedIfc(row)) {
+        boolean legacyMac = allowLegacyMacSelection && legacyMacTextIfc(row);
+        String originalName = firstText(text(row, "revision_original_name"), text(row, "original_name"));
+        boolean documentMac = allowLegacyMacSelection && canonicalIfcDocument(text(row, "file_kind"), originalName,
+            text(row, "file_mime_type"), text(row, "revision_mime_type"), text(row, "object_version_mime"), text(row, "object_mime"));
+        if (!supportedIfc(row) && !legacyMac && !documentMac) {
             return unavailable(
                 SourceKind.UNSUPPORTED,
                 projectId,
@@ -186,13 +197,29 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
             storageObjectId,
             checksum,
             sizeBytes,
-            "application/ifc",
+            legacyMac ? "text/plain" : "application/ifc",
             internalModelId,
             modelId,
             modelRevisionId,
             null,
-            null
+            null,
+            legacyMac || documentMac
         );
+    }
+
+    private static boolean legacyMacTextIfc(Map<String, Object> row) {
+        String name = firstText(text(row, "revision_original_name"),text(row, "original_name"));
+        String kind = text(row, "file_kind");
+        return ("MODEL".equals(kind) || "DOCUMENT".equals(kind)) && name != null && name.toLowerCase(Locale.ROOT).endsWith(".ifc")
+            && "text/plain".equals(text(row, "file_mime_type")) && "text/plain".equals(text(row, "revision_mime_type"))
+            && "text/plain".equals(text(row, "object_version_mime")) && "text/plain".equals(text(row, "object_mime"));
+    }
+
+    static boolean canonicalIfcDocument(String kind, String name, String fileMime, String revisionMime,
+        String versionMime, String objectMime) {
+        return "DOCUMENT".equals(kind) && name != null && name.toLowerCase(Locale.ROOT).endsWith(".ifc")
+            && "application/ifc".equals(fileMime) && "application/ifc".equals(revisionMime)
+            && "application/ifc".equals(versionMime) && "application/ifc".equals(objectMime);
     }
 
     private Workspace requireWorkspace(Long projectId) {
@@ -237,6 +264,10 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
             text(row, "revision_mime_type"),
             text(row, "file_mime_type")
         );
+        return supportedIfc(fileKind, originalName, mimeType);
+    }
+
+    static boolean supportedIfc(String fileKind, String originalName, String mimeType) {
         return "MODEL".equalsIgnoreCase(fileKind)
             && originalName != null
             && originalName.toLowerCase(Locale.ROOT).endsWith(".ifc")
@@ -379,8 +410,18 @@ public class DataHubBimLwV2FilePreviewSourceResolver {
         String modelId,
         String revisionId,
         String failureCode,
-        String failureSummary
+        String failureSummary,
+        boolean requiresIfcNormalization
     ) {
+        public ResolvedSource(SourceKind kind, long projectId, String fileId, String sourceRevisionId,
+            long internalFileId, Long internalRevisionId, Long internalRevisionObjectId, Long internalObjectVersionId,
+            Long internalStorageObjectId, String checksum, long sizeBytes, String sourceMimeType, Long internalModelId,
+            String modelId, String revisionId, String failureCode, String failureSummary) {
+            this(kind, projectId, fileId, sourceRevisionId, internalFileId, internalRevisionId, internalRevisionObjectId,
+                internalObjectVersionId, internalStorageObjectId, checksum, sizeBytes, sourceMimeType, internalModelId,
+                modelId, revisionId, failureCode, failureSummary, "text/plain".equals(sourceMimeType));
+        }
+
         public ExactSource exactSource() {
             if (kind != SourceKind.ELIGIBLE || internalModelId == null) {
                 throw new IllegalStateException("BIM-LW source has no exact model identity");

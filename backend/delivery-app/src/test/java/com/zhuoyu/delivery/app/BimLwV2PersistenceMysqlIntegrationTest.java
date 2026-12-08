@@ -67,6 +67,162 @@ class BimLwV2PersistenceMysqlIntegrationTest {
     private static final String DESIRED_CONFIG_HASH = digest("desired-config");
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "MAC_LEGACY_IFC_FULL_MYSQL", matches = ".+")
+    void verifiedLegacyAdmissionUsesOneRealConnectionAndRollsBackEveryRowOnFailure(@org.junit.jupiter.api.io.TempDir java.nio.file.Path work) throws Exception {
+        String url = requiredEnvironment("MAC_LEGACY_IFC_FULL_MYSQL");
+        String endpoint = requiredEnvironment("MAC_LEGACY_IFC_TEST_MINIO");
+        assertThat(url).matches("jdbc:mysql://127\\.0\\.0\\.1:[1-9][0-9]*/mac_legacy_ifc_full");
+        assertThat(endpoint).matches("http://127\\.0\\.0\\.1:[1-9][0-9]*");
+        boolean standardDocument = "1".equals(System.getenv("MAC_LEGACY_IFC_STANDARD_DOCUMENT"));
+        String inputMime = standardDocument ? "application/ifc" : "text/plain";
+        migrate(url, "120");
+        migrate(url, standardDocument ? "122" : "121");
+        var ds = dataSource(url);
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+        var named = new NamedParameterJdbcTemplate(ds);
+        var manager = new DataSourceTransactionManager(ds);
+        String password = "local-only-fixture-031";
+        String bucket = "mac-legacy-ifc-full";
+        String key = "legacy-transaction.ifc";
+        byte[] body;
+        try (var fixtureBytes = new org.springframework.core.io.ClassPathResource("bim/mac-legacy-selected.ifc").getInputStream()) {
+            body = fixtureBytes.readAllBytes();
+        }
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
+        var client = io.minio.MinioClient.builder().endpoint(endpoint).credentials("fixture", password).build();
+        if (!client.bucketExists(io.minio.BucketExistsArgs.builder().bucket(bucket).build())) {
+            client.makeBucket(io.minio.MakeBucketArgs.builder().bucket(bucket).build());
+        }
+        String etag = client.putObject(io.minio.PutObjectArgs.builder().bucket(bucket).object(key).contentType(inputMime)
+            .stream(new java.io.ByteArrayInputStream(body), body.length, -1).build()).etag().replace("\"", "");
+        CanonicalFixture fixture;
+        RolloutFixture cohort;
+        try (Connection connection = connection(url)) {
+            fixture = insertCanonicalFixture(connection, "legacy-transaction");
+            publishModelRevision(connection, fixture);
+            cohort = approveProjectRollout(connection, fixture.projectId(), "legacy-transaction");
+        }
+        long project = fixture.projectId();
+        jdbc.update("UPDATE core_projects SET asset_source='NAS_INITIALIZATION', status='ACTIVE', asset_status='ACTIVE' WHERE id=?", project);
+        jdbc.update("INSERT INTO collab_project_spaces(project_id,initialized_by) VALUES(?,1) ON DUPLICATE KEY UPDATE status='ACTIVE'", project);
+        jdbc.update("UPDATE data_project_storage_workspaces SET storage_mode='LEGACY_HYBRID',workspace_status='LEGACY_COMPATIBLE' WHERE project_id=?", project);
+        jdbc.update("UPDATE data_file_resources SET mime_type=?,file_kind=?,process_status='PROCESSED',source_state='SOURCE_ACTIVE',size_bytes=?,checksum=? WHERE id=?",
+            inputMime, standardDocument ? "DOCUMENT" : "MODEL", body.length, sha, fixture.fileId());
+        jdbc.update("UPDATE data_file_revisions SET mime_type=?,size_bytes=?,checksum=? WHERE id=?", inputMime, body.length, sha, fixture.revisionId());
+        jdbc.update("UPDATE data_file_object_versions SET content_type=?,size_bytes=?,checksum=? WHERE id=?", inputMime, body.length, sha, fixture.sourceObjectVersionId());
+        jdbc.update("UPDATE data_storage_objects SET content_type=?,size_bytes=?,checksum=?,bucket=?,object_key=?,object_version=NULL,etag=? WHERE id=?",
+            inputMime, body.length, sha, bucket, key, etag, fixture.sourceStorageObjectId());
+        long employee = standardDocument ? 81001L : 1L;
+        if (standardDocument) {
+            jdbc.update("INSERT INTO core_users(id,username,password_hash,display_name,account_type) VALUES(?, 'fixture.ifc.employee','fixture-only','IFC fixture employee','COMPANY')", employee);
+            assertThat(jdbc.update("INSERT INTO core_user_project_roles(user_id,project_id,role_id) SELECT ?,?,id FROM core_roles WHERE code='BIM_LEAD' AND deleted=0", employee, project)).isEqualTo(1);
+            jdbc.update("INSERT INTO collab_project_members(project_id,user_id,member_type) VALUES(?,?,'INTERNAL')", project, employee);
+        }
+        var settings = new com.zhuoyu.delivery.datasteward.storage.StorageProperties();
+        var provider = new com.zhuoyu.delivery.datasteward.storage.StorageProperties.ObjectStorageProvider();
+        provider.setEndpoint(endpoint);
+        provider.setEnabled(true);
+        provider.setAccessKey("fixture");
+        provider.setSecretKey(password);
+        provider.setDefaultBucket(bucket);
+        settings.setMinio(provider);
+        var env = new org.springframework.mock.env.MockEnvironment();
+        var values = Map.of("cohort-key",digest("legacy-transaction-cohort"), "cohort-version",Long.toString(cohort.cohortVersion()),
+            "worker-build-id","sha256:"+"d".repeat(64), "converter-version","fixture", "config-digest","e".repeat(64),
+            "lease-owner","fixture-mac", "cleanup-node-id-hash","f".repeat(64), "execution-enabled","true",
+            "intake-enabled","true", "audited-project-pool","true");
+        values.forEach((name,value) -> env.setProperty("delivery.bim-lw.mac-manual-route."+name,value));
+        var source = new com.zhuoyu.delivery.app.bimlw.BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            project,fixture.fileId(),fixture.revisionId(),fixture.revisionObjectId(),fixture.sourceObjectVersionId(),sha,body.length);
+        var storage = new com.zhuoyu.delivery.datasteward.storage.StorageService(settings, named);
+        var scenario = com.zhuoyu.delivery.app.bimlw.MacLegacyIfcRealAdmissionFixture.prepare(named,manager,storage,env,employee,source,fixture.sourceStorageObjectId(),inputMime);
+        var submit = scenario.submit();
+        assertThatThrownBy(scenario.unauthorized()::run).isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+        jdbc.execute("CREATE TABLE legacy_test_tx_trace(kind VARCHAR(16), cid BIGINT) ENGINE=InnoDB");
+        jdbc.execute("CREATE TRIGGER legacy_trace_file AFTER UPDATE ON data_file_resources FOR EACH ROW INSERT INTO legacy_test_tx_trace VALUES ('file', CONNECTION_ID())");
+        jdbc.execute("CREATE TRIGGER legacy_trace_job AFTER INSERT ON visualization_bim_lw_jobs FOR EACH ROW INSERT INTO legacy_test_tx_trace VALUES ('job', CONNECTION_ID())");
+        jdbc.execute("CREATE TRIGGER legacy_trace_admission AFTER INSERT ON visualization_bim_lw_rollout_admissions FOR EACH ROW INSERT INTO legacy_test_tx_trace VALUES ('admission', CONNECTION_ID())");
+        jdbc.execute("CREATE TRIGGER legacy_inject_failure BEFORE INSERT ON visualization_bim_lw_rollout_admissions FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture fails after job'");
+        assertThatThrownBy(submit::run).hasStackTraceContaining("fixture fails after job");
+        jdbc.execute("DROP TRIGGER legacy_inject_failure");
+        assertThat(jdbc.queryForObject("SELECT mime_type FROM data_file_resources WHERE id=?",String.class,fixture.fileId())).isEqualTo(inputMime);
+        if (standardDocument) {
+            assertThat(jdbc.queryForObject("SELECT file_kind FROM data_file_resources WHERE id=?",String.class,fixture.fileId())).isEqualTo("DOCUMENT");
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_jobs",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_mac_legacy_ifc_evidence",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM legacy_test_tx_trace",Integer.class)).isZero();
+        submit.run();
+        assertThat(jdbc.queryForList("SELECT DISTINCT kind FROM legacy_test_tx_trace",String.class)).containsExactlyInAnyOrder("file","job","admission");
+        assertThat(jdbc.queryForObject("SELECT COUNT(DISTINCT cid) FROM legacy_test_tx_trace",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_jobs WHERE status='PENDING'",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_rollout_admissions WHERE status='APPROVED'",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_mac_legacy_ifc_evidence",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_mac_legacy_ifc_evidence WHERE verified_by=? AND physical_mime=?",Integer.class,employee,inputMime)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_attempts",Integer.class)).isZero();
+        var pending = scenario.queue().next().orElseThrow().identity();
+        assertThat(pending.revisionId()).isEqualTo(fixture.revisionId());
+        assertThat(pending.sourceChecksum()).isEqualTo(sha);
+        scenario.replay().run();
+        assertThat(scenario.queue().next().orElseThrow().identity().jobId()).isEqualTo(pending.jobId());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_rollout_admissions",Integer.class)).isEqualTo(1);
+        try (var channel = java.nio.channels.FileChannel.open(work.resolve("executor.lock"),
+            java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+            var slot = channel.tryLock()) {
+            assertThat(slot).isNotNull();
+            var claim = scenario.claim().apply(() -> {
+                if (!slot.isValid()) throw new IllegalStateException("fixture slot released");
+            }).orElseThrow();
+            assertThat(scenario.queue().next()).isEmpty();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_lw_attempts WHERE active_job_id=? AND id=?",
+                Integer.class, pending.jobId(), claim.attemptId())).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM visualization_bim_worker_attempt_bindings", Integer.class)).isZero();
+            try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+                context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                    "fixture-grant-only", Map.of("delivery.bim-lw.mac-worker.enabled","true")));
+                context.registerBean(NamedParameterJdbcTemplate.class, () -> named);
+                context.registerBean(org.springframework.transaction.PlatformTransactionManager.class, () -> manager);
+                context.registerBean(com.zhuoyu.delivery.datasteward.storage.StorageProperties.class, () -> settings);
+                context.register(com.zhuoyu.delivery.datasteward.storage.StorageService.class,
+                    com.zhuoyu.delivery.datasteward.storage.port.ExactSourceGrantWorkerConfiguration.class);
+                context.refresh();
+                var issuer = context.getBean(com.zhuoyu.delivery.datasteward.storage.port.ExactSourceGrantIssuer.class);
+                var grant = issuer.issue(new com.zhuoyu.delivery.datasteward.storage.port.ExactSourceGrantClaim(
+                    claim.attemptId(),pending.jobId(),claim.leaseEpoch(),"a".repeat(64)));
+                var materializer = new com.zhuoyu.delivery.visualization.bimlw.source.BimSourceMaterializer(
+                    context.getBean(com.zhuoyu.delivery.datasteward.storage.StorageService.class));
+                var attemptRoot = work.resolve("source-private");
+                try (var materialized = materializer.materialize(grant, attemptRoot, () -> {
+                    if (!slot.isValid()) throw new IllegalStateException("fixture slot released");
+                })) {
+                    assertThat(materialized.localSourceIdentity().checksum()).isEqualTo(sha);
+                    assertThat(java.nio.file.Files.readAllBytes(materialized.path())).containsExactly(body);
+                    String parserImage = System.getenv("MAC_LEGACY_IFC_TEST_IFC_IMAGE");
+                    if (parserImage != null) {
+                        assertThat(parserImage).matches("[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}");
+                        var parser = new ProcessBuilder("docker", "run", "--rm", "--pull", "never", "--network", "none",
+                            "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=32m", "--cap-drop", "ALL",
+                            "--security-opt", "no-new-privileges", "--cpus", "1", "--memory", "2048m",
+                            "--mount", "type=bind,src=" + materialized.path() + ",dst=/fixture.ifc,readonly",
+                            "--entrypoint", "python3", parserImage, "-c",
+                            "import ifcopenshell; m=ifcopenshell.open('/fixture.ifc'); assert m.schema=='IFC4' and len(m.by_type('IfcBuildingElementProxy'))==1; print(ifcopenshell.version, m.schema, len(list(m)))")
+                            .redirectErrorStream(true).start();
+                        try {
+                            assertThat(parser.waitFor(30, TimeUnit.SECONDS)).isTrue();
+                            assertThat(parser.exitValue()).isZero();
+                            assertThat(new String(parser.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip())
+                                .isEqualTo("0.8.5 IFC4 20");
+                        } finally {
+                            if (parser.isAlive()) parser.destroyForcibly().waitFor();
+                        }
+                    }
+                }
+                assertThat(java.nio.file.Files.exists(attemptRoot)).isFalse();
+            }
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "BIM_LW_V2_FRESH_URL", matches = ".+")
     void freshV1ToV69EnforcesScopedPublicationAndProviderNeutralDesiredTarget()
         throws Exception {
@@ -3217,7 +3373,7 @@ class BimLwV2PersistenceMysqlIntegrationTest {
                 size_bytes, storage_uri, checksum, process_status
             ) VALUES (
                 1, '%s.ifc', 'MODEL', 'application/x-step',
-                %d, 'bim-lw-v67://%s', '%s', 'READY'
+                %d, 'object://asset/%s', '%s', 'READY'
             )
             """.formatted(seed, size, UUID.randomUUID(), checksum));
         return queryLong(connection, "SELECT LAST_INSERT_ID()");

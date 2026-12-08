@@ -153,8 +153,18 @@ public final class UnifiedFileDtos {
         String platformAssetCode,
         FileSearchMatchType matchType,
         String matchedValue,
-        List<Breadcrumb> breadcrumbs
+        List<Breadcrumb> breadcrumbs,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean bimPreviewReady
     ) {
+        public BrowserEntry(ResourceAccess access, String name, String extension, String mimeType,
+                            Long sizeBytes, Integer revisionNumber, String modifiedAt, boolean hasChildren,
+                            String locationLabel, String platformAssetCode, FileSearchMatchType matchType,
+                            String matchedValue, List<Breadcrumb> breadcrumbs) {
+            this(access, name, extension, mimeType, sizeBytes, revisionNumber, modifiedAt, hasChildren,
+                locationLabel, platformAssetCode, matchType, matchedValue, breadcrumbs, null);
+        }
+
         public BrowserEntry(
             ResourceAccess access,
             String name,

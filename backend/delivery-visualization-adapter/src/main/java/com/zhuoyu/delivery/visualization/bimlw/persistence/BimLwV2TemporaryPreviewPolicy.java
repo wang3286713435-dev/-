@@ -1,18 +1,21 @@
 package com.zhuoyu.delivery.visualization.bimlw.persistence;
 
 import com.zhuoyu.delivery.core.auth.repository.JdbcAuthorizationMutationLockRepository;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
 import com.zhuoyu.delivery.core.rbac.repository.PermissionRepository;
 import com.zhuoyu.delivery.core.systemrole.application.SystemRoleApplicationService;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.annotation.Transactional;
 
-/** TEMP-only authority; ordinary projects keep their existing policy. */
+/** Legacy Windows authorization remains TEMP-only. The audited Mac pool has a separate ordinary workspace gate. */
 @Component
 public class BimLwV2TemporaryPreviewPolicy {
 
@@ -28,19 +31,32 @@ public class BimLwV2TemporaryPreviewPolicy {
     private final PermissionRepository permissions;
     private final SystemRoleApplicationService roles;
     private final JdbcAuthorizationMutationLockRepository locks;
+    private final AuthorizationGateway authorization;
+    private final boolean auditedProjectPool;
 
+    @Autowired
     public BimLwV2TemporaryPreviewPolicy(
         BimLwV2TemporaryPreviewProperties properties,
         NamedParameterJdbcTemplate jdbc,
         PermissionRepository permissions,
         SystemRoleApplicationService roles,
-        JdbcAuthorizationMutationLockRepository locks
+        JdbcAuthorizationMutationLockRepository locks,
+        AuthorizationGateway authorization,
+        @Value("${delivery.bim-lw.mac-manual-route.audited-project-pool:false}") boolean auditedProjectPool
     ) {
         this.properties = properties;
         this.jdbc = jdbc;
         this.permissions = permissions;
         this.roles = roles;
         this.locks = locks;
+        this.authorization = authorization;
+        this.auditedProjectPool = auditedProjectPool;
+    }
+
+    public BimLwV2TemporaryPreviewPolicy(BimLwV2TemporaryPreviewProperties properties, NamedParameterJdbcTemplate jdbc,
+            PermissionRepository permissions, SystemRoleApplicationService roles,
+            JdbcAuthorizationMutationLockRepository locks) {
+        this(properties, jdbc, permissions, roles, locks, null, false);
     }
 
     public Decision assess(long userId, Source source, boolean locking) {
@@ -200,24 +216,38 @@ public class BimLwV2TemporaryPreviewPolicy {
 
     Decision assessMacCandidateSource(long userId, BimLwV2TemporaryMacAuthority.SourcePin source, String cohortKey,
         boolean locking) {
-        return assessPinnedProjectSource(userId, source.source(), source.source(), cohortKey, locking, source);
+        return assessPinnedProjectSource(userId, source.source(), source.source(), cohortKey, locking, source, false);
+    }
+
+    Decision assessLegacyMacCandidateSource(long userId, BimLwV2TemporaryMacAuthority.SourcePin source,
+        String cohortKey, boolean locking) {
+        return assessPinnedProjectSource(userId, source.source(), source.source(), cohortKey, locking, source, true);
     }
 
     private Decision assessPinnedProjectSource(long userId, Source source, Source pinned, String cohortKey,
         boolean locking, BimLwV2TemporaryMacAuthority.SourcePin physical) {
+        return assessPinnedProjectSource(userId, source, pinned, cohortKey, locking, physical, false);
+    }
+
+    private Decision assessPinnedProjectSource(long userId, Source source, Source pinned, String cohortKey,
+        boolean locking, BimLwV2TemporaryMacAuthority.SourcePin physical, boolean legacy) {
         if (pinned.projectId() != source.projectId()) return Decision.PAUSED;
         if (!pinned.equals(source)) return Decision.SOURCE_CHANGED;
         if (locking && !TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Temporary preview authority requires the caller transaction");
         }
         var parameters = parameters(userId, source, cohortKey);
+        boolean pooledMac = physical != null && auditedProjectPool;
+        boolean ordinaryMac = pooledMac && !isTemporaryProject(source.projectId());
+        if (legacy && !pooledMac) return Decision.PAUSED;
+        var workspaceSql = ordinaryMac ? ORDINARY_MAC_WORKSPACE_SQL : WORKSPACE_SQL;
         if (locking) {
-            Decision workspace = lockWorkspace(source.projectId(), parameters);
+            Decision workspace = lockWorkspace(source.projectId(), parameters, workspaceSql);
             if (workspace != Decision.ALLOWED) return workspace;
             if (locks.lockActiveCompanyUsersForUpdate(List.of(userId)).size() != 1) return Decision.FORBIDDEN;
             locks.lockProjectAssignmentsForUpdate(List.of(userId), List.of(source.projectId()));
         }
-        if (!locking && !one(WORKSPACE_SQL, parameters, false)) return Decision.PAUSED;
+        if (!locking && !one(workspaceSql, parameters, false)) return Decision.PAUSED;
         if (!one("""
             SELECT id FROM core_users
             WHERE id=:userId AND account_type='COMPANY' AND status='ACTIVE' AND deleted=0
@@ -236,7 +266,14 @@ public class BimLwV2TemporaryPreviewPolicy {
                     """, parameters, locking))) {
             return Decision.FORBIDDEN;
         }
-        if (!one("""
+        if (pooledMac && (authorization == null ||
+            !authorization.isAllowed(userId, source.projectId(), "COLLAB:ENTER:PROJECT", "PROJECT") ||
+            !authorization.isAllowed(userId, source.projectId(), "BIM:VIEW_LIGHTWEIGHT:PROJECT", "PROJECT") ||
+            !authorization.isAllowed(userId, source.projectId(), "FILE:VIEW:PROJECT", "PROJECT"))) {
+            return Decision.FORBIDDEN;
+        }
+        // The Mac ledger has already resolved and, on writes, locked its route grant.
+        if (physical == null && !one("""
             SELECT cohort.id
             FROM visualization_bim_lw_rollout_cohorts cohort
             JOIN visualization_bim_lw_rollout_cohort_projects project
@@ -244,7 +281,22 @@ public class BimLwV2TemporaryPreviewPolicy {
             WHERE cohort.cohort_key=:cohortKey AND cohort.status='APPROVED'
               AND project.project_id=:projectId AND project.status='ALLOWED'
             """, parameters, locking)) return Decision.PAUSED;
-        String sourceSql = SOURCE_SQL;
+        String sourceSql = legacy ? SOURCE_BASE_SQL + """
+            AND file.file_kind IN ('MODEL','DOCUMENT') AND file.process_status='PROCESSED'
+            AND ((file.mime_type='text/plain' AND revision.mime_type='text/plain'
+                  AND version.content_type='text/plain' AND object.content_type='text/plain')
+              OR (file.file_kind='DOCUMENT' AND file.mime_type='application/ifc' AND revision.mime_type='application/ifc'
+                  AND version.content_type='application/ifc' AND object.content_type='application/ifc'))
+            AND (SELECT COUNT(*) FROM data_file_object_versions ref WHERE ref.storage_object_id=object.id)=1
+            """ : SOURCE_SQL;
+        if (ordinaryMac && !legacy) {
+            sourceSql += """
+                AND LOWER(TRIM(file.mime_type))='application/ifc'
+                AND LOWER(TRIM(revision.mime_type))='application/ifc'
+                AND LOWER(TRIM(version.content_type))='application/ifc'
+                AND LOWER(TRIM(object.content_type))='application/ifc'
+                """;
+        }
         if (physical != null) {
             sourceSql += " AND object.id=:storageObjectId AND BINARY object.exact_source_pin=BINARY :physicalVersion";
             parameters.addValue("storageObjectId", physical.storageObjectId()).addValue("physicalVersion", physical.physicalVersion());
@@ -270,10 +322,14 @@ public class BimLwV2TemporaryPreviewPolicy {
     }
 
     private Decision lockWorkspace(long projectId, MapSqlParameterSource parameters) {
+        return lockWorkspace(projectId, parameters, WORKSPACE_SQL);
+    }
+
+    private Decision lockWorkspace(long projectId, MapSqlParameterSource parameters, String expectedWorkspace) {
         if (locks.lockActiveProjectsForShare(List.of(projectId)).size()!=1) return Decision.FORBIDDEN;
         if (jdbc.queryForList("SELECT project_id FROM collab_project_spaces WHERE project_id=:projectId AND status='ACTIVE' FOR UPDATE",
             parameters, Long.class).size()!=1) return Decision.PAUSED;
-        return one(WORKSPACE_SQL, parameters, true) ? Decision.ALLOWED : Decision.PAUSED;
+        return one(expectedWorkspace, parameters, true) ? Decision.ALLOWED : Decision.PAUSED;
     }
 
     private boolean one(String sql, MapSqlParameterSource parameters, boolean locking) {
@@ -309,7 +365,18 @@ public class BimLwV2TemporaryPreviewPolicy {
           AND directory.directory_mode='LOGICAL_OBJECT' AND space.status='ACTIVE'
         """;
 
-    private static final String SOURCE_SQL = """
+    private static final String ORDINARY_MAC_WORKSPACE_SQL = """
+        SELECT project.id FROM core_projects project
+        JOIN data_project_storage_workspaces workspace ON workspace.project_id=project.id
+        JOIN collab_project_spaces space ON space.project_id=project.id
+        WHERE project.id=:projectId
+          AND project.deleted=0 AND project.status='ACTIVE' AND project.asset_status='ACTIVE'
+          AND workspace.deleted=0 AND space.status='ACTIVE'
+          AND ((workspace.storage_mode='LEGACY_HYBRID' AND workspace.workspace_status='LEGACY_COMPATIBLE')
+            OR (workspace.storage_mode='OBJECT_PRIMARY' AND workspace.workspace_status='READY'))
+        """;
+
+    private static final String SOURCE_BASE_SQL = """
         SELECT file.id FROM data_file_resources file
         JOIN data_file_revisions revision
           ON revision.project_id=file.project_id AND revision.file_id=file.id
@@ -320,7 +387,7 @@ public class BimLwV2TemporaryPreviewPolicy {
         JOIN data_file_object_versions version ON version.file_id=file.id
           AND version.id=binding.object_version_id
         JOIN data_storage_objects object ON object.id=version.storage_object_id
-        WHERE file.project_id=:projectId AND file.id=:fileId AND file.file_kind='MODEL'
+        WHERE file.project_id=:projectId AND file.id=:fileId
           AND LOWER(COALESCE(NULLIF(revision.original_name,''),file.original_name)) LIKE '%.ifc'
           AND file.deleted=0 AND file.delete_token=0
           AND file.logical_quarantine_record_id IS NULL AND file.source_state='SOURCE_ACTIVE'
@@ -328,6 +395,9 @@ public class BimLwV2TemporaryPreviewPolicy {
             ('ARCHIVED','QUARANTINED','DELETED','DELETE_REQUESTED','PENDING_DELETE')
           AND revision.id=:revisionId AND revision.status='READY'
           AND binding.id=:revisionObjectId AND binding.current_read=1 AND binding.retired_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM data_file_revision_objects other
+            WHERE other.project_id=file.project_id AND other.file_id=file.id AND other.revision_id=revision.id
+              AND other.current_read=1 AND other.retired_at IS NULL AND other.id<>binding.id)
           AND version.id=:objectVersionId AND version.active=1 AND version.deleted=0
           AND version.delete_token=0 AND version.storage_state='OBJECT_STORED'
           AND version.migration_status IN ('COMPLETED','NOT_REQUIRED')
@@ -337,6 +407,10 @@ public class BimLwV2TemporaryPreviewPolicy {
           AND LOWER(TRIM(revision.checksum))=:checksum AND LOWER(TRIM(version.checksum))=:checksum
           AND LOWER(TRIM(object.checksum))=:checksum
           AND revision.size_bytes=:sizeBytes AND version.size_bytes=:sizeBytes AND object.size_bytes=:sizeBytes
+        """;
+
+    private static final String SOURCE_SQL = SOURCE_BASE_SQL + """
+          AND file.file_kind='MODEL'
           AND LOWER(TRIM(SUBSTRING_INDEX(COALESCE(revision.mime_type,''),';',1)))
             IN ('application/ifc','application/x-step','model/ifc')
           AND LOWER(TRIM(SUBSTRING_INDEX(COALESCE(version.content_type,''),';',1)))

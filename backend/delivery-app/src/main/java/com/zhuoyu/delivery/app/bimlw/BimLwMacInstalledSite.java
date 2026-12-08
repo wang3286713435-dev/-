@@ -39,6 +39,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 final class BimLwMacInstalledSite {
     private static final Duration MAX_SAMPLE_AGE = Duration.ofSeconds(5);
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BimLwMacInstalledSite.class);
     private final Clock clock;
     private final NamedParameterJdbcTemplate jdbc;
     private final BimLwMacHostAuthority.Identity identity;
@@ -124,6 +125,13 @@ final class BimLwMacInstalledSite {
     MacIfcTerminalEvidence terminal() { return terminal; }
     BimLwMacHostAuthority hostGate() { return host; }
 
+    boolean available() {
+        var current = observation;
+        Instant now = clock.instant();
+        return current != null && current.eligible() && !now.isBefore(current.observedAt())
+            && Duration.between(current.observedAt(), now).compareTo(MAX_SAMPLE_AGE) <= 0;
+    }
+
     BimLwMacSingleClaimCoordinator.Slots slots(PlatformTransactionManager tx) {
         return new BimLwMacProjectSlots(slot, uid, control, host,
             new JdbcBimLwMacSlotRecovery(jdbc, tx, attempts, terminal::requireTerminalAndClean));
@@ -139,6 +147,9 @@ final class BimLwMacInstalledSite {
             }
         }
         var prior = observation;
+        if (!healthy && (prior == null || prior.eligible())) {
+            LOG.warn("BIM_LW_MAC_HOST_UNAVAILABLE: conversion paused; platform APIs remain online");
+        }
         boolean continuous = healthy && prior != null && prior.eligible() && !now.isBefore(prior.observedAt())
             && Duration.between(prior.observedAt(), now).compareTo(MAX_SAMPLE_AGE) <= 0;
         observation = new BimLwMacHostAuthority.Observation(identity, continuous ? prior.quietSince() : now, now, healthy);

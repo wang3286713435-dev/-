@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.visualization.bimlw.persistence;
 import static com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.*;
 import static org.assertj.core.api.Assertions.*;
 
+import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Source;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,14 +25,14 @@ class JdbcBimLwMacRouteLedgerRowsTest {
 
     @BeforeEach void schema() {
         sql.execute("CREATE TABLE core_projects(id BIGINT PRIMARY KEY, asset_source VARCHAR, deleted INT, status VARCHAR, asset_status VARCHAR)");
-        sql.execute("CREATE TABLE visualization_bim_lw_rollout_cohorts(id BIGINT PRIMARY KEY, cohort_key VARCHAR, cohort_version BIGINT, row_version BIGINT, status VARCHAR)");
+        sql.execute("CREATE TABLE visualization_bim_lw_rollout_cohorts(id BIGINT PRIMARY KEY, cohort_key VARCHAR, cohort_version BIGINT, row_version BIGINT, status VARCHAR, stage VARCHAR)");
         sql.execute("CREATE TABLE visualization_bim_lw_rollout_cohort_projects(cohort_id BIGINT, cohort_version BIGINT, project_id BIGINT, row_version BIGINT, status VARCHAR)");
         sql.execute("CREATE TABLE visualization_bim_lw_rollout_decisions(id BIGINT PRIMARY KEY, cohort_id BIGINT, project_id BIGINT, admission_id BIGINT, scope_type VARCHAR, decision_type VARCHAR, resulting_row_version BIGINT, resulting_status VARCHAR)");
         sql.execute("CREATE TABLE visualization_bim_worker_nodes(id BIGINT PRIMARY KEY, node_kind VARCHAR, node_handle VARCHAR, status VARCHAR)");
         sql.execute("CREATE TABLE visualization_bim_worker_attempt_bindings(id BIGINT PRIMARY KEY, job_id BIGINT, attempt_id BIGINT, project_id BIGINT, node_id BIGINT, state VARCHAR)");
         sql.execute("CREATE TABLE visualization_bim_lw_attempts(id BIGINT PRIMARY KEY, job_id BIGINT, active_job_id BIGINT)");
         sql.execute("INSERT INTO core_projects VALUES (1,'TEMPORARY',0,'ACTIVE','ACTIVE'),(9,'NAS',0,'ACTIVE','ACTIVE'),(10,'TEMPORARY',0,'ACTIVE','ACTIVE')");
-        sql.update("INSERT INTO visualization_bim_lw_rollout_cohorts VALUES(7,?,8,0,'APPROVED')",KEY);
+        sql.update("INSERT INTO visualization_bim_lw_rollout_cohorts VALUES(7,?,8,0,'APPROVED','PILOT_2')",KEY);
         sql.execute("INSERT INTO visualization_bim_lw_rollout_cohort_projects VALUES(7,8,1,0,'ALLOWED'),(7,8,9,0,'ALLOWED')");
     }
 
@@ -93,9 +94,7 @@ class JdbcBimLwMacRouteLedgerRowsTest {
     }
 
     @Test void aDifferentAdmissionGenerationRuntimeOrLatestDecisionCannotClaimTheManualJob() {
-        sql.execute("CREATE TABLE data_model_integrations(id BIGINT, model_file_id BIGINT, project_id BIGINT, published_revision_id BIGINT, status VARCHAR, deleted INT, delete_token BIGINT, archived_at TIMESTAMP)");
-        sql.execute("CREATE TABLE visualization_bim_lw_jobs(id BIGINT, project_id BIGINT, model_id BIGINT, file_id BIGINT, revision_id BIGINT, source_revision_object_id BIGINT, source_object_version_id BIGINT, desired_profile VARCHAR, package_schema_version VARCHAR, desired_worker_build_id VARCHAR, desired_converter_version VARCHAR, desired_config_hash VARCHAR, target_generation BIGINT, status VARCHAR, requested_by_user_id BIGINT, source_storage_object_id BIGINT, source_physical_object_version_id VARCHAR, source_checksum VARCHAR, source_size_bytes BIGINT, priority_class VARCHAR, request_origin VARCHAR)");
-        sql.execute("CREATE TABLE visualization_bim_lw_rollout_admissions(id BIGINT, job_id BIGINT, project_id BIGINT, model_id BIGINT, file_id BIGINT, revision_id BIGINT, source_revision_object_id BIGINT, source_object_version_id BIGINT, desired_profile VARCHAR, package_schema_version VARCHAR, desired_worker_build_id VARCHAR, desired_converter_version VARCHAR, desired_config_hash VARCHAR, target_generation BIGINT, cohort_id BIGINT, cohort_version BIGINT, status VARCHAR, row_version BIGINT)");
+        jobSchema();
         sql.update("INSERT INTO visualization_bim_lw_jobs VALUES(30,1,10,20,21,22,23,'BIM_VIEW','V3',?,'ifc',?,1,'PENDING',55,24,'v-A',?,100,'MANUAL_HIGH','MANUAL')", BUILD,CONFIG,"a".repeat(64));
         sql.execute("INSERT INTO data_model_integrations VALUES(10,20,1,21,'PUBLISHED',0,0,NULL)");
         sql.update("INSERT INTO visualization_bim_lw_rollout_admissions VALUES(31,30,1,10,20,21,22,23,'BIM_VIEW','V3',?,'ifc',?,1,7,8,'APPROVED',0)",BUILD,CONFIG);
@@ -115,5 +114,59 @@ class JdbcBimLwMacRouteLedgerRowsTest {
         sql.execute("UPDATE visualization_bim_lw_rollout_admissions SET desired_converter_version='ifc'");
         sql.execute("INSERT INTO visualization_bim_lw_jobs(id,project_id,model_id,revision_id,source_object_version_id,desired_profile,target_generation) VALUES(32,1,10,21,23,'BIM_VIEW',2)");
         assertThat(ledger.findJob(30)).isEmpty();
+    }
+
+    @Test void pendingSkipsRevokedRequesterWithoutStarvingOtherProjects() {
+        jobSchema();
+        sql.execute("ALTER TABLE visualization_bim_lw_jobs ADD source_mime_type VARCHAR");
+        sql.execute("ALTER TABLE visualization_bim_lw_jobs ADD first_queued_at TIMESTAMP");
+        sql.execute("CREATE TABLE data_file_resources(id BIGINT, project_id BIGINT, current_revision_id BIGINT, deleted INT)");
+        sql.execute("CREATE TABLE data_file_revision_objects(id BIGINT, project_id BIGINT, file_id BIGINT, revision_id BIGINT, object_version_id BIGINT, current_read INT, retired_at TIMESTAMP)");
+        sql.execute("INSERT INTO core_projects VALUES (842,'NAS_INITIALIZATION',0,'ACTIVE','ACTIVE'),(844,'TEMPORARY',0,'ACTIVE','ACTIVE')");
+        sql.execute("INSERT INTO visualization_bim_lw_rollout_cohort_projects VALUES(7,8,842,0,'ALLOWED'),(7,8,844,0,'ALLOWED')");
+        sql.execute("""
+            INSERT INTO visualization_bim_lw_rollout_decisions VALUES
+            (10,7,NULL,NULL,'COHORT','COHORT_APPROVED',0,'APPROVED'),
+            (11,7,842,NULL,'PROJECT','PROJECT_ALLOWED',0,'ALLOWED'),
+            (12,7,844,NULL,'PROJECT','PROJECT_ALLOWED',0,'ALLOWED')
+            """);
+        pendingJob(1,842,145_124,125_108,113_737,112_821);
+        pendingJob(2,842,145_123,125_107,113_736,112_820);
+        pendingJob(3,844,700,701,702,703);
+        var route=org.mockito.Mockito.mock(BimLwMacManualRoute.class);
+        org.mockito.Mockito.when(route.queuedForPickup(1)).thenReturn(false);
+        org.mockito.Mockito.when(route.queuedForPickup(2)).thenReturn(true);
+        org.mockito.Mockito.when(route.queuedForPickup(3)).thenReturn(true);
+        var pending=new BimLwMacPendingWorkRepository(new NamedParameterJdbcTemplate(sql), route,
+            new BimLwMacPendingWorkRepository.Scope(844,KEY,8,BUILD,"ifc",CONFIG,true));
+        var pooled = new JdbcBimLwMacRouteLedger(new NamedParameterJdbcTemplate(sql),
+            new BimLwMacRouteSettings(KEY,8,BUILD,"ifc",CONFIG,"office","d".repeat(64),true,true,true),windows);
+        assertThat(pooled.ownsJob(842,1)).isTrue();
+        assertThat(pooled.ownsJob(842,2)).isTrue();
+        assertThat(pending.next().orElseThrow().identity().jobId()).isEqualTo(2);
+        sql.execute("UPDATE visualization_bim_lw_jobs SET status='READY' WHERE id=2");
+        assertThat(pending.next().orElseThrow().identity().jobId()).isEqualTo(3);
+    }
+
+    private void pendingJob(long job, long project, long file, long revision, long binding, long version) {
+        long model=job+40;
+        sql.update("INSERT INTO data_file_resources VALUES(?,?,?,0)",file,project,revision);
+        sql.update("INSERT INTO data_file_revision_objects VALUES(?,?,?,?,?,1,NULL)",binding,project,file,revision,version);
+        sql.update("""
+            INSERT INTO visualization_bim_lw_jobs VALUES
+            (?,?,?,?,?,?,?,'BIM_VIEW',?,?,'ifc',?,1,'PENDING',55,24,'v-A',?,100,'MANUAL_HIGH','MANUAL','application/ifc',CURRENT_TIMESTAMP)
+            """,job,project,model,file,revision,binding,version,
+            BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION,BUILD,CONFIG,"a".repeat(64));
+        sql.update("""
+            INSERT INTO visualization_bim_lw_rollout_admissions VALUES
+            (?,?,?,?,?,?,?,?,'BIM_VIEW',?,?,'ifc',?,1,7,8,'APPROVED',0)
+            """,job+100,job,project,model,file,revision,binding,version,
+            BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION,BUILD,CONFIG);
+    }
+
+    private void jobSchema() {
+        sql.execute("CREATE TABLE data_model_integrations(id BIGINT, model_file_id BIGINT, project_id BIGINT, published_revision_id BIGINT, status VARCHAR, deleted INT, delete_token BIGINT, archived_at TIMESTAMP)");
+        sql.execute("CREATE TABLE visualization_bim_lw_jobs(id BIGINT, project_id BIGINT, model_id BIGINT, file_id BIGINT, revision_id BIGINT, source_revision_object_id BIGINT, source_object_version_id BIGINT, desired_profile VARCHAR, package_schema_version VARCHAR, desired_worker_build_id VARCHAR, desired_converter_version VARCHAR, desired_config_hash VARCHAR, target_generation BIGINT, status VARCHAR, requested_by_user_id BIGINT, source_storage_object_id BIGINT, source_physical_object_version_id VARCHAR, source_checksum VARCHAR, source_size_bytes BIGINT, priority_class VARCHAR, request_origin VARCHAR)");
+        sql.execute("CREATE TABLE visualization_bim_lw_rollout_admissions(id BIGINT, job_id BIGINT, project_id BIGINT, model_id BIGINT, file_id BIGINT, revision_id BIGINT, source_revision_object_id BIGINT, source_object_version_id BIGINT, desired_profile VARCHAR, package_schema_version VARCHAR, desired_worker_build_id VARCHAR, desired_converter_version VARCHAR, desired_config_hash VARCHAR, target_generation BIGINT, cohort_id BIGINT, cohort_version BIGINT, status VARCHAR, row_version BIGINT)");
     }
 }

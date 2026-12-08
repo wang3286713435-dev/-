@@ -897,16 +897,17 @@ public final class BimLwDtos {
                 artifactSetDigest
             );
             artifacts = List.copyOf(Objects.requireNonNull(artifacts, "artifacts"));
-            if (artifacts.size() != ViewerArtifactCode.values().length) {
-                throw new IllegalArgumentException(
-                    "artifacts must contain the exact eight payloads and manifest"
-                );
-            }
             Set<ViewerArtifactCode> codes = artifacts.stream()
                 .map(ViewerArtifact::artifactCode)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
-            if (codes.size() != ViewerArtifactCode.values().length) {
+            if (codes.size() != artifacts.size()) {
                 throw new IllegalArgumentException("artifact codes must be unique");
+            }
+            if (!codes.equals(Set.of(ViewerArtifactCode.FRAGMENTS_MODEL))
+                && codes.size() != ViewerArtifactCode.values().length) {
+                throw new IllegalArgumentException(
+                    "artifacts must be geometry-only or contain the exact eight payloads and manifest"
+                );
             }
         }
     }

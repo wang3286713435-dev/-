@@ -38,18 +38,40 @@ import org.springframework.transaction.PlatformTransactionManager;
 class BimLwMacWorkerConfiguration {
     private static final String WORKER = "delivery.bim-lw.mac-worker.";
     private static final String ROUTE = "delivery.bim-lw.mac-manual-route.";
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BimLwMacWorkerConfiguration.class);
+
+    record LocalSite(BimLwMacInstalledSite installed) { }
 
     @Bean
-    BimLwMacInstalledSite bimLwMacInstalledSite(Environment env, NamedParameterJdbcTemplate jdbc) {
-        return BimLwMacInstalledSite.load(Path.of(env.getRequiredProperty(WORKER + "site-properties")),
-            env.getRequiredProperty(WORKER + "site-sha256"), jdbc, Clock.systemUTC());
+    LocalSite bimLwMacInstalledSite(Environment env, NamedParameterJdbcTemplate jdbc, BimLwMacManualRoute route) {
+        rejectCompetingWorkers(env);
+        try {
+            var installed = BimLwMacInstalledSite.load(Path.of(env.getRequiredProperty(WORKER + "site-properties")),
+                env.getRequiredProperty(WORKER + "site-sha256"), jdbc, Clock.systemUTC());
+            var target = installed.target();
+            if (!env.getRequiredProperty(ROUTE + "worker-build-id").equals(target.workerBuildId())
+                || !env.getRequiredProperty(ROUTE + "converter-version").equals(target.converterVersion())
+                || !env.getRequiredProperty(ROUTE + "config-digest").equals(target.configDigest())) {
+                throw new IllegalStateException("Mac route target does not match the installed converter");
+            }
+            route.setLocalHostAvailability(installed::available);
+            return new LocalSite(installed);
+        } catch (java.io.UncheckedIOException | IllegalArgumentException | IllegalStateException unavailable) {
+            LOG.error("BIM_LW_MAC_HOST_IDENTITY_UNVERIFIED: conversion paused; platform APIs remain online ({})",
+                unavailable.getClass().getSimpleName());
+            return new LocalSite(null);
+        }
     }
 
     @Bean
     BimLwMacExplicitRetry bimLwMacExplicitRetry(Environment env, NamedParameterJdbcTemplate jdbc,
-        PlatformTransactionManager tx, BimLwMacInstalledSite site, BimLwMacManualRoute route,
+        PlatformTransactionManager tx, LocalSite installation, BimLwMacManualRoute route,
         com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort admission) {
-        return new BimLwMacExplicitRetry(env.getRequiredProperty(WORKER + "project-id", Long.class), route, site.slots(tx),
+        var site = installation.installed();
+        if (site == null) return null;
+        boolean pool = env.getProperty(ROUTE + "audited-project-pool", Boolean.class, false);
+        long project = pool ? 0L : env.getRequiredProperty(WORKER + "project-id", Long.class);
+        return new BimLwMacExplicitRetry(id -> pool ? route.assignedTo(id) : id == project, route, site.slots(tx),
             admission, authority -> new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2RetryRepository(jdbc, tx, authority));
     }
 
@@ -63,19 +85,19 @@ class BimLwMacWorkerConfiguration {
         PlatformTransactionManager tx, BimLwMacManualRoute route, BimLwV2PublicationRepository publication,
         BimLwV2AttemptLifecycleRepository lifecycle, BimLwV2AttemptContextRepository context,
         BimLwV2PublicationPreparationRepository preparation, ArtifactStorePort artifacts,
-        ObjectificationReadPort sourceReads, ExactSourceGrantIssuer sourceGrants,
+        ObjectificationReadPort sourceReads, ObjectProvider<ExactSourceGrantIssuer> grantIssuer,
         @Qualifier("bimLwMacLeaseScheduler") BimLwMacWorkerScheduler.LeaseScheduler heartbeat,
-        ObjectProvider<HealthEndpoint> health, BimLwMacInstalledSite site) {
-        rejectCompetingWorkers(env);
-        var scope = new BimLwMacPendingWorkRepository.Scope(env.getRequiredProperty(WORKER + "project-id", Long.class),
+        ObjectProvider<HealthEndpoint> health, LocalSite installation) {
+        var site = installation.installed();
+        if (site == null) return null;
+        var sourceGrants = grantIssuer.getObject();
+        boolean pool = env.getProperty(ROUTE + "audited-project-pool", Boolean.class, false);
+        var scope = new BimLwMacPendingWorkRepository.Scope(pool ? 0L : env.getRequiredProperty(WORKER + "project-id", Long.class),
             env.getRequiredProperty(ROUTE + "cohort-key"), env.getRequiredProperty(ROUTE + "cohort-version", Long.class),
             env.getRequiredProperty(ROUTE + "worker-build-id"), env.getRequiredProperty(ROUTE + "converter-version"),
-            env.getRequiredProperty(ROUTE + "config-digest"));
+            env.getRequiredProperty(ROUTE + "config-digest"),
+            pool);
         var target = site.target();
-        if (!scope.workerBuildId().equals(target.workerBuildId())
-            || !scope.converterVersion().equals(target.converterVersion()) || !scope.configDigest().equals(target.configDigest())) {
-            throw new IllegalStateException("BIM-LW Mac installed runtime does not match the project route");
-        }
         String leaseOwner = env.getRequiredProperty(ROUTE + "lease-owner");
         var cleanup = new BimLwV2LocalAttemptCleanupRepository(jdbc, tx,
             env.getRequiredProperty(ROUTE + "cleanup-node-id-hash"));

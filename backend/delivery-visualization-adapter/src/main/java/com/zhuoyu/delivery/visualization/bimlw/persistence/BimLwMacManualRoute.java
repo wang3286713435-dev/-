@@ -27,11 +27,17 @@ public final class BimLwMacManualRoute {
     private final BimLwV2TemporaryMacAuthority authority;
     private final TransactionTemplate writeChecks;
     private final TransactionTemplate readChecks;
+    private volatile java.util.function.BooleanSupplier hostAvailable = () -> true;
+    private BimLwMacIntakeGate intakeGate = new BimLwMacIntakeGate(null, null);
 
     @Autowired
     public BimLwMacManualRoute(NamedParameterJdbcTemplate jdbc, PlatformTransactionManager tx,
         BimLwV2TemporaryPreviewPolicy policy, BimLwV2TemporaryPreviewProperties windows, Environment environment) {
         this(jdbc, tx, policy, windows, BimLwMacRouteSettings.from(environment));
+        this.hostAvailable = () -> false;
+        this.intakeGate = new BimLwMacIntakeGate(
+            environment.getProperty("delivery.bim-lw.mac-manual-route.submission-open-file"),
+            environment.getProperty("delivery.bim-lw.mac-manual-route.submission-open-sha256"));
     }
 
     BimLwMacManualRoute(NamedParameterJdbcTemplate jdbc, PlatformTransactionManager tx,
@@ -53,13 +59,28 @@ public final class BimLwMacManualRoute {
     public boolean assignedTo(long projectId) { return ledger.assignedTo(projectId); }
     public boolean ownsJob(long projectId, long jobId) { return ledger.ownsJob(projectId, jobId); }
 
+    public void setLocalHostAvailability(java.util.function.BooleanSupplier hostAvailable) {
+        this.hostAvailable = Objects.requireNonNull(hostAvailable);
+    }
+
+    /** A revoked requester must not stall later projects in the shared queue. Claim repeats this under lock. */
+    public boolean queuedForPickup(long jobId) {
+        if (!hostAvailable.getAsBoolean()) return false;
+        return Boolean.TRUE.equals(readChecks.execute(status -> ledger.findJob(jobId).map(job -> {
+            long projectId = job.source().source().projectId();
+            return ledger.audited(projectId, false).isPresent() && ledger.intakeStatus(projectId) == Decision.ALLOWED
+                && policy.assessMacCandidateSource(job.requester(), job.source(), job.cohortKey(), false) == Decision.ALLOWED;
+        }).orElse(false)));
+    }
+
     /** The write admission runs inside the retry CAS transaction; the file status uses a non-locking projection. */
     public Optional<RetrySelection> retryIdentity(long userId, ExplicitRetryCommand command, boolean locking) {
         if (locking) requireWriteTransaction();
-        var job = ledger.retryCandidate(command.jobId(), false).orElse(null);
-        if (job == null || job.modelId() != command.modelId() || userId <= 0) return Optional.empty();
         var selection = new Source(command.projectId(), command.fileId(), command.revisionId(), command.sourceRevisionObjectId(),
             command.sourceObjectVersionId(), command.sourceChecksum(), command.sourceSizeBytes());
+        if (userId <= 0) return Optional.empty();
+        var job = ledger.retryCandidate(command.jobId(), false).orElse(null);
+        if (job == null || job.modelId() != command.modelId()) return Optional.empty();
         var pin = job.source();
         if (!selection.equals(pin.source()) || command.sourceStorageObjectId() != pin.storageObjectId()
             || ledger.physical(selection).filter(pin::equals).isEmpty()) return Optional.empty();
@@ -81,6 +102,8 @@ public final class BimLwMacManualRoute {
     public Assessment assess(long userId, Source source, boolean forWrite) {
         if (userId <= 0) return Assessment.denied(Decision.FORBIDDEN);
         if (source == null) return Assessment.denied(Decision.SOURCE_CHANGED);
+        if (settings.submissionFrozen() || !intakeGate.open()) return Assessment.denied(Decision.PAUSED);
+        if (!hostAvailable.getAsBoolean()) return Assessment.denied(Decision.WORKER_UNAVAILABLE);
         var runtime = settings.runtime();
         if (runtime.isEmpty()) return Assessment.denied(Decision.PAUSED);
         return (forWrite ? writeChecks : readChecks).execute(status -> {
@@ -91,6 +114,8 @@ public final class BimLwMacManualRoute {
             Decision decision = forWrite ? authority.forSubmission(userId, physical.get(), runtime.get())
                 : policy.assessMacCandidateSource(userId, physical.get(), settings.cohortKey(), false);
             if (decision != Decision.ALLOWED) return Assessment.denied(decision);
+            // After joining the shared cohort lock, fence requests that were waiting when intake closed.
+            if (forWrite && !intakeGate.open()) return Assessment.denied(Decision.PAUSED);
             if (!forWrite) {
                 Decision availability = ledger.intakeStatus(source.projectId());
                 if (availability != Decision.ALLOWED) return Assessment.denied(availability);
@@ -98,6 +123,36 @@ public final class BimLwMacManualRoute {
             return new Assessment(decision, new Target(runtime.get().workerBuildId(), runtime.get().converterVersion(),
                 runtime.get().configDigest(), assignment.get().cohortId(), assignment.get().version(), settings.cohortKey()));
         });
+    }
+
+    public Optional<LegacyCandidate> legacyCandidate(long userId, Source source, boolean locking) {
+        if (userId <= 0 || source == null || !settings.auditedProjectPool() || settings.submissionFrozen() || !intakeGate.open())
+            return Optional.empty();
+        if (!hostAvailable.getAsBoolean()) return Optional.empty();
+        if (locking) requireWriteTransaction();
+        return (locking ? writeChecks : readChecks).execute(status -> {
+            var runtime = settings.runtime().orElse(null);
+            var assigned = ledger.audited(source.projectId(), false).orElse(null);
+            if (runtime == null || assigned == null) return Optional.empty();
+            var pin = ledger.physical(source).orElse(null);
+            if (pin == null) return Optional.empty();
+            var decision = locking ? authority.forSubmission(userId, pin, runtime, true)
+                : policy.assessLegacyMacCandidateSource(userId, pin, settings.cohortKey(), false);
+            if (decision != Decision.ALLOWED || (locking && !intakeGate.open())
+                || (!locking && ledger.intakeStatus(source.projectId()) != Decision.ALLOWED))
+                return Optional.empty();
+            return Optional.of(new LegacyCandidate(pin.storageObjectId(), pin.physicalVersion(),
+                assigned.cohortId(), assigned.version()));
+        });
+    }
+
+    public record LegacyCandidate(long storageObjectId, String physicalVersion, long cohortId, long cohortVersion) {
+        @Override public String toString() { return "LegacyCandidate[<redacted>]"; }
+    }
+
+    boolean recordProjectForAdmission(long projectId, Target target, String actor) {
+        requireWriteTransaction();
+        return ledger.recordProjectForAdmission(projectId, target.cohortId(), actor);
     }
 
     public Decision forClaim(ExactPendingIdentity expected, BimLwV2AttemptOwnershipProbe slot) {

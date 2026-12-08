@@ -90,12 +90,20 @@ public class BimLwV2FileSubmissionService {
         Long userId,
         ExpectedSubmissionSource expected
     ) {
-        return submitExact(userId, expected, null);
+        return submitSelected(userId, expected, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public SubmissionResult submitQualifiedMacLegacy(Long userId, ExpectedSubmissionSource expected) {
+        if (macRoute == null || !macRoute.assignedTo(expected.projectId())) {
+            throw new IllegalStateException("A qualified legacy IFC requires its audited Mac route");
+        }
+        return submitExact(userId, expected, null, true);
     }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SubmissionResult submitMacSuccessor(Long userId, ExpectedSubmissionSource expected, long previousJobId, Runnable lockPrevious) {
-        return submitExact(userId, expected, new MacPredecessor(previousJobId, lockPrevious));
+        return submitSelected(userId, expected, new MacPredecessor(previousJobId, lockPrevious));
     }
 
     private record MacPredecessor(long jobId, Runnable lockAndVerify) {
@@ -105,10 +113,18 @@ public class BimLwV2FileSubmissionService {
         }
     }
 
-    private SubmissionResult submitExact(Long userId, ExpectedSubmissionSource expected, MacPredecessor retryGuard) {
+    private SubmissionResult submitSelected(Long userId, ExpectedSubmissionSource expected, MacPredecessor retryGuard) {
+        if (macRoute != null && macRoute.assignedTo(expected.projectId())) {
+            return jobs.inMacAdmissionTransaction(() -> submitExact(userId, expected, retryGuard, false));
+        }
+        return submitExact(userId, expected, retryGuard, false);
+    }
+
+    private SubmissionResult submitExact(Long userId, ExpectedSubmissionSource expected, MacPredecessor retryGuard, boolean qualifiedLegacy) {
         BimLwV2SubmissionProperties.SubmissionTarget target;
         BimLwV2ExistingModelAdoptionService.AdoptedModel source;
-        if (macRoute != null && macRoute.assignedTo(expected.projectId())) {
+        boolean assignedMac = macRoute != null && macRoute.assignedTo(expected.projectId());
+        if (assignedMac) {
             var route = BimLwV2ExistingModelAdoptionService.requireMacTarget(
                 macRoute.assess(userId, expected.policySource(), false));
             source = adoption.adoptForMacPreview(userId, expected, route);
@@ -135,7 +151,7 @@ public class BimLwV2FileSubmissionService {
             );
         }
         return submitAdopted(
-            userId, source, target, true, "MANUAL_HIGH", "MANUAL", "WEB", retryGuard
+            userId, source, target, true, "MANUAL_HIGH", "MANUAL", "WEB", retryGuard, qualifiedLegacy
         );
     }
 
@@ -188,7 +204,7 @@ public class BimLwV2FileSubmissionService {
         String requestOrigin,
         String eventSource
     ) {
-        return submitAdopted(userId, source, target, requireApprovedRollout, priorityClass, requestOrigin, eventSource, null);
+        return submitAdopted(userId, source, target, requireApprovedRollout, priorityClass, requestOrigin, eventSource, null, false);
     }
 
     private SubmissionResult submitAdopted(
@@ -198,7 +214,7 @@ public class BimLwV2FileSubmissionService {
         boolean requireApprovedRollout,
         String priorityClass,
         String requestOrigin,
-        String eventSource, MacPredecessor retryGuard
+        String eventSource, MacPredecessor retryGuard, boolean qualifiedLegacy
     ) {
         Runnable prepare = sourcePreparation(source);
         Runnable sourcePreparation = retryGuard == null ? prepare : () -> {
@@ -228,12 +244,17 @@ public class BimLwV2FileSubmissionService {
         );
         long jobId;
         if (requireApprovedRollout) {
-            OptionalLong admitted = jobs.createOrFindAdmittedJob(
+            boolean mac = macRoute != null && macRoute.assignedTo(source.projectId());
+            String reason = retryGuard == null ? "Collaboration IFC preview requested under approved rollout"
+                : "Selected file retry after Mac configuration change; previous job " + retryGuard.jobId();
+            OptionalLong admitted = qualifiedLegacy
+                ? jobs.createOrFindQualifiedLegacyMacJob(command, "user:" + userId, "Employee-selected verified legacy IFC")
+                : mac ? jobs.createOrFindMacJob(command, sourcePreparation, "user:" + userId, reason)
+                : jobs.createOrFindAdmittedJob(
                 command,
                 sourcePreparation,
                 "user:" + userId,
-                retryGuard == null ? "Collaboration IFC preview requested under approved rollout"
-                    : "Selected file retry after Mac configuration change; previous job " + retryGuard.jobId()
+                reason
             );
             if (admitted.isEmpty()) {
                 throw new com.zhuoyu.delivery.shared.exception.BusinessException(
@@ -246,7 +267,8 @@ public class BimLwV2FileSubmissionService {
         } else {
             jobId = jobs.createOrFindJob(command, sourcePreparation);
         }
-        if (priorities != null && "MANUAL".equals(requestOrigin)) {
+        if (priorities != null && "MANUAL".equals(requestOrigin)
+            && (macRoute == null || !macRoute.assignedTo(source.projectId()))) {
             priorities.promotePending(
                 jobId,
                 userId,

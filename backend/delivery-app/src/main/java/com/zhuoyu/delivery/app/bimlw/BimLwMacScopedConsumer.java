@@ -11,7 +11,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
-/** One pending IFC and one durable project slot, without the general worker or automatic retry loop. */
+/** One pending IFC in the host-wide slot, without the general worker or automatic retry loop. */
 final class BimLwMacScopedConsumer {
     private final Scope scope;
     private final String providerVersion;
@@ -46,7 +46,7 @@ final class BimLwMacScopedConsumer {
             var selected = pending.get();
             if (selected.isEmpty()) return;
             PendingWork work = selected.get();
-            if (scope.projectId() != work.identity().projectId() || scope.cohortVersion() != work.fence().cohortVersion()) {
+            if (!scope.acceptsProject(work.identity().projectId()) || scope.cohortVersion() != work.fence().cohortVersion()) {
                 throw new IllegalStateException("Mac worker pending selection is out of scope");
             }
             beforeClaim.run();

@@ -73,7 +73,6 @@ public class ResumableUploadLedgerCommitService {
         ResumableUploadSessionRepository.CommitClaim claim = uploads.claimForCommit(
             command.projectId(), command.userId(), command.sessionId(), command.entryId(), command.now()
         );
-        boolean model = isModel(claim.target().originalName(), claim.target().declaredContentType());
         boolean temporary = temporaryModelUploads != null && temporaryModelUploads.isTemporary(command.projectId());
         boolean explicitVersion = "CREATE_REVISION".equals(claim.target().uploadIntent());
         authorization.requireAllowed(
@@ -81,6 +80,10 @@ public class ResumableUploadLedgerCommitService {
             (explicitVersion ? FileAction.UPLOAD_VERSION : FileAction.UPLOAD).permissionCode(),
             "PROJECT"
         );
+        var qualification = !temporary && "ifc".equals(TemporaryModelUploadPolicy.extension(claim.target().originalName()))
+            ? uploads.lockOrdinaryIfcQualification(claim) : java.util.Optional.<ResumableUploadSessionRepository.OrdinaryIfcQualification>empty();
+        boolean qualifiedIfc = qualification.isPresent();
+        boolean model = qualifiedIfc || isModel(claim.target().originalName(), claim.target().declaredContentType());
         LogicalDirectoryRecord directory = directoryResolver.resolveTargetDirectory(
             command.projectId(), claim.target().targetDirectoryId(), claim.target().requestedRelativePath(),
             claim.target().originalName(), command.userId()
@@ -104,11 +107,25 @@ public class ResumableUploadLedgerCommitService {
                 .orElseThrow(ResumableUploadLedgerCommitService::versionTargetChanged);
             fileId = target.id();
             overwriting = true;
+        } else if (qualifiedIfc && "OVERWRITE".equals(claim.target().conflictAction())) {
+            authorization.requireAllowed(
+                command.userId(), command.projectId(), FileAction.UPLOAD_VERSION.permissionCode(), "PROJECT"
+            );
+            Long version = qualification.orElseThrow().conflictFileRowVersion();
+            var target = existing.filter(value -> Objects.equals(value.id(), claim.conflictFileId()))
+                .flatMap(value -> files.findFileForUpdate(command.projectId(), value.id()))
+                .filter(value -> Objects.equals(value.logicalDirectoryId(), directory.id())
+                    && Objects.equals(value.originalName(), claim.target().originalName())
+                    && "MODEL".equalsIgnoreCase(value.fileKind())
+                    && version != null && version.equals(value.rowVersion()))
+                .orElseThrow(ResumableUploadLedgerCommitService::versionTargetChanged);
+            fileId = target.id();
         } else if (existing.isPresent()) {
             if (claim.target().conflictAction() == null || claim.target().conflictAction().isBlank()) {
                 return new CommitResult(
                     existing.get().id(), null, null,
-                    uploads.markWaitingForConflict(claim, existing.get().id(), command.now())
+                    qualifiedIfc ? uploads.markWaitingForConflict(claim, existing.get().id(), existing.get().rowVersion(), command.now())
+                        : uploads.markWaitingForConflict(claim, existing.get().id(), command.now())
                 );
             }
             if (!"OVERWRITE".equals(claim.target().conflictAction())) {
@@ -125,7 +142,7 @@ public class ResumableUploadLedgerCommitService {
                 command.projectId(),
                 directory.id(),
                 claim.target().originalName(),
-                fileKind(claim.target().originalName()),
+                qualifiedIfc ? "MODEL" : fileKind(claim.target().originalName()),
                 claim.object().contentType(),
                 claim.object().sizeBytes(),
                 "object://asset/" + assetUuid,
@@ -144,7 +161,7 @@ public class ResumableUploadLedgerCommitService {
         var revision = revisions.finalizeRevision(new FileRevisionApplicationService.FinalizeRevisionCommand(
             command.projectId(), fileId, objectVersionId, sourceUploadId(claim.target()), claim.target().originalName(),
             claim.object().contentType(), claim.object().sizeBytes(), claim.object().checksum(), null,
-            model && !temporary ? "PROCESSING" : "READY",
+            model && !temporary && !qualifiedIfc ? "PROCESSING" : "READY",
             command.userId(), command.now()
         ));
         files.updateObjectVersionLabel(objectVersionId, revision.versionLabel(), command.userId());
@@ -169,7 +186,10 @@ public class ResumableUploadLedgerCommitService {
                 sourceUploadId(claim.target()), claim.target().originalName(), claim.object().contentType(),
                 claim.object().sizeBytes(), claim.object().checksum(), revision.versionLabel()
             );
-            if (!temporary) modelRouting.route(route);
+            if (qualifiedIfc) {
+                uploads.completeOrdinaryIfcSource(claim);
+                modelRouting.registerStoredSource(route);
+            } else if (!temporary) modelRouting.route(route);
             else if ("ifc".equals(TemporaryModelUploadPolicy.extension(claim.target().originalName()))) {
                 boolean completed = uploads.completeTemporaryIfcSource(claim, fileId, revision.id(), objectVersionId, command.now());
                 if (completed) {
