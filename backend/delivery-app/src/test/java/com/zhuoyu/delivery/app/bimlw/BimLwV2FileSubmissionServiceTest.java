@@ -40,7 +40,14 @@ class BimLwV2FileSubmissionServiceTest {
     void c842ScopeAndAssignmentBlockDirectAndSuccessorCallsBeforeAdoption() {
         var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
         service.setMacRoute(route);
-        when(route.assignedTo(842L)).thenReturn(true, true, false);
+        stubMacAdmissionTransaction();
+        when(route.assignedTo(842L)).thenReturn(true);
+        when(route.assess(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq(false)))
+            .thenReturn(
+                new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.PAUSED, null),
+                new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.PAUSED, null),
+                new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.WORKER_UNAVAILABLE, null));
         var other = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
             842L, 145_123L, 125_107L, 113_736L, 112_821L, "c".repeat(64), 1024);
         var exact = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
@@ -51,7 +58,13 @@ class BimLwV2FileSubmissionServiceTest {
             .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
         assertThatThrownBy(() -> service.submitExact(7L, exact)).isInstanceOfSatisfying(BusinessException.class,
             e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
-        verifyNoInteractions(adoption, jobs, events, normalizer);
+        verifyNoInteractions(adoption, events, normalizer);
+        verify(jobs, org.mockito.Mockito.never()).createOrFindMacJob(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString());
+        verify(jobs, org.mockito.Mockito.never()).createOrFindAdmittedJob(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
@@ -60,6 +73,7 @@ class BimLwV2FileSubmissionServiceTest {
         var windows = org.mockito.Mockito.mock(BimLwV2TemporaryPreviewPolicy.class);
         service.setMacRoute(route);
         service.setTemporaryPreview(windows);
+        stubMacAdmissionTransaction();
         var target = new BimLwMacManualRoute.Target("sha256:" + "1".repeat(64), "mac-ifc-v1", "2".repeat(64), 80, 2);
         var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
             900, 901, 902, 903, 904, "c".repeat(64), 1024);
@@ -68,12 +82,12 @@ class BimLwV2FileSubmissionServiceTest {
             .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED, target));
         when(adoption.adoptForMacPreview(7, expected, target)).thenReturn(new BimLwV2ExistingModelAdoptionService.AdoptedModel(
             900, 905, 901, 902, 903, 904, "c".repeat(64), 1024, "application/ifc", "IFC", "V1"));
-        when(jobs.createOrFindAdmittedJob(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+        when(jobs.createOrFindMacJob(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.eq("user:7"), org.mockito.ArgumentMatchers.anyString())).thenReturn(OptionalLong.of(906));
 
         assertThat(service.submitExact(7L, expected).jobId()).isEqualTo(906);
         var cmd = ArgumentCaptor.forClass(BimLwV2PublicationRepository.CreateJobCommand.class);
-        verify(jobs).createOrFindAdmittedJob(cmd.capture(), org.mockito.ArgumentMatchers.any(),
+        verify(jobs).createOrFindMacJob(cmd.capture(), org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.eq("user:7"), org.mockito.ArgumentMatchers.anyString());
         assertThat(cmd.getValue().desiredWorkerBuildId()).isEqualTo(target.workerBuildId());
         assertThat(cmd.getValue().sourceObjectVersionId()).isEqualTo(expected.sourceObjectVersionId());
@@ -86,6 +100,7 @@ class BimLwV2FileSubmissionServiceTest {
     void macAdmissionDenialCannotFallBackToAnotherQueueOrAutomaticImport() {
         var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
         service.setMacRoute(route);
+        stubMacAdmissionTransaction();
         var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
             900, 901, 902, 903, 904, "c".repeat(64), 1024);
         when(route.assignedTo(900)).thenReturn(true);
@@ -95,7 +110,20 @@ class BimLwV2FileSubmissionServiceTest {
             e -> assertThat(e.getCode()).isEqualTo("COLLABORATION_PERMISSION_DENIED"));
         assertThatThrownBy(() -> service.submitAutomaticExact(7L, expected)).isInstanceOfSatisfying(BusinessException.class,
             e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
-        verifyNoInteractions(adoption, jobs, events);
+        verifyNoInteractions(adoption, events);
+        verify(jobs, org.mockito.Mockito.never()).createOrFindMacJob(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString());
+        verify(jobs, org.mockito.Mockito.never()).createOrFindAdmittedJob(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString());
+        verify(jobs, org.mockito.Mockito.never()).createOrFindJob(org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any());
+    }
+
+    private void stubMacAdmissionTransaction() {
+        when(jobs.inMacAdmissionTransaction(org.mockito.ArgumentMatchers.any()))
+            .thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(0)).get());
     }
 
     @Test
