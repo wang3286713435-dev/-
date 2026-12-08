@@ -109,12 +109,17 @@ function m1CommandSchemas(nullableString: OpenApiSchema): Record<string, OpenApi
       ['entries'], { entries: array(ref('UnifiedFilePrepareUploadEntry')) }
     ),
     UnifiedFileUploadEntry: object(
-      ['entryOrdinal', 'requestedRelativePath', 'originalName', 'contentType', 'state', 'sizeBytes', 'chunkSizeBytes', 'partCount', 'receivedPartNumbers', 'targetDirectoryId'],
+      ['entryOrdinal', 'requestedRelativePath', 'originalName', 'contentType', 'state', 'sizeBytes', 'chunkSizeBytes', 'partCount', 'receivedPartNumbers', 'targetDirectoryId', 'declaredChecksum', 'receivedParts'],
       {
         entryOrdinal: integer, requestedRelativePath: { type: 'string' }, originalName: { type: 'string' },
         contentType: nullableString, state: { type: 'string' }, sizeBytes: int64, chunkSizeBytes: int64,
-        partCount: integer, receivedPartNumbers: array(integer), targetDirectoryId: { type: 'string' }
+        partCount: integer, receivedPartNumbers: array(integer), targetDirectoryId: { type: 'string' },
+        declaredChecksum: nullableString, receivedParts: array(ref('UnifiedFileUploadReceivedPart'))
       }
+    ),
+    UnifiedFileUploadReceivedPart: object(
+      ['partNumber', 'sizeBytes', 'checksum'],
+      { partNumber: integer, sizeBytes: int64, checksum: { type: 'string' } }
     ),
     UnifiedFileUploadSession: object(
       ['sessionId', 'projectId', 'state', 'expiresAt', 'entries'],

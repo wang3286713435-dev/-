@@ -33,7 +33,7 @@ export function createProjectWorkspaceLifecycleStore() {
       sessionKey: [
         workspace.projectId,
         workspace.roleCode,
-        workspace.expiresAt
+        `generation-${expectedGeneration}`
       ].map(encodeURIComponent).join(':'),
       permissions: Object.freeze([...(context.permissions ?? [])]),
       workspace: Object.freeze({ ...workspace })

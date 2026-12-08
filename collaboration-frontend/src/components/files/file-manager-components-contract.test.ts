@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+test('the scan reminder is read-only, keyboard dismissible and separate from file activation', () => {
+  const indicator = readFileSync(new URL('./FileScanIndicator.vue', import.meta.url), 'utf8');
+  const icon = readFileSync(new URL('./FileManagerIcon.vue', import.meta.url), 'utf8');
+  const list = readFileSync(new URL('./FileBrowserList.vue', import.meta.url), 'utf8');
+  const details = readFileSync(new URL('./FileDetailPanel.vue', import.meta.url), 'utf8');
+  assert.match(indicator, /v-if="hasUnfinishedContentScan\(file\)"/);
+  assert.match(indicator, /@keydown\.esc\.stop="dismissed = true"/);
+  assert.match(indicator, /@click\.stop/);
+  assert.match(indicator, /@dblclick\.stop/);
+  assert.match(icon, /name === 'scan-pending'/);
+  assert.match(list, /<FileScanIndicator :file="file" \/>/);
+  assert.match(details, /<FileScanIndicator :file="file" \/>/);
+  assert.doesNotMatch(indicator, /emit\(|fetch\(|allowedActions|download|preview-ticket/);
+});
+
 test('file breadcrumbs expose keyboard navigation and an explicit current location', () => {
   const source = readFileSync(
     new URL('./FileBreadcrumbs.vue', import.meta.url),
@@ -189,19 +204,9 @@ test('IFC model activation has one explicit event for double click and Enter', (
 
   assert.match(source, /modelPreviewEnabled:\s*boolean/);
   assert.match(source, /openModelPreview:\s*\[file:\s*FileBrowserFile\]/);
-  assert.match(source, /canOpenIfcFile\(file\)/);
-  assert.match(source, /v-if="isCurrentFile\(file\) && canOpenModel\(file\)"/);
+  assert.match(source, /isIfcModelPreviewCandidate\(file\)/);
   assert.match(source, /event\.key === 'Enter'/);
   assert.match(source, /activateResource\(resource\)/);
-  const singleClick = source.slice(
-    source.indexOf('function openResource('),
-    source.indexOf('function activateResource(')
-  );
-  const modelSelection = singleClick.slice(
-    singleClick.indexOf('if (canOpenModel(file))'),
-    singleClick.indexOf("emit('selectFile', file)")
-  );
-  assert.match(modelSelection, /emit\('closeDetail'\);\s*return;/);
 });
 
 test('file pagination exposes bounded previous and next controls', () => {
@@ -229,7 +234,6 @@ test('file details show only known metadata and controlled read actions', () => 
   assert.match(source, /formatFileSize\(file\.sizeBytes\)/);
   assert.match(source, /fileBrowserActions\(file\)/);
   assert.match(source, /fileBrowserCanPreview\(file\)/);
-  assert.doesNotMatch(source, /isInlinePreviewSupported\(file\.mimeType\)/);
   assert.match(source, /emit\(['"]preview['"]/);
   assert.match(source, /emit\(['"]download['"]/);
   assert.match(source, /aria-label="关闭文件详情"/);

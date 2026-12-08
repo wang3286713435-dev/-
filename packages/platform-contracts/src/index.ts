@@ -6,4 +6,5 @@ export * from './generated/resumable-upload-contracts.js';
 export * from './generated/unified-file-contracts.js';
 export * from './generated/nas-initialization-contracts.js';
 export * from './generated/nas-copy-cleanup-contracts.js';
+export * from './generated/temporary-workspace-contracts.js';
 export * from './paths.js';

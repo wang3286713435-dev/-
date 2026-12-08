@@ -1,5 +1,6 @@
 import { ApiError } from '@/lib/api';
 import { clearCollaborationCsrf, setCollaborationCsrf } from '@/lib/session';
+import { advanceCollaborationAuthEpoch, getCollaborationAuthEpoch } from '@/lib/collaboration-auth-epoch';
 import type {
   ActiveCollaborationWorkspace,
   CollaborationLaunchExchangeSession,
@@ -18,11 +19,13 @@ export async function exchangeLaunchId(
   launchId: string,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<ActiveCollaborationWorkspace> {
+  const authEpoch = advanceCollaborationAuthEpoch();
   const response = await collaborationRequest<CollaborationLaunchExchangeSession>(
     '/api/collaboration/auth/exchange',
     { method: 'POST', body: { launchId }, csrf: 'omit' },
     fetcher
   );
+  requireCurrentAuthEpoch(authEpoch);
   installCollaborationCsrfGrant(response.csrfToken, response.csrfExpiresAt);
   return {
     projectId: response.projectId,
@@ -38,11 +41,13 @@ export function passwordLogin(
   request: PasswordLoginRequest,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<CollaborationLoginSession> {
+  const authEpoch = advanceCollaborationAuthEpoch();
   return collaborationRequest<CollaborationLoginSessionWire>(
     '/api/collaboration/auth/password-login',
     { method: 'POST', body: request, csrf: 'omit' },
     fetcher
   ).then((response) => {
+    requireCurrentAuthEpoch(authEpoch);
     installCollaborationCsrfGrant(response.csrfToken, response.csrfExpiresAt);
     return {
       userId: response.userId,
@@ -78,12 +83,20 @@ export function activateWebInvitation(
 export async function logoutCollaboration(
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<void> {
+  const authEpoch = advanceCollaborationAuthEpoch();
   await collaborationRequest<null>(
     '/api/collaboration/auth/logout',
     { method: 'POST' },
     fetcher
   );
+  requireCurrentAuthEpoch(authEpoch);
   clearCollaborationCsrf();
+}
+
+function requireCurrentAuthEpoch(expected: number): void {
+  if (getCollaborationAuthEpoch() !== expected) {
+    throw new ApiError('COLLAB_AUTH_TRANSITION_STALE', '登录状态已变化，已忽略旧登录请求。');
+  }
 }
 
 function installCollaborationCsrfGrant(csrfToken: string, expiresAt: string): void {

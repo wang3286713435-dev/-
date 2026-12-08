@@ -32,6 +32,11 @@ import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 export type UnifiedFileConflictAction = 'OVERWRITE' | 'SKIP';
 export type UnifiedFileUploadSessionAction = 'pause' | 'resume' | 'cancel';
 
+/** Keeps a file request outside credential renewal until its transport settles. */
+export interface UnifiedFileCommandPortOptions {
+  runOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
+}
+
 export interface UnifiedFileCommandPort {
   readVersions(
     workspace: ActiveCollaborationWorkspace,
@@ -142,7 +147,8 @@ export interface UnifiedFileCommandPort {
     body: Blob,
     checksum: string,
     contentType: string | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onUploadProgress?: (bytesSent: number) => void
   ): Promise<UnifiedFileUploadPart>;
   readUpload(
     workspace: ActiveCollaborationWorkspace,
@@ -172,10 +178,11 @@ export interface UnifiedFileCommandPort {
 }
 
 export function createUnifiedFileCommandPort(
-  fetcher: typeof fetch = globalThis.fetch
+  fetcher: typeof fetch = globalThis.fetch,
+  options: UnifiedFileCommandPortOptions = {}
 ): UnifiedFileCommandPort {
   const officeUpload = createOfficeUploadTransport(fetcher);
-  return {
+  const port: UnifiedFileCommandPort = {
     async readVersions(workspace, fileId) {
       const result = await collaborationRequest<UnifiedFileFileVersionPage>(
         `${file(workspace, fileId)}/versions`,
@@ -350,8 +357,21 @@ export function createUnifiedFileCommandPort(
       body,
       checksum,
       contentType,
-      signal
+      signal,
+      onUploadProgress
     ) {
+      if (options.runOperation) {
+        // An authorized workspace renewal does not establish upload ownership.
+        // Re-read this exact server-owned session before each byte transfer.
+        const ledger = requireUploadSession(
+          await collaborationRequest<UnifiedFileUploadSession>(
+            `${base(workspace)}/uploads/${segment(sessionId)}`, { signal }, fetcher
+          ),
+          workspace,
+          sessionId
+        );
+        requireWritablePart(ledger, entryOrdinal, partNumber, body.size);
+      }
       const result = await officeUpload.put<UnifiedFileUploadPart>(
         `${base(workspace)}/uploads/${segment(sessionId)}`
           + `/entries/${positive(entryOrdinal)}/parts/${positive(partNumber)}`,
@@ -362,7 +382,8 @@ export function createUnifiedFileCommandPort(
             'X-Upload-Part-Checksum': required(checksum, '上传分片校验和无效'),
             ...(contentType ? { 'X-Upload-Content-Type': contentType } : {})
           },
-          signal
+          signal,
+          onUploadProgress
         }
       );
       if (
@@ -419,6 +440,18 @@ export function createUnifiedFileCommandPort(
       return result;
     }
   };
+  const runOperation = options.runOperation;
+  if (!runOperation) return port;
+  // Hold the lease gate through body parsing and response validation, not just
+  // until HTTP headers arrive. Inner HTTP/CSRF calls use the raw transport.
+  const gated = { ...port };
+  for (const key of Object.keys(port) as Array<keyof UnifiedFileCommandPort>) {
+    Object.defineProperty(gated, key, {
+      enumerable: true,
+      value: (...args: unknown[]) => runOperation(() => Reflect.apply(port[key], port, args))
+    });
+  }
+  return gated;
 }
 
 async function command(
@@ -456,7 +489,7 @@ async function uploadEntry(
   if (!result || result.entryOrdinal !== entryOrdinal || !result.originalName) {
     throw invalidResponse();
   }
-  return result;
+  return normalizeUploadEntryRootPath(result);
 }
 
 function requireUploadSession(
@@ -471,7 +504,41 @@ function requireUploadSession(
     || (expectedSessionId && session.sessionId !== expectedSessionId)
     || !Array.isArray(session.entries)
   ) throw invalidResponse();
-  return session;
+  return { ...session, entries: session.entries.map(normalizeUploadEntryRootPath) };
+}
+
+/** Historical single-file root uploads use null for the relative path.
+ * Adapt only that known representation; never invent a target or fingerprint.
+ */
+function normalizeUploadEntryRootPath(entry: UnifiedFileUploadEntry): UnifiedFileUploadEntry {
+  return entry && entry.requestedRelativePath === null
+    ? { ...entry, requestedRelativePath: '' }
+    : entry;
+}
+
+function requireWritablePart(
+  session: UnifiedFileUploadSession,
+  entryOrdinal: number,
+  partNumber: number,
+  bodyBytes: number
+): void {
+  if (!['PREPARED', 'UPLOADING'].includes(session.state)
+    || typeof session.expiresAt !== 'string'
+    || !Number.isFinite(Date.parse(session.expiresAt))
+    || Date.parse(session.expiresAt) <= Date.now()) {
+    throw new ApiError('UPLOAD_SESSION_NOT_WRITABLE', '原上传已暂停、结束或过期，请核对后再继续。', '', undefined, 409);
+  }
+  const entries = session.entries.filter((entry) => entry.entryOrdinal === entryOrdinal);
+  const entry = entries[0];
+  if (entries.length !== 1 || !entry
+    || !['PREPARED', 'UPLOADING', 'RETRYING'].includes(entry.state)
+    || !Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes <= 0
+    || !Number.isSafeInteger(entry.chunkSizeBytes) || entry.chunkSizeBytes <= 0
+    || entry.partCount !== Math.ceil(entry.sizeBytes / entry.chunkSizeBytes)
+    || !Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > entry.partCount
+    || bodyBytes !== Math.min(entry.chunkSizeBytes, entry.sizeBytes - (partNumber - 1) * entry.chunkSizeBytes)) {
+    throw invalidResponse();
+  }
 }
 
 function requireFileTask(

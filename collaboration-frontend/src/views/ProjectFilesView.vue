@@ -20,6 +20,16 @@
         </div>
       </header>
 
+      <div v-if="pageState === 'ready' && fileModelStatus" class="workspace-connection-status" role="status">
+        <span>{{ fileModelStatus }}</span>
+        <a v-if="fileModelPreviewHref" :href="fileModelPreviewHref" target="_blank" rel="noopener noreferrer">在新标签页打开模型预览</a>
+      </div>
+
+      <div v-if="renewing || renewalError" class="workspace-connection-status" role="status" aria-live="polite">
+        <span>{{ renewing ? '正在核验项目访问状态，请勿重复上传。' : renewalError }}</span>
+        <button v-if="!renewing" class="secondary-button" type="button" @click="renewWorkspace">重新检查项目连接</button>
+      </div>
+
       <div
         v-if="pageState === 'loading'"
         class="files-skeleton"
@@ -58,6 +68,11 @@
         v-else-if="pageState === 'ready' && workspaceSession"
         :workspace="workspaceSession"
         :can-view-model="hasProjectPermission(context?.permissions, 'BIM', 'VIEW')"
+        :can-append-versions="canAppendVersions"
+        :run-workspace-operation="withWorkspaceOperation"
+        :resume-upload-session-id="resumeUploadSessionId"
+        :original-file-target="originalFileTarget"
+        :transfer-directory-id="transferDirectoryId"
         @session-invalid="expireCurrentWorkspace($event)"
         @open-model-preview="openModelPreview"
       />
@@ -80,14 +95,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, onScopeDispose, ref, watch } from 'vue';
+import { friendlyCollaborationError } from '@/api/collaboration';
+import { openFileModelPreview, readFileModelPreviewStatus } from '@/api/file-model-preview';
+import { ApiError } from '@/lib/api';
+import { getCollaborationAuthEpoch } from '@/lib/collaboration-auth-epoch';
+import { isWorkspaceSessionInvalid } from '@/lib/session';
+import { activateFileBrowserIfc } from './project-files-ifc-action';
+import { useRoute, useRouter } from 'vue-router';
 
 import UnifiedProjectFilesCandidate from '@/components/files/UnifiedProjectFilesCandidate.vue';
+import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
-import { clearActiveProjectSession } from '@/lib/session';
+import { parseUploadRecoverySessionId } from '@/lib/upload-recovery-navigation';
 
 const {
   projectId,
@@ -96,36 +118,142 @@ const {
   workspaceSession,
   context,
   errorMessage,
-  loadWorkspace
-} = useProjectWorkspace();
+  loadWorkspace,
+  renewWorkspace,
+  renewing,
+  renewalError,
+  withWorkspaceOperation
+} = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const router = useRouter();
+const route = useRoute();
+const resumeUploadSessionId = computed(() => parseUploadRecoverySessionId(route.query.resumeUpload));
+const transferDirectoryId = computed(() => typeof route.query.transferDirectory === 'string' ? route.query.transferDirectory : null);
+
+const originalFileTarget = computed(() => {
+  const { locateFile, sourceRevision } = route.query;
+  if (typeof locateFile !== 'string' || !locateFile.trim() || locateFile.length > 200
+    || typeof sourceRevision !== 'string' || !sourceRevision.trim() || sourceRevision.length > 200) return null;
+  return { fileId: locateFile, revisionId: sourceRevision };
+});
 
 const canViewFiles = computed(() =>
   hasProjectPermission(context.value?.permissions, 'FILE', 'VIEW')
 );
+const canAppendVersions = computed(() => context.value?.projectId === projectId.value
+  && workspaceSession.value?.projectId === projectId.value
+  && hasProjectPermission(context.value?.permissions, 'FILE', 'UPLOAD_VERSION'));
 
-function expireCurrentWorkspace(message: string): void {
-  clearActiveProjectSession(window.sessionStorage);
-  workspaceSession.value = null;
-  context.value = null;
-  errorMessage.value = message;
-  pageState.value = 'expired';
+async function expireCurrentWorkspace(message: string): Promise<void> {
+  // Workspace expiry is not proof that the employee login has expired.
+  // The composable revalidates authority and alone decides terminal cleanup.
+  const recovered = await renewWorkspace();
+  if (!recovered && pageState.value === 'expired' && !errorMessage.value) {
+    errorMessage.value = message;
+  }
 }
 
-let openingFileModel = false;
+const fileModelStatus = ref('');
+const fileModelPreviewHref = ref('');
+const pendingFileModels = new Map<string, symbol>();
+let fileActionScope = 0;
+let fileActionAnnouncement = 0;
 
-async function openModelPreview(fileId: string, expectedSourceRevisionId: string): Promise<void> {
-  if (openingFileModel || !expectedSourceRevisionId || !canViewFiles.value
-    || !hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW')) return;
-  openingFileModel = true;
+function clearFileModelStatus(): void {
+  fileActionScope += 1;
+  pendingFileModels.clear();
+  fileModelStatus.value = '';
+  fileModelPreviewHref.value = '';
+}
+
+watch([projectId, pageState], clearFileModelStatus, { flush: 'sync' });
+onScopeDispose(clearFileModelStatus);
+
+async function openModelPreview(fileId: string, expectedSourceRevisionId: string, isReady = false): Promise<void> {
+  if (!fileId || !expectedSourceRevisionId) return;
+  const scopedProject = projectId.value;
+  const scope = fileActionScope;
+  const authEpoch = getCollaborationAuthEpoch();
+  const currentWorkspace = () => {
+    const workspace = workspaceSession.value;
+    if (scope !== fileActionScope || authEpoch !== getCollaborationAuthEpoch()
+      || pageState.value !== 'ready' || projectId.value !== scopedProject || workspace?.projectId !== scopedProject
+      || context.value?.projectId !== scopedProject || !canViewFiles.value
+      || !hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW')) return null;
+    return workspace;
+  };
+  const key = JSON.stringify([scope, authEpoch, scopedProject, fileId, expectedSourceRevisionId]);
+  if (!currentWorkspace() || (!isReady && pendingFileModels.has(key))) return;
+  const action = Symbol();
+  pendingFileModels.set(key, action);
+  const announcement = ++fileActionAnnouncement;
+  fileModelPreviewHref.value = '';
+  fileModelStatus.value = '正在核对 IFC 模型状态…';
+
+  const stillCurrent = () => pendingFileModels.get(key) === action && Boolean(currentWorkspace());
+  const currentForRequest = () => {
+    const workspace = pendingFileModels.get(key) === action ? currentWorkspace() : null;
+    if (!workspace || !(Date.parse(workspace.expiresAt) > Date.now())) {
+      throw new ApiError('COLLAB_SESSION_STALE', '项目访问状态已变化，请重新选择模型。');
+    }
+    return workspace;
+  };
+  // Refuse any delayed network step (including CSRF recovery) once the page
+  // no longer owns the same project and account context.
+  const fetchInScope: typeof fetch = (...args) => {
+    currentForRequest();
+    return globalThis.fetch(...args);
+  };
   try {
-    await router.push({
-      name: 'project-file-model-preview',
-      params: { projectId: projectId.value, fileId },
-      query: { expectedSourceRevisionId }
-    });
+    currentForRequest();
+    // Keep the trusted double-click for a projected READY revision; the new tab checks its own authority.
+    const outcome = isReady ? { kind: 'ready' as const } : await withWorkspaceOperation(() => activateFileBrowserIfc({
+      projectId: String(scopedProject), fileId, revisionId: expectedSourceRevisionId
+    }, {
+      isCurrent: stillCurrent,
+      readStatus: () => readFileModelPreviewStatus(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId }),
+      submit: () => openFileModelPreview(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId })
+    }));
+    if (!stillCurrent() || outcome.kind === 'stale') return;
+    if ((outcome.kind === 'queued' || outcome.kind === 'running') && outcome.submitted) {
+      window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', { detail: { projectId: scopedProject } }));
+    }
+    if (outcome.kind === 'ready') {
+      const href = router.resolve({
+        name: 'project-file-model-preview',
+        params: { projectId: scopedProject, fileId },
+        query: { expectedSourceRevisionId, readyOnly: '1' }
+      }).href;
+      // `noopener` can return null even when opening succeeds; retain the link either way.
+      if (announcement === fileActionAnnouncement) {
+        fileModelPreviewHref.value = href;
+        fileModelStatus.value = '模型已就绪。若新标签未打开，请使用预览链接。';
+      }
+      window.open(href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (announcement !== fileActionAnnouncement) return;
+    if (outcome.kind === 'queued') {
+      fileModelStatus.value = outcome.submitted ? 'IFC 已加入轻量化队列。' : '该版本已在轻量化队列中。';
+    } else if (outcome.kind === 'running') {
+      fileModelStatus.value = '该版本正在轻量化。';
+    } else {
+      fileModelStatus.value = {
+        unavailable: '轻量化服务暂不可用，请稍后再试。',
+        paused: '当前项目的轻量化队列暂停或未启用。',
+        unsupported: '该模型不支持轻量化。',
+        failed: '该版本轻量化失败，没有自动重试。',
+        'not-ready': '原文件尚不可用于轻量化，请刷新后再试。',
+        forbidden: '该版本暂未获得轻量化操作授权，请核对文件版本与项目权限。',
+        changed: '文件版本已变化，请刷新目录后重新选择。'
+      }[outcome.kind];
+    }
+  } catch (error) {
+    if (!stillCurrent() || announcement !== fileActionAnnouncement) return;
+    const message = friendlyCollaborationError(error);
+    fileModelStatus.value = message;
+    if (isWorkspaceSessionInvalid(error)) void expireCurrentWorkspace(message);
   } finally {
-    openingFileModel = false;
+    if (pendingFileModels.get(key) === action) pendingFileModels.delete(key);
   }
 }
 </script>
@@ -133,6 +261,15 @@ async function openModelPreview(fileId: string, expectedSourceRevisionId: string
 <style scoped>
 .project-files-view {
   min-width: 0;
+}
+
+.workspace-connection-status {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 16px;
+  color: var(--zy-muted);
 }
 
 .files-skeleton {

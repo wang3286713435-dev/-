@@ -58,6 +58,7 @@ export function createProjectUnreadStore(
   const badge = computed(() => formatUnreadBadge(unreadCount.value));
   let generation = 0;
   let active: StartUnreadOptions | null = null;
+  let activeGrantExpiry: string | null = null;
   let timer: unknown = null;
   let request: AbortController | null = null;
   let unsubscribeVisibility: (() => void) | null = null;
@@ -69,7 +70,15 @@ export function createProjectUnreadStore(
       && active.projectId === options.projectId
       && active.sessionKey === options.sessionKey
     ) {
+      const grantChanged = activeGrantExpiry !== options.workspace.expiresAt;
       active = { ...options };
+      activeGrantExpiry = options.workspace.expiresAt;
+      if (grantChanged) {
+        // Capture expiry independently: the shared workspace may already have
+        // been mutated in place. Renew only this read owner, not File identity.
+        cancelWork();
+        if (!deps.visibility.isHidden()) void refresh(generation);
+      }
       return;
     }
     generation += 1;
@@ -77,9 +86,11 @@ export function createProjectUnreadStore(
     unsubscribeVisibility?.();
     unsubscribeVisibility = null;
     active = null;
+    activeGrantExpiry = null;
     clearCounts();
     if (!options.canViewChat) return;
     active = { ...options };
+    activeGrantExpiry = options.workspace.expiresAt;
     const owner = generation;
     unsubscribeVisibility = deps.visibility.subscribe(() => visibilityChanged(owner));
     if (!deps.visibility.isHidden()) void refresh(owner);
@@ -91,6 +102,7 @@ export function createProjectUnreadStore(
     unsubscribeVisibility?.();
     unsubscribeVisibility = null;
     active = null;
+    activeGrantExpiry = null;
     clearCounts();
   }
 

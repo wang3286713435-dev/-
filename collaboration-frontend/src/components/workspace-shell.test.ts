@@ -3,6 +3,17 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('./WorkspaceShell.vue', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+
+test('authorized project activity lives in the shared topbar on desktop and narrow screens', () => {
+  const topbar = source.match(/<header[^>]*class="project-topbar"[^>]*>[\s\S]*?<\/header>/)?.[0];
+  assert.ok(topbar);
+  assert.match(topbar, /<WorkspaceIfcActivity\b[^>]*:project-id="props\.projectId"[^>]*:permissions="props\.permissions"/);
+  assert.equal((source.match(/<WorkspaceIfcActivity\b/g) ?? []).length, 1);
+  assert.match(css, /@media \(min-width: 1181px\) \{[\s\S]*?\.project-topbar\s*\{[^}]*display:\s*flex;[^}]*position:\s*sticky;/);
+  assert.match(css, /@media \(min-width: 761px\) and \(max-width: 1180px\) \{[\s\S]*?\.project-topbar\s*\{[^}]*display:\s*grid;/);
+  assert.match(css, /@media \(max-width: 760px\) \{[\s\S]*?\.project-topbar\s*\{[^}]*display:\s*flex;/);
+});
 
 test('WorkspaceShell renders all responsive surfaces from the one filtered A2 registry', () => {
   assert.match(source, /visibleWorkspaceNavigation\([\s\S]*props\.permissions,[\s\S]*VITE_ENABLE_BIM_LW_V2_VIEWER/);

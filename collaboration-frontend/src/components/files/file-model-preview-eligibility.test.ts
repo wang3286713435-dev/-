@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { canOpenIfcFile, isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
+import { isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
 import type { FileBrowserFile } from '@/types/file-manager';
 
 test('recognizes an objectified MODEL by IFC filename when MIME is generic', () => {
@@ -19,25 +19,23 @@ test('recognizes normalized IFC MIME without relying on filename case', () => {
   })), true);
 });
 
-test('does not route a PDF, non-model or unavailable object into BIM preview', () => {
+test('an objectified historical IFC uses the model status check even when catalogued as a document', () => {
+  assert.equal(isIfcModelPreviewCandidate(file({ name: '历史图纸.IFC', fileKind: 'DOCUMENT', mimeType: 'text/plain' })), true);
+});
+
+test('does not route unrelated files, revoked files or unavailable objects into BIM preview', () => {
   assert.equal(isIfcModelPreviewCandidate(file({ name: 'plan.pdf' })), false);
   assert.equal(isIfcModelPreviewCandidate(file({
-    name: 'plan.ifc',
+    name: 'plan.txt',
     fileKind: 'DOCUMENT'
   })), false);
+  const denied = file({ name: 'plan.ifc' });
+  denied.access.availabilityReason = 'ACCESS_REVOKED';
+  assert.equal(isIfcModelPreviewCandidate(denied), false);
   assert.equal(isIfcModelPreviewCandidate(file({
     name: 'plan.ifc',
     storageState: 'NAS_ONLY'
   })), false);
-});
-
-test('accepts the current readable IFC only and leaves other STEP models out of the queue', () => {
-  const selected = file({ name: '设备.ifc' });
-  assert.equal(isIfcModelPreviewCandidate(file({ name: '设备.step', mimeType: 'application/x-step' })), false);
-  assert.equal(canOpenIfcFile({ ...selected, access: { ...selected.access, allowedActions: ['VIEW'] } }), true);
-  assert.equal(canOpenIfcFile({ ...selected, access: { ...selected.access, allowedActions: [] } }), false);
-  assert.equal(canOpenIfcFile({ ...selected, access: { ...selected.access,
-    identity: { ...selected.access.identity, revisionId: null } } }), false);
 });
 
 function file(overrides: Partial<{

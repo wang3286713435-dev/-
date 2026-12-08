@@ -33,7 +33,15 @@ export interface ResumableUploadEntry {
   chunkSizeBytes: number;
   partCount: number;
   receivedPartNumbers: number[];
+  declaredChecksum: string | null;
+  receivedParts: ResumableUploadReceivedPart[];
   state: ResumableUploadState;
+}
+
+export interface ResumableUploadReceivedPart {
+  partNumber: number;
+  sizeBytes: number;
+  checksum: string;
 }
 
 export interface ResumableUploadSession {

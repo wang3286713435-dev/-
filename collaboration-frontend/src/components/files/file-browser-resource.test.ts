@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  canInlinePreview,
+  fileBrowserCanPreview,
   fileBrowserActions,
-  fileBrowserAvailability
+  fileBrowserAvailability,
+  fileBrowserContextActions
 } from './file-browser-resource';
 import type { FileBrowserFile } from '@/types/file-manager';
 
@@ -37,6 +40,24 @@ test('NAS-only files stay visible but fail closed even if a stale response lists
 
   assert.equal(fileBrowserAvailability(file), 'UNAVAILABLE');
   assert.deepEqual(fileBrowserActions(file), []);
+});
+
+test('Office controlled-preview eligibility still requires stored active content and server PREVIEW permission', () => {
+  const file: FileBrowserFile = {
+    access: {
+      projectId: '503', resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_STORED',
+      availabilityReason: 'AVAILABLE', allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD'], rowVersion: 0,
+      identity: { directoryId: 'directory-12', parentId: null, fileId: 'office-file', revisionId: 'revision-office',
+        trashEntryId: null, copyTaskId: null, zipTaskId: null, uploadSessionId: null }
+    },
+    name: '施工说明.docx', fileKind: 'DOCUMENT', mimeType: 'application/octet-stream', sizeBytes: 8192, updatedAt: null
+  };
+  assert.equal(canInlinePreview(file), false);
+  assert.equal(fileBrowserCanPreview(file), true);
+  assert.deepEqual(fileBrowserContextActions(file), ['PREVIEW', 'DOWNLOAD']);
+  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, allowedActions: ['VIEW', 'DOWNLOAD'] } }), false);
+  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, storageState: 'NAS_ONLY' } }), false);
+  assert.equal(fileBrowserCanPreview({ ...file, name: '施工说明.docx.exe' }), false);
 });
 
 test('M1 exposes server-authorized read and management actions for a stored active file', () => {
@@ -76,17 +97,69 @@ test('M1 exposes server-authorized read and management actions for a stored acti
   ]);
 });
 
-import { fileBrowserCanPreview } from './file-browser-resource';
-test('Office preview entry requires active stored file and server PREVIEW permission', () => {
+test('right-click hides preview when the stored file MIME cannot be rendered inline', () => {
   const file: FileBrowserFile = {
-    name: 'fixture.docx', fileKind: 'DOCUMENT', mimeType: 'application/octet-stream', sizeBytes: 100, updatedAt: null,
-    access: { projectId: '503', resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_STORED',
-      availabilityReason: 'AVAILABLE', allowedActions: ['VIEW', 'PREVIEW'], rowVersion: 1,
-      identity: { fileId: 'lfh_test', revisionId: 'lrh_fixed', directoryId: 'ldh_root', parentId: null, trashEntryId: null, copyTaskId: null, zipTaskId: null, uploadSessionId: null } }
+    access: {
+      projectId: '503',
+      resourceType: 'FILE',
+      lifecycleState: 'ACTIVE',
+      storageState: 'OBJECT_STORED',
+      availabilityReason: 'AVAILABLE',
+      allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD'],
+      rowVersion: 0,
+      identity: {
+        directoryId: 'directory-12',
+        parentId: null,
+        fileId: 'file-83',
+        revisionId: 'revision-8',
+        trashEntryId: null,
+        copyTaskId: null,
+        zipTaskId: null,
+        uploadSessionId: null
+      }
+    },
+    name: '未识别格式文件.bin',
+    fileKind: 'DOCUMENT',
+    mimeType: 'application/octet-stream',
+    sizeBytes: 8192,
+    updatedAt: '2026-08-27T10:00:00Z'
   };
-  assert.equal(fileBrowserCanPreview(file), true);
-  assert.equal(fileBrowserCanPreview({ ...file, name: 'fixture.exe' }), false);
-  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, allowedActions: ['VIEW'] } }), false);
-  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, storageState: 'NAS_ONLY' } }), false);
-  assert.equal(fileBrowserCanPreview({ ...file, access: { ...file.access, lifecycleState: 'TRASHED' } }), false);
+
+  assert.deepEqual(fileBrowserContextActions(file), ['DOWNLOAD']);
+});
+
+test('inline preview eligibility requires both server permission and a safe MIME', () => {
+  const file: FileBrowserFile = {
+    access: {
+      projectId: '503',
+      resourceType: 'FILE',
+      lifecycleState: 'ACTIVE',
+      storageState: 'OBJECT_STORED',
+      availabilityReason: 'AVAILABLE',
+      allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD'],
+      rowVersion: 0,
+      identity: {
+        directoryId: 'directory-12',
+        parentId: null,
+        fileId: 'file-84',
+        revisionId: 'revision-9',
+        trashEntryId: null,
+        copyTaskId: null,
+        zipTaskId: null,
+        uploadSessionId: null
+      }
+    },
+    name: '安全预览.pdf',
+    fileKind: 'DOCUMENT',
+    mimeType: 'application/pdf',
+    sizeBytes: 8192,
+    updatedAt: '2026-08-27T10:00:00Z'
+  };
+
+  assert.equal(canInlinePreview(file), true);
+  assert.equal(canInlinePreview({ ...file, mimeType: 'application/octet-stream' }), false);
+  assert.equal(canInlinePreview({
+    ...file,
+    access: { ...file.access, allowedActions: ['VIEW', 'DOWNLOAD'] }
+  }), false);
 });

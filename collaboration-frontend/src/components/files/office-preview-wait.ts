@@ -7,7 +7,7 @@ interface PreviewWaitOptions {
   sleep?: (milliseconds: number) => Promise<void>;
 }
 
-/** The caller freezes the project/file/revision before supplying requestTicket. */
+/** The caller freezes project/file/revision before supplying requestTicket. */
 export async function waitForOfficePreview<T>(
   requestTicket: () => Promise<T>,
   options: PreviewWaitOptions

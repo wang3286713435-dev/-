@@ -35,6 +35,7 @@ export type CollaborationBinaryPutOptions = {
   contentType?: string;
   headers?: HeadersInit;
   signal?: AbortSignal;
+  onUploadProgress?: (bytesSentForThisAttempt: number) => void;
 };
 
 export async function collaborationRequest<T>(
@@ -96,15 +97,20 @@ function requestHeaders(
 }
 
 export async function bootstrapCollaborationCsrf(
-  fetcher: typeof fetch = globalThis.fetch
+  fetcher: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal
 ): Promise<CollaborationCsrfToken> {
+  signal?.throwIfAborted();
   const response = await fetcher('/api/collaboration/auth/csrf:bootstrap', {
     method: 'POST',
     headers: collaborationHeaders(),
     credentials: 'include',
-    cache: 'no-store'
+    cache: 'no-store',
+    ...(signal ? { signal } : {})
   });
+  signal?.throwIfAborted();
   const csrf = await readApiResponse<CollaborationCsrfToken>(response);
+  signal?.throwIfAborted();
   if (
     typeof csrf?.csrfToken !== 'string'
     || csrf.csrfToken.length === 0
@@ -162,6 +168,7 @@ export async function collaborationBinaryPut<T>(
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<T> {
   const send = async (csrfToken?: string): Promise<T> => {
+    options.signal?.throwIfAborted();
     const headers = new Headers(options.headers);
     headers.set(
       'Content-Type',
@@ -171,14 +178,19 @@ export async function collaborationBinaryPut<T>(
     );
     headers.set('Accept', 'application/json');
     if (csrfToken) headers.set(COLLABORATION_CSRF_HEADER, csrfToken);
-    const response = await fetcher(path, {
-      method: 'PUT',
-      headers,
-      body,
-      signal: options.signal,
-      credentials: 'include',
-      cache: 'no-store'
-    });
+    // Capture browser bytes only for opted-in, same-origin Blob transfers.
+    // Custom transports and non-browser callers retain the exact fetch path.
+    const response = options.onUploadProgress && fetcher === globalThis.fetch
+      && typeof XMLHttpRequest === 'function' && path.startsWith('/api/collaboration/') && body instanceof Blob
+      ? await binaryPutWithProgress(path, body, headers, options.onUploadProgress, options.signal)
+      : await fetcher(path, {
+        method: 'PUT',
+        headers,
+        body,
+        signal: options.signal,
+        credentials: 'include',
+        cache: 'no-store'
+      });
     return readApiResponse<T>(response);
   };
 
@@ -187,11 +199,70 @@ export async function collaborationBinaryPut<T>(
   } catch (error) {
     if (!shouldRetryAfterCsrfFailure(error, 'PUT', 'required')) throw error;
   }
-  const refreshedCsrf = await bootstrapCollaborationCsrf(fetcher);
+  options.signal?.throwIfAborted();
+  const refreshedCsrf = await bootstrapCollaborationCsrf(fetcher, options.signal);
   return send(refreshedCsrf.csrfToken);
 }
 
-export async function readApiResponse<T>(response: Response): Promise<T> {
+type JsonResponse = Pick<Response, 'ok' | 'status' | 'json'>;
+
+export function binaryPutWithProgress(
+  path: string,
+  body: Blob,
+  headers: Headers,
+  onProgress: (bytesSent: number) => void,
+  signal?: AbortSignal,
+  credentials: 'include' | 'omit' = 'include'
+): Promise<JsonResponse & { headers: Headers }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let done = false;
+    const clean = (): boolean => {
+      if (done) return false;
+      done = true;
+      signal?.removeEventListener('abort', onAbort);
+      xhr.onload = xhr.onerror = xhr.ontimeout = xhr.onabort = null;
+      xhr.upload.onprogress = null;
+      return true;
+    };
+    const fail = (error: unknown): void => { if (clean()) reject(error); };
+    const abortError = () => signal?.reason ?? new DOMException('Upload aborted', 'AbortError');
+    const onAbort = (): void => { fail(abortError()); xhr.abort(); };
+    try {
+      xhr.open('PUT', path, true);
+      xhr.withCredentials = credentials === 'include';
+      headers.forEach((value, key) => xhr.setRequestHeader(key, value));
+      xhr.onload = () => {
+        const status = xhr.status;
+        if (!status) { fail(new TypeError('上传连接已中断')); return; }
+        const text = xhr.responseText;
+        if (credentials === 'omit' && xhr.responseURL && xhr.responseURL !== path) {
+          fail(new ApiError('COLLAB_RESPONSE_INVALID', '内网上传返回了意外的地址'));
+          return;
+        }
+        const responseHeaders = new Headers();
+        const type = xhr.getResponseHeader?.('Content-Type');
+        if (type) responseHeaders.set('Content-Type', type);
+        if (clean()) resolve({ status, ok: status >= 200 && status < 300, headers: responseHeaders, json: async () => JSON.parse(text) });
+      };
+      xhr.onerror = () => fail(new TypeError('上传连接已中断'));
+      xhr.ontimeout = () => fail(new TypeError('上传连接已超时'));
+      xhr.onabort = () => fail(abortError());
+      xhr.upload.onprogress = (event) => {
+        if (!done && Number.isFinite(event.loaded)) onProgress(Math.max(0, Math.min(body.size, event.loaded)));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
+      // A single CSRF replay replaces its predecessor's bytes; it is never cumulative.
+      onProgress(0);
+      if (!done) xhr.send(body);
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+export async function readApiResponse<T>(response: JsonResponse): Promise<T> {
   let payload: ApiResponse<T>;
   try {
     payload = (await response.json()) as ApiResponse<T>;

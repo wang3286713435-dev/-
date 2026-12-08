@@ -61,6 +61,9 @@ test('generates only opaque upload session fields from OpenAPI', () => {
     components: {
       schemas: {
         ResumableUploadState: { type: 'string', enum: ['PREPARED'] },
+        ResumableUploadReceivedPart: { type: 'object', required: ['partNumber', 'sizeBytes', 'checksum'], properties: {
+          partNumber: { type: 'integer' }, sizeBytes: { type: 'integer' }, checksum: { type: 'string' }
+        } },
         ResumableUploadConflictAction: { type: 'string', enum: ['OVERWRITE', 'SKIP'] },
         ResumableUploadErrorCode: { type: 'string', enum: ['UPLOAD_SESSION_EXPIRED'] },
         ResumableUploadPrepareEntry: { type: 'object', required: ['targetDirectoryId'], properties: { targetDirectoryId: { type: 'string' } } },

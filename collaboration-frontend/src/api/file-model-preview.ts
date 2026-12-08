@@ -1,14 +1,19 @@
 import {
+  BIM_LW_VIEWER_ACTIONS,
+  collaborationBimLwViewerLaunchPath,
   collaborationFileModelPreviewOpenPath,
+  collaborationFileModelPreviewPrioritizePath,
   collaborationFileModelPreviewRetryPath,
   collaborationFileModelPreviewStatusPath,
   type FileModelPreviewResult,
   type ModelPreviewAction,
   type ModelPreviewState,
+  type PriorityUpdateResult,
   type ViewerLaunch
 } from '@zhuoyu/platform-contracts';
 
 import { collaborationRequest } from './client';
+import { matchesResolvedBimId, NUMERIC_BIM_ID as NUMERIC_ID } from './bim-lw-viewer-reference';
 import { ApiError } from '@/lib/api';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
@@ -27,108 +32,169 @@ const ACTIONS = new Set<ModelPreviewAction>([
   'SUBMIT_LIGHTWEIGHT',
   'RETRY_LIGHTWEIGHT'
 ]);
+const VIEWER_ACTIONS = new Set<ViewerLaunch['allowedActions'][number]>(BIM_LW_VIEWER_ACTIONS);
+const MODEL_ID = /^bmm_[a-f0-9]{64}$/;
+const REVISION_ID = /^bmr_[a-f0-9]{64}$/;
 
-export type ValidFileModelPreviewResult = FileModelPreviewResult & {
+const PREVIEW_ROUTES = {
+  open: { path: collaborationFileModelPreviewOpenPath, method: 'POST' },
+  status: { path: collaborationFileModelPreviewStatusPath, method: 'GET' },
+  retry: { path: collaborationFileModelPreviewRetryPath, method: 'POST' }
+} as const;
+
+type FileModelPreviewWireResult = Omit<FileModelPreviewResult, 'viewerLaunch'> & {
+  viewerLaunch?: ViewerLaunch | null;
+};
+
+export type ValidFileModelPreviewResult = FileModelPreviewWireResult & {
   projectId: string;
   fileId: string;
   state: ModelPreviewState;
   allowedActions: ModelPreviewAction[];
 };
 
+export type ValidPriorityUpdateResult = Omit<PriorityUpdateResult, 'preview'> & {
+  preview: ValidFileModelPreviewResult;
+};
+
+export type FileModelPreviewSelection = Readonly<{ expectedSourceRevisionId: string }>;
+export type FileModelPreviewRetrySelection = FileModelPreviewSelection & Readonly<{ expectedJobId: string }>;
+
 export function openFileModelPreview(
   workspace: ActiveCollaborationWorkspace,
   fileId: string,
   fetcher: typeof fetch = globalThis.fetch,
-  expectedSourceRevisionId?: string
+  selection?: FileModelPreviewSelection
 ): Promise<ValidFileModelPreviewResult> {
-  return requestFileModelPreview(
-    workspace,
-    fileId,
-    collaborationFileModelPreviewOpenPath,
-    'POST',
-    fetcher,
-    expectedSourceRevisionId
-  );
+  return requestFileModelPreview(workspace, fileId, 'open', fetcher, selection);
 }
 
 export function readFileModelPreviewStatus(
   workspace: ActiveCollaborationWorkspace,
   fileId: string,
   fetcher: typeof fetch = globalThis.fetch,
-  expectedSourceRevisionId?: string
+  selection?: FileModelPreviewSelection
 ): Promise<ValidFileModelPreviewResult> {
-  return requestFileModelPreview(
-    workspace,
-    fileId,
-    collaborationFileModelPreviewStatusPath,
-    'GET',
-    fetcher,
-    expectedSourceRevisionId
-  );
+  return requestFileModelPreview(workspace, fileId, 'status', fetcher, selection);
 }
 
 export function retryFileModelPreview(
   workspace: ActiveCollaborationWorkspace,
   fileId: string,
   fetcher: typeof fetch = globalThis.fetch,
-  expectedSourceRevisionId?: string,
-  expectedJobId?: string
+  selection?: FileModelPreviewRetrySelection
 ): Promise<ValidFileModelPreviewResult> {
-  return requestFileModelPreview(
-    workspace,
-    fileId,
-    collaborationFileModelPreviewRetryPath,
-    'POST',
-    fetcher,
-    expectedSourceRevisionId,
-    expectedJobId
+  return requestFileModelPreview(workspace, fileId, 'retry', fetcher, selection, selection?.expectedJobId);
+}
+
+export async function issueReadyFileModelViewerLaunch(
+  workspace: ActiveCollaborationWorkspace,
+  target: ValidFileModelPreviewResult,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<ViewerLaunch> {
+  const projectId = String(workspace.projectId);
+  const { modelId, revisionId } = target;
+  if (
+    target.projectId !== projectId || target.state !== 'READY'
+    || !target.allowedActions.includes('VIEW_MODEL')
+    || typeof modelId !== 'string' || !(MODEL_ID.test(modelId) || NUMERIC_ID.test(modelId))
+    || typeof revisionId !== 'string' || !(REVISION_ID.test(revisionId) || NUMERIC_ID.test(revisionId))
+  ) throw unavailable();
+
+  // This endpoint can only issue a launch for an existing fixed version.
+  // It does not open a file or submit/retry conversion.
+  const launch = await collaborationRequest<ViewerLaunch>(
+    collaborationBimLwViewerLaunchPath(projectId, modelId, revisionId),
+    { method: 'POST' },
+    fetcher
   );
+  validateLaunch(launch, projectId, launch?.modelId, launch?.revisionId);
+  if (
+    !await matchesResolvedBimId(modelId, launch.modelId, 'model')
+    || !await matchesResolvedBimId(revisionId, launch.revisionId, 'revision')
+  ) throw invalidResponse();
+  return launch;
+}
+
+export async function prioritizeFileModelPreview(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string,
+  idempotencyKey: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<ValidPriorityUpdateResult> {
+  const normalizedFileId = fileId.trim();
+  const normalizedKey = idempotencyKey.trim();
+  if (!normalizedFileId || !normalizedKey) throw unavailable();
+  const projectId = String(workspace.projectId);
+  const result = await collaborationRequest<PriorityUpdateResult>(
+    collaborationFileModelPreviewPrioritizePath(projectId, normalizedFileId),
+    {
+      method: 'POST',
+      idempotencyKey: normalizedKey
+    },
+    fetcher
+  );
+  if (
+    !result
+    || !['MANUAL_HIGH', 'AUTO_NORMAL', 'LEGACY'].includes(result.priorityClass)
+    || typeof result.promoted !== 'boolean'
+    || (result.promoted && result.priorityClass !== 'MANUAL_HIGH')
+  ) {
+    throw invalidResponse();
+  }
+  return {
+    ...result,
+    // Priority returns READY only when the backend delegates to open.
+    preview: validateResult(result.preview, projectId, normalizedFileId, 'required')
+  };
 }
 
 async function requestFileModelPreview(
   workspace: ActiveCollaborationWorkspace,
   fileId: string,
-  path: (projectId: string, fileId: string) => string,
-  method: 'GET' | 'POST',
+  route: keyof typeof PREVIEW_ROUTES,
   fetcher: typeof fetch,
-  expectedSourceRevisionId?: string,
+  selection?: FileModelPreviewSelection,
   expectedJobId?: string
 ): Promise<ValidFileModelPreviewResult> {
   const normalizedFileId = fileId.trim();
   if (!normalizedFileId) throw unavailable();
   const projectId = String(workspace.projectId);
-  const result = await collaborationRequest<FileModelPreviewResult>(
-    forRevision(path(projectId, normalizedFileId), expectedSourceRevisionId, expectedJobId),
+  const { path, method } = PREVIEW_ROUTES[route];
+  const query = new URLSearchParams();
+  const expected = selection?.expectedSourceRevisionId;
+  if (selection) {
+    if (!isNonBlankString(expected)) throw selectedRevisionChanged();
+    query.set('expectedSourceRevisionId', expected);
+    if (route === 'retry') {
+      if (!isNonBlankString(expectedJobId)) throw invalidResponse();
+      query.set('expectedJobId', expectedJobId);
+    }
+  }
+  const result = await collaborationRequest<FileModelPreviewWireResult>(
+    path(projectId, normalizedFileId) + (query.size ? `?${query}` : ''),
     { method },
     fetcher
   );
-  return validateResult(result, projectId, normalizedFileId, method === 'GET' ? 'status' : 'open', expectedSourceRevisionId);
+  const preview = validateResult(result, projectId, normalizedFileId, route === 'open' ? 'required' : 'optional');
+  if (expected !== undefined && preview.sourceRevisionId !== expected) throw selectedRevisionChanged();
+  return preview;
 }
 
-function forRevision(path: string, expectedSourceRevisionId?: string, expectedJobId?: string): string {
-  if (expectedJobId !== undefined && (!expectedJobId.trim() || !expectedSourceRevisionId?.trim())) throw unavailable();
-  if (expectedSourceRevisionId === undefined) return path;
-  if (!expectedSourceRevisionId.trim()) throw unavailable();
-  const query = new URLSearchParams({ expectedSourceRevisionId });
-  if (expectedJobId !== undefined) query.set('expectedJobId', expectedJobId);
-  return path + '?' + query;
+function selectedRevisionChanged(): ApiError {
+  return new ApiError('BIM_LW_SOURCE_CHANGED', '所选模型版本已变化，请返回文件列表刷新后重新选择', '', undefined, 409);
 }
 
 function validateResult(
-  result: FileModelPreviewResult,
+  result: FileModelPreviewWireResult,
   projectId: string,
   fileId: string,
-  operation: 'open' | 'status',
-  expectedSourceRevisionId?: string
+  readyLaunch: 'required' | 'optional'
 ): ValidFileModelPreviewResult {
   if (result?.projectId !== projectId || result.fileId !== fileId) {
     throw unavailable();
   }
   if (!result.state || !STATES.has(result.state)) throw invalidResponse();
-  if (expectedSourceRevisionId && result.sourceRevisionId !== expectedSourceRevisionId
-    && (result.sourceRevisionId != null || !['SOURCE_NOT_READY', 'UNSUPPORTED'].includes(result.state))) {
-    throw new ApiError('BIM_LW_SOURCE_CHANGED', '文件版本已变化，请返回目录刷新并重新选择。', '', undefined, 409);
-  }
   const allowedActions = result.allowedActions;
   if (
     !Array.isArray(allowedActions)
@@ -137,9 +203,11 @@ function validateResult(
     throw invalidResponse();
   }
   if (result.state === 'READY') {
-    if (!result.modelId || !result.revisionId || !allowedActions.includes('VIEW_MODEL')) throw invalidResponse();
-    if (operation === 'status' && result.viewerLaunch != null) throw invalidResponse();
-    if (operation === 'open' || result.viewerLaunch != null) {
+    if (!isNonBlankString(result.modelId) || !isNonBlankString(result.revisionId)) {
+      throw invalidResponse();
+    }
+    // Status and retry may observe READY without issuing a one-time launch.
+    if (readyLaunch === 'required' || result.viewerLaunch != null) {
       validateLaunch(result.viewerLaunch, projectId, result.modelId, result.revisionId);
     }
   } else if (result.viewerLaunch != null) {
@@ -161,26 +229,32 @@ function validateResult(
 }
 
 function validateLaunch(
-  launch: ViewerLaunch | undefined,
+  launch: ViewerLaunch | null | undefined,
   projectId: string,
   modelId: string | undefined,
   revisionId: string | undefined
 ): asserts launch is ViewerLaunch {
   if (
     !launch
-    || !launch.launchCode
+    || !isNonBlankString(launch.launchCode)
     || launch.projectId !== projectId
     || !modelId
     || launch.modelId !== modelId
     || !revisionId
     || launch.revisionId !== revisionId
-    || !launch.artifactSetDigest
+    || !isNonBlankString(launch.artifactSetDigest)
+    || typeof launch.expiresAt !== 'string'
     || !Number.isFinite(Date.parse(launch.expiresAt))
     || !Array.isArray(launch.allowedActions)
+    || launch.allowedActions.some((action) => !VIEWER_ACTIONS.has(action))
     || !launch.allowedActions.includes('VIEW_MODEL')
   ) {
     throw invalidResponse();
   }
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 function unavailable(): ApiError {

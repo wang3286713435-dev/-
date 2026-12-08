@@ -1,9 +1,27 @@
 <template>
+  <div v-if="recoveryLoading" role="status" aria-live="polite">正在检查未完成的原上传…</div>
+  <FileUploadRecoveryPanel
+    v-if="recoverySessionId && recoveryEntries.length"
+    :session-id="recoverySessionId"
+    :entries="recoveryEntries"
+    :busy="recoveryBusy"
+    :error-message="recoveryError"
+    :status-message="recoveryStatus"
+    @continue="continueOriginalUpload"
+    @close="dismissUploadRecovery"
+  />
+  <div v-else-if="recoveryError || recoveryStatus" class="office-preview-retry" role="status" aria-live="polite">
+    <span>{{ recoveryError || recoveryStatus }}</span>
+    <button v-if="recoverySessionId && !recoveryLoading" type="button" @click="loadOriginalUpload(recoverySessionId)">重新检查原上传</button>
+    <button type="button" @click="dismissUploadRecovery">收起</button>
+  </div>
   <div v-if="failedOfficePreview" class="office-preview-retry" role="status">
     <span>此版本的 Office 预览生成失败。</span>
     <button type="button" :disabled="Boolean(actionKey) || versionBusy" @click="retryOfficePreview">重新生成预览</button>
   </div>
+  <p v-if="dropUploadStatus" class="workspace-drop-upload-status" role="status">{{ dropUploadStatus }}</p>
   <FileManagerWorkspace
+    :workspace="workspace"
     :page="controller.page"
     :query="controller.query"
     :keyword-draft="keywordDraft"
@@ -13,13 +31,15 @@
     :thumbnail-loading="thumbnailLoading"
     :selected-key="selectedKey"
     :action-key="actionKey"
+    :download-preparing="isDownloadPreparing"
+    :version-preview-revision="versionPreviewRevision"
     :expanded-directory-ids="controller.expandedDirectoryIds"
     :loading-directory-ids="controller.loadingDirectoryIds"
     :can-back="controller.canBack"
     :can-forward="controller.canForward"
     :loading="controller.loading"
     :error-message="browserError"
-    :status-message="filePreviewStatus || versionPreviewStatus"
+    :status-message="filePreviewStatus || versionPreviewStatus || downloadStatusMessage"
     :directory-drawer-open="directoryDrawerOpen"
     :detail-drawer-open="detailDrawerOpen"
     :can-create-directory="canCreateDirectory"
@@ -59,6 +79,8 @@
     @download="downloadFile"
     @create-directory="openCreateDirectory"
     @upload="openUpload"
+    @drop-files="openDroppedFiles"
+    @drop-rejected="rejectDroppedFiles"
     @open-trash="openTrash"
     @manage="openCommand"
     @page="changePage"
@@ -72,7 +94,9 @@
     @preview-version="previewVersion"
     @download-version="downloadVersion"
     @switch-version="switchVersion"
-  />
+  >
+    <template #transfers><ProjectTransferControls activity-menus :directory="transferUploadDirectory" @locate-directory="locateTransferDirectory" /></template>
+  </FileManagerWorkspace>
 
   <FileCommandDialog
     v-if="commandAction"
@@ -93,16 +117,21 @@
 
   <FileUploadDialog
     v-if="uploadOpen"
-    :target-name="currentDirectoryName"
+    :target-name="uploadTarget?.name ?? currentDirectoryName"
+    :project-name="workspace.projectName"
+    :confirm-disabled="!sameUploadTarget()"
+    :confirm-reset-key="uploadConfirmReset"
     :tasks="uploadController.tasks"
     :running="uploadController.running"
     :paused="uploadController.paused"
     :error-message="uploadError"
+    :model-upload-formats="modelUploadFormats"
+    :model-upload-loading="temporaryModelUploadPolicy.loading"
     @close="closeUpload"
     @start="startUpload"
     @pause="runUpload(() => uploadController.pause())"
     @resume="runUpload(() => uploadController.resume())"
-    @cancel="runUpload(() => uploadController.cancel())"
+    @cancel="cancelUpload"
     @retry="retryUpload"
     @resolve-conflict="(ordinal, action) => runUpload(() => uploadController.resolveConflict(ordinal, action))"
   />
@@ -163,6 +192,7 @@ import {
   onMounted,
   ref,
   shallowReactive,
+  shallowRef,
   watch
 } from 'vue';
 import type {
@@ -176,7 +206,7 @@ import type {
 
 import {
   createUnifiedFileBrowserReadPort,
-  issueCollaborationFileDeliveryDownloadSession,
+  issueCollaborationFileDownloadDecision,
   issueUnifiedFileAccessTicket,
   issueUnifiedFileRevisionAccessTicket,
   retryUnifiedFileOfficePreview,
@@ -186,29 +216,40 @@ import {
 import { ApiError } from '@/lib/api';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { createUnifiedFileCommandPort } from '@/api/unified-file-command-port';
+import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
 import { FileBrowserController } from './file-browser-controller';
 import FileBatchCommandDialog from './FileBatchCommandDialog.vue';
 import FileBatchResultDialog from './FileBatchResultDialog.vue';
 import { FileActionRequestGate } from './file-action-request-gate';
+import { dispatchFileReadAction } from './file-read-action-dispatch';
 import { waitForOfficePreview } from './office-preview-wait';
 import {
   FileDetailRequestGate,
   type FileDetailRequest
 } from './file-detail-request-gate';
-import { isControlledPreviewSupported } from './file-list';
 import { fileBrowserActions, fileBrowserCanPreview } from './file-browser-resource';
-import {
-  saveFileModelPreviewReturnState,
-  takeFileModelPreviewReturnState
-} from './file-model-preview-return-state';
-import { canOpenIfcFile } from './file-model-preview-eligibility';
+import { isControlledPreviewSupported } from './file-list';
+import { takeFileModelPreviewReturnState } from './file-model-preview-return-state';
 import { UnifiedFileChangePoller } from './file-change-poller';
 import FileManagerWorkspace from './FileManagerWorkspace.vue';
+import ProjectTransferControls from './ProjectTransferControls.vue';
+import { useProjectTransfers } from './project-transfer-scope';
+import { browserDownloadDecision, handoffFileDownload, ProjectDownloadQueue } from './transfer-download';
 import FileLongTaskDrawer from './FileLongTaskDrawer.vue';
 import FileCommandDialog from './FileCommandDialog.vue';
 import FileTrashDrawer from './FileTrashDrawer.vue';
 import FileUploadDialog from './FileUploadDialog.vue';
+import FileUploadRecoveryPanel from './FileUploadRecoveryPanel.vue';
+import type { RecoveryEntryView, RecoveryFileSelection } from './file-upload-recovery-view';
+import {
+  createUploadRecoveryReceipt,
+  saveUploadRecoveryReceipt,
+  readUploadRecoveryReceipt,
+  clearUploadRecoveryReceipt
+} from './upload/file-upload-recovery';
+import { uploadRecoveryPanelRecord } from '@/lib/upload-recovery-navigation';
 import { UnifiedFileUploadController } from './upload/file-upload-controller';
+import { TemporaryModelUploadPolicy } from './upload/temporary-model-upload-policy';
 import { UnifiedFileVersionUploadController } from './upload/file-version-upload-controller';
 import { FileLongTaskController } from './file-long-task-controller';
 import { isReadableFileVersion } from './file-version-status';
@@ -229,15 +270,21 @@ import { isWorkspaceSessionInvalid } from '@/lib/session';
 
 const props = defineProps<{
   workspace: ActiveCollaborationWorkspace;
-  canViewModel?: boolean;
+  canViewModel: boolean;
+  runWorkspaceOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
+  resumeUploadSessionId?: string | null;
+  originalFileTarget?: { fileId: string; revisionId: string } | null;
+  transferDirectoryId?: string | null;
+  canAppendVersions?: boolean;
 }>();
 
 const emit = defineEmits<{
   sessionInvalid: [message: string];
-  openModelPreview: [fileId: string, expectedSourceRevisionId: string];
+  openModelPreview: [fileId: string, expectedSourceRevisionId: string, isReady: boolean];
 }>();
 
-const modelPreviewEnabled = computed(() => props.canViewModel === true && import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true');
+const modelPreviewEnabled = computed(() => props.canViewModel && import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true');
+const transferScope = useProjectTransfers();
 
 const controller = shallowReactive(
   new FileBrowserController(
@@ -245,9 +292,14 @@ const controller = shallowReactive(
     createUnifiedFileBrowserReadPort()
   )
 );
-const commandPort = createUnifiedFileCommandPort();
+const commandPort = createUnifiedFileCommandPort(undefined, {
+  runOperation: props.runWorkspaceOperation
+});
 const uploadController = shallowReactive(
   new UnifiedFileUploadController(commandPort)
+);
+const temporaryModelUploadPolicy = shallowReactive(
+  new TemporaryModelUploadPolicy(createTemporaryWorkspaceApi())
 );
 const versionUploadController = shallowReactive(
   new UnifiedFileVersionUploadController(commandPort)
@@ -259,6 +311,7 @@ const longTaskController = shallowReactive(
 const keywordDraft = ref('');
 const fileKind = ref('');
 const browserError = ref<string | null>(null);
+const downloadStatusMessage = ref<string | null>(null);
 const selectedFile = ref<FileBrowserFile | null>(null);
 const directoryDrawerOpen = ref(false);
 const detailDrawerOpen = ref(false);
@@ -270,7 +323,19 @@ const commandTargetDirectoryName = ref('项目文件');
 const commandBusy = ref(false);
 const commandError = ref<string | null>(null);
 const uploadOpen = ref(false);
+const uploadConfirmReset = ref(0);
+const dropUploadStatus = ref('');
+const uploadTarget = shallowRef<{ workspace: ActiveCollaborationWorkspace; directoryId: string;
+  browserDirectoryId: string | null; rowVersion: number; name: string } | null>(null);
 const uploadError = ref<string | null>(null);
+const recoverySessionId = ref<string | null>(null);
+const recoveryEntries = ref<RecoveryEntryView[]>([]);
+const recoveryLoading = ref(false);
+const recoveryBusy = ref(false);
+const recoveryError = ref<string | null>(null);
+const recoveryStatus = ref('');
+let recoveryGeneration = 0;
+let receiptRequestGeneration = 0;
 const trashOpen = ref(false);
 const trashItems = ref<UnifiedFileTrashEntry[]>([]);
 const trashCursor = ref<string | null>(null);
@@ -299,19 +364,33 @@ const versionError = ref<string | null>(null);
 const thumbnailSrc = ref<string | null>(null);
 const thumbnailLoading = ref(false);
 let versionGeneration = 0;
+let uploadGeneration = 0;
 let taskPollTimer: number | null = null;
 let commandGeneration = 0;
 let searchRevealGeneration = 0;
 let searchRevealFileId: string | null = null;
 let changePoller: UnifiedFileChangePoller | null = null;
 const actionKey = ref<string | null>(null);
+const versionPreviewRevision = ref<string | null>(null);
 const filePreviewStatus = ref<string | null>(null);
-const failedOfficePreview = ref<{ projectId: number; fileId: string; revisionId: string } | null>(null);
 const versionPreviewStatus = ref<string | null>(null);
-const fileDeliveryDownloadRetryKeys = new Map<string, string>();
+const failedOfficePreview = ref<{ projectId: number; fileId: string; revisionId: string } | null>(null);
 const actionRequestGate = new FileActionRequestGate();
 const detailRequestGate = new FileDetailRequestGate();
 let active = true;
+const fallbackDownloads = shallowReactive(new ProjectDownloadQueue({
+  issue: async (target, key) => browserDownloadDecision(await issueCollaborationFileDownloadDecision(
+    props.workspace, target.fileId, target.requestRevisionId ?? null, key
+  )),
+  handoff: handoffFileDownload,
+  isCurrent: () => active,
+  errorText: error => {
+    handleFileActionError(error);
+    return friendlyCollaborationError(error);
+  }
+}));
+const scopedTransfers = computed(() => transferScope?.transfers.value ?? null);
+const downloads = computed(() => scopedTransfers.value?.downloads ?? fallbackDownloads);
 
 const selectedKey = computed(() => {
   const fileId = selectedFile.value?.access.identity.fileId;
@@ -322,14 +401,19 @@ const canCreateDirectory = computed(() =>
   && controller.page.currentDirectoryAccess.allowedActions.includes('CREATE_DIR')
   && Number.isSafeInteger(controller.page.currentDirectoryAccess.rowVersion)
 );
-const canUpload = computed(() =>
-  !controller.query.keyword
-  && controller.page.currentDirectoryAccess.allowedActions.includes('UPLOAD')
-  && Number.isSafeInteger(controller.page.currentDirectoryAccess.rowVersion)
-);
 const currentDirectoryName = computed(() =>
   controller.page.location.breadcrumbs.at(-1)?.name ?? '项目文件'
 );
+const canUpload = computed(() => !!captureUploadTarget());
+const transferUploadDirectory = computed(() => {
+  const access = controller.page.currentDirectoryAccess;
+  return canUpload.value && access.identity.directoryId && typeof access.rowVersion === 'number'
+    ? { id: access.identity.directoryId, rowVersion: access.rowVersion } : null;
+});
+const lastConfirmedUpload = computed(() => scopedTransfers.value?.uploads.notices.filter(notice => notice.available > 0).at(-1)?.id ?? null);
+watch(lastConfirmedUpload, (value) => {
+  if (value && !controller.loading) run(() => controller.refreshAll());
+});
 const currentPageResources = computed<FileSelectableResource[]>(() => [
   ...controller.page.directories,
   ...controller.page.files
@@ -341,12 +425,37 @@ const longTasks = computed(() => {
   taskRevision.value;
   return longTaskController.tasks;
 });
+const modelUploadFormats = computed(() =>
+  temporaryModelUploadPolicy.grantFor(props.workspace)?.modelUploadFormats ?? []
+);
+
+watch(
+  () => [props.workspace, props.workspace.projectId] as const,
+  ([workspace]) => {
+    actionRequestGate.invalidate();
+    fallbackDownloads.reset();
+    actionKey.value = null;
+    filePreviewStatus.value = null;
+    failedOfficePreview.value = null;
+    resetVersionState();
+    ++uploadGeneration;
+    dropUploadStatus.value = '';
+    uploadController.reset();
+    ++receiptRequestGeneration;
+    resetUploadRecovery();
+    uploadOpen.value = false;
+    uploadError.value = null;
+    temporaryModelUploadPolicy.reset();
+    void loadTemporaryModelUploadPolicy(workspace);
+  },
+  { immediate: true, flush: 'sync' }
+);
 
 watch(
   () => props.workspace.projectId,
   (projectId, previousProjectId) => {
     if (previousProjectId === undefined || projectId === previousProjectId) return;
-    fileDeliveryDownloadRetryKeys.clear();
+    fallbackDownloads.reset();
     searchRevealGeneration += 1;
     searchRevealFileId = null;
     commandGeneration += 1;
@@ -367,7 +476,7 @@ watch(
     stopTaskPolling();
     actionRequestGate.invalidate();
     actionKey.value = null;
-    filePreviewStatus.value = null;
+    downloadStatusMessage.value = null;
     resetSelection();
     stopFileChangePolling();
     void replaceWorkspaceAndResumePolling(props.workspace);
@@ -381,9 +490,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   active = false;
+  ++recoveryGeneration;
+  ++uploadGeneration;
+  temporaryModelUploadPolicy.dispose();
   searchRevealGeneration += 1;
   searchRevealFileId = null;
-  fileDeliveryDownloadRetryKeys.clear();
+  fallbackDownloads.reset();
   actionRequestGate.invalidate();
   detailRequestGate.invalidate();
   controller.invalidate();
@@ -419,7 +531,13 @@ async function initializeAndStartPolling(): Promise<void> {
       window.sessionStorage,
       props.workspace.projectId
     );
-    if (returnState) {
+    if (props.originalFileTarget && !props.transferDirectoryId) {
+      const projectId = props.workspace.projectId;
+      await controller.initialize();
+      if (active && projectId === props.workspace.projectId && props.originalFileTarget) {
+        await locateOriginalFile(props.originalFileTarget);
+      }
+    } else if (returnState && !props.transferDirectoryId) {
       keywordDraft.value = returnState.query.keyword;
       fileKind.value = returnState.query.fileKind;
       await controller.restore(returnState);
@@ -427,8 +545,12 @@ async function initializeAndStartPolling(): Promise<void> {
       window.scrollTo({ top: returnState.scrollY, behavior: 'auto' });
     } else {
       await controller.initialize();
+      if (props.transferDirectoryId && active) await controller.locateDirectory(props.transferDirectoryId);
     }
-    if (active) startFileChangePolling(props.workspace);
+    if (active) {
+      startFileChangePolling(props.workspace);
+      await discoverOriginalUpload();
+    }
   } catch (error) {
     handleBrowserError(error);
   }
@@ -439,11 +561,33 @@ async function replaceWorkspaceAndResumePolling(
 ): Promise<void> {
   try {
     await controller.replaceWorkspace(workspace);
+    if (active && props.workspace.projectId === workspace.projectId && props.originalFileTarget && !props.transferDirectoryId) {
+      await locateOriginalFile(props.originalFileTarget);
+    }
     if (active && props.workspace.projectId === workspace.projectId) {
       startFileChangePolling(workspace);
     }
   } catch (error) {
     handleBrowserError(error);
+  }
+}
+
+async function locateOriginalFile(target: { fileId: string; revisionId: string }): Promise<void> {
+  const projectId = props.workspace.projectId;
+  keywordDraft.value = target.fileId;
+  fileKind.value = '';
+  await controller.search(target.fileId, 'PROJECT', '');
+  if (!active || props.workspace.projectId !== projectId || controller.query.keyword !== target.fileId
+    || props.originalFileTarget?.fileId !== target.fileId || props.originalFileTarget?.revisionId !== target.revisionId) return;
+  const file = controller.page.files.find(row => row.access.projectId === String(projectId)
+    && row.access.resourceType === 'FILE' && row.access.lifecycleState === 'ACTIVE'
+    && row.access.identity.fileId === target.fileId && row.access.allowedActions.includes('VIEW'));
+  if (!file) {
+    browserError.value = '未找到原文件，或你已没有查看权限。';
+  } else if (file.access.identity.revisionId !== target.revisionId) {
+    browserError.value = '原文件版本已变化，请返回模型清单刷新后定位。';
+  } else {
+    selectFile(file);
   }
 }
 
@@ -523,10 +667,6 @@ function openRoot(): void {
 
 function selectFile(file: FileBrowserFile): void {
   const fileId = file.access.identity.fileId;
-  if (modelPreviewEnabled.value && canOpenIfcFile(file)) {
-    selectFileDetail(file);
-    return;
-  }
   if (file.searchMatch && file.searchBreadcrumbs && fileId) {
     if (searchRevealFileId === fileId) return;
     const projectId = props.workspace.projectId;
@@ -610,25 +750,13 @@ function selectFileDetail(file: FileBrowserFile): void {
 }
 
 function openModelPreview(file: FileBrowserFile): void {
-  const fileId = file.access.identity.fileId;
-  const revisionId = file.access.identity.revisionId;
-  if (!modelPreviewEnabled.value || !fileId || !revisionId || !canOpenIfcFile(file)
-    || file.access.projectId !== String(props.workspace.projectId)) return;
-  saveFileModelPreviewReturnState(window.sessionStorage, {
-    projectId: props.workspace.projectId,
-    fileId,
-    fileName: file.name,
-    query: { ...controller.query },
-    location: {
-      directoryId: controller.page.location.directoryId,
-      breadcrumbs: controller.page.location.breadcrumbs.map(
-        (breadcrumb) => ({ ...breadcrumb })
-      )
-    },
-    scrollY: Math.max(0, window.scrollY),
-    savedAt: Date.now()
-  });
-  emit('openModelPreview', fileId, revisionId);
+  const { fileId, revisionId } = file.access.identity;
+  if (!modelPreviewEnabled.value || !fileId || file.access.projectId !== String(props.workspace.projectId)) return;
+  if (!revisionId?.trim()) {
+    browserError.value = '暂时无法确认文件版本，请刷新文件列表后重新打开。';
+    return;
+  }
+  emit('openModelPreview', fileId, revisionId, file.bimPreviewReadyRevisionId === revisionId);
 }
 
 async function loadThumbnail(
@@ -725,6 +853,7 @@ function resetVersionState(): void {
   versionPage.value = null;
   versionLoading.value = false;
   versionBusy.value = false;
+  versionPreviewRevision.value = null;
   versionError.value = null;
   versionPreviewStatus.value = null;
 }
@@ -750,23 +879,31 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
   const actionRequest = actionRequestGate.begin(projectId, requestedActionKey);
   browserError.value = null;
   try {
-    const ticket = await waitForOfficePreview(
-      () => revisionId
-        ? issueUnifiedFileRevisionAccessTicket(workspace, fileId, revisionId, 'PREVIEW')
-        : issueUnifiedFileAccessTicket(workspace, fileId, 'PREVIEW'),
+    const previewResult = await dispatchFileReadAction(
+      'PREVIEW',
       {
-        canRetry: Boolean(revisionId),
-        isCurrent: () => active && !popup?.closed && actionRequestGate.isCurrent(
-          actionRequest, props.workspace.projectId, actionKey.value
+        preview: () => waitForOfficePreview(
+          () => revisionId
+            ? issueUnifiedFileRevisionAccessTicket(workspace, fileId, revisionId, 'PREVIEW')
+            : issueUnifiedFileAccessTicket(workspace, fileId, 'PREVIEW'),
+          {
+            canRetry: Boolean(revisionId),
+            isCurrent: () => active && props.workspace === workspace && !popup?.closed
+              && actionRequestGate.isCurrent(actionRequest, props.workspace.projectId, actionKey.value),
+            onPending: () => {
+              filePreviewStatus.value = '正在生成预览，完成后将自动打开。';
+              showPreviewPending(popup);
+            }
+          }
         ),
-        onPending: () => {
-          filePreviewStatus.value = '正在生成预览，完成后将自动打开。';
-          showPreviewPending(popup);
+        download: async () => {
+          throw new Error('预览动作不得调用下载决策');
         }
       }
     );
+    const ticket = previewResult.value;
     if (
-      !ticket || !active
+      !ticket || !active || props.workspace !== workspace
       || !actionRequestGate.isCurrent(
         actionRequest,
         props.workspace.projectId,
@@ -810,52 +947,14 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
 
 async function downloadFile(file: FileBrowserFile): Promise<void> {
   const fileId = file.access.identity.fileId;
-  if (!fileId || actionKey.value) return;
-  const projectId = props.workspace.projectId;
-  const requestedActionKey = `download:${fileId}`;
-  const retryKey = `${projectId}:${fileId}`;
-  const idempotencyKey = fileDeliveryDownloadRetryKeys.get(retryKey)
-    ?? createFileDeliveryDownloadIdempotencyKey();
-  fileDeliveryDownloadRetryKeys.set(retryKey, idempotencyKey);
-  actionKey.value = requestedActionKey;
-  const actionRequest = actionRequestGate.begin(projectId, requestedActionKey);
-  browserError.value = null;
-  try {
-    const session = await issueCollaborationFileDeliveryDownloadSession(
-      props.workspace,
-      fileId,
-      idempotencyKey
-    );
-    if (
-      !active
-      || !actionRequestGate.isCurrent(
-        actionRequest,
-        props.workspace.projectId,
-        actionKey.value
-      )
-    ) return;
-    fileDeliveryDownloadRetryKeys.delete(retryKey);
-    window.location.assign(session.downloadUrl);
-  } catch (error) {
-    if (
-      active
-      && actionRequestGate.isCurrent(
-        actionRequest,
-        props.workspace.projectId,
-        actionKey.value
-      )
-    ) {
-      handleFileActionError(error);
-    }
-  } finally {
-    if (actionRequestGate.isCurrent(
-      actionRequest,
-      props.workspace.projectId,
-      actionKey.value
-    )) {
-      actionKey.value = null;
-    }
-  }
+  if (!fileId || !fileBrowserActions(file).includes('DOWNLOAD')) return;
+  const handedOff = await downloads.value.request({ fileId, name: file.name, revisionId: file.access.identity.revisionId });
+  if (active && handedOff) downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
+}
+
+function isDownloadPreparing(file: FileBrowserFile, revisionId?: string): boolean {
+  const fileId = file.access.identity.fileId;
+  return !!fileId && downloads.value.isPreparing({ fileId, revisionId: revisionId ?? file.access.identity.revisionId });
 }
 
 async function previewVersion(version: UnifiedFileFileVersion): Promise<void> {
@@ -863,39 +962,41 @@ async function previewVersion(version: UnifiedFileFileVersion): Promise<void> {
 }
 
 async function downloadVersion(version: UnifiedFileFileVersion): Promise<void> {
-  await openFixedVersion(version, 'DOWNLOAD');
+  const file = selectedFile.value;
+  const fileId = file?.access.identity.fileId;
+  if (!fileId || !file || !isReadableFileVersion(version.status) || !fileBrowserActions(file).includes('DOWNLOAD')) return;
+  const handedOff = await downloads.value.request({ fileId, name: version.originalName,
+    revisionId: version.revisionId, requestRevisionId: version.revisionId });
+  if (active && handedOff) downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
 }
 
 async function openFixedVersion(
   version: UnifiedFileFileVersion,
-  action: 'PREVIEW' | 'DOWNLOAD'
+  action: 'PREVIEW'
 ): Promise<void> {
   const fileId = selectedFile.value?.access.identity.fileId;
-  if (!fileId || versionBusy.value || !isReadableFileVersion(version.status)) return;
-  if (action === 'PREVIEW' && (!selectedFile.value
-    || !fileBrowserActions(selectedFile.value).includes('PREVIEW')
-    || !isControlledPreviewSupported(version.contentType, version.originalName))) return;
+  if (!fileId || versionPreviewRevision.value || !isReadableFileVersion(version.status)) return;
+  if (!selectedFile.value || !fileBrowserActions(selectedFile.value).includes('PREVIEW')
+    || !isControlledPreviewSupported(version.contentType, version.originalName)) return;
   const generation = versionGeneration;
   const projectId = props.workspace.projectId;
   const workspace = props.workspace;
   const popup = action === 'PREVIEW' ? window.open('about:blank', '_blank') : null;
-  versionBusy.value = true;
+  versionPreviewRevision.value = version.revisionId;
   versionError.value = null;
   failedOfficePreview.value = null;
   try {
-    const requestTicket = () => issueUnifiedFileRevisionAccessTicket(
-      workspace, fileId, version.revisionId, action
-    );
-    const ticket = action === 'PREVIEW'
-      ? await waitForOfficePreview(requestTicket, {
-        isCurrent: () => !popup?.closed && isVersionCurrent(generation, projectId, fileId),
+    const ticket = await waitForOfficePreview(
+      () => issueUnifiedFileRevisionAccessTicket(workspace, fileId, version.revisionId, action),
+      {
+        isCurrent: () => props.workspace === workspace && !popup?.closed && isVersionCurrent(generation, projectId, fileId),
         onPending: () => {
           versionPreviewStatus.value = '正在生成该版本的预览，完成后将自动打开。';
           showPreviewPending(popup);
         }
-      })
-      : await requestTicket();
-    if (!ticket || !isVersionCurrent(generation, projectId, fileId)) {
+      }
+    );
+    if (!ticket || !isVersionCurrent(generation, projectId, fileId) || props.workspace !== workspace) {
       popup?.close();
       return;
     }
@@ -908,14 +1009,14 @@ async function openFixedVersion(
   } catch (error) {
     popup?.close();
     if (isVersionCurrent(generation, projectId, fileId)) {
-      if (action === 'PREVIEW' && error instanceof ApiError && error.code === 'OFFICE_PREVIEW_FAILED') {
+      if (error instanceof ApiError && error.code === 'OFFICE_PREVIEW_FAILED') {
         failedOfficePreview.value = { projectId, fileId, revisionId: version.revisionId };
       }
       versionError.value = friendlyCollaborationError(error);
     }
   } finally {
     if (isVersionCurrent(generation, projectId, fileId)) {
-      versionBusy.value = false;
+      versionPreviewRevision.value = null;
       versionPreviewStatus.value = null;
     }
   }
@@ -930,7 +1031,7 @@ async function retryOfficePreview(): Promise<void> {
   const requestedKey = `office-retry:${target.fileId}:${target.revisionId}`;
   actionKey.value = requestedKey;
   const request = actionRequestGate.begin(target.projectId, requestedKey);
-  const current = () => active && failedOfficePreview.value === target && !popup?.closed
+  const current = () => active && props.workspace === workspace && failedOfficePreview.value === target && !popup?.closed
     && actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value);
   try {
     await retryUnifiedFileOfficePreview(workspace, target.fileId, target.revisionId);
@@ -947,13 +1048,14 @@ async function retryOfficePreview(): Promise<void> {
     else window.location.assign(ticket.contentPath);
   } catch (error) {
     popup?.close();
-    if (active && actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value)) {
+    if (active && props.workspace === workspace && actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value)) {
       if (!(error instanceof ApiError) || error.code !== 'OFFICE_PREVIEW_FAILED') failedOfficePreview.value = null;
       handleFileActionError(error);
     }
   } finally {
     if (actionRequestGate.isCurrent(request, props.workspace.projectId, actionKey.value)) {
-      actionKey.value = null; filePreviewStatus.value = null;
+      actionKey.value = null;
+      filePreviewStatus.value = null;
     }
   }
 }
@@ -968,7 +1070,7 @@ function showPreviewPending(popup: Window | null): void {
     notice.textContent = '正在生成预览，完成后将自动打开。关闭此页可停止等待。';
     popup.document.body.replaceChildren(notice);
   } catch {
-    // The main file list also announces progress if the popup is inaccessible.
+    // The file workspace also announces progress if the popup is inaccessible.
   }
 }
 
@@ -1013,6 +1115,10 @@ async function uploadVersion(file: File): Promise<void> {
     || !Number.isSafeInteger(fileRowVersion)
   ) return;
   versionError.value = null;
+  if (scopedTransfers.value?.uploads.isExecuting || recoveryBusy.value || uploadController.running) {
+    versionError.value = '有文件正在上传，请等待当前上传结束后再追加版本。';
+    return;
+  }
   try {
     await versionUploadController.start(
       props.workspace,
@@ -1046,12 +1152,6 @@ function handleFileActionError(error: unknown): void {
     return;
   }
   browserError.value = message;
-}
-
-function createFileDeliveryDownloadIdempotencyKey(): string {
-  return typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `collab-download-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function closeDetail(): void {
@@ -1421,43 +1521,309 @@ async function downloadZipTask(task: UnifiedFileFileTask): Promise<void> {
   }
 }
 
+function resetUploadRecovery(): void {
+  ++recoveryGeneration;
+  recoverySessionId.value = null;
+  recoveryEntries.value = [];
+  recoveryLoading.value = false;
+  recoveryBusy.value = false;
+  recoveryError.value = null;
+  recoveryStatus.value = '';
+}
+
+function dismissUploadRecovery(): void {
+  if (recoveryBusy.value) return;
+  resetUploadRecovery();
+  // Closing this view is not an upload cancellation or a deletion of its hint.
+}
+
+async function discoverOriginalUpload(): Promise<void> {
+  let receipt = null;
+  try { receipt = readUploadRecoveryReceipt(window.sessionStorage, props.workspace.projectId); }
+  catch { /* Private browsing can disable storage; route recovery remains available. */ }
+  const sessionId = props.resumeUploadSessionId ?? receipt?.sessionId;
+  if (sessionId) await loadOriginalUpload(sessionId);
+}
+
+async function loadOriginalUpload(sessionId: string): Promise<void> {
+  if (scopedTransfers.value?.uploads.isExecuting) return;
+  if (recoveryBusy.value || uploadController.running) return;
+  const generation = ++recoveryGeneration;
+  const workspace = props.workspace;
+  recoverySessionId.value = sessionId;
+  recoveryLoading.value = true;
+  recoveryError.value = null;
+  recoveryStatus.value = '';
+  recoveryEntries.value = [];
+  try {
+    const session = await commandPort.readUpload(workspace, sessionId);
+    if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    const view = uploadRecoveryPanelRecord(session, workspace.projectId, sessionId);
+    if (!view.ok) {
+      recoveryError.value = view.message;
+      return;
+    }
+    // A mixed session may still be finalizing another entry. Do not offer a
+    // transfer action that the exact recovery contract cannot safely attach.
+    recoveryEntries.value = view.processing ? [] : view.entries;
+    if (view.complete) {
+      clearRecoveryReceipt(workspace.projectId, sessionId);
+      recoveryStatus.value = '原上传已完成，无需重新上传。';
+      await controller.refreshAll();
+    } else if (view.processing) {
+      recoveryStatus.value = '原上传正在服务端校验或安全检查，请稍后重新检查；不会重复提交。';
+    }
+  } catch (error) {
+    if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    recoveryError.value = friendlyCollaborationError(error);
+    if (isWorkspaceSessionInvalid(error)) emit('sessionInvalid', recoveryError.value);
+  } finally {
+    if (generation === recoveryGeneration) recoveryLoading.value = false;
+  }
+}
+
+async function continueOriginalUpload(selections: RecoveryFileSelection[]): Promise<void> {
+  if (scopedTransfers.value?.uploads.isExecuting) return;
+  if (!recoverySessionId.value || recoveryBusy.value || recoveryLoading.value) return;
+  const sessionId = recoverySessionId.value;
+  const generation = recoveryGeneration;
+  const workspace = props.workspace;
+  recoveryBusy.value = true;
+  recoveryError.value = null;
+  recoveryStatus.value = '正在核对完整文件和已接收分片，尚未发送文件。';
+  try {
+    const result = await uploadController.recoverExisting(workspace, sessionId, selections);
+    if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    if (!result.ok) {
+      recoveryError.value = result.error.message;
+      return;
+    }
+    recoveryEntries.value = [];
+    recoveryStatus.value = '';
+    if (result.state === 'AVAILABLE') {
+      clearRecoveryReceipt(workspace.projectId, sessionId);
+      await controller.refreshAll();
+      return;
+    }
+    // Do not call openUpload: its new-upload reset must not discard recovered Files.
+    uploadOpen.value = true;
+    await uploadController.retry();
+    if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    if (uploadController.error) throw uploadController.error;
+    if (uploadController.tasks.some((task) => task.state === 'AVAILABLE')) await controller.refreshAll();
+  } catch (error) {
+    if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    uploadError.value = friendlyCollaborationError(error);
+    recoveryError.value = uploadError.value;
+    if (isWorkspaceSessionInvalid(error)) emit('sessionInvalid', uploadError.value);
+  } finally {
+    if (generation === recoveryGeneration) recoveryBusy.value = false;
+  }
+}
+
+watch(() => uploadController.sessionId, (sessionId) => {
+  if (!sessionId) return;
+  const workspace = props.workspace;
+  const request = ++receiptRequestGeneration;
+  void commandPort.readUpload(workspace, sessionId).then((session) => {
+    if (!active || workspace !== props.workspace
+      || request !== receiptRequestGeneration || uploadController.sessionId !== sessionId
+      || (uploadController.tasks.length > 0 && uploadController.tasks.every((task) => ['AVAILABLE', 'SKIPPED', 'CANCELLED'].includes(task.state)))) return;
+    const receipt = createUploadRecoveryReceipt(session);
+    const storage = recoveryStorage();
+    if (receipt && storage) {
+      const existing = readUploadRecoveryReceipt(storage, workspace.projectId);
+      if (!existing || existing.sessionId === sessionId) saveUploadRecoveryReceipt(storage, receipt);
+    }
+  }).catch(() => { /* A hint failure never discards the active File or restarts an upload. */ });
+});
+
+watch(() => uploadController.tasks.map((task) => task.state).join(':'), () => {
+  if (uploadController.tasks.length > 0
+    && uploadController.tasks.every((task) => task.state === 'AVAILABLE' || task.state === 'SKIPPED')) {
+    ++receiptRequestGeneration;
+    clearRecoveryReceipt(props.workspace.projectId, uploadController.sessionId);
+  }
+});
+
+function recoveryStorage(): Storage | null {
+  try { return window.sessionStorage; } catch { return null; }
+}
+
+function clearRecoveryReceipt(projectId: number, sessionId: string | null): void {
+  const storage = recoveryStorage();
+  if (sessionId && storage && readUploadRecoveryReceipt(storage, projectId)?.sessionId === sessionId) {
+    clearUploadRecoveryReceipt(storage, projectId);
+  }
+}
+
+function cancelUpload(): void {
+  const workspace = props.workspace;
+  const projectId = props.workspace.projectId;
+  const sessionId = uploadController.sessionId;
+  const request = receiptRequestGeneration;
+  runUpload(async () => {
+    await uploadController.cancel();
+    if (!active || workspace !== props.workspace || request !== receiptRequestGeneration
+      || uploadController.sessionId !== sessionId) return;
+    ++receiptRequestGeneration;
+    const storage = recoveryStorage();
+    if (storage && readUploadRecoveryReceipt(storage, projectId)?.sessionId === sessionId) {
+      clearUploadRecoveryReceipt(storage, projectId);
+    }
+  });
+}
+
 function openUpload(): void {
-  if (!canUpload.value) return;
+  stageUpload();
+}
+
+function openDroppedFiles(files: File[]): void {
+  dropUploadStatus.value = '';
+  const target = captureUploadTarget();
+  if (!target || !files.length) return rejectDroppedFiles('请退出搜索，再打开有上传权限的目录。');
+  if (recoveryLoading.value || recoveryBusy.value || uploadController.running || versionUploadController.running) {
+    return rejectDroppedFiles('正在处理原上传，请稍后再拖入文件。');
+  }
+  const outcome = scopedTransfers.value?.uploads.enqueue({
+    workspace: target.workspace, targetDirectoryId: target.directoryId, targetDirectoryName: target.name,
+    browserDirectoryId: target.browserDirectoryId, expectedTargetRowVersion: target.rowVersion,
+    files, modelGrant: temporaryModelUploadPolicy.grantFor(target.workspace), automaticDrop: true,
+    canAppendVersions: props.canAppendVersions === true
+  });
+  if (!outcome?.ok) return rejectDroppedFiles(outcome?.message ?? '项目连接正在核验，请稍后再拖入文件。');
+  browserError.value = null;
+  dropUploadStatus.value = `${files.length} 个文件已加入上传队列，目标：${target.name}。`;
+}
+
+function rejectDroppedFiles(message: string): void {
+  dropUploadStatus.value = '';
+  browserError.value = message;
+}
+
+function captureUploadTarget() {
+  const { workspace } = props;
+  const { page, query, loading } = controller;
+  const directory = controller.page.currentDirectoryAccess;
+  const directoryId = directory.identity.directoryId;
+  const rowVersion = directory.rowVersion;
+  if (loading || query.keyword.trim() || !(Date.parse(workspace.expiresAt) > Date.now())
+    || page.projectId !== String(workspace.projectId) || query.projectId !== workspace.projectId
+    || page.location.directoryId !== query.directoryId || !directoryId
+    || (page.location.directoryId !== null && page.location.directoryId !== directoryId)
+    || directory.projectId !== page.projectId || directory.resourceType !== 'DIRECTORY' || directory.lifecycleState !== 'ACTIVE'
+    || !directory.allowedActions.includes('UPLOAD') || typeof rowVersion !== 'number'
+    || !Number.isSafeInteger(rowVersion) || rowVersion < 0) return null;
+  return { workspace, directoryId, rowVersion, browserDirectoryId: page.location.directoryId, name: currentDirectoryName.value };
+}
+
+function stageUpload(): void {
+  const target = captureUploadTarget();
+  if (!target) return;
+  if (recoveryLoading.value || recoveryBusy.value || uploadController.running) {
+    browserError.value = '正在处理原上传，请先完成或关闭恢复面板。';
+    return;
+  }
+  if (uploadOpen.value) return;
+  if (uploadController.sessionId && uploadController.tasks.some((task) => !['AVAILABLE', 'SKIPPED', 'CANCELLED'].includes(task.state))) {
+    uploadOpen.value = true;
+    return;
+  }
+  ++uploadGeneration;
   uploadController.reset();
   uploadError.value = null;
+  uploadTarget.value = target;
   uploadOpen.value = true;
+}
+
+function sameUploadTarget(): boolean {
+  const target = uploadTarget.value;
+  const access = controller.page.currentDirectoryAccess;
+  return !!target && canUpload.value && props.workspace === target.workspace
+    && access.identity.directoryId === target.directoryId && access.rowVersion === target.rowVersion;
 }
 
 function closeUpload(): void {
   if (uploadController.running) return;
+  ++uploadGeneration;
   uploadOpen.value = false;
+  uploadTarget.value = null;
+}
+
+async function loadTemporaryModelUploadPolicy(workspace: ActiveCollaborationWorkspace): Promise<void> {
+  const error = await temporaryModelUploadPolicy.load(workspace);
+  if (!active || props.workspace !== workspace) return;
+  if (error?.code === 'AUTH_REQUIRED') emit('sessionInvalid', error.message);
 }
 
 function startUpload(files: File[]): void {
-  const access = requireDirectoryAccess(controller.page.location.directoryId);
+  const target = uploadTarget.value;
+  if (!uploadOpen.value || !target || !files.length || !sameUploadTarget()) return;
+  const workspace = props.workspace;
+  const modelGrant = temporaryModelUploadPolicy.grantFor(workspace);
+  if (transferScope && !scopedTransfers.value) {
+    uploadError.value = '项目访问状态正在核验，请稍后重试。';
+    uploadConfirmReset.value++;
+    return;
+  }
+  if (scopedTransfers.value) {
+    const outcome = scopedTransfers.value.uploads.enqueue({
+      workspace, targetDirectoryId: target.directoryId, targetDirectoryName: target.name,
+      browserDirectoryId: target.browserDirectoryId,
+      expectedTargetRowVersion: target.rowVersion, files, modelGrant
+    });
+    if (!outcome.ok) {
+      uploadError.value = outcome.message;
+      uploadConfirmReset.value++;
+      return;
+    }
+    closeUpload();
+    return;
+  }
+  const generation = uploadGeneration;
   runUpload(async () => {
     await uploadController.start(
-      props.workspace,
-      requireDirectoryId(access),
-      requireRowVersion(access.rowVersion),
-      files
+      workspace,
+      target.directoryId,
+      target.rowVersion,
+      files,
+      modelGrant
     );
+    if (!active || workspace !== props.workspace || generation !== uploadGeneration) return;
     if (uploadController.tasks.some((task) => task.state === 'AVAILABLE')) {
       await controller.refreshAll();
     }
   });
 }
 
+function locateTransferDirectory(directoryId: string): void {
+  keywordDraft.value = '';
+  fileKind.value = '';
+  run(() => controller.locateDirectory(directoryId));
+}
+
 function runUpload(operation: () => Promise<void>): void {
+  const workspace = props.workspace;
+  const generation = uploadGeneration;
   uploadError.value = null;
-  void operation().catch((error) => {
+  void operation().then(() => {
+    if (uploadController.error) throw uploadController.error;
+  }).catch((error) => {
+    if (!active || workspace !== props.workspace || generation !== uploadGeneration) return;
+    if (isWorkspaceSessionInvalid(error)) {
+      emit('sessionInvalid', friendlyCollaborationError(error));
+      return;
+    }
     uploadError.value = friendlyCollaborationError(error);
   });
 }
 
 function retryUpload(): void {
+  const workspace = props.workspace;
+  const generation = uploadGeneration;
   runUpload(async () => {
     await uploadController.retry();
+    if (!active || workspace !== props.workspace || generation !== uploadGeneration) return;
     if (uploadController.tasks.some((task) => task.state === 'AVAILABLE')) {
       await controller.refreshAll();
     }
@@ -1566,8 +1932,9 @@ function isCommandCurrent(generation: number, projectId: number): boolean {
 </script>
 
 <style scoped>
-.office-preview-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px; color: var(--text-secondary, #526174); }
-.office-preview-retry button { min-height: 44px; border: 1px solid var(--border-color, #cbd5e1); border-radius: 6px; padding: 8px 14px; background: transparent; color: inherit; cursor: pointer; }
+.workspace-drop-upload-status { margin: 0 0 8px; color: var(--zy-muted); font-size: .875rem; overflow-wrap: anywhere; }
+.office-preview-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px; color: var(--zy-muted); }
+.office-preview-retry button { min-height: 44px; border: 1px solid var(--zy-line); border-radius: 6px; padding: 8px 14px; background: transparent; color: inherit; cursor: pointer; }
 .office-preview-retry button:disabled { opacity: .6; cursor: wait; }
-.office-preview-retry button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.office-preview-retry button:focus-visible { outline: 2px solid var(--zy-blue); outline-offset: 2px; }
 </style>

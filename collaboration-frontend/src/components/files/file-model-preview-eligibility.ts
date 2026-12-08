@@ -7,20 +7,15 @@ const IFC_MIME_TYPES = new Set([
 
 export function isIfcModelPreviewCandidate(file: FileBrowserFile): boolean {
   if (
-    file.fileKind.toUpperCase() !== 'MODEL'
-    || file.access.lifecycleState !== 'ACTIVE'
+    file.access.lifecycleState !== 'ACTIVE'
     || file.access.storageState !== 'OBJECT_STORED'
+    || !['AVAILABLE', 'UNSUPPORTED_PREVIEW'].includes(file.access.availabilityReason)
+    || file.access.contentSafety?.scanState === 'REJECTED'
   ) {
     return false;
   }
   const mimeType = file.mimeType?.trim().toLowerCase() ?? '';
   const name = file.name.trim().toLowerCase();
+  // This only selects the read-only status check; the server decides admission.
   return name.endsWith('.ifc') || (!name.includes('.') && IFC_MIME_TYPES.has(mimeType));
-}
-
-export function canOpenIfcFile(file: FileBrowserFile): boolean {
-  return isIfcModelPreviewCandidate(file)
-    && Boolean(file.access.identity.fileId && file.access.identity.revisionId)
-    && file.access.allowedActions.includes('VIEW')
-    && file.access.contentSafety?.scanState !== 'REJECTED';
 }

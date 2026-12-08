@@ -24,7 +24,6 @@ export interface BimProgressPresentation {
 
 const PHASE_LABELS: Readonly<Record<string, string>> = {
   QUEUED: '等待轻量化 Worker 领取',
-  RUNNING: '正在转换模型',
   DOWNLOADING_SOURCE: '正在下载模型源文件',
   CONVERTING: '正在生成轻量化几何包',
   VALIDATING: '正在校验转换结果',

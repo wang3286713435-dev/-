@@ -185,9 +185,37 @@ test('viewer session accepts no browser credential and delegates the write to th
   }
 });
 
-test('expired workspace guidance sends the user back through the project management platform', () => {
+test('changed project membership offers re-entry from the Collab project lobby', () => {
   assert.equal(
     friendlyCollaborationError(new ApiError('COLLAB_SESSION_STALE', '权限已变化')),
-    '权限已变化，请从项目管理平台重新进入。'
+    '项目成员或权限已变化，请在项目大厅重新进入。'
+  );
+});
+
+test('an expired lobby session offers login inside Collab instead of sending the user to DataHub', () => {
+  assert.equal(
+    friendlyCollaborationError(new ApiError('COLLABORATION_LOBBY_SESSION_INVALID', '大厅会话已失效', '', undefined, 401)),
+    '登录状态已失效，请在协同平台重新登录。'
+  );
+});
+
+test('a server outage is not described as an expired login even with a session-looking code', () => {
+  assert.equal(
+    friendlyCollaborationError(new ApiError('COLLABORATION_LOBBY_SESSION_INVALID', '服务不可用', '', undefined, 503)),
+    '协同服务暂时不可用，请稍后重试。'
+  );
+});
+
+test('a permission refusal stays a permission message rather than inviting repeated login', () => {
+  assert.equal(
+    friendlyCollaborationError(new ApiError('COLLAB_SESSION_EXPIRED', '无权访问', '', undefined, 403)),
+    '你无权执行此操作，如有疑问请联系管理员。'
+  );
+});
+
+test('an invalid upload ticket preserves its own retry guidance instead of forcing a new platform entry', () => {
+  assert.equal(
+    friendlyCollaborationError(new ApiError('COLLAB_UPLOAD_TICKET_INVALID', '上传票据已失效，请重新上传。', '', undefined, 400)),
+    '上传票据已失效，请重新上传。'
   );
 });

@@ -91,17 +91,16 @@ test('upload dialog reports honest phases, recovers a known session and exposes 
   assert.doesNotMatch(source, /uploadPercent|bytesUploaded|loadedBytes|progressValue/);
 });
 
-test('project models view uses the shared lightweight dashboard without legacy model upload', () => {
+test('project models view uses the compact inventory without legacy model upload', () => {
   const source = viewSource('ProjectModelsView');
 
   assert.match(source, /useProjectWorkspace\(\)/);
   assert.match(source, /hasProjectPermission\([^)]*['"]BIM['"],\s*['"]VIEW['"]\)/s);
   assert.match(source, /isWorkspaceSessionInvalid/);
-  assert.match(source, /<BimLwProjectDashboard/);
-  assert.match(source, /readProjectBimLwDashboard/);
+  assert.match(source, /<ProjectModelFilesInventory/);
+  assert.match(source, /readProjectModelFileInventory/);
   assert.doesNotMatch(source, /ModelUploadDialog|openNewModel|openVersionUpload/);
   assert.doesNotMatch(source, /activeProjectSessionWasReplaced|\.token\b|sessionToken|workspaceToken/);
-  assert.match(source, /@media \(max-width:\s*640px\)/);
   assert.doesNotMatch(source, /localStorage|storageUri|objectKey|bucket|checksum/i);
 });
 

@@ -18,6 +18,16 @@
           </p>
         </div>
         <div class="page-heading__actions">
+          <RouterLink
+            v-if="selectedRevision?.status === 'READY'"
+            class="primary-button"
+            target="_blank"
+            rel="noopener noreferrer"
+            :to="{
+              name: 'project-model-shared-viewer',
+              params: { projectId, modelId, revisionId: selectedRevision.revisionId }
+            }"
+          >在新标签页打开模型</RouterLink>
           <RouterLink class="secondary-button" :to="{ name: 'project-models', params: { projectId } }">
             返回模型列表
           </RouterLink>
@@ -62,6 +72,11 @@
             </dl>
           </aside>
         </div>
+        <CollaborationBimLwViewerPanel
+          v-if="workspaceSession"
+          :project-id="projectId"
+          :model-id="modelId"
+        />
       </template>
     </section>
   </WorkspaceShell>
@@ -81,6 +96,7 @@ import { useRoute } from 'vue-router';
 
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { getProjectModel, listModelVersions } from '@/api/models';
+import CollaborationBimLwViewerPanel from '@/components/models/CollaborationBimLwViewerPanel.vue';
 import BimLwV2Viewer from '@/components/models/BimLwV2Viewer.vue';
 import ModelVersionTimeline from '@/components/models/ModelVersionTimeline.vue';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';

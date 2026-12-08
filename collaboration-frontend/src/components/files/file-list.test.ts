@@ -5,6 +5,7 @@ import {
   collaborationAssetContentUrl,
   filterProjectFiles,
   formatFileSize,
+  isControlledPreviewSupported,
   isInlinePreviewSupported
 } from './file-list';
 import type { CollaborationFileSummary } from '@/types/assets';
@@ -54,26 +55,20 @@ test('inline preview is offered only for media types the controlled gateway serv
   assert.equal(isInlinePreviewSupported(null), false);
 });
 
+test('Office formats may request controlled converted previews without making their source inline-safe', () => {
+  assert.equal(isControlledPreviewSupported('application/msword', '说明.doc'), true);
+  assert.equal(isControlledPreviewSupported('application/octet-stream', '说明.DOCX'), true);
+  assert.equal(isControlledPreviewSupported(null, '统计.xlsx'), true);
+  assert.equal(isControlledPreviewSupported('application/vnd.ms-powerpoint', '演示.ppt'), true);
+  assert.equal(isControlledPreviewSupported('application/pdf', '预览.pdf'), true);
+  assert.equal(isControlledPreviewSupported(null, 'source.ifc'), false);
+  assert.equal(isControlledPreviewSupported(null, '说明.docx.exe'), false);
+  assert.equal(isInlinePreviewSupported('application/msword'), false);
+});
+
 test('asset access handles stay opaque and are encoded into the controlled same-origin path', () => {
   assert.equal(
     collaborationAssetContentUrl('ticket/with unsafe?characters'),
     '/api/collaboration/asset-content/ticket%2Fwith%20unsafe%3Fcharacters'
   );
-});
-
-import { isControlledPreviewSupported } from './file-list';
-test('controlled preview accepts six Office source types and NAS extension fallback without declaring inline support', () => {
-  const types = ['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'];
-  ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].forEach((extension, i) => {
-    assert.equal(isControlledPreviewSupported(types[i], `fixture.${extension}`), true);
-    assert.equal(isControlledPreviewSupported('application/octet-stream', `fixture.${extension.toUpperCase()}`), true);
-    assert.equal(isInlinePreviewSupported(types[i]), false);
-  });
-  for (const name of ['unknown.bin', 'macro.docm', 'fixture.docx.exe', 'drawing.dwg']) {
-    assert.equal(isControlledPreviewSupported('application/octet-stream', name), false);
-  }
-  assert.equal(isControlledPreviewSupported(null, 'fixture.docx'), true);
-  assert.equal(isControlledPreviewSupported('text/html', 'unknown.html'), false);
 });

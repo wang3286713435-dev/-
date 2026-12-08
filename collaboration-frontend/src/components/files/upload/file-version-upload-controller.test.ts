@@ -94,3 +94,33 @@ test('model source versions remain fail-closed in the ordinary version uploader'
     /模型预览/
   );
 });
+
+test('queued version append verifies the prepared destination before transferring bytes', async () => {
+  let writes = 0;
+  const port: Partial<UnifiedFileCommandPort> = {
+    prepareVersionUpload: async () => ({ projectId: '503', sessionId: 'test-session', state: 'PREPARED', expiresAt: null,
+      entries: [{ entryOrdinal: 1, targetDirectoryId: 'a-different-directory', originalName: '报告.pdf',
+        requestedRelativePath: '', contentType: null, state: 'PREPARED', sizeBytes: 8,
+        chunkSizeBytes: 4, partCount: 2, receivedPartNumbers: [], declaredChecksum: null, receivedParts: [] }] }),
+    uploadPart: async () => { writes += 1; throw new Error('must not transfer'); }
+  };
+  const controller = new UnifiedFileVersionUploadController(port as UnifiedFileCommandPort, { hashBlob: async () => 'hash' });
+  await assert.rejects(controller.start(workspace, 'lfh_file', 6, new File(['12345678'], '报告.pdf'), 'ldh_root'), /目标目录已变化/);
+  assert.equal(writes, 0);
+  assert.equal(controller.state, 'FAILED');
+});
+
+test('queued version append reports a lost finalize response as uncertain without writing again', async () => {
+  let finalizations = 0;
+  const port: Partial<UnifiedFileCommandPort> = {
+    prepareVersionUpload: async () => ({ projectId: '503', sessionId: 'test-session', state: 'UPLOADING', expiresAt: null,
+      entries: [{ entryOrdinal: 1, targetDirectoryId: 'ldh_root', originalName: '报告.pdf',
+        requestedRelativePath: '', contentType: null, state: 'UPLOADING', sizeBytes: 8,
+        chunkSizeBytes: 8, partCount: 1, receivedPartNumbers: [1], declaredChecksum: null, receivedParts: [] }] }),
+    finalizeUpload: async () => { finalizations += 1; throw new TypeError('connection closed after commit'); }
+  };
+  const controller = new UnifiedFileVersionUploadController(port as UnifiedFileCommandPort, { hashBlob: async () => 'hash' });
+  await assert.rejects(controller.start(workspace, 'lfh_file', 6, new File(['12345678'], '报告.pdf'), 'ldh_root'));
+  assert.equal(finalizations, 1);
+  assert.equal(controller.state, 'AWAITING_CONFIRMATION');
+});

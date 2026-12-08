@@ -22,6 +22,7 @@ import {
   renderUnifiedFileContracts,
   renderNasInitializationContracts,
   renderNasCopyCleanupContracts,
+  renderTemporaryWorkspaceContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
 
@@ -58,6 +59,9 @@ assertNasInitializationOperations(document);
 if (document.paths?.['/api/data-steward/storage-copy-cleanup/plans']) {
   assertNasCopyCleanupOperations(document);
   await writeFile(resolve('src/generated/nas-copy-cleanup-contracts.ts'), renderNasCopyCleanupContracts(document), 'utf8');
+}
+if (document.components?.schemas?.['TemporaryWorkspace']) {
+  await writeFile(resolve('src/generated/temporary-workspace-contracts.ts'), renderTemporaryWorkspaceContracts(document), 'utf8');
 }
 const unifiedFileContracts = renderUnifiedFileContracts(document);
 const collaborationContracts = renderCollaborationContracts(document);

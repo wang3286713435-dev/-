@@ -66,7 +66,7 @@ const OFFICE_SOURCE_TYPES = new Set([
 ]);
 const OFFICE_SOURCE_EXTENSIONS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']);
 
-/** Eligibility to request a controlled ticket, not to embed the source Office bytes. */
+/** Eligibility for a server-authorized converted preview, not inline Office source bytes. */
 export function isControlledPreviewSupported(mimeType: string | null, filename: string): boolean {
   const normalized = mimeType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   return isInlinePreviewSupported(mimeType)

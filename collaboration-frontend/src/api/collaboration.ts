@@ -1,4 +1,5 @@
 import { ApiError } from '@/lib/api';
+import { requiresCollaborationLogin } from '@/lib/collaboration-login-recovery';
 import { collaborationRequest } from './client';
 import { exchangeLaunchId as exchangeLaunchIdRequest } from './auth';
 import type { CollaborationProjectSession } from '@/lib/session';
@@ -63,11 +64,17 @@ export function createProjectInvitation(
 
 export function friendlyCollaborationError(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.code === 'COLLAB_SESSION_STALE') {
-      return '权限已变化，请从项目管理平台重新进入。';
+    if (error.status >= 500) {
+      return '协同服务暂时不可用，请稍后重试。';
     }
-    if (/EXPIRED|(?:LAUNCH|TICKET|SESSION).*(?:INVALID|USED)/.test(error.code)) {
-      return '该入口或项目会话已失效，请从项目管理平台重新进入。';
+    if (error.status === 403) {
+      return '你无权执行此操作，如有疑问请联系管理员。';
+    }
+    if (requiresCollaborationLogin(error)) {
+      return '登录状态已失效，请在协同平台重新登录。';
+    }
+    if (error.code === 'COLLAB_SESSION_STALE') {
+      return '项目成员或权限已变化，请在项目大厅重新进入。';
     }
     if (/FORBIDDEN|MEMBER|ACCESS|REMOVED/.test(error.code)) {
       return '你已无权访问该项目，如有疑问请联系项目负责人。';

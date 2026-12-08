@@ -34,6 +34,26 @@ export function nasInitializationHistoryPath(projectHandle: string): string {
   return `/api/data-steward/nas-initialization/projects/${segment(projectHandle)}/runs`;
 }
 
+export const COLLABORATION_TEMPORARY_WORKSPACES_PATH = '/api/collaboration/temporary-workspaces' as const;
+export const COLLABORATION_WORKSPACE_CAPABILITIES_PATH = '/api/collaboration/me/workspace-capabilities' as const;
+export const COLLABORATION_TEMPORARY_EMPLOYEES_PATH = `${COLLABORATION_TEMPORARY_WORKSPACES_PATH}/employee-candidates` as const;
+
+export function collaborationTemporaryWorkspacePath(projectId: string): string {
+  return `${COLLABORATION_TEMPORARY_WORKSPACES_PATH}/${segment(projectId)}`;
+}
+
+export function collaborationTemporaryWorkspaceMembersPath(projectId: string): string {
+  return `${collaborationTemporaryWorkspacePath(projectId)}/members`;
+}
+
+export function collaborationTemporaryWorkspaceMemberPath(projectId: string, userId: string): string {
+  return `${collaborationTemporaryWorkspaceMembersPath(projectId)}/${segment(userId)}`;
+}
+
+export function collaborationModelFileInventoryPath(projectId: string): string {
+  return `/api/collaboration/projects/${segment(projectId)}/model-files`;
+}
+
 export const MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS = {
   currentPreview: 'createMobileCurrentFilePreviewTicket',
   currentDownload: 'createMobileCurrentFileDownloadTicket',

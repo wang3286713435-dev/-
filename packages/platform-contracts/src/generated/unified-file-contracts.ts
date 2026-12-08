@@ -215,6 +215,14 @@ export interface UnifiedFileUploadEntry {
   partCount: number;
   receivedPartNumbers: number[];
   targetDirectoryId: string;
+  declaredChecksum: string | null;
+  receivedParts: UnifiedFileUploadReceivedPart[];
+}
+
+export interface UnifiedFileUploadReceivedPart {
+  partNumber: number;
+  sizeBytes: number;
+  checksum: string;
 }
 
 export interface UnifiedFileUploadSession {

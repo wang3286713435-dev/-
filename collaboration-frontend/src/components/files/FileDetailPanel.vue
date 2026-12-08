@@ -87,10 +87,10 @@
           v-if="fileBrowserActions(file).includes('DOWNLOAD')"
           class="secondary-button"
           type="button"
-          :disabled="Boolean(actionKey)"
+          :disabled="downloadPreparing?.(file)"
           @click="emit('download', file)"
         >
-          下载文件
+          {{ downloadPreparing?.(file) ? '准备下载…' : '下载文件' }}
         </button>
         <div v-if="managementActions(file).length" class="file-detail-manage">
           <button
@@ -98,7 +98,6 @@
             :key="action"
             class="secondary-button"
             type="button"
-            :disabled="Boolean(actionKey)"
             @click="emit('manage', file, action)"
           >
             {{ actionLabel(action) }}
@@ -109,10 +108,20 @@
         </p>
       </div>
 
+      <FileRelationsPanel
+        v-if="file.access.identity.fileId"
+        :key="workspace.projectId + ':' + file.access.identity.fileId"
+        :workspace="workspace"
+        :file-id="file.access.identity.fileId"
+        @select="emit('selectRelated', $event)"
+      />
       <FileVersionTimeline
         :page="versionPage"
         :loading="versionLoading"
         :busy="versionBusy"
+        :can-download="fileBrowserActions(file).includes('DOWNLOAD')"
+        :download-preparing="revisionId => downloadPreparing?.(file!, revisionId) ?? false"
+        :preview-revision="versionPreviewRevision"
         :can-preview="fileBrowserActions(file).includes('PREVIEW')"
         :can-upload="file.access.allowedActions.includes('UPLOAD_VERSION')"
         :can-switch="file.access.allowedActions.includes('SWITCH_CURRENT')"
@@ -135,6 +144,8 @@
 </template>
 
 <script setup lang="ts">
+import FileRelationsPanel from './FileRelationsPanel.vue';
+import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import FileScanIndicator from './FileScanIndicator.vue';
 import type {
   FileAction,
@@ -144,18 +155,21 @@ import type {
 import FileManagerIcon from './FileManagerIcon.vue';
 import FileVersionTimeline from './FileVersionTimeline.vue';
 import {
-  fileBrowserActions,
   fileBrowserCanPreview,
+  fileBrowserActions,
   fileBrowserAvailability
 } from './file-browser-resource';
 import { formatFileSize } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
 
 defineProps<{
+  workspace: ActiveCollaborationWorkspace;
   file: FileBrowserFile | null;
   thumbnailSrc: string | null;
   thumbnailLoading: boolean;
   actionKey: string | null;
+  downloadPreparing?: (file: FileBrowserFile, revisionId?: string) => boolean;
+  versionPreviewRevision?: string | null;
   versionPage: UnifiedFileFileVersionPage | null;
   versionLoading: boolean;
   versionBusy: boolean;
@@ -165,6 +179,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  selectRelated: [file: FileBrowserFile];
   close: [];
   thumbnailError: [];
   preview: [file: FileBrowserFile];

@@ -1,9 +1,13 @@
 import type {
+  AutomationPolicyView,
   ModelPreviewAction,
   ProjectBimLwDashboard,
   ProjectBimLwItem,
-  ProjectBimLwSummary
+  ProjectBimLwQueueSummary,
+  ProjectBimLwSummary,
+  WorkerNodeView
 } from '@zhuoyu/platform-contracts';
+import type { ProjectMacExecutionCapability } from './project-mac-execution-capability';
 
 export type BimLwProjectItemState = ProjectBimLwItem['state'];
 export type BimLwProjectAllowedAction = ModelPreviewAction;
@@ -12,10 +16,11 @@ export type BimLwProjectItemView = ProjectBimLwItem;
 
 export interface BimLwProjectDashboardPage extends Omit<
   ProjectBimLwDashboard,
-  'items' | 'nextCursor'
+  'items' | 'nextCursor' | 'executionCapability'
 > {
   items: readonly ProjectBimLwItem[];
   nextCursor: string | null;
+  executionCapability?: ProjectMacExecutionCapability | null;
 }
 
 export interface BimLwProjectDashboardReadPort {
@@ -32,6 +37,10 @@ export interface BimLwProjectDashboardState {
   loadingMore: boolean;
   refreshing: boolean;
   summary: BimLwProjectSummaryView | null;
+  automation: AutomationPolicyView | null;
+  queue: ProjectBimLwQueueSummary | null;
+  executionCapability: ProjectMacExecutionCapability | null;
+  workers: WorkerNodeView[];
   items: BimLwProjectItemView[];
   nextCursor: string | null;
   hasMore: boolean;
@@ -50,26 +59,45 @@ export function createBimLwProjectDashboardController(
   pageSize = 50
 ): BimLwProjectDashboardController {
   let generation = 0;
+  let capabilityRequest = 0;
+  let capabilityApplied = 0;
   const state: BimLwProjectDashboardState = {
     projectId: null,
     loading: false,
     loadingMore: false,
     refreshing: false,
     summary: null,
+    automation: null,
+    queue: null,
+    executionCapability: null,
+    workers: [],
     items: [],
     nextCursor: null,
     hasMore: false
   };
 
+  function applyExecutionCapability(page: BimLwProjectDashboardPage, request: number): void {
+    // Refresh and pagination can overlap. An older page must not reintroduce
+    // a capability that the newest validated snapshot has cleared.
+    if (request < capabilityApplied) return;
+    capabilityApplied = request;
+    state.executionCapability = page.executionCapability ? { ...page.executionCapability } : null;
+  }
+
   return {
     state,
     async openProject(projectId: number): Promise<boolean> {
       const requestGeneration = ++generation;
+      const requestCapability = ++capabilityRequest;
       state.projectId = projectId;
       state.loading = true;
       state.loadingMore = false;
       state.refreshing = false;
       state.summary = null;
+      state.automation = null;
+      state.queue = null;
+      state.executionCapability = null;
+      state.workers = [];
       state.items = [];
       state.nextCursor = null;
       state.hasMore = false;
@@ -80,6 +108,8 @@ export function createBimLwProjectDashboardController(
         }
         requireMatchingProject(page, projectId);
         state.summary = page.summary;
+        applyControlPlane(state, page);
+        applyExecutionCapability(page, requestCapability);
         state.items = [...page.items];
         state.nextCursor = page.nextCursor;
         state.hasMore = page.hasMore;
@@ -103,6 +133,7 @@ export function createBimLwProjectDashboardController(
         return false;
       }
       const requestGeneration = generation;
+      const requestCapability = ++capabilityRequest;
       state.loadingMore = true;
       try {
         const page = await port.read({ projectId, cursor, pageSize });
@@ -111,6 +142,8 @@ export function createBimLwProjectDashboardController(
         }
         requireMatchingProject(page, projectId);
         state.summary = page.summary;
+        applyControlPlane(state, page);
+        applyExecutionCapability(page, requestCapability);
         state.items = mergeItems(state.items, page.items);
         state.nextCursor = page.nextCursor;
         state.hasMore = page.hasMore;
@@ -125,6 +158,7 @@ export function createBimLwProjectDashboardController(
       const projectId = state.projectId;
       if (projectId === null || state.loading || state.refreshing) return false;
       const requestGeneration = generation;
+      const requestCapability = ++capabilityRequest;
       state.refreshing = true;
       try {
         const page = await port.read({ projectId, cursor: null, pageSize });
@@ -133,6 +167,8 @@ export function createBimLwProjectDashboardController(
         }
         requireMatchingProject(page, projectId);
         state.summary = page.summary;
+        applyControlPlane(state, page);
+        applyExecutionCapability(page, requestCapability);
         state.items = [...page.items];
         state.nextCursor = page.nextCursor;
         state.hasMore = page.hasMore;
@@ -150,11 +186,27 @@ export function createBimLwProjectDashboardController(
       state.loadingMore = false;
       state.refreshing = false;
       state.summary = null;
+      state.automation = null;
+      state.queue = null;
+      state.executionCapability = null;
+      state.workers = [];
       state.items = [];
       state.nextCursor = null;
       state.hasMore = false;
     }
   };
+}
+
+function applyControlPlane(
+  state: BimLwProjectDashboardState,
+  page: BimLwProjectDashboardPage
+): void {
+  state.automation = { ...page.automation };
+  state.queue = { ...page.queue };
+  state.workers = page.workers.map((worker) => ({
+    ...worker,
+    sourceFormats: [...worker.sourceFormats]
+  }));
 }
 
 function mergeItems(

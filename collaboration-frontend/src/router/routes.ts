@@ -1,24 +1,44 @@
 import type { Component } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 
+type RouteView = Component | (() => Promise<{ default: Component }>);
+
 export function buildCollaborationRoutes(components: {
-  loginView: Component;
-  activateView: Component;
-  projectLobbyView: Component;
-  launchView: Component;
-  projectOverviewView: Component;
-  projectFilesView?: Component;
-  projectTeamView: Component;
-  projectMessagesView?: Component;
-  pendingFeatureView?: Component;
-  weComEntryView: Component;
-  weComErrorView: Component;
-  [key: string]: Component | undefined;
+  loginView: RouteView;
+  activateView: RouteView;
+  projectLobbyView: RouteView;
+  launchView: RouteView;
+  projectOverviewView: RouteView;
+  projectFilesView?: RouteView;
+  projectFileTransferView?: RouteView;
+  projectTeamView: RouteView;
+  projectMessagesView?: RouteView;
+  pendingFeatureView?: RouteView;
+  weComEntryView: RouteView;
+  weComErrorView: RouteView;
+  sharedBimViewerView?: RouteView;
+  [key: string]: RouteView | undefined;
 }, options: {
   weComEnabled?: boolean;
   externalMembersEnabled?: boolean;
   bimLwV2ViewerEnabled?: boolean;
 } = {}): RouteRecordRaw[] {
+  const filesView = components.projectFilesView
+    ?? components.pendingFeatureView ?? components.projectOverviewView;
+  const enabledModelRoutes = options.bimLwV2ViewerEnabled
+    && components.projectModelsView && components.projectModelDetailView
+    && components.projectFileModelPreviewView;
+  const filesRoute: RouteRecordRaw = components.projectFileTransferView ? {
+    path: '/p/:projectId/files',
+    component: components.projectFileTransferView,
+    children: [
+      { path: '', name: 'project-files', component: filesView },
+      ...(enabledModelRoutes ? [{
+        path: ':fileId/model-preview', name: 'project-file-model-preview',
+        component: components.projectFileModelPreviewView!
+      }] : [])
+    ]
+  } : { path: '/p/:projectId/files', name: 'project-files', component: filesView };
   return [
     { path: '/', redirect: '/login' },
     { path: '/login', name: 'login', component: components.loginView },
@@ -31,6 +51,16 @@ export function buildCollaborationRoutes(components: {
       path: '/mobile-launch',
       name: 'mobile-launch',
       component: components.launchView
+    },
+    {
+      path: '/viewer/mobile',
+      name: 'shared-mobile-viewer',
+      component: components.sharedBimViewerView ?? components.launchView
+    },
+    {
+      path: '/public/model-preview',
+      name: 'public-model-preview',
+      component: components.sharedBimViewerView ?? components.launchView
     },
     ...(options.weComEnabled ? [
       {
@@ -61,13 +91,7 @@ export function buildCollaborationRoutes(components: {
         ?? components.pendingFeatureView
         ?? components.projectOverviewView
     },
-    {
-      path: '/p/:projectId/files',
-      name: 'project-files',
-      component: components.projectFilesView
-        ?? components.pendingFeatureView
-        ?? components.projectOverviewView
-    },
+    filesRoute,
     {
       path: '/p/:projectId/resources',
       name: 'project-resources',
@@ -77,11 +101,11 @@ export function buildCollaborationRoutes(components: {
       && components.projectModelsView
       && components.projectModelDetailView
       && components.projectFileModelPreviewView ? [
-        {
+        ...(!components.projectFileTransferView ? [{
           path: '/p/:projectId/files/:fileId/model-preview',
           name: 'project-file-model-preview',
           component: components.projectFileModelPreviewView
-        },
+        }] : []),
         {
           path: '/p/:projectId/models',
           name: 'project-models',
@@ -91,7 +115,12 @@ export function buildCollaborationRoutes(components: {
           path: '/p/:projectId/models/:modelId',
           name: 'project-model-detail',
           component: components.projectModelDetailView
-        }
+        },
+        ...(components.fixedModelViewerView ? [{
+          path: '/p/:projectId/models/:modelId/viewer/:revisionId',
+          name: 'project-model-shared-viewer',
+          component: components.fixedModelViewerView
+        }] : [])
       ] : []),
     {
       path: '/p/:projectId/:pathMatch(.*)*',

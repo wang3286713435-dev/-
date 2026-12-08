@@ -86,6 +86,79 @@ test('refresh keeps the last reliable rows visible until the new page arrives', 
   assert.deepEqual(controller.state.items.map((item) => item.fileId), ['lfh_after']);
 });
 
+test('publishes the project automation policy, queue and worker state', async () => {
+  const controller = createBimLwProjectDashboardController({
+    async read() {
+      const result = page(505, 'lfh_ifc');
+      result.automation.projectEnabled = true;
+      result.automation.effectiveEnabled = true;
+      result.queue.manualHighWaiting = 2;
+      result.queue.nextManualQueuedAt = '2099-01-01T00:00:00Z';
+      result.workers = [{
+        nodeHandle: 'bwn_windows_01',
+        displayName: 'Windows BIM 工作站',
+        status: 'ACTIVE',
+        sourceFormats: ['IFC'],
+        lastHeartbeatAt: '2099-01-01T00:00:00Z',
+        maxConcurrency: 1,
+        activeAttempts: 1,
+        currentAttemptHandle: 'bwa_attempt_1'
+      }];
+      return result;
+    }
+  });
+
+  await controller.openProject(505);
+
+  assert.equal(controller.state.automation?.effectiveEnabled, true);
+  assert.equal(controller.state.queue?.manualHighWaiting, 2);
+  assert.equal(controller.state.workers[0]?.status, 'ACTIVE');
+});
+
+test('keeps the Mac capability scoped to the current project and clears it on switch or dispose', async () => {
+  const mac = { route: 'MAC_OCI', availability: 'AVAILABLE', maxConcurrent: 1 } as const;
+  const next = deferred<BimLwProjectDashboardPage>();
+  const controller = createBimLwProjectDashboardController({
+    async read({ projectId }) {
+      return projectId === 505
+        ? { ...page(505, 'lfh_mac'), executionCapability: mac }
+        : next.promise;
+    }
+  });
+
+  await controller.openProject(505);
+  assert.deepEqual(controller.state.executionCapability, mac);
+  const opening = controller.openProject(503);
+  assert.equal(controller.state.executionCapability, null);
+  next.resolve(page(503, 'lfh_legacy'));
+  await opening;
+  assert.equal(controller.state.executionCapability, null);
+  await controller.openProject(505);
+  controller.dispose();
+  assert.equal(controller.state.executionCapability, null);
+});
+
+test('clears a revoked Mac capability on refresh even if a prior pagination request resolves later', async () => {
+  const mac = { route: 'MAC_OCI', availability: 'AVAILABLE', maxConcurrent: 1 } as const;
+  const first = { ...page(505, 'lfh_first'), executionCapability: mac, nextCursor: 'cursor_2', hasMore: true };
+  const oldPage = deferred<BimLwProjectDashboardPage>();
+  let initialRequests = 0;
+  const controller = createBimLwProjectDashboardController({
+    async read({ cursor }) {
+      if (cursor !== null) return oldPage.promise;
+      return initialRequests++ === 0 ? first : page(505, 'lfh_refresh');
+    }
+  });
+
+  await controller.openProject(505);
+  const loadingMore = controller.loadMore();
+  assert.equal(await controller.refresh(), true);
+  assert.equal(controller.state.executionCapability, null);
+  oldPage.resolve({ ...page(505, 'lfh_prior_page'), executionCapability: mac });
+  assert.equal(await loadingMore, true);
+  assert.equal(controller.state.executionCapability, null);
+});
+
 function page(projectId: number, fileId: string): BimLwProjectDashboardPage {
   return {
     projectId: String(projectId),
@@ -99,22 +172,6 @@ function page(projectId: number, fileId: string): BimLwProjectDashboardPage {
       notLightweighted: 1,
       sourceNotReady: 0
     },
-    automation: {
-      safetyEnabled: false,
-      globalEnabled: false,
-      projectEnabled: false,
-      effectiveEnabled: false,
-      globalRowVersion: 0,
-      projectRowVersion: 0,
-      modifiableScopes: []
-    },
-    workers: [],
-    queue: {
-      manualHighWaiting: 0,
-      autoNormalWaiting: 0,
-      nextManualQueuedAt: null,
-      nextAutoQueuedAt: null
-    },
     items: [{
       fileId,
       fileName: `${fileId}.ifc`,
@@ -123,6 +180,22 @@ function page(projectId: number, fileId: string): BimLwProjectDashboardPage {
       state: 'NOT_LIGHTWEIGHTED',
       allowedActions: ['SUBMIT_LIGHTWEIGHT']
     }],
+    automation: {
+      safetyEnabled: true,
+      globalEnabled: true,
+      projectEnabled: false,
+      effectiveEnabled: false,
+      globalRowVersion: 4,
+      projectRowVersion: 2,
+      modifiableScopes: ['PROJECT']
+    },
+    workers: [],
+    queue: {
+      manualHighWaiting: 0,
+      autoNormalWaiting: 0,
+      nextManualQueuedAt: null,
+      nextAutoQueuedAt: null
+    },
     nextCursor: null,
     hasMore: false
   };

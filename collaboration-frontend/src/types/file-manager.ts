@@ -30,6 +30,8 @@ export type FileBrowserFile = {
   mimeType: string | null;
   sizeBytes: number;
   updatedAt: string | null;
+  bimPreviewReadyRevisionId?: string;
+  currentRevisionNumber?: number | null;
   versionLabel?: string | null;
   disciplineCode?: string | null;
   createdByName?: string | null;
@@ -69,7 +71,8 @@ export type FileBrowserDirectoryChildren = {
 export interface FileBrowserReadPort {
   readPage(
     workspace: ActiveCollaborationWorkspace,
-    query: FileBrowserQuery
+    query: FileBrowserQuery,
+    signal?: AbortSignal
   ): Promise<FileBrowserPage>;
 
   readDirectoryChildren(

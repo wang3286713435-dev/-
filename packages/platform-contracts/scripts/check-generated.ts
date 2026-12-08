@@ -22,6 +22,7 @@ import {
   renderUnifiedFileContracts,
   renderNasInitializationContracts,
   renderNasCopyCleanupContracts,
+  renderTemporaryWorkspaceContracts,
   type OpenApiDocument
 } from './openapi-generator.js';
 
@@ -61,6 +62,12 @@ assertFileDeliveryOperations(document);
 assertBimLwViewerOperations(document);
 assertNasInitializationOperations(document);
 if (document.paths?.['/api/data-steward/storage-copy-cleanup/plans']) await checkCleanup();
+if (document.components?.schemas?.['TemporaryWorkspace']) {
+  const currentTemporary = await readFile(resolve('src/generated/temporary-workspace-contracts.ts'), 'utf8');
+  if (currentTemporary !== renderTemporaryWorkspaceContracts(document)) {
+    throw new Error('Generated temporary workspace contract is stale');
+  }
+}
 const [
   currentFileContracts,
   currentCollaborationContracts,

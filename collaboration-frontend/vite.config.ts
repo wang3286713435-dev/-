@@ -18,6 +18,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [vue()],
     build: {
+      manifest: true,
       rollupOptions: {
         input: {
           app: fileURLToPath(new URL('./index.html', import.meta.url)),
@@ -26,9 +27,13 @@ export default defineConfig(({ mode }) => {
       }
     },
     resolve: {
-      alias: {
-        '@': fileURLToPath(new URL('./src', import.meta.url))
-      }
+      alias: [
+        { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+        {
+          find: /^@zhuoyu\/platform-contracts$/,
+          replacement: fileURLToPath(new URL('../packages/platform-contracts/src/index.ts', import.meta.url))
+        }
+      ]
     },
     server: {
       host: '127.0.0.1',

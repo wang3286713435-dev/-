@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createUnifiedFileBrowserReadPort,
+  issueCollaborationFileDownloadDecision,
   issueCollaborationFileDeliveryDownloadSession,
   issueUnifiedFileAccessTicket,
   issueUnifiedFileRevisionAccessTicket,
@@ -37,6 +38,29 @@ const query: FileBrowserQuery = {
   searchScope: 'CURRENT',
   fileKind: ''
 };
+
+test('Office retry uses only the captured revision with Cookie and accepts a pending acknowledgement', async () => {
+  let requested = '';
+  await retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', async (input, init) => {
+    requested = String(input);
+    assert.equal(init?.credentials, 'include');
+    assert.equal(init?.method, 'POST');
+    return Response.json({ code: 'OK', message: 'accepted', traceId: 'office-retry', data: null }, { status: 202 });
+  });
+  assert.equal(requested, '/api/collaboration/projects/503/files-v2/files/lfh_file/revisions/lrh_prior/preview-tasks:retry');
+});
+
+test('Office retry does not repeat revoked access or request an absent revision', async () => {
+  let calls = 0;
+  const denied: typeof fetch = async () => {
+    calls += 1;
+    return Response.json({ code: 'FORBIDDEN', message: '禁止', traceId: 'denied', data: null }, { status: 403 });
+  };
+  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', denied), { code: 'FORBIDDEN' });
+  assert.equal(calls, 1);
+  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', ' ', denied), { code: 'FILE_ACCESS_CONTEXT_INVALID' });
+  assert.equal(calls, 1);
+});
 
 test('reads the root through files-v2 with Cookie and keeps opaque identities server-paged', async () => {
   let requestedUrl = '';
@@ -136,6 +160,7 @@ test('reads the root through files-v2 with Cookie and keeps opaque identities se
   assert.equal(page.directories[0]?.access.identity.directoryId, 'ldh_child');
   assert.equal(page.directories[0]?.access.identity.parentId, null);
   assert.equal(page.files[0]?.access.identity.fileId, 'lfh_file');
+  assert.equal(page.files[0]?.currentRevisionNumber, 2);
   assert.equal(page.total, 40);
   assert.equal(page.page, 1);
   assert.equal(page.pageSize, 25);
@@ -172,6 +197,30 @@ test('uses the server cursor for the next page instead of slicing client data', 
   assert.equal(second.files[0]?.access.identity.fileId, 'lfh_second');
 });
 
+test('a cancelled late page response cannot poison the refreshed next-page cursor', async () => {
+  const requested: string[] = [];
+  let finishObsolete!: (value: Response) => void;
+  const obsoleteRead = new Promise<Response>((resolve) => { finishObsolete = resolve; });
+  const response = (cursor: string | null) => Response.json({
+    code: 'OK', message: 'ok', traceId: 'page-cursor',
+    data: browserPage({ nextCursor: cursor, hasMore: cursor !== null })
+  });
+  const port = createUnifiedFileBrowserReadPort(async (input) => {
+    requested.push(String(input));
+    if (requested.length === 1) return obsoleteRead; // A provider ignoring AbortSignal can still arrive late.
+    return response(requested.length === 2 ? 'fresh-cursor' : null);
+  });
+  const stale = new AbortController();
+  const abortedResponse = port.readPage(workspace, query, stale.signal);
+  const rejected = assert.rejects(abortedResponse, { name: 'AbortError' });
+  stale.abort();
+  await port.readPage(workspace, query);
+  finishObsolete(response('stale-cursor'));
+  await rejected;
+  await port.readPage(workspace, { ...query, page: 2 });
+  assert.match(requested.at(-1)!, /cursor=fresh-cursor$/);
+});
+
 test('maps project search to the root while preserving server search scope', async () => {
   let requestedUrl = '';
   const fetcher: typeof fetch = async (input) => {
@@ -184,6 +233,7 @@ test('maps project search to the root while preserving server search scope', asy
       data: browserPage({
         items: [{
           ...fileEntry('lfh_search', '总图.pdf'),
+          revisionNumber: 7,
           locationLabel: '项目文件 / 01_图纸 / 总图',
           platformAssetCode: 'CT-FILE-00018497',
           matchType: 'PLATFORM_ASSET_CODE',
@@ -215,6 +265,7 @@ test('maps project search to the root while preserving server search scope', asy
   );
   assert.equal(page.location.directoryId, null);
   assert.equal(page.files[0]?.access.identity.fileId, 'lfh_search');
+  assert.equal(page.files[0]?.currentRevisionNumber, 7);
   assert.equal(page.files[0]?.locationLabel, '项目文件 / 01_图纸 / 总图');
   assert.equal(page.files[0]?.platformAssetCode, 'CT-FILE-00018497');
   assert.equal(page.files[0]?.searchMatch?.type, 'PLATFORM_ASSET_CODE');
@@ -224,6 +275,17 @@ test('maps project search to the root while preserving server search scope', asy
     { directoryId: 'ldh_drawings', name: '01_图纸' },
     { directoryId: 'ldh_total', name: '总图' }
   ]);
+});
+
+test('does not guess a current version for absent or invalid list projections', async () => {
+  const items = [null, 0, -2, Number.MAX_SAFE_INTEGER + 1, 1.5].map((revisionNumber, index) => ({
+    ...fileEntry(`lfh_unversioned_${index}`, `导入文件-${index}.docx`), revisionNumber
+  }));
+  const port = createUnifiedFileBrowserReadPort(async () => Response.json({
+    code: 'OK', message: 'ok', traceId: 'version-null', data: browserPage({ items, total: items.length })
+  }));
+  const page = await port.readPage(workspace, query);
+  assert.deepEqual(page.files.map(file => file.currentRevisionNumber), items.map(() => null));
 });
 
 test('resolves a current-directory search root through Cookie without reading a workspace secret', async () => {
@@ -573,6 +635,81 @@ test('issues a trusted COS download session for the current collaboration projec
   assert.equal(session.sourceClient, 'COLLAB');
 });
 
+test('uses the unified decision route for current and exact historical downloads', async () => {
+  const requests: Array<{ url: string; key: string | null }> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    requests.push({
+      url,
+      key: new Headers(init?.headers).get('Idempotency-Key')
+    });
+    const historical = url.includes('/revisions/');
+    return Response.json({
+      code: 'OK',
+      message: 'ok',
+      traceId: 'trace-unified-download',
+      timestamp: '2026-08-22T00:00:00Z',
+      data: {
+        projectId: '503',
+        fileId: 'lfh_detail',
+        revisionId: historical ? 'lrh_v1' : 'lrh_current',
+        checksum: 'a'.repeat(64),
+        mode: historical ? 'CACHE_READY' : 'DIRECT_AND_WARMING',
+        downloadUrl: historical
+          ? 'https://download.zhuoyusmart.top/cached-v1'
+          : '/api/collaboration/asset-content/direct-current',
+        expiresAt: '2026-08-22T00:05:00Z',
+        rangeSupported: true,
+        cachePreparationId: historical ? 'prep-v1' : 'prep-current',
+        cacheState: historical ? 'READY' : 'QUEUED',
+        message: historical ? '已从高速缓存下载' : '下载已开始，正在准备高速缓存'
+      }
+    });
+  };
+
+  const current = await issueCollaborationFileDownloadDecision(
+    workspace, 'lfh_detail', null, 'current-key', fetcher
+  );
+  const historical = await issueCollaborationFileDownloadDecision(
+    workspace, 'lfh_detail', 'lrh_v1', 'history-key', fetcher
+  );
+
+  assert.deepEqual(requests, [
+    {
+      url: '/api/collaboration/projects/503/files-v2/files/lfh_detail/download-decisions',
+      key: 'current-key'
+    },
+    {
+      url: '/api/collaboration/projects/503/files-v2/files/lfh_detail/revisions/lrh_v1/download-decisions',
+      key: 'history-key'
+    }
+  ]);
+  assert.equal(current.mode, 'DIRECT_AND_WARMING');
+  assert.equal(historical.mode, 'CACHE_READY');
+});
+
+test('rejects inconsistent unified download cache metadata', async () => {
+  const fetcher: typeof fetch = async () => Response.json({
+    code: 'OK', message: 'ok', traceId: 'trace-invalid-decision',
+    timestamp: '2026-08-22T00:00:00Z',
+    data: {
+      projectId: '503', fileId: 'lfh_detail', revisionId: 'lrh_current',
+      checksum: 'b'.repeat(64), mode: 'CACHE_READY',
+      downloadUrl: 'https://download.zhuoyusmart.top/cached',
+      expiresAt: '2026-08-22T00:05:00Z', rangeSupported: true,
+      cachePreparationId: null, cacheState: null, message: '错误响应'
+    }
+  });
+  await assert.rejects(
+    issueCollaborationFileDownloadDecision(
+      workspace, 'lfh_detail', null, 'invalid-key', fetcher
+    ),
+    (error: unknown) => error instanceof Error
+      && 'code' in error
+      && error.code === 'COLLAB_RESOURCE_NOT_FOUND'
+  );
+});
+
 test('rejects a ticket whose opaque target does not match the requested file', async () => {
   const fetcher: typeof fetch = async () => Response.json({
     code: 'OK',
@@ -603,6 +740,18 @@ test('rejects a ticket whose opaque target does not match the requested file', a
       && error.code === 'COLLAB_RESOURCE_NOT_FOUND'
     )
   );
+});
+
+test('only an explicit true BIM list projection pins a ready hint to this file revision', async () => {
+  const items = [true, false, undefined, 'true', true].map((hint, i) => {
+    const row = fileEntry('test-ifc-' + i, 'test.ifc');
+    return { ...row, bimPreviewReady: hint, previewState: 'READY', modelState: 'READY',
+      access: { ...row.access, identity: { ...row.access.identity, revisionId: i === 4 ? null : 'exact-' + i } } };
+  });
+  const page = await createUnifiedFileBrowserReadPort(async () => Response.json({
+    code: 'OK', data: browserPage({ items, total: items.length })
+  })).readPage(workspace, query);
+  assert.deepEqual(page.files.map(file => file.bimPreviewReadyRevisionId), ['exact-0', undefined, undefined, undefined, undefined]);
 });
 
 function browserPage(overrides: {
@@ -715,27 +864,3 @@ function fileEntry(fileId: string, name: string) {
     locationLabel: '项目文件'
   };
 }
-
-
-test('Office retry targets only the captured revision with Cookie and accepts a pending empty acknowledgement', async () => {
-  let calls = 0;
-  await retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', async (input, init) => {
-    calls += 1;
-    assert.equal(String(input), '/api/collaboration/projects/503/files-v2/files/lfh_file/revisions/lrh_prior/preview-tasks:retry');
-    assert.equal(init?.method, 'POST'); assert.equal(init?.credentials, 'include');
-    return Response.json({ code: 'OK', message: 'accepted', data: null }, { status: 202 });
-  });
-  assert.equal(calls, 1);
-});
-
-test('Office retry does not retry revoked access or issue a request with an absent revision', async () => {
-  let calls = 0;
-  const denied: typeof fetch = async () => {
-    calls += 1;
-    return Response.json({ code: 'FORBIDDEN', message: '项目权限已撤销', data: null }, { status: 403 });
-  };
-  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', 'lrh_prior', denied), { code: 'FORBIDDEN' });
-  assert.equal(calls, 1);
-  await assert.rejects(retryUnifiedFileOfficePreview(workspace, 'lfh_file', ' ', denied), { code: 'FILE_ACCESS_CONTEXT_INVALID' });
-  assert.equal(calls, 1);
-});

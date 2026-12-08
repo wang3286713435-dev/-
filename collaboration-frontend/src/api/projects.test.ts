@@ -116,3 +116,61 @@ test('project context uses only the route project id and the HttpOnly Cookie', a
   assert.equal(context.expiresAt, '2099-07-28T00:30:00Z');
   clearCollaborationCsrf();
 });
+
+test('project entry cancellation also fences CSRF bootstrap and prevents replay', async () => {
+  const abort = new AbortController();
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    calls.push(String(input));
+    assert.strictEqual(init?.signal, abort.signal);
+    if (calls.length === 1) {
+      return new Response(JSON.stringify({ code: 'COLLABORATION_CSRF_INVALID', message: 'expired' }),
+        { status: 403 });
+    }
+    assert.equal(String(input), '/api/collaboration/auth/csrf:bootstrap');
+    abort.abort();
+    return new Response(JSON.stringify({ code: 'OK', data: {
+      csrfToken: 'fixture-csrf', expiresAt: '2099-01-01T00:00:00Z'
+    } }), { status: 200 });
+  };
+  await assert.rejects(enterCollaborationProject(503, { fetcher, signal: abort.signal }),
+    { name: 'AbortError' });
+  assert.equal(calls.length, 2);
+  clearCollaborationCsrf();
+});
+
+test('lobby projects preserve the authoritative temporary type while projecting public fields only', async () => {
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({ code: 'OK', data: [{
+    projectId: 700, projectName: '临时演示', projectCode: 'TMP-700', roleNames: ['管理员'],
+    projectType: 'TEMPORARY', sessionToken: 'must-not-copy', canManageEverything: true
+  }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  assert.deepEqual(await listMyCollaborationProjects(fetcher), [{
+    projectId: 700, projectName: '临时演示', projectCode: 'TMP-700',
+    roleNames: ['管理员'], projectType: 'TEMPORARY'
+  }]);
+});
+
+test('lobby project decoding rejects a malformed type instead of trusting the typed request', async () => {
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({ code: 'OK', data: [{
+    projectId: 700, projectName: '临时演示', roleNames: [], projectType: 42
+  }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(listMyCollaborationProjects(fetcher), { code: 'COLLAB_RESPONSE_INVALID' });
+});
+
+test('lobby project decoding rejects an invalid route identity before rendering entry controls', async () => {
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({ code: 'OK', data: [{
+    projectId: -1, projectName: '无效项目', roleNames: []
+  }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(listMyCollaborationProjects(fetcher), { code: 'COLLAB_RESPONSE_INVALID' });
+});
+
+test('lobby keeps legacy absent types and future unknown string types without guessing from names', async () => {
+  const fetcher: typeof fetch = async () => new Response(JSON.stringify({ code: 'OK', data: [
+    { projectId: 701, projectName: 'TMP-不是临时项目', roleNames: [] },
+    { projectId: 702, projectName: '临时名称', roleNames: [], projectCode: null, projectType: 'FUTURE_KIND' }
+  ] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  assert.deepEqual(await listMyCollaborationProjects(fetcher), [
+    { projectId: 701, projectName: 'TMP-不是临时项目', roleNames: [] },
+    { projectId: 702, projectName: '临时名称', roleNames: [], projectType: 'FUTURE_KIND' }
+  ]);
+});

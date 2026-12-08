@@ -8,7 +8,9 @@
     "dev": "vite",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "typecheck": "vue-tsc --noEmit",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && vite build && node scripts/write-entry-preload-manifest.mjs",
+    "build:formal": "node scripts/build-formal.mjs",
+    "check:entry": "node --test scripts/entry-bundle-budget.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -18,10 +20,12 @@
     "@zhuoyu/platform-contracts": "file:../packages/platform-contracts",
     "three": "0.182.0",
     "vue": "^3.5.13",
-    "vue-router": "^4.5.1"
+    "vue-router": "^4.5.1",
+    "zod": "3.25.76"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/three": "0.183.1",
     "@vitejs/plugin-vue": "^5.2.4",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",

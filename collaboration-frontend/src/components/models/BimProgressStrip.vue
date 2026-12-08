@@ -21,6 +21,7 @@
       class="bim-progress-strip__bar"
       :value="presentation.percent ?? 0"
       max="100"
+      :aria-valuenow="presentation.percent ?? undefined"
       :aria-label="`${presentation.label} ${percentLabel}`"
     >{{ percentLabel }}</progress>
     <div

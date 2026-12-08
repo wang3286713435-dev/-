@@ -134,6 +134,37 @@ test('re-publishing the same active identity updates its public workspace withou
   assert.equal(testStore.store.reliable.value, true);
 });
 
+test('a renewed grant aborts the prior unread read without clearing the reliable badge or accepting its late expiry', async () => {
+  const testStore = fixture();
+  const currentWorkspace = { ...workspace };
+  const options = { projectId: 503, sessionKey: 'stable-file-generation', canViewChat: true, workspace: currentWorkspace };
+  testStore.store.start(options);
+  testStore.pending[0]?.resolve({ projectId: 503, unreadCount: 8, mentionCount: 1 });
+  await Promise.resolve();
+  testStore.timers.shift()?.();
+  assert.equal(testStore.pending.length, 2);
+
+  // The workspace is updated in place by same-scope project renewal.
+  currentWorkspace.expiresAt = '2099-01-01T00:30:00Z';
+  testStore.store.start(options);
+  try {
+    assert.equal(testStore.signals[1]?.aborted, true);
+    assert.equal(testStore.store.badge.value, '8');
+    assert.equal(testStore.store.reliable.value, true);
+    assert.equal(testStore.pending.length, 3);
+    testStore.pending[1]?.reject(new ApiError('COLLAB_SESSION_EXPIRED', '旧凭据已失效', '', undefined, 401));
+    await Promise.resolve();
+    assert.equal(testStore.store.badge.value, '8');
+    assert.equal(testStore.store.polling.value, true);
+    testStore.pending[2]?.resolve({ projectId: 503, unreadCount: 9, mentionCount: 2 });
+    await Promise.resolve();
+    assert.equal(testStore.store.badge.value, '9');
+    assert.equal(testStore.timers.length, 1);
+  } finally {
+    testStore.store.stop();
+  }
+});
+
 test('hidden tabs abort and pause while preserving the last reliable badge, then resume immediately', async () => {
   const testStore = fixture();
   testStore.store.start({

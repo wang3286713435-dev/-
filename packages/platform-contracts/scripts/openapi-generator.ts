@@ -448,6 +448,7 @@ const CONTRACT_SCHEMA_NAMES = [
   'UnifiedFilePrepareUploadEntry',
   'UnifiedFilePrepareUploadRequest',
   'UnifiedFileUploadEntry',
+  'UnifiedFileUploadReceivedPart',
   'UnifiedFileUploadSession',
   'UnifiedFileUploadPart',
   'UnifiedFileProjectChange',
@@ -476,6 +477,7 @@ const RESUMABLE_UPLOAD_CONTRACT_SCHEMA_NAMES = [
   'ResumableUploadPrepareEntry',
   'ResumableUploadPrepareRequest',
   'ResumableUploadEntry',
+  'ResumableUploadReceivedPart',
   'ResumableUploadSession',
   'ResumableUploadPartReceipt',
   'ResumableUploadTarget',
@@ -634,6 +636,7 @@ const ENUM_CONSTANT_NAMES: Record<string, string> = {
   NasInitializationMode: 'NAS_INITIALIZATION_MODES',
   NasInitializationStatus: 'NAS_INITIALIZATION_STATUSES',
   NasInitializationPhase: 'NAS_INITIALIZATION_PHASES',
+  ModelFileInventoryState: 'MODEL_FILE_INVENTORY_STATES',
   CollaborationConversationType: 'COLLABORATION_CONVERSATION_TYPES',
   CollaborationMessageType: 'COLLABORATION_MESSAGE_TYPES',
   DirectConversationState: 'DIRECT_CONVERSATION_STATES',
@@ -702,6 +705,31 @@ const FORBIDDEN_FILE_DELIVERY_FIELDS = new Set([
   'secretkey',
   'storageuri'
 ]);
+
+export function renderTemporaryWorkspaceContracts(document: OpenApiDocument): string {
+  const names = ['TemporaryWorkspaceCreateRequest', 'TemporaryWorkspace', 'TemporaryWorkspaceCreateResult',
+    'TemporaryWorkspaceCapabilities', 'TemporaryWorkspaceEmployee', 'ModelFileInventoryState',
+    'ModelFileInventorySummary', 'ModelFileInventoryItem', 'ModelFileInventoryPage'];
+  const sourceSchemas = document.components?.schemas;
+  if (!sourceSchemas) throw new Error('OpenAPI document has no components.schemas');
+  const schemas = {...sourceSchemas};
+  const inlineState = schemas.ModelFileInventoryItem?.properties?.state;
+  if (!schemas.ModelFileInventoryState && inlineState?.type === 'string' && inlineState.enum?.length
+    && inlineState.enum.every(value => typeof value === 'string')) {
+    schemas.ModelFileInventoryState = inlineState;
+  }
+  const missing = names.filter(name => !schemas[name]);
+  if (missing.length) throw new Error(`OpenAPI is missing temporary workspace schemas: ${missing.join(', ')}`);
+  for (const name of names) assertNoForbiddenFileDeliveryFields(schemas[name]!, name, schemas, new Set([name]));
+  return ['// Generated from the backend OpenAPI document. Do not edit by hand.',
+    "import type { UnifiedFileBrowserEntry } from './unified-file-contracts.js';",
+    "import type { ProjectBimLwItem } from './bim-lw-viewer-contracts.js';", '',
+    ...names.map(name => name === 'ModelFileInventorySummary'
+      ? renderInterface(name, schemas[name]!, field => field.type === 'object'
+        && typeof field.additionalProperties === 'object'
+        ? `Record<string, ${renderType(field.additionalProperties)}>` : renderType(field))
+      : renderNamedSchema(name, schemas[name]!))].join('\n').trimEnd() + '\n';
+}
 
 export function renderUnifiedFileContracts(document: OpenApiDocument): string {
   const schemas = document.components?.schemas;
@@ -1698,11 +1726,11 @@ function schemaIncludesType(schema: OpenApiSchema, expectedType: string): boolea
     : schema.type === expectedType;
 }
 
-function renderInterface(name: string, schema: OpenApiSchema): string {
+function renderInterface(name: string, schema: OpenApiSchema, fieldType: (field: OpenApiSchema) => string = renderType): string {
   const required = new Set(schema.required ?? []);
   const fields = Object.entries(schema.properties ?? {}).map(([fieldName, fieldSchema]) => {
     const optional = required.has(fieldName) ? '' : '?';
-    return `  ${fieldName}${optional}: ${renderType(fieldSchema)};`;
+    return `  ${fieldName}${optional}: ${fieldType(fieldSchema)};`;
   });
   return `export interface ${name} {\n${fields.join('\n')}\n}`;
 }

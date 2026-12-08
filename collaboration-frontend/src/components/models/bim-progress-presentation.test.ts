@@ -80,14 +80,6 @@ test('rejects malformed counters instead of turning them into a fake percentage'
   assert.equal(presentation.detail, '正在读取最新进度');
 });
 
-test('shows an active conversion without a percentage before the worker reports a phase', () => {
-  const presentation = presentBimConversionProgress({ state: 'RUNNING', phase: null });
-  assert.equal(presentation.phase, 'RUNNING');
-  assert.equal(presentation.label, '正在转换模型');
-  assert.equal(presentation.determinate, false);
-  assert.equal(presentation.percent, null);
-});
-
 test('uses QUEUED as a truthful fallback phase for older responses', () => {
   const presentation = presentBimConversionProgress({ state: 'QUEUED' }, 0);
 

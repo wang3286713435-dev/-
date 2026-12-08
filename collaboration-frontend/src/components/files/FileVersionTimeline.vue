@@ -12,10 +12,10 @@
     </header>
 
     <p v-if="loading" class="version-feedback" role="status">正在读取版本记录…</p>
-    <p v-else-if="errorMessage" class="version-feedback is-error" role="alert">
+    <p v-if="errorMessage" class="version-feedback is-error" role="alert">
       {{ errorMessage }}
     </p>
-    <ol v-else-if="page?.items.length" class="version-list">
+    <ol v-if="!loading && page?.items.length" class="version-list">
       <li v-for="version in page.items" :key="version.revisionId">
         <span class="version-dot" :class="{ 'is-current': version.current }" />
         <div class="version-main">
@@ -28,11 +28,11 @@
           <time>{{ formatDate(version.uploadedAt) }}</time>
         </div>
         <div class="version-actions">
-          <button type="button" :disabled="busy || !canPreview || !isReadableFileVersion(version.status) || !isControlledPreviewSupported(version.contentType, version.originalName)" @click="emit('previewVersion', version)">
-            预览
+          <button v-if="canPreview" type="button" :disabled="!!previewRevision || !isReadableFileVersion(version.status) || !isControlledPreviewSupported(version.contentType, version.originalName)" @click="emit('previewVersion', version)">
+            {{ previewRevision === version.revisionId ? '打开中…' : '预览' }}
           </button>
-          <button type="button" :disabled="busy || !isReadableFileVersion(version.status)" @click="emit('downloadVersion', version)">
-            下载
+          <button v-if="canDownload !== false" type="button" :disabled="downloadPreparing?.(version.revisionId) || !isReadableFileVersion(version.status)" @click="emit('downloadVersion', version)">
+            {{ downloadPreparing?.(version.revisionId) ? '准备中…' : '下载' }}
           </button>
           <button
             v-if="!version.current && canSwitch"
@@ -43,7 +43,7 @@
         </div>
       </li>
     </ol>
-    <p v-else class="version-feedback">暂时没有可显示的版本记录。</p>
+    <p v-else-if="!loading && !errorMessage" class="version-feedback">暂时没有可显示的版本记录。</p>
   </section>
 </template>
 
@@ -61,6 +61,9 @@ defineProps<{
   loading: boolean;
   busy: boolean;
   canPreview: boolean;
+  canDownload?: boolean;
+  downloadPreparing?: (revisionId: string) => boolean;
+  previewRevision?: string | null;
   canUpload: boolean;
   canSwitch: boolean;
   uploadState: string;

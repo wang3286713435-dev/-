@@ -3,6 +3,10 @@
     class="file-manager-workspace"
     :aria-busy="loading"
     aria-label="项目文件管理器"
+    @dragenter="enterFileDrop"
+    @dragover="offerFileDrop"
+    @dragleave="leaveFileDrop"
+    @drop="dropWorkspaceFiles"
   >
     <div
       ref="layoutRef"
@@ -41,6 +45,7 @@
       />
 
       <section class="file-manager-content" aria-label="当前文件和目录">
+        <div v-if="$slots.transfers" class="file-manager-transfers"><slot name="transfers" /></div>
         <FileBreadcrumbs
           :breadcrumbs="page.location.breadcrumbs"
           :can-back="canBack"
@@ -132,12 +137,12 @@
             :files="page.files"
             :selected-key="selectedKey"
             :action-key="actionKey"
+            :download-preparing="downloadPreparing"
             :selection-mode="selectionMode"
             :selected-keys="selectedKeys"
             :model-preview-enabled="modelPreviewEnabled"
             @open-directory="emit('openPageDirectory', $event)"
             @select-file="emit('selectFile', $event)"
-            @close-detail="emit('closeDetail')"
             @preview="emit('preview', $event)"
             @open-model-preview="emit('openModelPreview', $event)"
             @download="emit('download', $event)"
@@ -159,9 +164,13 @@
         v-if="selectedFile"
         class="file-manager-detail-pane"
         :file="selectedFile"
+        :workspace="workspace"
+        @select-related="emit('selectFile', $event)"
         :thumbnail-src="thumbnailSrc"
         :thumbnail-loading="thumbnailLoading"
         :action-key="actionKey"
+        :download-preparing="downloadPreparing"
+        :version-preview-revision="versionPreviewRevision"
         :version-page="versionPage"
         :version-loading="versionLoading"
         :version-busy="versionBusy"
@@ -205,9 +214,13 @@
     >
       <FileDetailPanel
         :file="selectedFile"
+        :workspace="workspace"
+        @select-related="emit('selectFile', $event)"
         :thumbnail-src="thumbnailSrc"
         :thumbnail-loading="thumbnailLoading"
         :action-key="actionKey"
+        :download-preparing="downloadPreparing"
+        :version-preview-revision="versionPreviewRevision"
         :version-page="versionPage"
         :version-loading="versionLoading"
         :version-busy="versionBusy"
@@ -225,6 +238,10 @@
         @switch-version="emit('switchVersion', $event)"
       />
     </FileManagerDrawer>
+    <div v-if="fileDropActive" class="file-manager-drop-target" :class="{ 'is-refused': !canDrop }" role="status">
+      <strong>{{ canDrop ? '松开后加入上传队列' : '当前目录不能接收上传' }}</strong>
+      <span>{{ canDrop ? page.location.breadcrumbs.at(-1)?.name || '项目文件' : '请先打开一个有上传权限的目录' }}</span>
+    </div>
   </section>
 </template>
 
@@ -271,7 +288,10 @@ import type {
   FileBrowserPage
 } from '@/types/file-manager';
 
+import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
+
 const props = defineProps<{
+  workspace: ActiveCollaborationWorkspace;
   page: FileBrowserPage;
   query: FileBrowserQuery;
   keywordDraft: string;
@@ -281,6 +301,8 @@ const props = defineProps<{
   thumbnailLoading: boolean;
   selectedKey: string | null;
   actionKey: string | null;
+  downloadPreparing?: (file: FileBrowserFile, revisionId?: string) => boolean;
+  versionPreviewRevision?: string | null;
   expandedDirectoryIds: string[];
   loadingDirectoryIds: string[];
   canBack: boolean;
@@ -311,6 +333,59 @@ const drawerOpen = computed(() =>
   props.directoryDrawerOpen
   || (props.detailDrawerOpen && Boolean(props.selectedFile))
 );
+
+const fileDropActive = ref(false);
+let fileDropDepth = 0;
+const canDrop = computed(() => props.canUpload && !props.loading && !props.query.keyword);
+
+function isSystemFileDrag(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files') || Boolean(event.dataTransfer?.files?.length);
+}
+
+function enterFileDrop(event: DragEvent): void {
+  if (!isSystemFileDrag(event) || event.defaultPrevented) return;
+  fileDropDepth++;
+  fileDropActive.value = true;
+  offerFileDrop(event);
+}
+
+function offerFileDrop(event: DragEvent): void {
+  if (!isSystemFileDrag(event) || event.defaultPrevented) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = canDrop.value ? 'copy' : 'none';
+}
+
+function leaveFileDrop(event: DragEvent): void {
+  if (!fileDropActive.value) return;
+  const root = event.currentTarget;
+  if (root instanceof HTMLElement && event.relatedTarget instanceof Node && !root.contains(event.relatedTarget)) {
+    fileDropDepth = 0;
+  } else {
+    fileDropDepth = Math.max(0, fileDropDepth - 1);
+  }
+  fileDropActive.value = fileDropDepth > 0;
+}
+
+function dropWorkspaceFiles(event: DragEvent): void {
+  if (!isSystemFileDrag(event) || event.defaultPrevented) return;
+  event.preventDefault();
+  fileDropDepth = 0;
+  fileDropActive.value = false;
+  if (!canDrop.value) {
+    emit('dropRejected', '请退出搜索，再打开有上传权限的目录。');
+    return;
+  }
+  const items = Array.from(event.dataTransfer?.items ?? []).filter(item => item.kind === 'file');
+  if (items.some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+    emit('dropRejected', '请拖入文件。上传整个文件夹请使用「上传文件」按钮。');
+    return;
+  }
+  const files = items.length ? items.flatMap((item) => {
+    const file = item.getAsFile();
+    return file ? [file] : [];
+  }) : Array.from(event.dataTransfer?.files ?? []);
+  if (files.length) emit('dropFiles', files);
+}
 
 const DIRECTORY_WIDTH_STORAGE_KEY = 'zhuoyu.collab.fileManager.directoryWidth';
 const layoutRef = ref<HTMLElement | null>(null);
@@ -437,6 +512,8 @@ const emit = defineEmits<{
   openDirectoryDrawer: [];
   createDirectory: [];
   upload: [];
+  dropFiles: [files: File[]];
+  dropRejected: [message: string];
   openTrash: [];
   closeDirectoryDrawer: [];
   closeDetail: [];
@@ -471,6 +548,35 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
+.file-manager-transfers {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px 0;
+}
+
+.file-manager-drop-target {
+  position: fixed;
+  z-index: 90;
+  inset-inline: 50% auto;
+  inset-block-start: 90px;
+  max-width: calc(100vw - 24px);
+  transform: translateX(-50%);
+  display: grid;
+  gap: 4px;
+  pointer-events: none;
+  padding: 12px 20px;
+  border: 1px solid var(--zy-blue);
+  border-radius: 10px;
+  background: var(--zy-surface);
+  color: var(--zy-blue);
+  text-align: center;
+  box-shadow: 0 8px 22px rgb(15 31 53 / 12%);
+}
+
+.file-manager-drop-target.is-refused {
+  border-color: var(--zy-line);
+  color: var(--zy-muted);
+}
 .file-manager-workspace {
   background: #eef2f7;
   min-width: 0;
@@ -547,7 +653,7 @@ const emit = defineEmits<{
 }
 
 .file-manager-status {
-  color: var(--zy-text-secondary, #475569);
+  color: var(--zy-muted);
   font-size: 13px;
   margin: 0;
   padding: 10px 14px;

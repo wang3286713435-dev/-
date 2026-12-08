@@ -9,6 +9,7 @@
     <div class="file-browser-list__head" :class="{ 'has-selection': selectionMode }" aria-hidden="true">
       <span v-if="selectionMode">选择</span>
       <span>名称</span>
+      <span>版本</span>
       <span>类型</span>
       <span>大小</span>
       <span>状态</span>
@@ -56,6 +57,11 @@
             </small>
           </span>
         </button>
+        <span class="file-browser-fact file-browser-fact--version tabular-nums" data-label="版本">
+          <span class="sr-only">版本：不适用</span>
+          <span class="file-browser-version-caption" aria-hidden="true">版本</span>
+          <span aria-hidden="true">–</span>
+        </span>
         <span class="file-browser-fact" data-label="类型">文件夹</span>
         <span class="file-browser-fact tabular-nums" data-label="大小">
           {{ directory.totalSizeBytes === null
@@ -87,8 +93,6 @@
             || selectedKey === `file:${file.access.identity.fileId}`,
           'is-unavailable': fileBrowserAvailability(file) === 'UNAVAILABLE'
         }"
-        @click="handleModelRowClick(file, $event)"
-        @dblclick="handleModelRowClick(file, $event)"
         @contextmenu.prevent="openContextMenu(file, $event)"
       >
         <label v-if="selectionMode" class="file-browser-select">
@@ -103,8 +107,7 @@
           <button
             class="file-browser-name"
             type="button"
-            :aria-label="canOpenModel(file) ? `选择文件 ${file.name}` : `查看文件详情 ${file.name}`"
-            :aria-pressed="canOpenModel(file) ? isCurrentFile(file) : undefined"
+            :aria-label="`查看文件详情 ${file.name}`"
             @click="openResource(file, $event)"
             @dblclick="activateResource(file)"
             @keydown="handleResourceKeydown(file, $event)"
@@ -128,6 +131,11 @@
           </button>
           <FileScanIndicator :file="file" />
         </div>
+        <span class="file-browser-fact file-browser-fact--version tabular-nums" data-label="版本">
+          <span class="sr-only">版本：</span>
+          <span class="file-browser-version-caption" aria-hidden="true">版本</span>
+          {{ fileVersionLabel(file) }}
+        </span>
         <span class="file-browser-fact" data-label="类型">
           {{ fileKindLabel(file.fileKind) }}
         </span>
@@ -139,19 +147,11 @@
         </span>
         <div class="file-row-actions">
           <button
-            v-if="isCurrentFile(file) && canOpenModel(file)"
-            type="button"
-            class="file-row-action"
-            :disabled="Boolean(actionKey)"
-            @click.stop="activateResource(file)"
-            @dblclick.stop
-          >轻量化 / 预览</button>
-          <button
             v-if="fileBrowserCanPreview(file)"
             class="file-row-action"
             type="button"
             :disabled="Boolean(actionKey)"
-            @click="emit('preview', file)"
+            @click.stop="emit('preview', file)"
           >
             {{ actionKey === `preview:${file.access.identity.fileId}`
               ? '打开中…'
@@ -161,10 +161,10 @@
             v-if="hasAction(file, 'DOWNLOAD')"
             class="file-row-action"
             type="button"
-            :disabled="Boolean(actionKey)"
-            @click="emit('download', file)"
+            :disabled="downloadPreparing?.(file)"
+            @click.stop="emit('download', file)"
           >
-            {{ actionKey === `download:${file.access.identity.fileId}`
+            {{ downloadPreparing?.(file)
               ? '准备中…'
               : '下载' }}
           </button>
@@ -222,12 +222,13 @@ import type { FileAction } from '@zhuoyu/platform-contracts';
 
 import FileManagerIcon from './FileManagerIcon.vue';
 import {
-  fileBrowserActions,
   fileBrowserCanPreview,
-  fileBrowserAvailability
+  fileBrowserActions,
+  fileBrowserAvailability,
+  fileBrowserContextActions
 } from './file-browser-resource';
 import { formatFileSize } from './file-list';
-import { canOpenIfcFile } from './file-model-preview-eligibility';
+import { isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
 import type {
   FileBrowserDirectory,
   FileBrowserFile,
@@ -239,6 +240,7 @@ const props = defineProps<{
   files: FileBrowserFile[];
   selectedKey: string | null;
   actionKey: string | null;
+  downloadPreparing?: (file: FileBrowserFile) => boolean;
   selectionMode: boolean;
   selectedKeys: string[];
   modelPreviewEnabled: boolean;
@@ -247,7 +249,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   openDirectory: [directory: FileBrowserDirectory];
   selectFile: [file: FileBrowserFile];
-  closeDetail: [];
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
@@ -259,6 +260,15 @@ const emit = defineEmits<{
 }>();
 
 type BrowserResource = FileBrowserDirectory | FileBrowserFile;
+
+function fileVersionLabel(file: FileBrowserFile): string {
+  const label = typeof file.versionLabel === 'string' ? file.versionLabel.trim() : '';
+  if (label) return label;
+  const revision = file.currentRevisionNumber;
+  return typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0
+    ? `第 ${revision} 版`
+    : '未提供';
+}
 
 interface FileContextMenuState {
   resource: BrowserResource;
@@ -300,10 +310,10 @@ function hasAction(file: FileBrowserFile, action: FileAction): boolean {
 
 function contextActions(resource: BrowserResource): FileAction[] {
   const allowed = resource.access.resourceType === 'FILE'
-    ? fileBrowserActions(resource as FileBrowserFile)
+    ? fileBrowserContextActions(resource as FileBrowserFile)
     : resource.access.allowedActions;
   return allowed.filter((action) =>
-    (action === 'PREVIEW' && resource.access.resourceType === 'FILE' && fileBrowserCanPreview(resource as FileBrowserFile))
+    action === 'PREVIEW'
     || action === 'DOWNLOAD'
     || action === 'RENAME'
     || action === 'MOVE'
@@ -322,12 +332,7 @@ function openResource(
   }
   activeResourceKey.value = resourceKey(resource);
   if (resource.access.resourceType === 'FILE') {
-    const file = resource as FileBrowserFile;
-    if (canOpenModel(file)) {
-      if (props.selectedKey !== null) emit('closeDetail');
-      return;
-    }
-    emit('selectFile', file);
+    emit('selectFile', resource as FileBrowserFile);
   }
 }
 
@@ -339,7 +344,7 @@ function activateResource(resource: BrowserResource): void {
     return;
   }
   const file = resource as FileBrowserFile;
-  if (canOpenModel(file)) {
+  if (props.modelPreviewEnabled && isIfcModelPreviewCandidate(file)) {
     emit('openModelPreview', file);
     return;
   }
@@ -348,23 +353,6 @@ function activateResource(resource: BrowserResource): void {
     return;
   }
   emit('selectFile', file);
-}
-
-function canOpenModel(file: FileBrowserFile): boolean {
-  return props.modelPreviewEnabled && canOpenIfcFile(file);
-}
-
-function isCurrentFile(file: FileBrowserFile): boolean {
-  return activeResourceKey.value !== null
-    ? activeResourceKey.value === resourceKey(file)
-    : props.selectedKey === `file:${file.access.identity.fileId}`;
-}
-
-function handleModelRowClick(file: FileBrowserFile, event: MouseEvent): void {
-  if (!canOpenModel(file) || props.selectionMode || !(event.target instanceof Element)
-    || event.target.closest('button, a, input, select, label')) return;
-  if (event.type === 'dblclick') activateResource(file);
-  else openResource(file, event);
 }
 
 function toggleSelection(
@@ -494,7 +482,7 @@ function runContextAction(action: FileAction): void {
   const resource = contextMenu.value?.resource;
   closeContextMenu();
   if (!resource) return;
-  if (action === 'PREVIEW' && resource.access.resourceType === 'FILE' && fileBrowserCanPreview(resource as FileBrowserFile)) {
+  if (action === 'PREVIEW' && resource.access.resourceType === 'FILE') {
     emit('preview', resource as FileBrowserFile);
     return;
   }
@@ -553,6 +541,13 @@ function searchMatchLabel(file: FileBrowserFile): string {
 
 <style scoped>
 .file-browser-list {
+  --file-browser-data-columns:
+    minmax(146px, 1.5fr)
+    minmax(44px, 0.32fr)
+    minmax(54px, 0.45fr)
+    minmax(64px, 0.42fr)
+    minmax(80px, 0.55fr)
+    minmax(104px, auto);
   min-width: 0;
 }
 
@@ -560,24 +555,13 @@ function searchMatchLabel(file: FileBrowserFile): string {
 .file-browser-row {
   align-items: center;
   display: grid;
-  gap: 12px;
-  grid-template-columns:
-    minmax(180px, 1.5fr)
-    minmax(60px, 0.45fr)
-    minmax(70px, 0.42fr)
-    minmax(80px, 0.55fr)
-    minmax(104px, auto);
+  gap: 10px;
+  grid-template-columns: var(--file-browser-data-columns);
 }
 
 .file-browser-list__head.has-selection,
 .file-browser-row.has-selection {
-  grid-template-columns:
-    44px
-    minmax(180px, 1.5fr)
-    minmax(60px, 0.45fr)
-    minmax(70px, 0.42fr)
-    minmax(80px, 0.55fr)
-    minmax(104px, auto);
+  grid-template-columns: 44px var(--file-browser-data-columns);
 }
 
 .file-browser-list__head {
@@ -714,6 +698,14 @@ function searchMatchLabel(file: FileBrowserFile): string {
   min-width: 0;
 }
 
+.file-browser-fact--version {
+  overflow-wrap: anywhere;
+}
+
+.file-browser-version-caption {
+  display: none;
+}
+
 .file-row-actions {
   align-items: center;
   display: flex;
@@ -785,23 +777,29 @@ function searchMatchLabel(file: FileBrowserFile): string {
     padding: 0;
   }
 
-  .file-browser-row {
+  .file-browser-row,
+  .file-browser-row.has-selection {
     background: var(--zy-surface);
     border-bottom: 1px solid var(--zy-line);
     gap: 8px;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     padding: 12px 14px;
   }
 
   .file-browser-name,
+  .file-browser-name-cell,
   .file-row-actions,
   .file-row-action {
     grid-column: 1 / -1;
   }
 
-  .file-browser-fact::before {
-    color: var(--zy-muted);
+  .file-browser-fact:not(.file-browser-fact--version)::before {
     content: attr(data-label);
+  }
+
+  .file-browser-fact:not(.file-browser-fact--version)::before,
+  .file-browser-version-caption {
+    color: var(--zy-muted);
     display: block;
     font-size: 10px;
     font-weight: 650;
@@ -836,12 +834,9 @@ function searchMatchLabel(file: FileBrowserFile): string {
 }
 
 @media (max-width: 430px) {
-  .file-browser-row {
+  .file-browser-row,
+  .file-browser-row.has-selection {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .file-browser-fact:nth-of-type(4) {
-    grid-column: 1 / -1;
   }
 }
 </style>

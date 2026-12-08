@@ -15,6 +15,7 @@ import {
   setCollaborationCsrf
 } from '@/lib/session';
 import { ApiError } from '@/lib/api';
+import { advanceCollaborationAuthEpoch, getCollaborationAuthEpoch } from '@/lib/collaboration-auth-epoch';
 
 test('launch exchange stores backend CSRF fields in memory and returns only public workspace state', async () => {
   let capturedInput: RequestInfo | URL | undefined;
@@ -127,6 +128,16 @@ test('password login posts credentials to the fixed collaboration endpoint with 
     expiresAt: '2099-07-13T00:10:00Z'
   });
   clearCollaborationCsrf();
+});
+
+test('starting password login invalidates the prior local authorization epoch before sending', async () => {
+  const previous = getCollaborationAuthEpoch();
+  const fetcher: typeof fetch = async () => {
+    assert.equal(getCollaborationAuthEpoch(), previous + 1);
+    throw new Error('intentional offline login');
+  };
+  await assert.rejects(passwordLogin({ loginName: 'employee', password: 'not-a-secret-fixture' }, fetcher),
+    /intentional offline login/);
 });
 
 test('CSRF bootstrap restores module memory from the Cookie-authenticated endpoint', async () => {
@@ -278,4 +289,35 @@ test('collaboration logout sends CSRF with the Cookie then clears module memory'
   assert.equal(new Headers(capturedInit?.headers).get('X-CSRF-Token'), 'csrf-logout-a');
   assert.equal(capturedInit?.body, undefined);
   assert.equal(getCollaborationCsrf(Date.parse('2099-07-28T00:00:00Z')), null);
+});
+
+test('launch exchange and explicit logout invalidate old work before their network requests', async () => {
+  for (const transition of [
+    (fetcher: typeof fetch) => exchangeLaunchId('one-use-launch', fetcher),
+    (fetcher: typeof fetch) => logoutCollaboration(fetcher)
+  ]) {
+    const before = getCollaborationAuthEpoch();
+    const fetcher: typeof fetch = async () => {
+      assert.equal(getCollaborationAuthEpoch(), before + 1);
+      throw new Error('intentional network refusal');
+    };
+    await assert.rejects(transition(fetcher), /intentional network refusal/);
+  }
+});
+
+test('an older login response cannot install credentials after a newer auth transition', async () => {
+  let respond!: (response: Response) => void;
+  const fetcher: typeof fetch = () => new Promise<Response>((resolve) => { respond = resolve; });
+  clearCollaborationCsrf();
+  const login = passwordLogin({ loginName: 'employee', password: 'strong-password' }, fetcher);
+  advanceCollaborationAuthEpoch();
+  respond(new Response(JSON.stringify({
+    code: 'OK', message: 'success', data: {
+      userId: 9, displayName: '员工', accountType: 'EMPLOYEE',
+      expiresAt: '2099-07-20T00:00:00Z', csrfToken: 'late-login-token',
+      csrfExpiresAt: '2099-07-20T00:00:00Z'
+    }
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  await assert.rejects(login, { code: 'COLLAB_AUTH_TRANSITION_STALE' });
+  assert.equal(getCollaborationCsrf(), null);
 });

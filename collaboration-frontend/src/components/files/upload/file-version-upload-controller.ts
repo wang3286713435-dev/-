@@ -1,4 +1,5 @@
 import { uploadChecksum } from '@/lib/upload-checksum';
+import { ApiError } from '@/lib/api';
 import type { UnifiedFileUploadEntry } from '@zhuoyu/platform-contracts';
 
 import type { UnifiedFileCommandPort } from '@/api/unified-file-command-port';
@@ -9,12 +10,14 @@ type VersionUploadOptions = {
   createIdempotencyKey?: () => string;
   wait?: (milliseconds: number) => Promise<void>;
 };
+type VersionCommitObservation = { requested: boolean; acknowledged: boolean };
 
 export class UnifiedFileVersionUploadController {
   state = 'IDLE';
   progress = 0;
   running = false;
   error: unknown = null;
+  checksum: string | null = null;
 
   private generation = 0;
   private readonly hashBlob: (blob: Blob) => Promise<string>;
@@ -36,7 +39,8 @@ export class UnifiedFileVersionUploadController {
     workspace: ActiveCollaborationWorkspace,
     fileId: string,
     expectedFileRowVersion: number,
-    file: File
+    file: File,
+    expectedDirectoryId?: string
   ): Promise<void> {
     if (this.running) return;
     if (isModelSourceFile(file)) {
@@ -50,9 +54,12 @@ export class UnifiedFileVersionUploadController {
     this.state = 'HASHING';
     this.progress = 0;
     this.error = null;
+    this.checksum = null;
+    const commit: VersionCommitObservation = { requested: false, acknowledged: false };
     try {
       const checksum = await this.hashBlob(file);
       if (!this.isCurrent(generation)) return;
+      this.checksum = checksum.toLowerCase();
       const session = await this.port.prepareVersionUpload(
         workspace,
         fileId,
@@ -67,13 +74,24 @@ export class UnifiedFileVersionUploadController {
       if (!this.isCurrent(generation)) return;
       const entry = session.entries[0];
       if (!entry) throw new Error('版本上传会话未返回文件条目');
-      await this.transfer(workspace, session.sessionId, entry, file, generation);
+      if (expectedDirectoryId && (session.projectId !== String(workspace.projectId) || session.entries.length !== 1
+        || !session.sessionId || !['PREPARED', 'UPLOADING'].includes(entry.state)
+        || entry.sizeBytes !== file.size || !Number.isSafeInteger(entry.chunkSizeBytes) || entry.chunkSizeBytes <= 0
+        || entry.partCount !== Math.ceil(file.size / entry.chunkSizeBytes))) {
+        throw new Error('版本上传会话与所选文件不一致，请核对。');
+      }
+      requireVersionDirectory(entry, expectedDirectoryId);
+      await this.transfer(workspace, session.sessionId, entry, file, generation, commit, expectedDirectoryId);
       if (!this.isCurrent(generation)) return;
-      await this.pollUntilSettled(workspace, session.sessionId, generation);
+      await this.pollUntilSettled(workspace, session.sessionId, generation, expectedDirectoryId);
     } catch (error) {
       if (this.isCurrent(generation)) {
         this.error = error;
-        this.state = 'FAILED';
+        const unsettled = !['AVAILABLE', 'FAILED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(this.state);
+        this.state = expectedDirectoryId && unsettled && commit.requested
+          && (commit.acknowledged || isUncertainResponse(error))
+          ? 'AWAITING_CONFIRMATION'
+          : 'FAILED';
       }
       throw error;
     } finally {
@@ -87,6 +105,7 @@ export class UnifiedFileVersionUploadController {
     this.progress = 0;
     this.running = false;
     this.error = null;
+    this.checksum = null;
   }
 
   private async transfer(
@@ -94,7 +113,9 @@ export class UnifiedFileVersionUploadController {
     sessionId: string,
     entry: UnifiedFileUploadEntry,
     file: File,
-    generation: number
+    generation: number,
+    commit: VersionCommitObservation,
+    expectedDirectoryId?: string
   ): Promise<void> {
     this.state = 'UPLOADING';
     const received = new Set(entry.receivedPartNumbers);
@@ -106,13 +127,15 @@ export class UnifiedFileVersionUploadController {
         uploadedBytes += body.size;
         continue;
       }
+      const checksum = await this.hashBlob(body);
+      if (!this.isCurrent(generation)) return;
       await this.port.uploadPart(
         workspace,
         sessionId,
         entry.entryOrdinal,
         partNumber,
         body,
-        await this.hashBlob(body),
+        checksum,
         file.type || null
       );
       if (!this.isCurrent(generation)) return;
@@ -120,18 +143,24 @@ export class UnifiedFileVersionUploadController {
       this.progress = percent(uploadedBytes, file.size);
     }
     this.state = 'COMMITTING';
+    commit.requested = true;
     const finalized = await this.port.finalizeUpload(
       workspace,
       sessionId,
       entry.entryOrdinal
     );
-    if (this.isCurrent(generation)) this.applyEntry(finalized);
+    if (this.isCurrent(generation)) {
+      requireVersionDirectory(finalized, expectedDirectoryId);
+      commit.acknowledged = true;
+      this.applyEntry(finalized);
+    }
   }
 
   private async pollUntilSettled(
     workspace: ActiveCollaborationWorkspace,
     sessionId: string,
-    generation: number
+    generation: number,
+    expectedDirectoryId?: string
   ): Promise<void> {
     if (this.state === 'AVAILABLE') return;
     for (let attempt = 0; attempt < 120 && this.isCurrent(generation); attempt += 1) {
@@ -139,6 +168,9 @@ export class UnifiedFileVersionUploadController {
       if (!this.isCurrent(generation)) return;
       const entry = session.entries[0];
       if (!entry) throw new Error('版本上传会话状态无效');
+      if (expectedDirectoryId && (session.projectId !== String(workspace.projectId) || session.sessionId !== sessionId
+        || session.entries.length !== 1)) throw new Error('版本上传会话状态无效');
+      requireVersionDirectory(entry, expectedDirectoryId);
       this.applyEntry(entry);
       if (this.state === 'AVAILABLE') return;
       if (['FAILED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(this.state)) {
@@ -157,6 +189,18 @@ export class UnifiedFileVersionUploadController {
   private isCurrent(generation: number): boolean {
     return generation === this.generation;
   }
+}
+
+function requireVersionDirectory(entry: UnifiedFileUploadEntry, expectedDirectoryId?: string): void {
+  if (expectedDirectoryId && entry.targetDirectoryId !== expectedDirectoryId) {
+    throw new ApiError('COLLAB_RESPONSE_INVALID', '版本上传目标目录已变化，未确认本次上传。');
+  }
+}
+
+function isUncertainResponse(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiError && (
+    error.status === 408 || error.status === 429 || error.status >= 500 || error.code === 'COLLAB_RESPONSE_INVALID'
+  ));
 }
 
 function randomKey(): string {

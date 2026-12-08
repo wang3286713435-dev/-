@@ -6,6 +6,14 @@ function source(name: string): string {
   return readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 }
 
+test('Office preview controls use controlled eligibility, captured historical metadata and an announced waiting state', () => {
+  assert.match(source('FileBrowserList.vue'), /v-if="fileBrowserCanPreview\(file\)"/);
+  assert.match(source('FileDetailPanel.vue'), /v-if="fileBrowserCanPreview\(file\)"/);
+  assert.match(source('FileDetailPanel.vue'), /:can-preview="fileBrowserActions\(file\)\.includes\('PREVIEW'\)"/);
+  assert.match(source('FileVersionTimeline.vue'), /isControlledPreviewSupported\(version\.contentType, version\.originalName\)/);
+  assert.match(source('FileManagerWorkspace.vue'), /v-if="statusMessage"[\s\S]*?role="status"/);
+});
+
 test('version timeline exposes fixed-version preview, download, switch and ordinary upload controls', () => {
   const content = source('FileVersionTimeline.vue');
   for (const event of ['previewVersion', 'downloadVersion', 'switchVersion', 'uploadVersion']) {

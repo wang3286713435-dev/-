@@ -11,6 +11,7 @@ test('renders determinate and indeterminate progress without a fake fallback per
   assert.match(source, /presentation\.determinate/);
   assert.match(source, /<progress/);
   assert.match(source, /:value="presentation\.percent/);
+  assert.match(source, /:aria-valuenow="presentation\.percent \?\? undefined"/);
   assert.match(source, /bim-progress-strip__indeterminate/);
   assert.doesNotMatch(source, /Math\.random|estimated|预计|假定/);
 });

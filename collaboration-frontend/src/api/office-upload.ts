@@ -1,5 +1,5 @@
 import { ApiError } from '@/lib/api';
-import { collaborationBinaryPut, collaborationRequest, readApiResponse, type CollaborationBinaryPutOptions } from './client';
+import { binaryPutWithProgress, collaborationBinaryPut, collaborationRequest, readApiResponse, type CollaborationBinaryPutOptions } from './client';
 
 const officeOrigin = 'https://files-lan.zhuoyusmart.top';
 const partPath = /^(\/api\/collaboration\/projects\/([1-9]\d*)\/files-v2\/uploads\/([A-Za-z0-9_-]{1,128}))(\/entries\/[1-9]\d*\/parts\/[1-9]\d*)$/;
@@ -74,9 +74,11 @@ export function createOfficeUploadTransport(
         const value = partHeaders.get(name);
         if (value) headers.set(name, value);
       }
-      let response: Response;
+      let response: Pick<Response, 'ok' | 'status' | 'json' | 'headers'>;
       try {
-        response = await fetcher(url, { ...crossOrigin, method: 'PUT', body, headers, signal: options.signal });
+        response = options.onUploadProgress && fetcher === globalThis.fetch && typeof XMLHttpRequest === 'function'
+          ? await binaryPutWithProgress(url, body, headers, options.onUploadProgress, options.signal, 'omit')
+          : await fetcher(url, { ...crossOrigin, method: 'PUT', body, headers, signal: options.signal });
       } catch (error) {
         options.signal?.throwIfAborted();
         if (!(error instanceof TypeError)) throw error;

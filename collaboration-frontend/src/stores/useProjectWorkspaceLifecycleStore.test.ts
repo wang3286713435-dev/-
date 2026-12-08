@@ -21,7 +21,7 @@ test('lifecycle publishes only public workspace fields under a deterministic ses
   const generation = store.begin();
   store.publish(generation, workspace, context);
   assert.equal(store.active.value?.projectId, 503);
-  assert.match(store.active.value?.sessionKey ?? '', /503.*MEMBER.*2099/);
+  assert.match(store.active.value?.sessionKey ?? '', /503.*MEMBER.*generation-1/);
   assert.doesNotMatch(JSON.stringify(store.active.value), /token|csrf|password/i);
 });
 
@@ -39,4 +39,20 @@ test('stale owners cannot publish or clear the next project lifecycle', () => {
   );
   store.release(currentGeneration);
   assert.equal(store.active.value, null);
+});
+
+test('same-generation authorization renewal keeps cancellation identity while new owners differ', () => {
+  const store = createProjectWorkspaceLifecycleStore();
+  const generation = store.begin();
+  store.publish(generation, workspace, context);
+  const originalKey = store.active.value?.sessionKey;
+  const renewed = { ...workspace, expiresAt: '2099-01-01T00:30:00Z' };
+  store.publish(generation, renewed, { ...context, ...renewed });
+  assert.equal(store.active.value?.sessionKey, originalKey);
+  assert.equal(store.active.value?.workspace.expiresAt, renewed.expiresAt);
+  const nextGeneration = store.begin();
+  store.publish(nextGeneration, renewed, { ...context, ...renewed });
+  assert.notEqual(store.active.value?.sessionKey, originalKey);
+  store.release(generation);
+  assert.equal(store.active.value?.projectId, 503);
 });

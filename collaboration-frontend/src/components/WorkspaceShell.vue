@@ -54,7 +54,10 @@
           <strong>{{ projectName || '项目工作区' }}</strong>
         </span>
       </RouterLink>
-      <span v-if="roleName" class="role-badge">{{ roleName }}</span>
+      <div class="project-topbar__actions">
+        <span v-if="roleName" class="role-badge">{{ roleName }}</span>
+        <WorkspaceIfcActivity :project-id="props.projectId" :permissions="props.permissions" />
+      </div>
     </header>
 
     <div ref="bodyElement" class="project-workspace__body">
@@ -155,6 +158,7 @@ import {
 import { RouterLink, useRoute } from 'vue-router';
 
 import CollaborationIcon from '@/components/CollaborationIcon.vue';
+import WorkspaceIfcActivity from '@/components/models/WorkspaceIfcActivity.vue';
 import {
   createWorkspaceDrawerController,
   type DrawerCloseReason

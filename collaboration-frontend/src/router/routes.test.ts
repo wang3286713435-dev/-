@@ -1,8 +1,43 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { buildCollaborationRoutes } from './routes';
+
+test('file browsing and secure IFC preview match one shared transfer owner without changing addresses', () => {
+  const view = { name: 'view' };
+  const transfer = { name: 'transfer' };
+  const router = createRouter({ history: createMemoryHistory(), routes: buildCollaborationRoutes({
+    loginView: view, activateView: view, projectLobbyView: view, launchView: view,
+    projectOverviewView: view, projectFilesView: view, projectFileTransferView: transfer,
+    projectTeamView: view, weComEntryView: view, weComErrorView: view, projectModelsView: view,
+    projectModelDetailView: view, projectFileModelPreviewView: view
+  }, { bimLwV2ViewerEnabled: true }) });
+  const files = router.resolve('/p/505/files');
+  const preview = router.resolve({ name: 'project-file-model-preview', params: { projectId: 505, fileId: 'f-1' } });
+  assert.equal(files.name, 'project-files');
+  assert.equal(preview.path, '/p/505/files/f-1/model-preview');
+  assert.equal(files.matched[0]?.components?.default, transfer);
+  assert.equal(files.matched[0], preview.matched[0]);
+  assert.ok(!router.resolve('/public/model-preview').matched.includes(files.matched[0]!));
+});
+
+test('keeps the published mobile, public and fixed-revision viewer routes available', () => {
+  const view = { name: 'view' };
+  const shared = { name: 'shared' };
+  const employee = { name: 'fixed-employee' };
+  const routes = buildCollaborationRoutes({
+    loginView: view, activateView: view, projectLobbyView: view, launchView: view,
+    projectOverviewView: view, projectTeamView: view, weComEntryView: view,
+    weComErrorView: view, projectModelsView: view, projectModelDetailView: view,
+    projectFileModelPreviewView: view, sharedBimViewerView: shared, fixedModelViewerView: employee
+  }, { bimLwV2ViewerEnabled: true });
+  for (const path of ['/viewer/mobile', '/public/model-preview']) {
+    assert.equal(routes.find(route => route.path === path)?.component, shared);
+  }
+  assert.equal(routes.find(route => route.path === '/p/:projectId/models/:modelId/viewer/:revisionId')?.component, employee);
+});
 
 test('Gate A exposes only internal employee routes by default', () => {
   const components = {
@@ -134,7 +169,7 @@ test('the production router wires every WEB-G1 page into the route factory', () 
     'ProjectFilesView',
     'ProjectTeamView'
   ]) {
-    assert.match(source, new RegExp(`import ${viewName} from ['"]@/views/${viewName}\\.vue['"]`));
+    assert.match(source, new RegExp(`const ${viewName} = \\(\\) => import\\(['"]@/views/${viewName}\\.vue['"]\\)`));
   }
   assert.match(source, /loginView:\s*LoginView/);
   assert.match(source, /activateView:\s*ActivateView/);
@@ -164,7 +199,7 @@ test('Gate B wires the real project messages view instead of the pending placeho
     messagesView
   );
   const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
-  assert.match(source, /import ProjectMessagesView from ['"]@\/views\/ProjectMessagesView\.vue['"]/);
+  assert.match(source, /const ProjectMessagesView = \(\) => import\(['"]@\/views\/ProjectMessagesView\.vue['"]\)/);
   assert.match(source, /projectMessagesView:\s*ProjectMessagesView/);
 });
 

@@ -27,51 +27,10 @@ const dismissed = ref(false);
 </script>
 
 <style scoped>
-.file-scan-hint {
-  display: inline-flex;
-  flex: 0 0 auto;
-  position: relative;
-  vertical-align: middle;
-}
-.file-scan-indicator {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 3px;
-  color: #737b86;
-  cursor: help;
-  display: inline-flex;
-  height: 24px;
-  justify-content: center;
-  margin-left: 4px;
-  padding: 0;
-  width: 24px;
-}
-.file-scan-indicator :deep(svg) {
-  height: 14px;
-  width: 14px;
-}
-.file-scan-indicator:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-.file-scan-tooltip {
-  background: #30363e;
-  border-radius: 4px;
-  color: white;
-  font-size: 12px;
-  font-weight: 400;
-  left: 0;
-  line-height: 1.5;
-  padding: 5px 8px;
-  position: absolute;
-  top: 100%;
-  visibility: hidden;
-  white-space: nowrap;
-  z-index: 10;
-}
-.file-scan-hint:hover .file-scan-tooltip,
-.file-scan-hint:focus-within .file-scan-tooltip {
-  visibility: visible;
-}
+.file-scan-hint { display: inline-flex; flex: 0 0 auto; position: relative; vertical-align: middle; }
+.file-scan-indicator { align-items: center; background: transparent; border: 0; border-radius: 3px; color: #737b86; cursor: help; display: inline-flex; height: 24px; justify-content: center; margin-left: 4px; padding: 0; width: 24px; }
+.file-scan-indicator :deep(svg) { height: 14px; width: 14px; }
+.file-scan-indicator:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.file-scan-tooltip { background: #30363e; border-radius: 4px; color: white; font-size: 12px; font-weight: 400; left: 0; line-height: 1.5; padding: 5px 8px; position: absolute; top: 100%; visibility: hidden; white-space: nowrap; z-index: 10; }
+.file-scan-hint:hover .file-scan-tooltip, .file-scan-hint:focus-within .file-scan-tooltip { visibility: visible; }
 </style>

@@ -13,8 +13,10 @@ test('file preview consumes a pre-issued launch once and can reissue one replace
   assert.match(source, /consumedInitialLaunchCode/);
   assert.match(source, /exchangeViewerLaunchWithSingleRecovery/);
   assert.match(source, /createBimLwV2ViewerLaunch/);
-  assert.match(source, /launch\.modelId/);
-  assert.match(source, /launch\.revisionId/);
+  // The attested employee path now validates the fixed model/revision/digest
+  // together, rather than copying unchecked launch IDs into the old iframe.
+  assert.match(source, /validateProjectSingleViewerSession\(String\(workspace.projectId\), launch, session, \{ pin, signal \}\)/);
+  assert.doesNotMatch(source, /\$\{viewerOrigin\}\/bim-viewer\.html/);
 });
 
 test('fullscreen presentation removes the nested viewer card header and fills its route', () => {

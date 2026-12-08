@@ -1,7 +1,7 @@
 import type { FileAction } from '@zhuoyu/platform-contracts';
 
-import { isControlledPreviewSupported } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
+import { isControlledPreviewSupported, isInlinePreviewSupported } from './file-list';
 
 export type FileBrowserAvailability = 'AVAILABLE' | 'UNAVAILABLE';
 const FM1_FILE_ACTIONS = new Set<FileAction>([
@@ -29,8 +29,21 @@ export function fileBrowserActions(file: FileBrowserFile): FileAction[] {
   );
 }
 
-/** Server permission and storage/lifecycle guards also apply to converted Office previews. */
+export function canInlinePreview(file: FileBrowserFile): boolean {
+  return fileBrowserActions(file).includes('PREVIEW')
+    && isInlinePreviewSupported(file.mimeType);
+}
+
+/** Converted Office previews require the same server permission and storage guards. */
 export function fileBrowserCanPreview(file: FileBrowserFile): boolean {
   return fileBrowserActions(file).includes('PREVIEW')
     && isControlledPreviewSupported(file.mimeType, file.name);
+}
+
+export function fileBrowserContextActions(
+  file: FileBrowserFile
+): FileAction[] {
+  return fileBrowserActions(file).filter((action) =>
+    action !== 'PREVIEW' || fileBrowserCanPreview(file)
+  );
 }

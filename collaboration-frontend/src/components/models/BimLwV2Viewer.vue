@@ -23,6 +23,7 @@
 
     <iframe
       v-else
+      :key="frameGeneration"
       class="bim-v2-viewer__frame"
       :src="viewerUrl"
       ref="viewerFrame"
@@ -32,17 +33,17 @@
       sandbox="allow-scripts allow-same-origin"
       @load="deliverViewerBootstrap"
     />
+    <span
+      v-if="presentation === 'FULLSCREEN' && state === 'ready' && !receiverStarted"
+      class="bim-v2-viewer__opening"
+      role="status"
+    >正在打开模型预览…</span>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
-import {
-  connectViewerFrame,
-  type ViewerBootstrap,
-  type ViewerFrameProgressConnection,
-  type ViewerProgressEvent
-} from '@zhuoyu/bim-viewer-runtime/bootstrap-channel';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import type { ViewerFrameProgressConnection, ViewerProgressEvent } from '@zhuoyu/bim-viewer-runtime/bootstrap-channel';
 import type { ViewerLaunch } from '@zhuoyu/platform-contracts';
 
 import {
@@ -51,6 +52,11 @@ import {
   getBimLwV2ViewerCatalog
 } from '@/api/models';
 import { friendlyCollaborationError } from '@/api/collaboration';
+import { projectSingleViewerBootstrap, validateProjectSingleViewerSession } from '@/api/project-single-viewer-bootstrap';
+import type { ProjectSingleViewerCapability } from '@/api/project-single-viewer-bootstrap';
+import { matchesResolvedBimId } from '@/api/bim-lw-viewer-reference';
+import { readReleasedEmployeeViewer } from '@/lib/employee-viewer-release';
+import { attestedViewerEndpoint, useProjectOverlayReceiver } from './project-overlay-receiver';
 import { exchangeViewerLaunchWithSingleRecovery } from './viewer-launch-recovery';
 import type { CollaborationModelRevision } from '@/types/assets';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
@@ -75,22 +81,29 @@ const props = withDefaults(defineProps<{
 const state = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 const message = ref('正在确认模型版本和轻量化产物。');
 const viewerUrl = ref('');
-const viewerFrame = ref<HTMLIFrameElement | null>(null);
+const viewerFrame = shallowRef<HTMLIFrameElement | null>(null);
 const viewerLoadReady = ref(false);
-const viewerOrigin = new URL(
-  import.meta.env.VITE_BIM_VIEWER_ORIGIN || 'https://viewer.zhuoyusmart.top'
-).origin;
-let viewerBootstrap: ViewerBootstrap | null = null;
+const receiverStarted = ref(false);
+const frameGeneration = ref(0);
+const testReceiver = useProjectOverlayReceiver();
+const pairedReceiver = computed(() => typeof window !== 'undefined' && window.location.origin === 'https://collab.zhuoyusmart.top'
+  ? readReleasedEmployeeViewer(props.workspace.projectId) : testReceiver?.value ?? null);
+type Endpoint = NonNullable<ReturnType<typeof attestedViewerEndpoint>>;
+type PendingViewer = { payload: ProjectSingleViewerCapability; endpoint: Endpoint; expiresAt: number; abort: AbortController };
+let viewerBootstrap: PendingViewer | null = null;
 let viewerProgressConnection: ViewerFrameProgressConnection | null = null;
+let viewerHandoffAbort: AbortController | null = null;
 let consumedInitialLaunchCode: string | null = null;
 let loadId = 0;
 
 watch(
   () => [
+    props.workspace,
     props.workspace.projectId,
     props.modelId,
     props.revision?.revisionId,
-    props.initialLaunch?.launchCode
+    props.initialLaunch?.launchCode,
+    pairedReceiver.value,
   ] as const,
   () => void load(),
   { immediate: true }
@@ -98,58 +111,88 @@ watch(
 
 onBeforeUnmount(() => {
   loadId += 1;
+  resetHandoff();
+});
+
+function resetHandoff() {
+  viewerBootstrap = null;
+  viewerHandoffAbort?.abort();
+  viewerHandoffAbort = null;
   viewerProgressConnection?.close();
   viewerProgressConnection = null;
-  viewerBootstrap = null;
-});
+}
+
+function pairStillCurrent(endpoint: Endpoint) {
+  const current = attestedViewerEndpoint(pairedReceiver.value);
+  return current?.receiver === endpoint.receiver && current.connect === endpoint.connect
+    && current.frameUrl === endpoint.frameUrl;
+}
 
 async function load(): Promise<void> {
   const currentLoad = ++loadId;
-  viewerProgressConnection?.close();
-  viewerProgressConnection = null;
+  frameGeneration.value = currentLoad;
+  resetHandoff();
   viewerLoadReady.value = false;
+  receiverStarted.value = false;
   state.value = 'loading';
   message.value = '正在确认模型版本和轻量化产物。';
   try {
-    const initialLaunch = props.initialLaunch?.launchCode !== consumedInitialLaunchCode
-      ? props.initialLaunch ?? null
+    const endpoint = attestedViewerEndpoint(pairedReceiver.value);
+    if (!endpoint) throw new Error('新版 Viewer 尚未接入或连接已失效，请联系项目管理员。');
+    const { workspace, modelId, revision, reissueLaunch } = props;
+    const fileLaunch = props.initialLaunch;
+    const filePin = fileLaunch ? { ...fileLaunch, allowedActions: [...fileLaunch.allowedActions] } : undefined;
+    let pin: Parameters<typeof validateProjectSingleViewerSession>[1] | undefined = filePin;
+    const abort = new AbortController();
+    viewerHandoffAbort = abort;
+    const { signal } = abort;
+    const fetcher: typeof fetch = (input, init) => globalThis.fetch(input,
+      { ...init, redirect: 'error', referrerPolicy: 'no-referrer', signal });
+    const requireCurrent = () => {
+      if (signal.aborted || currentLoad !== loadId || !pairStillCurrent(endpoint)) {
+        throw new Error('模型预览会话已失效，请重新打开。');
+      }
+    };
+    const initialLaunch = filePin?.launchCode !== consumedInitialLaunchCode
+      ? filePin ?? null
       : null;
     if (initialLaunch) consumedInitialLaunchCode = initialLaunch.launchCode;
     const { launch, value: session } = await exchangeViewerLaunchWithSingleRecovery({
       initialLaunch,
-      issueLaunch: props.reissueLaunch ?? createLegacyViewerLaunch,
-      exchange: (candidate) => exchangeBimLwV2ViewerLaunch(
-        props.workspace,
-        candidate.launchCode
-      )
+      issueLaunch: () => {
+        requireCurrent();
+        if (fileLaunch) {
+          if (!reissueLaunch) throw new Error('模型预览身份不完整');
+          return reissueLaunch();
+        }
+        if (!modelId || !revision) throw new Error('模型预览身份不完整');
+        return createBimLwV2ViewerLaunch(workspace, modelId, revision.revisionId, fetcher);
+      },
+      exchange: async (candidate) => {
+        requireCurrent();
+        if (candidate.projectId !== String(workspace.projectId) || !candidate.launchCode
+          || !/^[a-f0-9]{64}$/.test(candidate.artifactSetDigest)
+          || (pin && (pin.modelId !== candidate.modelId || pin.revisionId !== candidate.revisionId
+            || pin.artifactSetDigest !== candidate.artifactSetDigest))
+          || (!filePin && (!await matchesResolvedBimId(candidate.modelId, String(modelId), 'model')
+            || !await matchesResolvedBimId(candidate.revisionId, String(revision?.revisionId), 'revision')))) {
+          throw new Error('模型版本已变化，请重新打开。');
+        }
+        requireCurrent();
+        pin ??= { ...candidate, allowedActions: [...candidate.allowedActions] };
+        return exchangeBimLwV2ViewerLaunch(workspace, candidate.launchCode, fetcher);
+      }
     });
+    requireCurrent();
+    const validated = await validateProjectSingleViewerSession(String(workspace.projectId), launch, session, { pin, signal });
+    requireCurrent();
+    const catalogFetcher: typeof fetch = (input, init) => fetcher(input, { ...init, credentials: 'omit' });
     const catalog = await getBimLwV2ViewerCatalog(
-      props.workspace, session.sessionHandle
+      workspace, validated.sessionHandle, catalogFetcher
     );
-    if (currentLoad !== loadId) return;
-    const fragment = catalog.artifacts.find(
-      (artifact) => artifact.artifactCode === 'FRAGMENTS_MODEL'
-    );
-    const componentIndex = catalog.artifacts.find(
-      (artifact) => artifact.artifactCode === 'COMPONENT_INDEX'
-    );
-    const relations = catalog.artifacts.find(
-      (artifact) => artifact.artifactCode === 'RELATIONS'
-    );
-    if (!fragment || !componentIndex || !relations) {
-      throw new Error('轻量化产物不完整');
-    }
-    viewerBootstrap = {
-      surface: 'collaboration',
-      projectId: String(props.workspace.projectId),
-      modelId: launch.modelId,
-      revisionId: launch.revisionId,
-      session: session.sessionHandle,
-      fragment: fragment.artifactHandle,
-      componentIndex: componentIndex.artifactHandle,
-      relations: relations.artifactHandle
-    };
-    viewerUrl.value = `${viewerOrigin}/bim-viewer.html`;
+    requireCurrent();
+    viewerBootstrap = { payload: projectSingleViewerBootstrap(validated, catalog, signal), endpoint, expiresAt: validated.expiresAt, abort };
+    viewerUrl.value = endpoint.frameUrl;
     state.value = 'ready';
   } catch (error) {
     if (currentLoad !== loadId) return;
@@ -158,39 +201,33 @@ async function load(): Promise<void> {
   }
 }
 
-function createLegacyViewerLaunch() {
-  if (!props.modelId || !props.revision) {
-    throw new Error('模型预览身份不完整');
-  }
-  return createBimLwV2ViewerLaunch(
-    props.workspace,
-    props.modelId,
-    props.revision.revisionId
-  );
-}
-
-async function deliverViewerBootstrap(): Promise<void> {
-  const payload = viewerBootstrap;
-  const targetWindow = viewerFrame.value?.contentWindow;
-  if (!payload || !targetWindow || state.value !== 'ready') return;
+async function deliverViewerBootstrap(event: Event): Promise<void> {
+  const pending = viewerBootstrap;
+  const frame = viewerFrame.value;
+  const targetWindow = frame?.contentWindow;
+  if (!pending || !targetWindow || event.currentTarget !== frame || state.value !== 'ready') return;
   const currentLoad = loadId;
+  // Claim the session before awaiting: the frame may fire another load event.
+  viewerBootstrap = null;
+  if (!pairStillCurrent(pending.endpoint) || pending.expiresAt <= Date.now()) {
+    message.value = '模型预览会话已失效，请重新打开。';
+    state.value = 'error';
+    return;
+  }
   try {
-    const connection = await connectViewerFrame({
-      targetWindow,
-      targetOrigin: viewerOrigin,
-      payload,
-      onProgress: (progress) => handleViewerProgress(progress, currentLoad)
-    });
-    if (currentLoad !== loadId) {
+    const onProgress = (progress: ViewerProgressEvent) => handleViewerProgress(progress, currentLoad);
+    const { abort } = pending;
+    const connection = await pending.endpoint.connect({ targetWindow, targetOrigin: pending.endpoint.origin,
+      payload: pending.payload, signal: abort.signal, onProgress });
+    if (currentLoad !== loadId || !pairStillCurrent(pending.endpoint)) {
       connection?.close();
       return;
     }
     viewerProgressConnection?.close();
     viewerProgressConnection = connection ?? null;
-    viewerBootstrap = null;
-  } catch (error) {
-    viewerBootstrap = null;
-    message.value = friendlyCollaborationError(error);
+  } catch {
+    if (currentLoad !== loadId) return;
+    message.value = '模型预览连接失败，请重试。';
     state.value = 'error';
   }
 }
@@ -200,6 +237,8 @@ function handleViewerProgress(
   currentLoad: number
 ): void {
   if (currentLoad !== loadId) return;
+  // Even FAILED is rendered by the connected Viewer, with an in-frame retry.
+  receiverStarted.value = true;
   viewerLoadReady.value = progress.phase === 'READY';
 }
 </script>
@@ -226,7 +265,9 @@ function handleViewerProgress(
   height: 100%;
   margin: 0;
   min-height: 0;
+  position: relative;
 }
+.bim-v2-viewer__opening { position: absolute; top: 12px; left: 12px; pointer-events: none; padding: 6px 10px; background: var(--zy-surface); color: var(--zy-ink); border-radius: 4px; font-size: 14px; }
 .bim-v2-viewer--fullscreen .bim-v2-viewer__state,
 .bim-v2-viewer--fullscreen .bim-v2-viewer__frame {
   height: 100%;

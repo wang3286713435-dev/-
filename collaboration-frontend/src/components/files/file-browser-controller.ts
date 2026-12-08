@@ -32,6 +32,7 @@ import {
   type FileBrowserQuery,
   type FileSearchScope
 } from './file-browser-state';
+import { FileFolderPrefetch, type FileFolderPrefetchOptions } from './file-folder-prefetch';
 
 export class FileBrowserController {
   query: FileBrowserQuery;
@@ -47,11 +48,14 @@ export class FileBrowserController {
   private readonly requestGate = new FileBrowserRequestGate();
   private readonly directoryRequests = new Map<string, symbol>();
   private readonly directoryLoadPromises = new Map<string, Promise<void>>();
+  private readonly folderPrefetch: FileFolderPrefetch;
 
   constructor(
     private workspace: ActiveCollaborationWorkspace,
-    private readonly port: FileBrowserReadPort
+    private readonly port: FileBrowserReadPort,
+    prefetchOptions?: FileFolderPrefetchOptions
   ) {
+    this.folderPrefetch = new FileFolderPrefetch(port, prefetchOptions);
     this.query = normalizeFileBrowserQuery({
       projectId: workspace.projectId
     });
@@ -97,26 +101,39 @@ export class FileBrowserController {
   }
 
   async loadPage(): Promise<void> {
+    await this.loadCurrentPage(false);
+  }
+
+  private async loadCurrentPage(reusePrefetch: boolean): Promise<void> {
     const query = this.query;
     const request = this.requestGate.begin(fileBrowserQueryKey(query));
+    const workspace = this.workspace;
+    const prefetched = this.folderPrefetch.take(workspace, reusePrefetch ? query : undefined);
     this.loading = true;
     this.error = null;
+    let accepted: FileBrowserPage | undefined;
     try {
-      const page = validateFileBrowserPage(
-        this.workspace,
+      const ready = prefetched.page ?? (prefetched.pending ? await prefetched.pending : undefined);
+      if (!this.requestGate.isCurrent(request)) return;
+      const page = ready ?? validateFileBrowserPage(
+        workspace,
         query,
-        await this.port.readPage(this.workspace, query)
+        await this.port.readPage(workspace, query)
       );
       if (!this.requestGate.isCurrent(request)) return;
       this.page = page;
       this.directoryAccess.set(page.location.directoryId, page.currentDirectoryAccess);
       this.syncCurrentHistoryLocation(page);
+      accepted = page;
     } catch (error) {
       if (!this.requestGate.isCurrent(request)) return;
       this.error = error;
       throw error;
     } finally {
-      if (this.requestGate.isCurrent(request)) this.loading = false;
+      if (this.requestGate.isCurrent(request)) {
+        this.loading = false;
+        if (accepted) this.folderPrefetch.schedule(workspace, query, accepted);
+      }
     }
   }
 
@@ -231,6 +248,15 @@ export class FileBrowserController {
 
   openTreeDirectory(directory: FileDirectoryNode): Promise<void> {
     return this.openLocation(this.treeLocation(directory));
+  }
+
+  locateDirectory(directoryId: string): Promise<void> {
+    const locationId = this.directoryAccess.get(null)?.identity.directoryId === directoryId ? null : directoryId;
+    const query = updateFileBrowserQuery(this.query, {
+      directoryId: locationId, keyword: '', fileKind: '', searchScope: 'CURRENT'
+    });
+    const location = { directoryId: locationId, breadcrumbs: [] };
+    return this.transition(query, visitFileBrowserLocation(this.history, location));
   }
 
   navigateBreadcrumb(breadcrumb: FileBrowserBreadcrumb): Promise<void> {
@@ -406,6 +432,7 @@ export class FileBrowserController {
 
   invalidate(): void {
     this.requestGate.invalidate();
+    this.folderPrefetch.invalidate();
     this.directoryRequests.clear();
     this.directoryLoadPromises.clear();
     this.loadingDirectoryIds = [];
@@ -420,6 +447,7 @@ export class FileBrowserController {
   }
 
   async refreshAll(): Promise<void> {
+    this.invalidate();
     this.tree = createFileDirectoryTree();
     this.expandedDirectoryIds = [];
     this.directoryAccess.clear();
@@ -446,7 +474,8 @@ export class FileBrowserController {
 
   private async transition(
     query: FileBrowserQuery,
-    history: FileBrowserHistory
+    history: FileBrowserHistory,
+    reusePrefetch = false
   ): Promise<void> {
     const previousQuery = this.query;
     const previousHistory = this.history;
@@ -454,7 +483,7 @@ export class FileBrowserController {
     this.query = query;
     this.history = history;
     try {
-      await this.loadPage();
+      await this.loadCurrentPage(reusePrefetch);
     } catch (error) {
       if (fileBrowserQueryKey(this.query) === transitionKey) {
         this.query = previousQuery;
@@ -469,7 +498,8 @@ export class FileBrowserController {
       updateFileBrowserQuery(this.query, {
         directoryId: location.directoryId
       }),
-      visitFileBrowserLocation(this.history, location)
+      visitFileBrowserLocation(this.history, location),
+      true
     );
   }
 

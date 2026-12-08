@@ -36,8 +36,9 @@ test('V2 model detail binds the Viewer to the selected immutable revision withou
   assert.match(page, /getProjectModel\(workspace, requestedModelId\)/);
   assert.match(page, /listModelVersions\(workspace, requestedModelId\)/);
   assert.match(page, /<BimLwV2Viewer/);
-  assert.match(viewer, /viewer\.zhuoyusmart\.top/);
-  assert.match(viewer, /connectViewerFrame/);
+  assert.match(viewer, /readReleasedEmployeeViewer\(props.workspace.projectId\)/);
+  assert.match(source('../../lib/employee-viewer-release-input.ts'), /https:\/\/viewer\.zhuoyusmart\.top\/employee-viewer\//);
+  assert.match(source('../../lib/employee-viewer-release-input.ts'), /connectViewerFrame/);
   assert.match(viewer, /sandbox="allow-scripts allow-same-origin"/);
   assert.doesNotMatch(viewer, /bim-viewer\.html[?#]/);
   assert.match(page, /:revision="selectedRevision"/);

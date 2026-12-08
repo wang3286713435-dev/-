@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 
 import {
   createUnifiedFileCommandPort,
@@ -7,6 +7,8 @@ import {
 } from './unified-file-command-port';
 import { setCollaborationCsrf } from '@/lib/session';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
+import { ProjectWorkspaceRenewalCoordinator } from '@/lib/project-workspace-renewal';
+import { uploadRecoveryPanelRecord } from '@/lib/upload-recovery-navigation';
 
 const workspace = {
   projectId: 503,
@@ -16,6 +18,10 @@ const workspace = {
   targetPath: '/p/503/files',
   expiresAt: '2099-08-16T00:00:00Z'
 } satisfies ActiveCollaborationWorkspace;
+
+beforeEach(() => {
+  setCollaborationCsrf({ csrfToken: 'csrf-cfm', expiresAt: '2099-08-16T00:10:00Z' });
+});
 
 function ok<T>(data: T): Response {
   return new Response(JSON.stringify({
@@ -93,6 +99,38 @@ test('create directory sends the opaque parent, row version and idempotency key'
   });
 });
 
+test('file commands wait inside the workspace operation gate before sending bytes', async () => {
+  setCollaborationCsrf({ csrfToken: 'csrf-gated-command', expiresAt: '2099-08-16T00:10:00Z' });
+  const order: string[] = [];
+  let allow!: () => void;
+  const allowed = new Promise<void>((resolve) => { allow = resolve; });
+  const fetcher: typeof fetch = async () => {
+    order.push('send');
+    return ok({
+      projectId: '503', action: 'CREATE_DIR',
+      resource: resource('DIRECTORY', { directoryId: 'ldh_created' }, 1),
+      name: '现场资料', state: 'ACTIVE'
+    });
+  };
+  const port = createUnifiedFileCommandPort(fetcher, {
+    runOperation: async <T>(operation: () => Promise<T>): Promise<T> => {
+      order.push('waiting');
+      await allowed;
+      const value = await operation();
+      order.push('settled');
+      return value;
+    }
+  });
+  const pending = port.createDirectory(workspace, {
+    parentDirectoryId: 'ldh_root', name: '现场资料', expectedParentRowVersion: 7
+  }, 'gated-create-1');
+  await Promise.resolve();
+  assert.deepEqual(order, ['waiting']);
+  allow();
+  await pending;
+  assert.deepEqual(order, ['waiting', 'send', 'settled']);
+});
+
 test('rename and move keep opaque handles and optimistic row versions intact', async () => {
   const calls: Array<{ url: string; init: RequestInit }> = [];
   const fetcher: typeof fetch = async (input, init = {}) => {
@@ -166,6 +204,106 @@ test('binary upload part uses Cookie CSRF and checksums without a workspace toke
   assert.equal(headers.get('X-CSRF-Token'), 'csrf-cfm');
   assert.equal(headers.get('X-Collaboration-Session'), null);
   assert.equal(calls[0]?.init.credentials, 'include');
+});
+
+test('guarded upload part checks the original owner ledger before sending the same session bytes', async () => {
+  setCollaborationCsrf({ csrfToken: 'csrf-owned-part', expiresAt: '2099-08-16T00:10:00Z' });
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const body = new Blob(['test']);
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    calls.push({ url: String(input), init });
+    return init.method === 'PUT'
+      ? ok({ partNumber: 1, receivedBytes: 4, idempotent: false, state: 'UPLOADING' })
+      : ok({
+        sessionId: 'ufs_original', projectId: '503', state: 'UPLOADING',
+        expiresAt: '2099-08-16T00:10:00Z',
+        entries: [{ entryOrdinal: 1, originalName: 'test.ifc', requestedRelativePath: 'test.ifc',
+          contentType: null, state: 'UPLOADING', sizeBytes: 4, chunkSizeBytes: 4,
+          partCount: 1, receivedPartNumbers: [], targetDirectoryId: 'ldh_root' }]
+      });
+  };
+  const port = createUnifiedFileCommandPort(fetcher, { runOperation: (operation) => operation() });
+
+  await port.uploadPart(workspace, 'ufs_original', 1, 1, body, 'a'.repeat(64), 'application/ifc');
+
+  assert.deepEqual(calls.map((call) => [call.url, call.init.method ?? 'GET']), [
+    ['/api/collaboration/projects/503/files-v2/uploads/ufs_original', 'GET'],
+    ['/api/collaboration/projects/503/files-v2/uploads/ufs_original/entries/1/parts/1', 'PUT']
+  ]);
+  assert.strictEqual(calls[1]?.init.body, body);
+});
+
+test('guarded upload never sends a part after the original owner ledger rejects access', async () => {
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({ code: 'FORBIDDEN', message: '无权访问原上传', data: null }), {
+      status: 403, headers: { 'Content-Type': 'application/json' }
+    });
+  };
+  const port = createUnifiedFileCommandPort(fetcher, { runOperation: (operation) => operation() });
+  await assert.rejects(port.uploadPart(workspace, 'ufs_owned', 1, 1, new Blob(['test']), 'a'.repeat(64), null));
+  assert.deepEqual(calls, ['/api/collaboration/projects/503/files-v2/uploads/ufs_owned']);
+});
+
+test('guarded upload accepts a server-authorized RETRYING entry without creating a new session', async () => {
+  const methods: string[] = [];
+  const port = createUnifiedFileCommandPort(async (_input, init = {}) => {
+    methods.push(init.method ?? 'GET');
+    return init.method === 'PUT'
+      ? ok({ partNumber: 1, receivedBytes: 4, idempotent: true, state: 'UPLOADING' })
+      : ok({ sessionId: 'ufs_retry', projectId: '503', state: 'UPLOADING', expiresAt: '2099-01-01T00:00:00Z',
+        entries: [{ entryOrdinal: 1, state: 'RETRYING', sizeBytes: 4, chunkSizeBytes: 4, partCount: 1 }] });
+  }, { runOperation: (operation) => operation() });
+  await port.uploadPart(workspace, 'ufs_retry', 1, 1, new Blob(['test']), 'a'.repeat(64), null);
+  assert.deepEqual(methods, ['GET', 'PUT']);
+});
+
+test('workspace renewal waits until the command response body is parsed and validated', async () => {
+  let finishBody!: () => void;
+  const delayedBody = new Promise<void>((resolve) => { finishBody = resolve; });
+  const order: string[] = [];
+  const coordinator = new ProjectWorkspaceRenewalCoordinator({
+    isCurrent: () => true, isRenewalDue: () => false, onPending: () => {},
+    renew: async () => { order.push('renew'); return { ok: true }; }
+  });
+  const response = ok({ sessionId: 'ufs_body', projectId: '503', state: 'UPLOADING', entries: [] });
+  const originalJson = response.json.bind(response);
+  response.json = async () => { order.push('body'); await delayedBody; return originalJson(); };
+  const port = createUnifiedFileCommandPort(async () => response, {
+    runOperation: (operation) => coordinator.run(operation)
+  });
+  const reading = port.readUpload(workspace, 'ufs_body');
+  while (!order.includes('body')) await new Promise((resolve) => setImmediate(resolve));
+  const renewing = coordinator.renew();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, ['body']);
+  finishBody();
+  await reading;
+  await renewing;
+  assert.deepEqual(order, ['body', 'renew']);
+});
+
+test('legacy null root upload paths are adapted without changing owner, target or fingerprints', async () => {
+  const entry = { entryOrdinal: 1, requestedRelativePath: null, originalName: '原模型.ifc',
+    contentType: null, state: 'UPLOADING', sizeBytes: 94990140, chunkSizeBytes: 33554432,
+    partCount: 3, receivedPartNumbers: [1, 2], targetDirectoryId: 'ldh_original',
+    declaredChecksum: 'a'.repeat(64), receivedParts: [
+      { partNumber: 1, sizeBytes: 33554432, checksum: 'b'.repeat(64) },
+      { partNumber: 2, sizeBytes: 33554432, checksum: 'c'.repeat(64) }
+    ] };
+  const port = createUnifiedFileCommandPort(async () => ok({
+    projectId: '503', sessionId: 'ufs_legacy_root', state: 'UPLOADING',
+    expiresAt: '2099-01-01T00:00:00Z', entries: [entry]
+  }));
+  const session = await port.readUpload(workspace, 'ufs_legacy_root');
+  assert.equal(session.entries[0]?.requestedRelativePath, '');
+  assert.equal(session.entries[0]?.targetDirectoryId, entry.targetDirectoryId);
+  assert.deepEqual(session.entries[0]?.receivedParts, entry.receivedParts);
+  assert.equal(session.entries[0]?.declaredChecksum, entry.declaredChecksum);
+  const view = uploadRecoveryPanelRecord(session, 503, 'ufs_legacy_root');
+  assert.equal(view.ok, true);
+  if (view.ok) assert.equal(view.entries[0]?.verifiable, true);
 });
 
 test('trash and restore remain scoped to the active project and opaque trash handle', async () => {

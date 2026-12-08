@@ -127,7 +127,6 @@ export type BimLwV2ViewerArtifact = {
 };
 
 export type BimLwV2ViewerArtifactCatalog = {
-  sessionHandle: string;
   projectId: string;
   modelId: string;
   revisionId: string;

@@ -55,6 +55,14 @@
       <path d="M3 12A9 9 0 0 1 18.2 5.5L21 8" />
       <path d="M21 3v5h-5" />
     </template>
+    <template v-else-if="name === 'bell'">
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" />
+      <path d="M10 20a2 2 0 0 0 4 0" />
+    </template>
+    <template v-else-if="name === 'layers'">
+      <rect x="4" y="3" width="16" height="5" rx="1.5" />
+      <path d="M4 12h16M4 17h16" />
+    </template>
     <template v-else-if="name === 'upload'">
       <path d="M12 3v12" />
       <path d="m7 8 5-5 5 5" />
@@ -92,6 +100,8 @@ defineProps<{
     | 'menu'
     | 'x'
     | 'refresh'
+    | 'bell'
+    | 'layers'
     | 'upload'
     | 'plus'
     | 'trash'

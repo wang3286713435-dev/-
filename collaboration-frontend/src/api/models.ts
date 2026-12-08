@@ -1,3 +1,4 @@
+import { collaborationBimLwViewerLaunchPath } from '@zhuoyu/platform-contracts';
 import { collaborationRawPut, collaborationRequest } from './client';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type {
@@ -23,12 +24,12 @@ function bimLwV2Path(workspace: ActiveCollaborationWorkspace): string {
 
 export function createBimLwV2ViewerLaunch(
   workspace: ActiveCollaborationWorkspace,
-  modelId: number,
-  revisionId: number,
+  modelId: string | number,
+  revisionId: string | number,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<BimLwV2ViewerLaunch> {
   return collaborationRequest(
-    `${bimLwV2Path(workspace)}/models/${modelId}/revisions/${revisionId}/viewer-launches`,
+    collaborationBimLwViewerLaunchPath(String(workspace.projectId), String(modelId), String(revisionId)),
     { method: 'POST' },
     fetcher
   );

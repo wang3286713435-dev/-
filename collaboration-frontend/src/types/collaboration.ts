@@ -66,6 +66,7 @@ export type WebInvitationActivationResult = {
 export type CollaborationProjectSummary = {
   projectId: number;
   projectCode?: string;
+  projectType?: string;
   projectName: string;
   roleNames: string[];
 };

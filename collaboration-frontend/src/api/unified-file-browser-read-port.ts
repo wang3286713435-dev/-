@@ -1,5 +1,6 @@
 import type {
   FileSearchScope as ContractSearchScope,
+  FileDeliveryUnifiedDownloadDecision,
   UnifiedFileAccessTicket,
   UnifiedFileBrowserEntry,
   UnifiedFileBrowserPage,
@@ -7,11 +8,14 @@ import type {
   UnifiedFileThumbnailAccessTicket
 } from '@zhuoyu/platform-contracts';
 import {
+  collaborationCurrentFileDownloadDecisionPath,
+  collaborationFileRevisionDownloadDecisionPath,
   collaborationCurrentThumbnailContentPath,
   collaborationCurrentThumbnailTicketPath
 } from '@zhuoyu/platform-contracts';
 
 import { collaborationRequest } from './client';
+import { validateFileBrowserPage } from './file-manager-read';
 import { ApiError } from '@/lib/api';
 import type {
   FileBrowserBreadcrumb,
@@ -49,9 +53,11 @@ export function createUnifiedFileBrowserReadPort(
 ): FileBrowserReadPort {
   const rootIds = new Map<number, string>();
   const pageCursors = new Map<string, Map<number, string | null>>();
+  const latestPageReads = new Map<string, symbol>();
 
   return {
-    async readPage(workspace, query) {
+    async readPage(workspace, query, signal) {
+      requireNotAborted(signal);
       if (query.fileKind) {
         throw new ApiError(
           'FILE_ACCESS_CONTEXT_INVALID',
@@ -70,21 +76,25 @@ export function createUnifiedFileBrowserReadPort(
         );
       }
 
-      const raw = await readBrowserPage(
-        workspace,
-        query,
-        query.pageSize,
-        cursor,
-        rootIds,
-        fetcher
-      );
-      const rootId = rememberRootId(rootIds, workspace.projectId, raw);
-      if (raw.nextCursor) {
-        cursors.set(query.page + 1, raw.nextCursor);
-      } else {
-        cursors.delete(query.page + 1);
+      const requestKey = `${contextKey}:${query.page}`;
+      const request = Symbol();
+      latestPageReads.set(requestKey, request);
+      try {
+        const raw = await readBrowserPage(
+          workspace, query, query.pageSize, cursor, rootIds, fetcher, signal
+        );
+        requireNotAborted(signal);
+        const rootId = checkedRootId(rootIds, workspace.projectId, raw);
+        const page = validateFileBrowserPage(workspace, query, mapPage(raw, query, rootId));
+        if (latestPageReads.get(requestKey) === request) {
+          rootIds.set(workspace.projectId, rootId);
+          if (raw.nextCursor) cursors.set(query.page + 1, raw.nextCursor);
+          else cursors.delete(query.page + 1);
+        }
+        return page;
+      } finally {
+        if (latestPageReads.get(requestKey) === request) latestPageReads.delete(requestKey);
       }
-      return mapPage(raw, query, rootId);
     },
 
     async readDirectoryChildren(workspace, parentDirectoryId) {
@@ -320,13 +330,52 @@ export async function issueCollaborationFileDeliveryDownloadSession(
   return session;
 }
 
+export async function issueCollaborationFileDownloadDecision(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string,
+  revisionId: string | null,
+  idempotencyKey: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<FileDeliveryUnifiedDownloadDecision> {
+  const normalizedFileId = fileId.trim();
+  const normalizedRevisionId = revisionId?.trim() || null;
+  const normalizedKey = idempotencyKey.trim();
+  if (!normalizedFileId || !normalizedKey) {
+    throw new ApiError(
+      'FILE_DELIVERY_IDEMPOTENCY_KEY_INVALID',
+      '下载请求身份无效，请重新发起下载'
+    );
+  }
+  const projectId = String(workspace.projectId);
+  const path = normalizedRevisionId
+    ? collaborationFileRevisionDownloadDecisionPath(
+      projectId,
+      normalizedFileId,
+      normalizedRevisionId
+    )
+    : collaborationCurrentFileDownloadDecisionPath(projectId, normalizedFileId);
+  const decision = await collaborationRequest<FileDeliveryUnifiedDownloadDecision>(
+    path,
+    { method: 'POST', idempotencyKey: normalizedKey },
+    fetcher
+  );
+  requireFileDeliveryDownloadDecision(
+    decision,
+    workspace.projectId,
+    normalizedFileId,
+    normalizedRevisionId
+  );
+  return decision;
+}
+
 async function readBrowserPage(
   workspace: ActiveCollaborationWorkspace,
   query: FileBrowserQuery,
   limit: number,
   cursor: string | null,
   rootIds: Map<number, string>,
-  fetcher: typeof fetch
+  fetcher: typeof fetch,
+  signal?: AbortSignal
 ): Promise<UnifiedFileBrowserPage> {
   const parameters = new URLSearchParams();
   parameters.set('limit', String(limit));
@@ -338,7 +387,7 @@ async function readBrowserPage(
     parameters.set('scope', contractScope(query.searchScope));
     if (query.searchScope !== 'PROJECT') {
       const directoryId = query.directoryId
-        ?? await requireRootId(workspace, rootIds, fetcher);
+        ?? await requireRootId(workspace, rootIds, fetcher, signal);
       parameters.set('directoryId', directoryId);
     }
     path = searchPath(workspace.projectId);
@@ -350,7 +399,7 @@ async function readBrowserPage(
 
   const page = await collaborationRequest<UnifiedFileBrowserPage>(
     `${path}?${parameters.toString()}`,
-    {},
+    { signal },
     fetcher
   );
   requireBrowserPage(page, workspace.projectId);
@@ -386,15 +435,17 @@ async function readDirectoryPage(
 async function requireRootId(
   workspace: ActiveCollaborationWorkspace,
   rootIds: Map<number, string>,
-  fetcher: typeof fetch
+  fetcher: typeof fetch,
+  signal?: AbortSignal
 ): Promise<string> {
   const known = rootIds.get(workspace.projectId);
   if (known) return known;
   const page = await collaborationRequest<UnifiedFileBrowserPage>(
     `${rootPath(workspace.projectId)}?limit=1`,
-    {},
+    { signal },
     fetcher
   );
+  requireNotAborted(signal);
   requireBrowserPage(page, workspace.projectId);
   return rememberRootId(rootIds, workspace.projectId, page);
 }
@@ -425,7 +476,7 @@ function mapPage(
 }
 
 function mapEntry(
-  entry: UnifiedFileBrowserEntry,
+  entry: UnifiedFileBrowserEntry & { bimPreviewReady?: true },
   rootId: string
 ): FileBrowserDirectory | FileBrowserFile {
   const searchMetadata = mapSearchMetadata(entry, rootId);
@@ -460,7 +511,11 @@ function mapEntry(
     fileKind: inferFileKind(entry.extension, entry.mimeType),
     mimeType: entry.mimeType,
     sizeBytes: entry.sizeBytes ?? 0,
+    ...(entry.bimPreviewReady === true && access.identity.revisionId
+      ? { bimPreviewReadyRevisionId: access.identity.revisionId } : {}),
     updatedAt: entry.modifiedAt,
+    currentRevisionNumber: typeof entry.revisionNumber === 'number' && Number.isSafeInteger(entry.revisionNumber)
+      && entry.revisionNumber > 0 ? entry.revisionNumber : null,
     ...searchMetadata
   };
 }
@@ -562,12 +617,23 @@ function rememberRootId(
   projectId: number,
   page: UnifiedFileBrowserPage
 ): string {
+  const rootId = checkedRootId(rootIds, projectId, page);
+  rootIds.set(projectId, rootId);
+  return rootId;
+}
+
+function checkedRootId(
+  rootIds: Map<number, string>, projectId: number, page: UnifiedFileBrowserPage
+): string {
   const rootId = page.breadcrumbs[0]?.directoryId;
   if (!rootId) throw resourceNotFound();
   const known = rootIds.get(projectId);
   if (known && known !== rootId) throw resourceNotFound();
-  rootIds.set(projectId, rootId);
   return rootId;
+}
+
+function requireNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('File-list request was aborted.', 'AbortError');
 }
 
 function normalizeDirectoryId(
@@ -754,6 +820,38 @@ function requireFileDeliveryDownloadSession(
     || session.cacheHit !== true
     || session.sourceClient !== 'COLLAB'
     || typeof session.newlyIssued !== 'boolean'
+  ) {
+    throw resourceNotFound();
+  }
+}
+
+function requireFileDeliveryDownloadDecision(
+  decision: FileDeliveryUnifiedDownloadDecision,
+  projectId: number,
+  fileId: string,
+  revisionId: string | null
+): void {
+  const hasControlledUrl = decision?.downloadUrl?.startsWith('/api/')
+    || decision?.downloadUrl?.startsWith('https://');
+  const cacheMetadataIsValid = decision?.mode === 'DIRECT'
+    ? decision.cachePreparationId === null && decision.cacheState === null
+    : decision?.mode === 'CACHE_READY'
+      ? Boolean(decision.cachePreparationId) && decision.cacheState === 'READY'
+      : decision?.mode === 'DIRECT_AND_WARMING'
+        && ((decision.cachePreparationId === null) === (decision.cacheState === null));
+  if (
+    !decision
+    || decision.projectId !== String(projectId)
+    || decision.fileId !== fileId
+    || (revisionId !== null && decision.revisionId !== revisionId)
+    || !decision.revisionId
+    || !/^[0-9a-f]{64}$/.test(decision.checksum)
+    || !['DIRECT', 'DIRECT_AND_WARMING', 'CACHE_READY'].includes(decision.mode)
+    || !hasControlledUrl
+    || !Number.isFinite(Date.parse(decision.expiresAt))
+    || decision.rangeSupported !== true
+    || !cacheMetadataIsValid
+    || !decision.message?.trim()
   ) {
     throw resourceNotFound();
   }

@@ -858,6 +858,15 @@ h3 {
   display: none;
 }
 
+.project-topbar__actions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  justify-self: end;
+  margin-inline-start: auto;
+}
+
 .project-topbar__menu,
 .project-drawer__close {
   align-items: center;
@@ -879,6 +888,32 @@ h3 {
 }
 
 @media (min-width: 1181px) {
+  .project-topbar {
+    align-items: center;
+    background: var(--zy-surface);
+    border-bottom: 1px solid var(--zy-line);
+    display: flex;
+    gap: 16px;
+    margin-inline-start: 236px;
+    min-height: 64px;
+    padding: 8px 24px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .project-topbar__menu {
+    display: none;
+  }
+
+  .project-workspace__body {
+    min-height: calc(100dvh - 64px);
+  }
+
+  .project-workspace--file-workspace .project-topbar {
+    margin-inline-start: 72px;
+  }
+
   .project-workspace--file-workspace .project-sidebar {
     align-items: center;
     overflow: hidden;
@@ -1643,6 +1678,7 @@ html.workspace-drawer-open {
     background: var(--zy-surface);
     border-bottom: 1px solid var(--zy-line);
     display: flex;
+    gap: 8px;
     justify-content: space-between;
     min-height: 64px;
     padding: max(8px, env(safe-area-inset-top)) 12px 8px;
@@ -1653,6 +1689,12 @@ html.workspace-drawer-open {
 
   .project-topbar__menu {
     display: inline-flex;
+    flex: 0 0 auto;
+  }
+
+  .project-topbar .project-brand {
+    flex: 0 1 auto;
+    gap: 8px;
   }
 
   .project-drawer-backdrop {
