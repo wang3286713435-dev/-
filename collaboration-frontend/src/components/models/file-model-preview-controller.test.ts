@@ -40,11 +40,13 @@ test('READY opens with the pre-issued launch and never schedules polling', async
 test('QUEUED polls with the server interval and transitions to READY', async () => {
   const scheduled: Array<{ callback: () => void; delay: number }> = [];
   let statusCalls = 0;
+  let openCalls = 0;
   const controller = new FileModelPreviewController({
-    open: async () => result('QUEUED', { pollAfterMs: 2500 }),
+    open: async () => ++openCalls === 1 ? result('QUEUED', { pollAfterMs: 2500 })
+      : result('READY', { viewerLaunch: launch() }),
     status: async () => {
       statusCalls += 1;
-      return result('READY', { viewerLaunch: launch() });
+      return result('READY');
     },
     retry: async () => { throw new Error('must not retry'); }
   }, {
@@ -98,10 +100,13 @@ test('FAILED never retries automatically and explicit retry uses only the retry 
   const controller = new FileModelPreviewController({
     open: async () => result('FAILED', {
       allowedActions: ['VIEW_MODEL', 'RETRY_LIGHTWEIGHT'],
-      failureSummary: '转换失败'
+      failureSummary: '转换失败',
+      sourceRevisionId: 'lrh_selected', jobId: 'bjb_previous'
     }),
     status: async () => { statusCalls += 1; return result('FAILED'); },
-    retry: async () => {
+    retry: async (_workspace, _file, revision, job) => {
+      assert.equal(revision, 'lrh_selected');
+      assert.equal(job, 'bjb_previous');
       retryCalls += 1;
       return result('QUEUED', { pollAfterMs: 2000 });
     }
@@ -166,3 +171,49 @@ function launch(): ViewerLaunch {
     allowedActions: ['VIEW_MODEL']
   };
 }
+
+test('a queued version waits through worker unavailability then obtains exactly one matching READY launch', async () => {
+  const calls: Array<[string, string | undefined]> = [];
+  const timers: Array<() => void> = [];
+  const ready = { sourceRevisionId: 'lrh_selected', modelId: 'bmm_model', revisionId: 'bmr_revision' };
+  let opens = 0;
+  const controller = new FileModelPreviewController({
+    open: async (_workspace, _file, version) => {
+      calls.push(['open', version]);
+      return ++opens === 1 ? result('WORKER_UNAVAILABLE', ready)
+        : result('READY', { ...ready, viewerLaunch: launch() });
+    },
+    status: async (_workspace, _file, version) => {
+      calls.push(['status', version]);
+      return result('READY', ready);
+    },
+    retry: async () => { throw new Error('unexpected retry'); }
+  }, { schedule: cb => { timers.push(cb); return cb; }, cancel: () => undefined });
+  await Promise.all([controller.open(workspace, 'lfh_ifc', 'lrh_selected'),
+    controller.open(workspace, 'lfh_ifc', 'lrh_selected')]);
+  assert.equal(timers.length, 1);
+  timers[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['open', 'lrh_selected'], ['status', 'lrh_selected'], ['open', 'lrh_selected']]);
+  assert.equal(controller.result?.viewerLaunch?.revisionId, ready.revisionId);
+  assert.equal(timers.length, 1);
+});
+
+test('the same source completing under a different published model revision cannot launch its viewer', async () => {
+  let count = 0;
+  const timers: Array<() => void> = [];
+  const source = { sourceRevisionId: 'lrh_selected', modelId: 'model', revisionId: 'mr_old' };
+  const controller = new FileModelPreviewController({
+    open: async () => ++count === 1 ? result('QUEUED', source) : result('READY', {
+      ...source, revisionId: 'mr_new', viewerLaunch: { ...launch(), revisionId: 'mr_new' }
+    }),
+    status: async () => result('READY', source),
+    retry: async () => { throw new Error('unexpected retry'); }
+  }, { schedule: cb => { timers.push(cb); return cb; }, cancel: () => undefined });
+  await controller.open(workspace, 'lfh_ifc', source.sourceRevisionId);
+  timers[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((controller.error as { code: string }).code, 'BIM_LW_SOURCE_CHANGED');
+  assert.equal(controller.result, null);
+  assert.equal(timers.length, 1);
+});

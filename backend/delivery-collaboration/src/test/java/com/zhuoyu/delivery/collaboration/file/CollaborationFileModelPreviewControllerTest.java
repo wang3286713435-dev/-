@@ -35,9 +35,9 @@ class CollaborationFileModelPreviewControllerTest {
 
     @Test
     void allThreeIntentRoutesAreNoStoreAndKeepOpaqueIds() throws Exception {
-        when(service.open(505L, FILE_ID, "workspace")).thenReturn(result());
-        when(service.status(505L, FILE_ID, "workspace")).thenReturn(result());
-        when(service.retry(505L, FILE_ID, "workspace")).thenReturn(result());
+        when(service.open(505L, FILE_ID, "workspace", null)).thenReturn(result());
+        when(service.status(505L, FILE_ID, "workspace", null)).thenReturn(result());
+        when(service.retry(505L, FILE_ID, "workspace", null)).thenReturn(result());
 
         mockMvc.perform(post(path(":open-model-preview"))
                 .header(CollaborationController.SESSION_HEADER, "workspace"))
@@ -53,9 +53,9 @@ class CollaborationFileModelPreviewControllerTest {
             .andExpect(status().isOk())
             .andExpect(header().string("Cache-Control", containsString("no-store")));
 
-        verify(service).open(505L, FILE_ID, "workspace");
-        verify(service).status(505L, FILE_ID, "workspace");
-        verify(service).retry(505L, FILE_ID, "workspace");
+        verify(service).open(505L, FILE_ID, "workspace", null);
+        verify(service).status(505L, FILE_ID, "workspace", null);
+        verify(service).retry(505L, FILE_ID, "workspace", null);
     }
 
     @Test

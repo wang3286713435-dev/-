@@ -33,6 +33,7 @@
 
 ## 关键文档
 
+- 当前 DataHub × Collab 归档和接手路线：[handoff/main-agent/datahub-collab-project-transfer-20261208.md](handoff/main-agent/datahub-collab-project-transfer-20261208.md)
 - 最新 PRD：[docs/07-complete-delivery-prd.md](/Users/vc/Documents/数字化交付平台/docs/07-complete-delivery-prd.md)
 - 验收与企业 agent 对接：[docs/08-acceptance-and-agent-integration.md](/Users/vc/Documents/数字化交付平台/docs/08-acceptance-and-agent-integration.md)
 - 架构设计：[docs/03-architecture-and-system-design.md](/Users/vc/Documents/数字化交付平台/docs/03-architecture-and-system-design.md)

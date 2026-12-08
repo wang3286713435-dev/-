@@ -221,6 +221,28 @@ describe("probeFragmentsSnapshot", () => {
     )).toThrow("FRAGMENTS_PROBE_METADATA_INVALID");
   });
 
+  it("scans large property sets completely and keeps a finite metadata budget", () => {
+    const inspection = inspectionWithComponents([
+      { localId: 16, sourceStableId: "GUID-A", ifcClass: "IfcWall" },
+    ]);
+    const values = Array<number>(2_000).fill(7);
+    const rows = Array<number[]>(2_100).fill(values);
+    const attributes: FragmentsInspection["properties"]["records"][number]["attributes"] = { rows };
+    inspection.properties.records = [{
+      localId: 16, sourceStableId: "GUID-A", attributes, propertySets: [],
+    }];
+    const probe = () => createFragmentsProbeResult(
+      inspection, { sha256: "0".repeat(64), sizeBytes: 100 }, "sha256:" + "a".repeat(64),
+    );
+
+    expect(probe().safeMetadataEvidence.violations).toBe(0);
+    attributes.afterAllRows = { clientSecret: "private-marker" };
+    expect(probe).toThrow("FRAGMENTS_PROBE_METADATA_INVALID");
+    delete attributes.afterAllRows;
+    rows.push(...Array<number[]>(2_000).fill(values));
+    expect(probe).toThrow("FRAGMENTS_PROBE_METADATA_LIMIT_EXCEEDED");
+  });
+
   it("rejects secret-like field names and embedded private storage paths", () => {
     const inspection = inspectionWithComponents([
       { localId: 16, sourceStableId: "GUID-A", ifcClass: "IfcWall" },

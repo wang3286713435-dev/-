@@ -201,6 +201,7 @@ import {
   saveFileModelPreviewReturnState,
   takeFileModelPreviewReturnState
 } from './file-model-preview-return-state';
+import { canOpenIfcFile } from './file-model-preview-eligibility';
 import { UnifiedFileChangePoller } from './file-change-poller';
 import FileManagerWorkspace from './FileManagerWorkspace.vue';
 import FileLongTaskDrawer from './FileLongTaskDrawer.vue';
@@ -228,14 +229,15 @@ import { isWorkspaceSessionInvalid } from '@/lib/session';
 
 const props = defineProps<{
   workspace: ActiveCollaborationWorkspace;
+  canViewModel?: boolean;
 }>();
 
 const emit = defineEmits<{
   sessionInvalid: [message: string];
-  openModelPreview: [fileId: string];
+  openModelPreview: [fileId: string, expectedSourceRevisionId: string];
 }>();
 
-const modelPreviewEnabled = import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true';
+const modelPreviewEnabled = computed(() => props.canViewModel === true && import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true');
 
 const controller = shallowReactive(
   new FileBrowserController(
@@ -521,6 +523,10 @@ function openRoot(): void {
 
 function selectFile(file: FileBrowserFile): void {
   const fileId = file.access.identity.fileId;
+  if (modelPreviewEnabled.value && canOpenIfcFile(file)) {
+    selectFileDetail(file);
+    return;
+  }
   if (file.searchMatch && file.searchBreadcrumbs && fileId) {
     if (searchRevealFileId === fileId) return;
     const projectId = props.workspace.projectId;
@@ -605,7 +611,9 @@ function selectFileDetail(file: FileBrowserFile): void {
 
 function openModelPreview(file: FileBrowserFile): void {
   const fileId = file.access.identity.fileId;
-  if (!modelPreviewEnabled || !fileId) return;
+  const revisionId = file.access.identity.revisionId;
+  if (!modelPreviewEnabled.value || !fileId || !revisionId || !canOpenIfcFile(file)
+    || file.access.projectId !== String(props.workspace.projectId)) return;
   saveFileModelPreviewReturnState(window.sessionStorage, {
     projectId: props.workspace.projectId,
     fileId,
@@ -620,7 +628,7 @@ function openModelPreview(file: FileBrowserFile): void {
     scrollY: Math.max(0, window.scrollY),
     savedAt: Date.now()
   });
-  emit('openModelPreview', fileId);
+  emit('openModelPreview', fileId, revisionId);
 }
 
 async function loadThumbnail(

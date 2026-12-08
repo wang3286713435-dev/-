@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.app.bimlw;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
@@ -31,6 +32,12 @@ public class BimLwV2FileSubmissionService {
     private final BimLwV2IfcOnDemandNormalizationRepository normalizer;
     private final BimLwV2PriorityRepository priorities;
     private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+    private BimLwMacManualRoute macRoute;
+
+    @Autowired(required = false)
+    public void setMacRoute(BimLwMacManualRoute macRoute) {
+        this.macRoute = macRoute;
+    }
 
     @Autowired
     public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
@@ -83,13 +90,32 @@ public class BimLwV2FileSubmissionService {
         Long userId,
         ExpectedSubmissionSource expected
     ) {
-        boolean temporary = temporaryPreview != null && temporaryPreview.isTemporaryProject(expected.projectId());
+        return submitExact(userId, expected, null);
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SubmissionResult submitMacSuccessor(Long userId, ExpectedSubmissionSource expected, long previousJobId, Runnable lockPrevious) {
+        return submitExact(userId, expected, new MacPredecessor(previousJobId, lockPrevious));
+    }
+
+    private record MacPredecessor(long jobId, Runnable lockAndVerify) {
+        MacPredecessor {
+            if (jobId <= 0) throw new IllegalArgumentException("A previous Mac job is required");
+            Objects.requireNonNull(lockAndVerify);
+        }
+    }
+
+    private SubmissionResult submitExact(Long userId, ExpectedSubmissionSource expected, MacPredecessor retryGuard) {
         BimLwV2SubmissionProperties.SubmissionTarget target;
         BimLwV2ExistingModelAdoptionService.AdoptedModel source;
-        if (temporary) {
-            var pinned = new BimLwV2TemporaryPreviewPolicy.Source(expected.projectId(), expected.fileId(),
-                expected.revisionId(), expected.sourceRevisionObjectId(), expected.sourceObjectVersionId(),
-                expected.sourceChecksum(), expected.sourceSizeBytes());
+        if (macRoute != null && macRoute.assignedTo(expected.projectId())) {
+            var route = BimLwV2ExistingModelAdoptionService.requireMacTarget(
+                macRoute.assess(userId, expected.policySource(), false));
+            source = adoption.adoptForMacPreview(userId, expected, route);
+            target = new BimLwV2SubmissionProperties.SubmissionTarget(
+                route.workerBuildId(), route.converterVersion(), route.configDigest());
+        } else if (temporaryPreview != null && temporaryPreview.isTemporaryProject(expected.projectId())) {
+            var pinned = expected.policySource();
             if (temporaryPreview.assess(userId, pinned, false) != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
                 throw new com.zhuoyu.delivery.shared.exception.BusinessException(
                     "BIM_LW_QUEUE_PAUSED", "临时项目的模型预览准入尚未开放", HttpStatus.CONFLICT);
@@ -109,7 +135,7 @@ public class BimLwV2FileSubmissionService {
             );
         }
         return submitAdopted(
-            userId, source, target, true, "MANUAL_HIGH", "MANUAL", "WEB"
+            userId, source, target, true, "MANUAL_HIGH", "MANUAL", "WEB", retryGuard
         );
     }
 
@@ -162,7 +188,23 @@ public class BimLwV2FileSubmissionService {
         String requestOrigin,
         String eventSource
     ) {
-        Runnable sourcePreparation = sourcePreparation(source);
+        return submitAdopted(userId, source, target, requireApprovedRollout, priorityClass, requestOrigin, eventSource, null);
+    }
+
+    private SubmissionResult submitAdopted(
+        Long userId,
+        BimLwV2ExistingModelAdoptionService.AdoptedModel source,
+        BimLwV2SubmissionProperties.SubmissionTarget target,
+        boolean requireApprovedRollout,
+        String priorityClass,
+        String requestOrigin,
+        String eventSource, MacPredecessor retryGuard
+    ) {
+        Runnable prepare = sourcePreparation(source);
+        Runnable sourcePreparation = retryGuard == null ? prepare : () -> {
+            prepare.run();
+            retryGuard.lockAndVerify().run();
+        };
         String schema = BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION;
         var command = new BimLwV2PublicationRepository.CreateJobCommand(
             jobKey(source, target, schema),
@@ -190,7 +232,8 @@ public class BimLwV2FileSubmissionService {
                 command,
                 sourcePreparation,
                 "user:" + userId,
-                "Collaboration IFC preview requested under approved rollout"
+                retryGuard == null ? "Collaboration IFC preview requested under approved rollout"
+                    : "Selected file retry after Mac configuration change; previous job " + retryGuard.jobId()
             );
             if (admitted.isEmpty()) {
                 throw new com.zhuoyu.delivery.shared.exception.BusinessException(
@@ -254,7 +297,8 @@ public class BimLwV2FileSubmissionService {
     }
 
     private void requireOrdinaryProject(Long projectId) {
-        if (projectId != null && temporaryPreview != null && temporaryPreview.isTemporaryProject(projectId)) {
+        if (projectId != null && ((macRoute != null && macRoute.assignedTo(projectId))
+            || (temporaryPreview != null && temporaryPreview.isTemporaryProject(projectId)))) {
             throw new com.zhuoyu.delivery.shared.exception.BusinessException(
                 "BIM_LW_QUEUE_PAUSED", "临时项目模型仅允许通过固定版本预览准入", HttpStatus.CONFLICT);
         }
@@ -341,6 +385,11 @@ public class BimLwV2FileSubmissionService {
                     "BIM-LW expected source checksum is invalid"
                 );
             }
+        }
+
+        BimLwV2TemporaryPreviewPolicy.Source policySource() {
+            return new BimLwV2TemporaryPreviewPolicy.Source(projectId, fileId, revisionId,
+                sourceRevisionObjectId, sourceObjectVersionId, sourceChecksum, sourceSizeBytes);
         }
 
         boolean matches(BimLwV2ExistingModelAdoptionService.AdoptedModel actual) {

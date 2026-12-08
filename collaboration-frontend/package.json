@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@noble/hashes": "1.8.0",
     "@thatopen/fragments": "3.4.7",
     "@zhuoyu/bim-viewer-runtime": "file:../packages/bim-viewer-runtime",
     "@zhuoyu/platform-contracts": "file:../packages/platform-contracts",

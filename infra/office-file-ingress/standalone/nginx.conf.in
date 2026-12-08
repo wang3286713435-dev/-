@@ -1,0 +1,99 @@
+worker_processes auto;
+pid /tmp/nginx.pid;
+error_log /dev/null crit;
+events { worker_connections 1024; }
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    server_tokens off;
+    access_log off;
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_next_upstream off;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 420s;
+    proxy_send_timeout 420s;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+
+    # Docker Desktop returns both A and AAAA for the host even on an IPv4-only bridge.
+    resolver 127.0.0.11 ipv6=off valid=30s;
+    resolver_timeout 3s;
+    map $http_origin $origin_allowed {
+        default 0;
+        "" 1;
+        "__ORIGIN__" 1;
+    }
+
+    # IP URLs typically have no TLS SNI. Validate the HTTP authority independently.
+    server {
+        listen 8443 ssl default_server;
+        server_name __HOST__;
+        set $office_application host.docker.internal:__API_PORT__;
+        set $temporary_status host.docker.internal:__STATUS_PORT__;
+        if ($http_host != "__AUTHORITY__") { return 421; }
+        if ($origin_allowed = 0) { return 403; }
+        ssl_certificate /run/office/tls/fullchain.pem;
+        ssl_certificate_key /run/office/tls/privkey.pem;
+        root /srv/office/collab;
+        client_max_body_size 0;
+        proxy_set_header Host "__AUTHORITY__";
+        proxy_set_header X-Forwarded-Host "__AUTHORITY__";
+        proxy_set_header X-Forwarded-Port __HTTPS_PORT__;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header CF-Connecting-IP "";
+        proxy_set_header True-Client-IP "";
+        proxy_set_header Connection "";
+
+        location = / { rewrite ^ /index.html last; }
+        location = /index.html {
+            if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+            try_files /index.html =503;
+            sub_filter_once on;
+            sub_filter '</head>' '<meta name="zhuoyu-file-transport" content="office-lan"></head>';
+            add_header Cache-Control 'private, no-store' always;
+            add_header Referrer-Policy no-referrer always;
+            add_header X-Content-Type-Options nosniff always;
+            add_header Content-Security-Policy "frame-ancestors 'self'" always;
+        }
+        location ~ ^/(login|activate|projects|p)(/|$) { rewrite ^ /index.html last; }
+        location /assets/ { try_files $uri =404; }
+        location /zhuoyusmart/ { try_files $uri =404; }
+        location /bim-viewer/ { try_files $uri =404; }
+        location = /bim-viewer.html { try_files $uri =404; }
+        location = /entry-preload.json { try_files $uri =404; }
+        location = /entry-build.json { try_files $uri =404; }
+
+        # All authorization and CSRF headers are original browser values. The
+        # application is explicitly configured for this entrance's exact origin.
+        location ~ ^/api/collaboration/projects/[1-9][0-9]*/files-v2/files/[A-Za-z0-9_-]+/(delivery-download-sessions|(revisions/[A-Za-z0-9_-]+/)?download-decisions)$ {
+            include /etc/office/refresh-client.conf;
+        }
+        location ~ ^/api/collaboration/projects/[1-9][0-9]*/files-v2/files/[A-Za-z0-9_-]+/nas-(preview|download)$ {
+            if ($request_method != GET) { return 405; }
+            include /etc/office/private-stream.conf;
+            proxy_pass http://$office_application;
+        }
+        location ~ ^/api/collaboration/temporary-workspaces/[1-9][0-9]*/objectification-status$ {
+            if ($request_method != GET) { return 405; }
+            proxy_pass http://$temporary_status;
+        }
+        location ~ ^/api/collaboration/(asset-content/|projects/[1-9][0-9]*/files-v2/zip-content/) {
+            if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+            include /etc/office/private-stream.conf;
+            proxy_pass http://$office_application;
+        }
+        location /api/collaboration/ { proxy_pass http://$office_application; }
+        location @unexpected_redirect { return 502; }
+        location / { return 404; }
+    }
+}

@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.integration.collaboration;
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileAccessTargetGateway;
 import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.datasteward.nas.initialization.CurrentNasFileEligibility;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -41,6 +42,21 @@ public class DataHubUnifiedFileAccessTargetGatewayAdapter
         Workspace workspace = requireWorkspace(projectId);
         String assetUuid = requireAssetUuid(fileId, workspace);
         return resolveCurrent(projectId, fileId, assetUuid, workspace);
+    }
+
+    public long resolveRegisteredNasFile(Long projectId, String fileId) {
+        Workspace workspace = requireWorkspace(projectId);
+        String assetUuid = requireAssetUuid(fileId, workspace);
+        List<Long> rows = jdbcTemplate.queryForList(
+            "SELECT f.id FROM data_file_resources f WHERE " + ACTIVE_FILE
+                + " AND (" + CurrentNasFileEligibility.SQL + ") LIMIT 2",
+            new MapSqlParameterSource("projectId", projectId).addValue("assetUuid", assetUuid),
+            Long.class
+        );
+        if (rows.size() != 1 || !positive(rows.getFirst())) {
+            throw resourceNotFound();
+        }
+        return rows.getFirst();
     }
 
     @Override

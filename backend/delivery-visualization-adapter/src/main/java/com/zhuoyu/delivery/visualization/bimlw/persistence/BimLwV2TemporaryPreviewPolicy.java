@@ -126,7 +126,7 @@ public class BimLwV2TemporaryPreviewPolicy {
                 row.getString("desired_converter_version"), row.getString("desired_config_hash"));
         List<JobAuthority> rows = jdbc.query(sql, parameters, mapper);
         if (rows.size()!=1) return Decision.SOURCE_CHANGED;
-        JobAuthority job = rows.getFirst();
+        JobAuthority job = rows.get(0);
         if (!matchesRuntime(job.source().projectId(), job.workerBuildId(), job.converterVersion(), job.configDigest())) {
             return Decision.SOURCE_CHANGED;
         }
@@ -160,7 +160,7 @@ public class BimLwV2TemporaryPreviewPolicy {
         var parameters = new MapSqlParameterSource("jobId", jobId).addValue("attemptId", attemptId);
         List<String> nodes = jdbc.queryForList(sql, parameters, String.class);
         if (nodes.size()!=1) return Decision.FORBIDDEN;
-        Decision decision = assessJob(jobId, nodes.getFirst(), false, locking);
+        Decision decision = assessJob(jobId, nodes.get(0), false, locking);
         if (decision == Decision.ALLOWED && locking
             && !nodes.equals(jdbc.queryForList(sql + " FOR SHARE OF binding, node, attempt", parameters, String.class))) return Decision.FORBIDDEN;
         return decision;
@@ -188,12 +188,29 @@ public class BimLwV2TemporaryPreviewPolicy {
 
     private Decision assessPinned(long userId, Source source,
         BimLwV2TemporaryPreviewProperties.Scope scope, boolean locking, boolean newIntake) {
-        if (scope.projectId() != source.projectId()) return Decision.PAUSED;
-        if (!matches(scope, source)) return Decision.SOURCE_CHANGED;
+        Source pinned = new Source(scope.projectId(), scope.fileId(), scope.revisionId(), scope.revisionObjectId(),
+            scope.objectVersionId(), scope.sourceChecksum(), scope.sourceSizeBytes());
+        Decision authority = assessPinnedProjectSource(userId, source, pinned, scope.cohortKey(), locking, null);
+        return authority == Decision.ALLOWED ? assessPinnedWindowsNode(scope.nodeHandle(), locking, newIntake) : authority;
+    }
+
+    Decision assessMacCandidateSource(long userId, BimLwV2TemporaryMacAuthority.SourcePin source, String cohortKey) {
+        return assessMacCandidateSource(userId, source, cohortKey, true);
+    }
+
+    Decision assessMacCandidateSource(long userId, BimLwV2TemporaryMacAuthority.SourcePin source, String cohortKey,
+        boolean locking) {
+        return assessPinnedProjectSource(userId, source.source(), source.source(), cohortKey, locking, source);
+    }
+
+    private Decision assessPinnedProjectSource(long userId, Source source, Source pinned, String cohortKey,
+        boolean locking, BimLwV2TemporaryMacAuthority.SourcePin physical) {
+        if (pinned.projectId() != source.projectId()) return Decision.PAUSED;
+        if (!pinned.equals(source)) return Decision.SOURCE_CHANGED;
         if (locking && !TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Temporary preview authority requires the caller transaction");
         }
-        var parameters = parameters(userId, source, scope);
+        var parameters = parameters(userId, source, cohortKey);
         if (locking) {
             Decision workspace = lockWorkspace(source.projectId(), parameters);
             if (workspace != Decision.ALLOWED) return workspace;
@@ -227,7 +244,15 @@ public class BimLwV2TemporaryPreviewPolicy {
             WHERE cohort.cohort_key=:cohortKey AND cohort.status='APPROVED'
               AND project.project_id=:projectId AND project.status='ALLOWED'
             """, parameters, locking)) return Decision.PAUSED;
-        if (!one(SOURCE_SQL, parameters, locking)) return Decision.SOURCE_CHANGED;
+        String sourceSql = SOURCE_SQL;
+        if (physical != null) {
+            sourceSql += " AND object.id=:storageObjectId AND BINARY object.exact_source_pin=BINARY :physicalVersion";
+            parameters.addValue("storageObjectId", physical.storageObjectId()).addValue("physicalVersion", physical.physicalVersion());
+        }
+        return one(sourceSql, parameters, locking) ? Decision.ALLOWED : Decision.SOURCE_CHANGED;
+    }
+
+    private Decision assessPinnedWindowsNode(String nodeHandle, boolean locking, boolean newIntake) {
         String nodeSql = """
             SELECT node.id FROM visualization_bim_worker_nodes node
             JOIN visualization_bim_worker_node_certificates certificate ON certificate.node_id=node.id
@@ -240,7 +265,7 @@ public class BimLwV2TemporaryPreviewPolicy {
               AND node.status='ACTIVE' AND node.last_seen_at IS NOT NULL
               AND node.last_seen_at >= TIMESTAMPADD(SECOND,-30,UTC_TIMESTAMP(6))
             """ : " AND node.status IN ('ACTIVE','PAUSED')");
-        if (!one(nodeSql, parameters, locking)) return Decision.WORKER_UNAVAILABLE;
+        if (!one(nodeSql, new MapSqlParameterSource("nodeHandle", nodeHandle), locking)) return Decision.WORKER_UNAVAILABLE;
         return Decision.ALLOWED;
     }
 
@@ -256,24 +281,13 @@ public class BimLwV2TemporaryPreviewPolicy {
     }
 
     private static MapSqlParameterSource parameters(
-        long userId, Source source, BimLwV2TemporaryPreviewProperties.Scope scope
+        long userId, Source source, String cohortKey
     ) {
         return new MapSqlParameterSource("userId", userId)
             .addValue("projectId", source.projectId()).addValue("fileId", source.fileId())
             .addValue("revisionId", source.revisionId()).addValue("revisionObjectId", source.revisionObjectId())
             .addValue("objectVersionId", source.objectVersionId()).addValue("checksum", source.checksum())
-            .addValue("sizeBytes", source.sizeBytes()).addValue("nodeHandle", scope.nodeHandle())
-            .addValue("cohortKey", scope.cohortKey());
-    }
-
-    private static boolean matches(BimLwV2TemporaryPreviewProperties.Scope scope, Source source) {
-        return scope.projectId() == source.projectId()
-            && scope.fileId() == source.fileId()
-            && scope.revisionId() == source.revisionId()
-            && scope.revisionObjectId() == source.revisionObjectId()
-            && scope.objectVersionId() == source.objectVersionId()
-            && scope.sourceChecksum().equals(source.checksum())
-            && scope.sourceSizeBytes() == source.sizeBytes();
+            .addValue("sizeBytes", source.sizeBytes()).addValue("cohortKey", cohortKey);
     }
 
     public enum Decision { ALLOWED, PAUSED, FORBIDDEN, SOURCE_CHANGED, WORKER_UNAVAILABLE }

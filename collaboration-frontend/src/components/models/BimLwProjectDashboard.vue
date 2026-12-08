@@ -60,6 +60,9 @@
             </td>
             <td><span class="bim-lw-dashboard__format">{{ item.sourceFormat }}</span></td>
             <td>
+              <span v-if="item.state === 'QUEUED' && item.queuePosition" class="bim-lw-dashboard__state">
+                队列第 {{ item.queuePosition }} 位
+              </span>
               <BimProgressStrip
                 v-if="item.state === 'QUEUED' || item.state === 'RUNNING'"
                 :progress="item"
@@ -70,23 +73,24 @@
             </td>
             <td>
               <button
-                v-if="can(item, 'VIEW_MODEL')"
+                v-if="item.state === 'READY' && can(item, 'VIEW_MODEL')"
                 type="button"
                 class="secondary-button"
                 @click.stop="$emit('open', item)"
               >打开预览</button>
               <button
-                v-else-if="can(item, 'SUBMIT_LIGHTWEIGHT')"
+                v-else-if="item.state === 'NOT_LIGHTWEIGHTED' && item.sourceRevisionId && can(item, 'SUBMIT_LIGHTWEIGHT')"
                 type="button"
                 class="secondary-button"
                 @click.stop="$emit('submit', item)"
               >加入队列</button>
               <button
-                v-else-if="can(item, 'RETRY_LIGHTWEIGHT')"
+                v-else-if="item.state === 'FAILED' && item.sourceRevisionId && item.jobId && can(item, 'RETRY_LIGHTWEIGHT')"
                 type="button"
                 class="secondary-button"
                 @click.stop="$emit('retry', item)"
               >重新轻量化</button>
+              <span v-else-if="item.state === 'FAILED' && !item.failureSummary">请在项目文件中查看原文件。</span>
             </td>
           </tr>
         </tbody>
@@ -155,7 +159,8 @@ function can(
 }
 
 function canActivate(item: BimLwProjectItemView): boolean {
-  return can(item, 'VIEW_MODEL') || can(item, 'SUBMIT_LIGHTWEIGHT');
+  return (item.state === 'READY' && can(item, 'VIEW_MODEL'))
+    || (item.state === 'NOT_LIGHTWEIGHTED' && Boolean(item.sourceRevisionId) && can(item, 'SUBMIT_LIGHTWEIGHT'));
 }
 </script>
 

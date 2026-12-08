@@ -1,3 +1,4 @@
+import { uploadChecksum } from '@/lib/upload-checksum';
 import type { UnifiedFileUploadEntry } from '@zhuoyu/platform-contracts';
 
 import type { UnifiedFileCommandPort } from '@/api/unified-file-command-port';
@@ -24,7 +25,7 @@ export class UnifiedFileVersionUploadController {
     private readonly port: UnifiedFileCommandPort,
     options: VersionUploadOptions = {}
   ) {
-    this.hashBlob = options.hashBlob ?? sha256;
+    this.hashBlob = options.hashBlob ?? uploadChecksum;
     this.createIdempotencyKey = options.createIdempotencyKey ?? randomKey;
     this.wait = options.wait ?? ((milliseconds) => new Promise((resolve) => {
       window.setTimeout(resolve, milliseconds);
@@ -156,13 +157,6 @@ export class UnifiedFileVersionUploadController {
   private isCurrent(generation: number): boolean {
     return generation === this.generation;
   }
-}
-
-async function sha256(blob: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 function randomKey(): string {

@@ -1,12 +1,14 @@
 package com.zhuoyu.delivery.datasteward.nas.initialization;
 
 import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Cancellation stops future ticks; the child permit lasts until the actual callback exits. */
 final class NasIntakeLeaseHeartbeat implements AutoCloseable {
@@ -15,7 +17,9 @@ final class NasIntakeLeaseHeartbeat implements AutoCloseable {
     private final FileWorkGate.Permit permit;
     private final Runnable action;
     private final ScheduledFuture<?> task;
-    private final AtomicBoolean live = new AtomicBoolean(true);
+    static final String RENEWAL_TIMEOUT = "NAS_INTAKE_LEASE_RENEWAL_TIMEOUT";
+    private static final String LEASE_LOST = "NAS_INITIALIZATION_LEASE_LOST";
+    private final AtomicReference<String> stopCode = new AtomicReference<>();
     private boolean closed;
     private int inFlight;
 
@@ -33,20 +37,35 @@ final class NasIntakeLeaseHeartbeat implements AutoCloseable {
 
     private void tick() {
         synchronized (lifecycle) {
-            if (closed || !live.get()) return;
+            if (closed || stopCode.get() != null) return;
             inFlight++;
         }
         try (var binding = gate.bind(permit)) { action.run(); }
-        catch (RuntimeException failed) { live.set(false); }
-        catch (Error failed) { live.set(false); throw failed; }
+        catch (RuntimeException failed) {
+            stopCode.set(failed instanceof BusinessException business && RENEWAL_TIMEOUT.equals(business.getCode())
+                ? RENEWAL_TIMEOUT : LEASE_LOST);
+        }
+        catch (Error failed) { stopCode.set(LEASE_LOST); throw failed; }
         finally {
             synchronized (lifecycle) { inFlight--; lifecycle.notifyAll(); }
         }
     }
 
     void requireLive() {
-        if (!live.get() || Thread.currentThread().isInterrupted())
-            throw NasInitializationRepository.conflict("NAS_INITIALIZATION_LEASE_LOST");
+        if (Thread.currentThread().isInterrupted()) throw NasInitializationRepository.conflict(LEASE_LOST);
+        String code = stopCode.get();
+        if (code != null) throw NasInitializationRepository.conflict(code);
+    }
+
+    <T> T prepareForPublication(Callable<T> preparation) throws Exception {
+        T result;
+        try (var heartbeat = this) {
+            heartbeat.requireLive();
+            result = preparation.call();
+        }
+        // close() joins any in-flight renewal. An unconfirmed result never reaches the publisher.
+        requireLive();
+        return result;
     }
 
     @Override public void close() {

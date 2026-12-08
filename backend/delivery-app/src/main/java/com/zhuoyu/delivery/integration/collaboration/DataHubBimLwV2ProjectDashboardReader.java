@@ -355,7 +355,7 @@ public class DataHubBimLwV2ProjectDashboardReader {
             active && text(row, "detail_phase") != null
                 ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(text(row, "failure_code")) : null,
-            failed ? (temporary ? "模型轻量化失败，当前暂不支持重试" : "模型轻量化失败，可在确认来源版本后重试") : null,
+            failed ? (temporary ? "模型轻量化失败，请打开原模型文件查看可用操作。" : "模型轻量化失败，可在确认来源版本后重试") : null,
             allowedActions(state, temporary && !intakeAllowed && state != ProjectBimLwItemState.READY
                 ? Set.of() : grantedActions, temporary),
             queuePosition,

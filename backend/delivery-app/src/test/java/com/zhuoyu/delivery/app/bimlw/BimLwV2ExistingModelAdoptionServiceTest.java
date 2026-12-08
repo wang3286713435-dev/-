@@ -41,6 +41,25 @@ class BimLwV2ExistingModelAdoptionServiceTest {
 
     private BimLwV2ExistingModelAdoptionService service;
 
+    @Test
+    void changedMacAdmissionBetweenSelectionAndAdoptionCannotAlterModelLedger() {
+        var route = org.mockito.Mockito.mock(com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            PROJECT_ID, FILE_ID, 901, 902, OBJECT_VERSION_ID, CHECKSUM, 34_639_036);
+        var chosen = new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.Target(
+            "sha256:" + "a".repeat(64), "mac-v1", "b".repeat(64), 71, 2);
+        var changed = new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.Target(
+            chosen.workerBuildId(), chosen.converterVersion(), chosen.configDigest(), 71, 3);
+        when(route.assignedTo(PROJECT_ID)).thenReturn(true);
+        when(route.assess(USER_ID, expected.policySource(), true)).thenReturn(
+            new com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute.Assessment(
+                com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED, changed));
+        assertThatThrownBy(() -> service.adoptForMacPreview(USER_ID, expected, chosen)).isInstanceOfSatisfying(
+            BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
+        org.mockito.Mockito.verifyNoInteractions(files, models, revisions, revisionObjects);
+    }
+
     @BeforeEach
     void setUp() {
         service = new BimLwV2ExistingModelAdoptionService(

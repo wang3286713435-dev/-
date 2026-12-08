@@ -225,6 +225,7 @@ class ResumableUploadLedgerCommitServiceTest {
             .thenReturn(directory());
         when(files.findActiveFileByDirectoryAndName(PROJECT_ID, DIRECTORY_ID, "document.pdf"))
             .thenReturn(Optional.of(existingFile()));
+        when(files.findFileForUpdate(PROJECT_ID, 61L)).thenReturn(Optional.of(existingFile()));
         when(files.insertActiveObjectVersion(eq(61L), eq(701L), eq("PENDING"), any(), eq(USER_ID)))
             .thenReturn(212L);
         when(revisions.finalizeRevision(any())).thenReturn(revision(412L, 61L, 2, "V2"));
@@ -241,6 +242,51 @@ class ResumableUploadLedgerCommitServiceTest {
         verify(authorization).requireAllowed(
             USER_ID, PROJECT_ID, FileAction.UPLOAD_VERSION.permissionCode(), "PROJECT"
         );
+        var ordered = org.mockito.Mockito.inOrder(files, revisions);
+        ordered.verify(files).findFileForUpdate(PROJECT_ID, 61L);
+        ordered.verify(files).insertActiveObjectVersion(eq(61L), eq(701L), eq("PENDING"), any(), eq(USER_ID));
+        ordered.verify(revisions).finalizeRevision(any());
+    }
+
+    @Test
+    void concurrentVersionBumpAfterNameLookupRejectsBeforeAnyRevisionWrite() {
+        assertLockedVersionTargetRejected(44L, "document.pdf", 1L, true);
+    }
+
+    @Test
+    void concurrentMoveOrRenameAfterNameLookupRejectsBeforeAnyRevisionWrite() {
+        assertLockedVersionTargetRejected(45L, "document.pdf", 0L, true);
+        assertLockedVersionTargetRejected(44L, "renamed.pdf", 0L, true);
+    }
+
+    @Test
+    void sameNameReplacementNeverBecomesTheSelectedVersionTarget() {
+        assertLockedVersionTargetRejected(44L, "document.pdf", 0L, false);
+    }
+
+    private void assertLockedVersionTargetRejected(long dir, String name, long rowVersion, boolean sameIdentity) {
+        Instant now = Instant.parse("2026-08-09T12:00:00Z");
+        when(uploads.claimForCommit(PROJECT_ID, USER_ID, SESSION_ID, ENTRY_ID, now))
+            .thenReturn(explicitVersionClaim());
+        when(directoryResolver.resolveTargetDirectory(PROJECT_ID, DIRECTORY_ID, null, "document.pdf", USER_ID))
+            .thenReturn(directory());
+        var replacement = mock(ControlledNasRepository.FileRecord.class);
+        when(replacement.id()).thenReturn(62L);
+        when(files.findActiveFileByDirectoryAndName(PROJECT_ID, DIRECTORY_ID, "document.pdf"))
+            .thenReturn(Optional.of(sameIdentity ? existingFile() : replacement));
+        var locked = mock(ControlledNasRepository.FileRecord.class);
+        when(locked.id()).thenReturn(61L);
+        when(locked.logicalDirectoryId()).thenReturn(dir);
+        when(locked.originalName()).thenReturn(name);
+        when(locked.fileKind()).thenReturn("DOCUMENT");
+        when(locked.rowVersion()).thenReturn(rowVersion);
+        when(files.findFileForUpdate(PROJECT_ID, 61L)).thenReturn(Optional.of(locked));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.commit(
+            new ResumableUploadLedgerCommitService.CommitCommand(USER_ID, PROJECT_ID, SESSION_ID, ENTRY_ID, now)))
+            .isInstanceOfSatisfying(com.zhuoyu.delivery.shared.exception.BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo("FILE_VERSION_UPLOAD_TARGET_CHANGED"));
+        org.mockito.Mockito.verifyNoInteractions(revisions);
+        verify(files, org.mockito.Mockito.never()).insertActiveObjectVersion(any(), any(), any(), any(), any());
     }
 
     @Test

@@ -13,6 +13,7 @@ export const FRAGMENTS_PROBE_SCHEMA = "bim-lw-fragments-probe/1" as const;
 export const MAX_FRAGMENTS_PROBE_BYTES = 768 * 1024 * 1024;
 export const MAX_FRAGMENTS_PROBE_RESULT_BYTES = 128 * 1024 * 1024;
 export const MAX_FRAGMENTS_PROBE_COMPONENTS = 1_000_000;
+const MAX_METADATA_VALUES = 8_000_000;
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const WORKER_BUILD_ID = /^sha256:[a-f0-9]{64}$/;
@@ -226,35 +227,31 @@ function sensitiveMetadataString(value: string): boolean {
 }
 
 function assertMetadataSafe(value: unknown): void {
-  const pending: Array<{ key: string | null; value: unknown }> = [
-    { key: null, value },
-  ];
+  // Keep one cursor per nesting level so wide property arrays do not fill the heap.
+  type Entry = [string | number, unknown];
+  const pending: Iterator<Entry>[] = [[[0, value] as Entry].values()];
   let visited = 0;
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (!current) break;
+  for (let cursor = pending.at(-1); cursor; cursor = pending.at(-1)) {
+    const current = cursor.next();
+    if (current.done) {
+      pending.pop();
+      continue;
+    }
     visited += 1;
-    if (visited > 4_000_000) fail("FRAGMENTS_PROBE_METADATA_INVALID");
+    if (visited > MAX_METADATA_VALUES) fail("FRAGMENTS_PROBE_METADATA_LIMIT_EXCEEDED");
+    const [key, entry] = current.value;
     if (
-      current.key !== null
-      && SENSITIVE_METADATA_KEYS.has(normalizedMetadataKey(current.key))
+      typeof key === "string"
+      && SENSITIVE_METADATA_KEYS.has(normalizedMetadataKey(key))
     ) {
       fail("FRAGMENTS_PROBE_METADATA_INVALID");
     }
-    if (typeof current.value === "string") {
-      if (sensitiveMetadataString(current.value)) {
-        fail("FRAGMENTS_PROBE_METADATA_INVALID");
-      }
-      continue;
-    }
-    if (Array.isArray(current.value)) {
-      for (const entry of current.value) pending.push({ key: null, value: entry });
-      continue;
-    }
-    if (current.value !== null && typeof current.value === "object") {
-      for (const [key, entry] of Object.entries(current.value)) {
-        pending.push({ key, value: entry });
-      }
+    if (typeof entry === "string" && sensitiveMetadataString(entry)) {
+      fail("FRAGMENTS_PROBE_METADATA_INVALID");
+    } else if (Array.isArray(entry)) {
+      pending.push(entry.entries());
+    } else if (entry !== null && typeof entry === "object") {
+      pending.push(Object.entries(entry).values());
     }
   }
 }

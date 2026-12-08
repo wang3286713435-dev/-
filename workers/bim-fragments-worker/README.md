@@ -49,6 +49,11 @@ pnpm candidate \
 `--output` must not exist. Publishing uses a sibling lock plus staging
 directory and one atomic rename.
 
+The Mac worker passes `--properties-encoding compact` to write the complete
+property table without indentation. The manifest records this choice as
+`COMPACT_SORTED_V1` in the conversion configuration. Omitting the option
+preserves the original encoding and configuration hash.
+
 ## Fixed output
 
 The output directory contains exactly:

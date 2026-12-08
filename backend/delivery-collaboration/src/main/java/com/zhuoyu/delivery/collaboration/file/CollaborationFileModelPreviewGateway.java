@@ -14,22 +14,28 @@ public interface CollaborationFileModelPreviewGateway {
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     );
 
     FileModelPreviewResult status(
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     );
 
     FileModelPreviewResult retry(
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     );
+
+    FileModelPreviewResult retry(long userId, long projectId, String fileId, Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId, String expectedJobId);
 
     ProjectBimLwDashboard dashboard(
         long userId,
@@ -45,7 +51,8 @@ public interface CollaborationFileModelPreviewGateway {
         long projectId,
         String fileId,
         Set<ModelPreviewAction> actions,
-        String idempotencyKey
+        String idempotencyKey,
+        String expectedSourceRevisionId
     );
 
     AutomationPolicyView updateProjectPolicy(

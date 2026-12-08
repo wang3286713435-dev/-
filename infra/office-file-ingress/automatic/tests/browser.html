@@ -1,0 +1,55 @@
+<!doctype html><meta charset="utf-8"><title>Office file gateway fixture</title>
+<script type="module">
+const checks = {};
+const expected = new URL(location.href).searchParams.get("mode");
+const gateway = "https://files-lan.zhuoyusmart.top";
+const marker = "/.well-known/datahub-file-route";
+const collabPath = "/api/collaboration/asset-content/granted";
+const nasPath = "/api/collaboration/office-file-content/granted";
+const dataHubPath = "/api/data-steward/assets/file-access/" + "0123456789abcdef".repeat(2);
+const path = location.hostname.startsWith("datahub.") ? dataHubPath : collabPath;
+const get = (path, init={}) => fetch(gateway + path, {credentials:"omit", mode:"cors", ...init});
+try {
+  let inOffice = false;
+  try {
+    const probe = await get(marker);
+    inOffice = probe.status === 204 && probe.headers.get("X-Zhuoyu-File-Route") === "office-v1";
+  } catch { /* No office route or an unapproved origin. */ }
+  checks["marker classification"] = inOffice === (expected === "inside");
+  if (inOffice) {
+    const read = await get(path, {headers:{Range:"bytes=10-23", "If-Range":'"v1"'}});
+    const data = new Uint8Array(await read.arrayBuffer());
+    checks["CORS range bytes"] = read.status === 206 && read.headers.get("Content-Range") === "bytes 10-23/1024" &&
+      data.length === 14 && data.every((v,i) => v === 10+i);
+    checks["Chinese filename"] = decodeURIComponent(read.headers.get("Content-Disposition")).endsWith("调研.docx");
+    checks["exposed response metadata"] = read.headers.get("Content-Length") === "14" && read.headers.get("ETag") === '"v1"' &&
+      read.headers.get("Accept-Ranges") === "bytes" && !!read.headers.get("Last-Modified") && !read.headers.has("Set-Cookie");
+    const other = path === dataHubPath ? collabPath : dataHubPath;
+    checks["cross-platform authorization"] = (await get(other)).status === 403;
+    if (path === collabPath) {
+      const uploadProbe = await get('/.well-known/datahub-upload-route');
+      const chunk = new TextEncoder().encode('项目文件分片');
+      const digest = await crypto.subtle.digest('SHA-256',chunk);
+      const hex = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,'0')).join('');
+      const receipt = await get('/api/office-upload/v1/projects/7/uploads/upload_test1/entries/1/parts/1',
+        {method:'PUT',headers:{'Content-Type':'application/octet-stream','X-Upload-Part-Checksum':hex,
+          'X-Zhuoyu-Upload-Grant':'fixture-only'},body:chunk});
+      checks["credentialless browser upload"] = uploadProbe.status === 204 &&
+        uploadProbe.headers.get('X-Zhuoyu-File-Route') === 'office-upload-v1' && receipt.ok &&
+        (await receipt.json()).data.receivedBytes === chunk.length;
+      checks["Office ticket bytes"] = (await get(nasPath)).status === 200;
+      const denied = await get(collabPath.replace("granted","forbidden"));
+      checks["readable denial"] = denied.status === 403 && (await denied.json()).code === "FIXTURE_403";
+    }
+  } else if (expected === "outside") {
+    checks["original path available"] = (await (await fetch("/existing-public-download")).text()) === "fixture outside route";
+  } else {
+    try { await get(collabPath); checks["foreign origin blocked"] = false; }
+    catch { checks["foreign origin blocked"] = true; }
+  }
+} catch (error) {
+  checks["unexpected error"] = String(error);
+} finally {
+  await fetch("/results", {method:"POST", body:JSON.stringify(checks)});
+}
+</script>

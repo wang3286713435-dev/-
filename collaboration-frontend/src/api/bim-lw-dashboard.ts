@@ -111,6 +111,7 @@ function validateItem(item: ProjectBimLwItem): void {
     || !validOptionalString(item.phase)
     || !validOptionalString(item.failureCode)
     || !validOptionalString(item.failureSummary)
+    || !validOptionalInteger(item.queuePosition, 1)
     || !validOptionalInteger(item.progressBasisPoints, 0, 10_000)
     || !validOptionalInteger(item.completedUnits, 0)
     || !validOptionalInteger(item.totalUnits, 1)

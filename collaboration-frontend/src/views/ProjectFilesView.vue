@@ -57,6 +57,7 @@
       <UnifiedProjectFilesCandidate
         v-else-if="pageState === 'ready' && workspaceSession"
         :workspace="workspaceSession"
+        :can-view-model="hasProjectPermission(context?.permissions, 'BIM', 'VIEW')"
         @session-invalid="expireCurrentWorkspace($event)"
         @open-model-preview="openModelPreview"
       />
@@ -111,11 +112,21 @@ function expireCurrentWorkspace(message: string): void {
   pageState.value = 'expired';
 }
 
-function openModelPreview(fileId: string): void {
-  void router.push({
-    name: 'project-file-model-preview',
-    params: { projectId: projectId.value, fileId }
-  });
+let openingFileModel = false;
+
+async function openModelPreview(fileId: string, expectedSourceRevisionId: string): Promise<void> {
+  if (openingFileModel || !expectedSourceRevisionId || !canViewFiles.value
+    || !hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW')) return;
+  openingFileModel = true;
+  try {
+    await router.push({
+      name: 'project-file-model-preview',
+      params: { projectId: projectId.value, fileId },
+      query: { expectedSourceRevisionId }
+    });
+  } finally {
+    openingFileModel = false;
+  }
 }
 </script>
 

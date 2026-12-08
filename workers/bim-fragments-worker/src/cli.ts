@@ -22,6 +22,7 @@ interface CandidateCliArguments {
   workerBuildId: string;
   ifcImageDigest: string;
   modelId: string;
+  propertiesEncoding?: "COMPACT_SORTED_V1";
 }
 
 export interface CandidateCliResult {
@@ -80,6 +81,7 @@ const ARGUMENT_NAMES: ReadonlyMap<string, keyof CandidateCliArguments> = new Map
   ["--worker-build-id", "workerBuildId"],
   ["--ifc-image-digest", "ifcImageDigest"],
   ["--model-id", "modelId"],
+  ["--properties-encoding", "propertiesEncoding"],
 ] as const);
 
 function parseArguments(argv: readonly string[]): CandidateCliArguments {
@@ -105,6 +107,7 @@ function parseArguments(argv: readonly string[]): CandidateCliArguments {
   const workerBuildId = values.get("workerBuildId");
   const ifcImageDigest = values.get("ifcImageDigest");
   const modelId = values.get("modelId");
+  const propertiesEncoding = values.get("propertiesEncoding");
   if (
     inputPath === undefined
     || evidenceDirectory === undefined
@@ -116,6 +119,7 @@ function parseArguments(argv: readonly string[]): CandidateCliArguments {
     || modelId === undefined
     || modelId.trim().length === 0
     || modelId.length > 160
+    || (propertiesEncoding !== undefined && propertiesEncoding !== "compact")
   ) {
     throw new CandidateCliFailure("WORKER_INPUT_REJECTED");
   }
@@ -126,6 +130,9 @@ function parseArguments(argv: readonly string[]): CandidateCliArguments {
     workerBuildId,
     ifcImageDigest,
     modelId,
+    ...(propertiesEncoding === "compact"
+      ? { propertiesEncoding: "COMPACT_SORTED_V1" as const }
+      : {}),
   };
 }
 
@@ -180,6 +187,9 @@ export async function runCandidateCli(
     modelId: argumentsValue.modelId,
     workerBuildId: argumentsValue.workerBuildId,
     ifcImageDigest: argumentsValue.ifcImageDigest,
+    ...(argumentsValue.propertiesEncoding === undefined
+      ? {}
+      : { propertiesEncoding: argumentsValue.propertiesEncoding }),
     ...evidence,
   });
   const manifestPath = await publishCandidateArtifactSet(

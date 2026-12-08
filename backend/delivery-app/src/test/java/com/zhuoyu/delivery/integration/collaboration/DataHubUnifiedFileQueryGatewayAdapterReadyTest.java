@@ -78,7 +78,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             .thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlSeen.add(sql);
-                return sql.contains("data_asset_project_path_mappings")
+                return sql.contains("FROM data_asset_project_path_mappings mapping")
                     ? List.of("/nas/P-503")
                     : List.of();
             });
@@ -89,7 +89,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            if (sql.contains("NOT EXISTS")) {
+            if (sql.contains("SELECT NOT EXISTS")) {
                 return Boolean.TRUE;
             }
             if (sql.contains("FROM data_nas_directory_records")) {
@@ -106,9 +106,9 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         assertThat(page.items()).extracting(UnifiedFileDtos.BrowserEntry::name)
             .containsExactly("设计资料");
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
         assertThat(sqlSeen).as("READY reads must trust the O(1) workspace sentinel")
-            .noneMatch(sql -> sql.contains("NOT EXISTS")
+            .noneMatch(sql -> sql.contains("SELECT NOT EXISTS")
                 || sql.contains("LEFT JOIN data_nas_directory_records bound_directory"));
         assertThat(sqlSeen.stream()
             .filter(sql -> sql.contains("FROM data_nas_directory_records d"))
@@ -194,7 +194,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            if (sql.contains("NOT EXISTS")) {
+            if (sql.contains("SELECT NOT EXISTS")) {
                 return Boolean.TRUE;
             }
             if (sql.contains("FROM data_nas_directory_records")) {
@@ -490,7 +490,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             .thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlSeen.add(sql);
-                return sql.contains("data_asset_project_path_mappings")
+                return sql.contains("FROM data_asset_project_path_mappings mapping")
                     ? List.of("/nas/P-503")
                     : List.of();
             });
@@ -501,7 +501,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            if (sql.contains("NOT EXISTS")) {
+            if (sql.contains("SELECT NOT EXISTS")) {
                 return Boolean.TRUE;
             }
             if (sql.contains("FROM data_nas_directory_records")) {
@@ -531,7 +531,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             .contains("d.directory_identity_digest = :directoryDigest")
             .doesNotContain("SHA2("));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains(
             "ORDER BY d.root_node DESC, d.relative_path ASC"
         ));
@@ -566,7 +566,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            return sql.contains("NOT EXISTS") ? Boolean.TRUE : 0L;
+            return sql.contains("SELECT NOT EXISTS") ? Boolean.TRUE : 0L;
         });
 
         DataHubUnifiedFileQueryGatewayAdapter adapter =
@@ -583,7 +583,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             "ORDER BY d.root_node DESC, d.relative_path ASC"
         ));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
     }
 
     @Test
@@ -630,7 +630,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         ).root(PROJECT_ID, 20, null);
 
         assertThat(page.items()).isEmpty();
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("NOT EXISTS")
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT NOT EXISTS")
             || sql.contains("LEFT JOIN data_nas_directory_records bound_directory"));
         assertThat(sqlSeen).anyMatch(sql -> sql.contains(
             "ORDER BY d.root_node DESC, d.relative_path ASC"
@@ -681,7 +681,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         ).root(PROJECT_ID, 20, null);
 
         assertThat(page.items()).isEmpty();
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("NOT EXISTS")
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT NOT EXISTS")
             || sql.contains("projection_directory.directory_identity_digest IS NULL"));
         assertThat(sqlSeen).anyMatch(sql -> sql.contains(
             "ORDER BY d.root_node DESC, d.relative_path ASC"
@@ -786,7 +786,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            if (sql.contains("NOT EXISTS")) {
+            if (sql.contains("SELECT NOT EXISTS")) {
                 return Boolean.TRUE;
             }
             if (sql.contains("FROM data_nas_directory_records")) {
@@ -820,7 +820,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             "ORDER BY d.root_node DESC, d.relative_path ASC"
         ));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
     }
 
     @Test
@@ -1059,7 +1059,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            return sql.contains("NOT EXISTS") ? Boolean.TRUE : 1L;
+            return sql.contains("SELECT NOT EXISTS") ? Boolean.TRUE : 1L;
         });
 
         UnifiedFileDtos.BrowserPage page = new DataHubUnifiedFileQueryGatewayAdapter(jdbc, codec)
@@ -1098,7 +1098,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             "ORDER BY d.root_node DESC, d.relative_path ASC"
         ));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains(
             "d.display_name LIKE :directorySearchPattern"
                 + " ESCAPE '!'\nORDER BY"
@@ -1134,6 +1134,58 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             com.zhuoyu.delivery.shared.contract.file.FileSearchMatchType.OPAQUE_FILE_ID,
             opaque
         );
+    }
+
+    @Test
+    void chinesePrefixSearchFindsCurrentRegisteredOfficeWithoutARevision() throws Exception {
+        String prefix = "智能楼宇专用物联网架构有哪几";
+        String name = prefix + "种.docx";
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        var workspace = workspaceRow("READY");
+        when(workspace.getLong("project_id")).thenReturn(842L);
+        var root = directoryRow(11L, null, "", "C塔", true);
+        var folder = directoryRow(12L, 11L, "调研", "调研", false);
+        var file = fileRow(145438L, 12L, name, "调研/" + name);
+        when(file.getLong("project_id")).thenReturn(842L);
+        when(file.getBoolean("nas_read_only")).thenReturn(true);
+        var nullRevision = new java.util.concurrent.atomic.AtomicBoolean();
+        when(file.getLong("current_revision_id")).thenAnswer(call -> { nullRevision.set(true); return 0L; });
+        when(file.wasNull()).thenAnswer(call -> nullRevision.getAndSet(false));
+        when(jdbc.query(anyString(), any(MapSqlParameterSource.class), any(RowMapper.class))).thenAnswer(call -> {
+            String sql = call.getArgument(0);
+            MapSqlParameterSource params = call.getArgument(1);
+            RowMapper<Object> mapper = call.getArgument(2);
+            if (sql.contains("data_project_storage_workspaces workspace")) return List.of(mapper.mapRow(workspace, 0));
+            if (sql.contains("d.id = :directoryId")) return List.of(mapper.mapRow(root, 0));
+            if (sql.contains("ORDER BY f.original_name ASC")) {
+                assertThat(params.getValue("projectId")).isEqualTo(842L);
+                assertThat(params.getValue("searchPattern")).isEqualTo("%" + prefix + "%");
+                assertThat(sql).contains("AS nas_read_only", "ne.file_id=f.id", "f.current_revision_id IS NULL",
+                    "run.generation=nr.latest_generation", "ni.inventory_pass='COMPLETE'", "SECURITY_BLOCKED");
+                return List.of(mapper.mapRow(file, 0));
+            }
+            if (sql.startsWith("WITH RECURSIVE directory_ancestors AS")) {
+                return List.of(mapper.mapRow(root, 0), mapper.mapRow(folder, 1));
+            }
+            if (sql.contains("d.id IN (:directoryIds)")) return List.of(mapper.mapRow(folder, 0));
+            return List.of();
+        });
+        when(jdbc.queryForObject(anyString(), any(MapSqlParameterSource.class), any(Class.class)))
+            .thenAnswer(call -> call.<String>getArgument(0).contains("FROM data_file_resources f") ? 1L : 0L);
+
+        var page = new DataHubUnifiedFileQueryGatewayAdapter(jdbc, new UnifiedFileOpaqueCodec())
+            .search(842L, prefix, FileSearchScope.PROJECT, null, 20, null);
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.items()).singleElement().satisfies(entry -> {
+            assertThat(entry.name()).isEqualTo(name);
+            assertThat(entry.locationLabel()).contains("调研");
+            assertThat(entry.access().storageState()).isEqualTo("NAS_READ_ONLY");
+            assertThat(entry.access().identity().revisionId()).isNull();
+            assertThat(entry.access().allowedActions()).containsExactlyInAnyOrder(
+                com.zhuoyu.delivery.shared.contract.file.FileAction.PREVIEW,
+                com.zhuoyu.delivery.shared.contract.file.FileAction.DOWNLOAD,
+                com.zhuoyu.delivery.shared.contract.file.FileAction.VIEW);
+        });
     }
 
     @Test
@@ -1519,7 +1571,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
         )).thenAnswer(invocation -> {
             String sql = invocation.getArgument(0);
             sqlSeen.add(sql);
-            return sql.contains("NOT EXISTS") ? Boolean.TRUE : 0L;
+            return sql.contains("SELECT NOT EXISTS") ? Boolean.TRUE : 0L;
         });
         UnifiedFileOpaqueCodec codec = new UnifiedFileOpaqueCodec();
         AuthoritativeFileThumbnailResolver thumbnails =
@@ -1568,7 +1620,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             "ORDER BY d.root_node DESC, d.relative_path ASC"
         ));
         assertThat(sqlSeen).noneMatch(sql -> sql.contains("SELECT DISTINCT f.logical_path"));
-        assertThat(sqlSeen).noneMatch(sql -> sql.contains("data_asset_project_path_mappings"));
+        assertThat(sqlSeen).noneMatch(sql -> sql.contains("FROM data_asset_project_path_mappings mapping"));
     }
 
     @Test
@@ -1650,7 +1702,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             anyString(),
             any(MapSqlParameterSource.class),
             any(Class.class)
-        )).thenAnswer(invocation -> invocation.<String>getArgument(0).contains("NOT EXISTS")
+        )).thenAnswer(invocation -> invocation.<String>getArgument(0).contains("SELECT NOT EXISTS")
             ? Boolean.TRUE
             : 0L);
 
@@ -1822,7 +1874,7 @@ class DataHubUnifiedFileQueryGatewayAdapterReadyTest {
             .thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlSeen.add(sql);
-                if (sql.contains("data_asset_project_path_mappings")) {
+                if (sql.contains("FROM data_asset_project_path_mappings mapping")) {
                     return List.of("/nas/private/project-503");
                 }
                 if (sql.contains("SELECT DISTINCT f.logical_path")) {

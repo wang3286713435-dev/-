@@ -1,3 +1,4 @@
+import { uploadChecksum } from '@/lib/upload-checksum';
 import type {
   UnifiedFilePrepareUploadEntry,
   UnifiedFileUploadEntry,
@@ -66,7 +67,7 @@ export class UnifiedFileUploadController {
     private readonly port: UnifiedFileCommandPort,
     options: UploadControllerOptions = {}
   ) {
-    this.hashBlob = options.hashBlob ?? sha256;
+    this.hashBlob = options.hashBlob ?? uploadChecksum;
     this.createIdempotencyKey = options.createIdempotencyKey ?? randomKey;
     this.wait = options.wait ?? ((milliseconds) => new Promise((resolve) => {
       window.setTimeout(resolve, milliseconds);
@@ -403,13 +404,6 @@ export class UnifiedFileUploadController {
   private isCancelled(): boolean {
     return this.tasks.some((task) => task.state === 'CANCELLED');
   }
-}
-
-async function sha256(blob: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 function randomKey(): string {

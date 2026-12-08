@@ -4,11 +4,13 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2AttemptOwnershipProbe;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort.AdmissionDecision;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort.AdmissionFence;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort.AdmissionSnapshot;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2RetryAdmissionPort.RetryTarget;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.context.BimLwV2AttemptClaim;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -37,6 +39,7 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
@@ -64,6 +67,12 @@ public class BimLwV2PublicationRepository {
     private final BimLwV2RetryAdmissionPort rolloutAdmission;
     private boolean submissionEnabled = true;
     private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+    private BimLwMacManualRoute macManualRoute;
+
+    @Autowired(required = false)
+    void setMacManualRoute(BimLwMacManualRoute macManualRoute) {
+        this.macManualRoute = Objects.requireNonNull(macManualRoute, "macManualRoute");
+    }
 
     @Autowired
     public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
@@ -144,7 +153,7 @@ public class BimLwV2PublicationRepository {
                 throw new IllegalStateException("Temporary preview requires exact rollout admission");
             }
             sourcePreparation.run();
-            return createOrFindJobInTransaction(command);
+            return createOrFindJobInTransaction(command, null);
         });
         if (result == null) {
             throw new IllegalStateException("BIM-LW job transaction did not return an ID");
@@ -196,18 +205,28 @@ public class BimLwV2PublicationRepository {
         OptionalLong result = executeWithLockRetry(
             () -> transactionTemplate.execute(status -> {
                 boolean temporary = isTemporaryProject(command.projectId());
-                if (temporary && !temporaryCommandAllowed(command, true)) return OptionalLong.empty();
+                boolean mac = temporary && macAssigned(command.projectId());
+                BimLwMacManualRoute.Target macTarget = mac ? assessMacSubmission(command) : null;
+                if (mac ? macTarget == null : temporary && !temporaryCommandAllowed(command, true)) {
+                    return OptionalLong.empty();
+                }
                 sourcePreparation.run();
-                long jobId = createOrFindJobInTransaction(command);
+                long jobId = createOrFindJobInTransaction(command, macTarget);
                 AdmittedJobTarget target = lockAdmittedJobTarget(jobId);
                 List<ApprovedRollout> rollouts = lockApprovedRollouts(
-                    target.projectId(), temporary ? temporaryPreview.intakeScope().orElseThrow().cohortKey() : null
+                    target.projectId(),
+                    mac ? macTarget.cohortKey() : temporary ? temporaryPreview.intakeScope().orElseThrow().cohortKey() : null,
+                    mac ? macTarget.cohortVersion() : null
                 );
                 if (rollouts.size() != 1) {
                     status.setRollbackOnly();
                     return OptionalLong.empty();
                 }
-                ApprovedRollout rollout = rollouts.getFirst();
+                ApprovedRollout rollout = rollouts.get(0);
+                if (mac && rollout.cohortId() != macTarget.cohortId()) {
+                    status.setRollbackOnly();
+                    return OptionalLong.empty();
+                }
                 ExistingAdmission existing = lockExistingAdmission(jobId);
                 if (existing != null) {
                     if (!existing.matches(rollout, target)
@@ -307,7 +326,28 @@ public class BimLwV2PublicationRepository {
                 command.desiredConverterVersion(), command.desiredConfigHash());
     }
 
-    private List<ApprovedRollout> lockApprovedRollouts(long projectId, String cohortKey) {
+    private boolean macAssigned(long projectId) {
+        return macManualRoute != null && macManualRoute.assignedTo(projectId);
+    }
+
+    private BimLwMacManualRoute.Target assessMacSubmission(CreateJobCommand command) {
+        if (command.requestedByUserId() == null || !"MANUAL_HIGH".equals(command.priorityClass())
+            || !"MANUAL".equals(command.requestOrigin()) || !"BIM_VIEW".equals(command.desiredProfile())
+            || !"application/ifc".equals(normalizeMimeType(command.sourceMimeType()))) return null;
+        var assessment = macManualRoute.assess(command.requestedByUserId(),
+            new BimLwV2TemporaryPreviewPolicy.Source(command.projectId(), command.fileId(), command.revisionId(),
+                command.sourceRevisionObjectId(), command.sourceObjectVersionId(), command.sourceChecksum(),
+                command.sourceSizeBytes()), true);
+        var target = assessment.target();
+        return assessment.decision() == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED
+            && target.cohortId() > 0 && target.cohortVersion() > 0
+            && target.cohortKey() != null && !target.cohortKey().isBlank()
+            && command.desiredWorkerBuildId().equals(target.workerBuildId())
+            && command.desiredConverterVersion().equals(target.converterVersion())
+            && command.desiredConfigHash().equals(target.configDigest()) ? target : null;
+    }
+
+    private List<ApprovedRollout> lockApprovedRollouts(long projectId, String cohortKey, Long cohortVersion) {
         return jdbcTemplate.query("""
             SELECT cohort.id, cohort.cohort_version,
                    cohort.row_version AS cohort_row_version,
@@ -320,10 +360,12 @@ public class BimLwV2PublicationRepository {
             WHERE cohort.status = 'APPROVED'
               AND rollout_project.status = 'ALLOWED'
               AND (:cohortKey IS NULL OR cohort.cohort_key = :cohortKey)
+              AND (:cohortVersion IS NULL OR cohort.cohort_version = :cohortVersion)
             ORDER BY cohort.cohort_version DESC, cohort.id DESC
             LIMIT 2
             FOR UPDATE
-            """, new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", cohortKey), (row, rowNumber) ->
+            """, new MapSqlParameterSource("projectId", projectId).addValue("cohortKey", cohortKey)
+                .addValue("cohortVersion", cohortVersion), (row, rowNumber) ->
             new ApprovedRollout(
                 row.getLong("id"), row.getLong("cohort_version"),
                 row.getLong("cohort_row_version"),
@@ -365,7 +407,7 @@ public class BimLwV2PublicationRepository {
                 "BIM-LW job has multiple rollout admissions"
             );
         }
-        return rows.isEmpty() ? null : rows.getFirst();
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private void insertAdmission(
@@ -455,7 +497,7 @@ public class BimLwV2PublicationRepository {
         return value.trim();
     }
 
-    private long createOrFindJobInTransaction(CreateJobCommand command) {
+    private long createOrFindJobInTransaction(CreateJobCommand command, BimLwMacManualRoute.Target macTarget) {
         var parameters = new MapSqlParameterSource()
             .addValue("jobKey", command.jobKey())
             .addValue("projectId", command.projectId())
@@ -485,7 +527,9 @@ public class BimLwV2PublicationRepository {
             canonical,
             publicationJobState(command, physicalSource)
         );
-        if (isTemporaryProject(command.projectId()) && !temporaryCommandAllowed(command, true)) {
+        if (isTemporaryProject(command.projectId()) && (macTarget != null
+            ? !macTarget.equals(assessMacSubmission(command))
+            : macAssigned(command.projectId()) || !temporaryCommandAllowed(command, true))) {
             throw new com.zhuoyu.delivery.shared.exception.BusinessException(
                 "BIM_LW_QUEUE_PAUSED", "临时项目的模型预览准入已暂停或发生变化",
                 org.springframework.http.HttpStatus.CONFLICT);
@@ -580,24 +624,66 @@ public class BimLwV2PublicationRepository {
         );
     }
 
+    /** Exact local claim. The caller must already hold its execution slot and isolate the data plane. */
+    public Optional<StartedAttempt> startExactPendingAttempt(
+        StartAttemptCommand command,
+        AdmissionFence expectedFence,
+        ExactPendingIdentity identity,
+        BimLwV2AttemptOwnershipProbe slot
+    ) {
+        Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(expectedFence, "expectedFence");
+        Objects.requireNonNull(identity, "identity");
+        Objects.requireNonNull(slot, "slot");
+        if (command.jobId() != identity.jobId() || command.authenticatedNodeHandle() != null) {
+            return Optional.empty();
+        }
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("BIM-LW exact claim requires its own committed transaction");
+        }
+        slot.assertOwned();
+        return startAttempt(command, StartPolicy.PENDING_ONLY, expectedFence, true,
+            new ExactPendingClaim(identity, slot));
+    }
+
     private Optional<StartedAttempt> startAttempt(
         StartAttemptCommand command,
         StartPolicy policy,
         AdmissionFence expectedFence,
         boolean requireRolloutAdmission
     ) {
+        return startAttempt(command, policy, expectedFence, requireRolloutAdmission, null);
+    }
+
+    private Optional<StartedAttempt> startAttempt(
+        StartAttemptCommand command,
+        StartPolicy policy,
+        AdmissionFence expectedFence,
+        boolean requireRolloutAdmission,
+        ExactPendingClaim exact
+    ) {
         TargetScope identified = readJobTargetScope(command.jobId());
+        if (exact != null && !exact.identity().matches(identified)) return Optional.empty();
         boolean temporary = isTemporaryProject(identified.projectId());
         org.springframework.transaction.support.TransactionCallback<Optional<StartedAttempt>> work = status -> {
+            if (exact != null) {
+                if (!status.isNewTransaction()) {
+                    throw new IllegalStateException("BIM-LW exact claim cannot join an outer transaction");
+                }
+                exact.slot().assertOwned();
+            }
             TargetScope unlockedScope = readJobTargetScope(command.jobId());
             if (!identified.equals(unlockedScope)) throw new IllegalStateException("BIM-LW target changed before claim transaction");
-            if (isTemporaryProject(unlockedScope.projectId())
+            boolean mac = temporary && macAssigned(unlockedScope.projectId());
+            if (mac && exact == null) return Optional.empty();
+            if (temporary && !mac
                 && (!requireRolloutAdmission || !claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle()))) {
                 return Optional.empty();
             }
             CanonicalPublicationTarget canonical =
                 lockCanonicalTargetScopeForPublication(unlockedScope);
             DesiredTargetState desiredTarget = lockJob(command.jobId());
+            if (exact != null && !exact.identity().matches(desiredTarget)) return Optional.empty();
             if (!unlockedScope.equals(desiredTarget.targetScope())) {
                 throw new IllegalStateException(
                     "BIM-LW job target scope changed while acquiring its canonical lock"
@@ -635,7 +721,9 @@ public class BimLwV2PublicationRepository {
                 if (assessment.decision() != AdmissionDecision.ADMITTED) {
                     return Optional.empty();
                 }
-                if (!claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle())) {
+                if (mac ? macManualRoute.forClaim(exact.identity(), exact.slot())
+                        != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED
+                    : !claimPolicyAllows(command.jobId(), unlockedScope.projectId(), command.authenticatedNodeHandle())) {
                     return Optional.empty();
                 }
             }
@@ -667,6 +755,7 @@ public class BimLwV2PublicationRepository {
                 .addValue("leaseOwner", command.leaseOwner())
                 .addValue("leaseSeconds", command.leaseSeconds());
             var keyHolder = new GeneratedKeyHolder();
+            if (exact != null) exact.slot().assertOwned();
             jdbcTemplate.update("""
                 INSERT INTO visualization_bim_lw_attempts (
                     job_id, attempt_no, provider_id, worker_build_id,
@@ -691,6 +780,7 @@ public class BimLwV2PublicationRepository {
             if (jobUpdated != 1) {
                 throw new IllegalStateException("BIM-LW job lost its startable status");
             }
+            if (exact != null) exact.slot().assertOwned();
             return Optional.of(
                 new StartedAttempt(key.longValue(), attemptNo, 1L, temporary && !status.isNewTransaction())
             );
@@ -704,6 +794,7 @@ public class BimLwV2PublicationRepository {
 
     boolean claimPolicyAllows(long jobId, long projectId, String authenticatedNodeHandle) {
         if (isTemporaryProject(projectId)) {
+            if (macAssigned(projectId)) return false;
             return temporaryPreview.assessJob(jobId, authenticatedNodeHandle, true, true)
                 == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED;
         }
@@ -808,8 +899,29 @@ public class BimLwV2PublicationRepository {
     public PublicationResult publishVisualReady(PublishReadyCommand command) {
         return transactionTemplate.execute(status -> {
             PublicationIdentity identity = readPublicationIdentity(command.artifactSetId());
-            return publishVisualReadyInTransaction(command, identity);
+            return publishVisualReadyInTransaction(command, identity, null);
         });
+    }
+
+    public PublicationResult publishExactMacReady(PublishReadyCommand command, ExactPendingIdentity expected,
+        BimLwV2AttemptClaim claim, BimLwV2AttemptOwnershipProbe slot) {
+        Objects.requireNonNull(expected, "expected");
+        Objects.requireNonNull(claim, "claim");
+        Objects.requireNonNull(slot, "slot");
+        if (macManualRoute == null || claim.jobId() != expected.jobId() || claim.attemptId() != command.expectedAttemptId()
+            || claim.leaseEpoch() != command.leaseEpoch() || !claim.fencingToken().equals(command.fencingToken())
+            || TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("BIM-LW exact Mac publication scope is invalid");
+        }
+        slot.assertOwned();
+        PublicationResult result = Objects.requireNonNull(transactionTemplate.execute(status -> {
+            PublicationIdentity identity = readPublicationIdentity(command.artifactSetId());
+            return publishVisualReadyInTransaction(command, identity, new MacPublication(expected, claim, slot));
+        }), "READY publication");
+        if (macManualRoute.readCommittedReady(expected, claim, result).isEmpty()) {
+            throw new IllegalStateException("BIM-LW committed Mac READY could not be verified");
+        }
+        return result;
     }
 
     private boolean isAlreadyReadyPublication(PublicationIdentity identity) {
@@ -826,18 +938,26 @@ public class BimLwV2PublicationRepository {
 
     private PublicationResult publishVisualReadyInTransaction(
         PublishReadyCommand command,
-        PublicationIdentity identity
+        PublicationIdentity identity,
+        MacPublication mac
     ) {
         boolean temporary = isTemporaryProject(identity.targetScope().projectId());
-        if (temporary && !isAlreadyReadyPublication(identity)
-            && temporaryPreview.assessAttempt(identity.jobId(), identity.attemptId(), true)
-                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
-            throw new IllegalStateException("Temporary preview publication authority is no longer valid");
+        if (mac != null) {
+            if (!temporary || !macAssigned(identity.targetScope().projectId())
+                || identity.jobId() != mac.expected().jobId() || identity.attemptId() != mac.claim().attemptId()
+                || !mac.expected().matches(identity.targetScope())) {
+                throw new IllegalStateException("BIM-LW Mac publication identity changed");
+            }
+        } else if (temporary && !isAlreadyReadyPublication(identity)) {
+            requireLegacyTemporaryPublication(identity);
         }
         CanonicalPublicationTarget canonical = lockCanonicalTargetScopeForPublication(
             identity.targetScope()
         );
         PublicationJobState job = lockPublicationJob(identity);
+        if (mac != null && !mac.expected().matches(job)) {
+            throw new IllegalStateException("BIM-LW Mac publication target changed");
+        }
         verifyCanonicalPublicationTarget(canonical, job);
         verifyNewestPublicationTarget(job);
         PublicationAttemptState attempt = lockPublicationAttempt(identity);
@@ -891,11 +1011,13 @@ public class BimLwV2PublicationRepository {
             );
         }
 
-        if (temporaryPreview != null
-            && temporaryPreview.isTemporaryProject(identity.targetScope().projectId())
-            && temporaryPreview.assessAttempt(identity.jobId(), identity.attemptId(), true)
+        if (mac != null) {
+            if (macManualRoute.inFlight(mac.expected(), mac.claim(), mac.slot())
                 != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
-            throw new IllegalStateException("Temporary preview publication authority is no longer valid");
+                throw new IllegalStateException("BIM-LW Mac publication authority is no longer valid");
+            }
+        } else if (temporary) {
+            requireLegacyTemporaryPublication(identity);
         }
 
         int jobUpdated = jdbcTemplate.update("""
@@ -1034,7 +1156,7 @@ public class BimLwV2PublicationRepository {
             LIMIT 1
             FOR UPDATE
             """, parameters, Long.class);
-        return rows.isEmpty() ? null : rows.getFirst();
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private Long findExistingJobKey(MapSqlParameterSource parameters) {
@@ -1044,7 +1166,7 @@ public class BimLwV2PublicationRepository {
             WHERE job_key = :jobKey
             FOR UPDATE
             """, parameters, Long.class);
-        return rows.isEmpty() ? null : rows.getFirst();
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private void supersedeOlderTargets(CreateJobCommand command, long currentJobId) {
@@ -1121,6 +1243,15 @@ public class BimLwV2PublicationRepository {
             target.converterVersion(),
             target.configHash()
         );
+    }
+
+    private void requireLegacyTemporaryPublication(PublicationIdentity identity) {
+        if (macAssigned(identity.targetScope().projectId())
+            || (macManualRoute != null && macManualRoute.ownsJob(identity.targetScope().projectId(), identity.jobId()))
+            || temporaryPreview.assessAttempt(identity.jobId(), identity.attemptId(), true)
+                != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
+            throw new IllegalStateException("Temporary preview publication authority is no longer valid");
+        }
     }
 
     private PublicationIdentity readPublicationIdentity(long artifactSetId) {
@@ -1529,8 +1660,8 @@ public class BimLwV2PublicationRepository {
                 row.getLong("target_generation")
             ));
         if (rows.size() != 1
-            || rows.getFirst().jobId() != job.id()
-            || rows.getFirst().targetGeneration() != job.targetGeneration()) {
+            || rows.get(0).jobId() != job.id()
+            || rows.get(0).targetGeneration() != job.targetGeneration()) {
             throw new IllegalStateException(
                 "BIM-LW publication target was superseded"
             );
@@ -1796,7 +1927,7 @@ public class BimLwV2PublicationRepository {
         if (rows.size() != 1) {
             throw new IllegalStateException("BIM-LW publication batch is missing or duplicated");
         }
-        PublicationBatchState batch = rows.getFirst();
+        PublicationBatchState batch = rows.get(0);
         boolean exact = batch.attemptId() == identity.attemptId()
             && batch.jobId() == identity.jobId()
             && batch.batchHandle().matches("bimbatch_[0-9a-f]{64}")
@@ -2205,7 +2336,7 @@ public class BimLwV2PublicationRepository {
             throw new IllegalStateException("BIM-LW READY scope has multiple pointers");
         }
         if (!pointers.isEmpty()) {
-            ReadyPointerState pointer = pointers.getFirst();
+            ReadyPointerState pointer = pointers.get(0);
             PointerPublicationIdentity current = readPointerPublicationIdentity(
                 pointer.currentArtifactSetId()
             );
@@ -2224,7 +2355,7 @@ public class BimLwV2PublicationRepository {
                 current.attemptNo()
             );
         }
-        return pointers.isEmpty() ? null : pointers.getFirst();
+        return pointers.isEmpty() ? null : pointers.get(0);
     }
 
     private PointerPublicationIdentity readPointerPublicationIdentity(long artifactSetId) {
@@ -2419,29 +2550,29 @@ public class BimLwV2PublicationRepository {
         ArtifactSetState artifactSet
     ) {
         boolean exactRetry = bindings.size() == 1
-            && Objects.equals(bindings.getFirst().eventId(), command.eventId())
-            && Objects.equals(bindings.getFirst().idempotencyKey(), command.idempotencyKey())
-            && "BIM_VISUAL_READY".equals(bindings.getFirst().eventType())
-            && bindings.getFirst().artifactSetId() == artifactSet.id()
-            && bindings.getFirst().projectId() == artifactSet.projectId()
-            && bindings.getFirst().modelId() == artifactSet.modelId()
-            && bindings.getFirst().fileId() == artifactSet.fileId()
-            && bindings.getFirst().revisionId() == artifactSet.revisionId()
-            && bindings.getFirst().sourceObjectVersionId()
+            && Objects.equals(bindings.get(0).eventId(), command.eventId())
+            && Objects.equals(bindings.get(0).idempotencyKey(), command.idempotencyKey())
+            && "BIM_VISUAL_READY".equals(bindings.get(0).eventType())
+            && bindings.get(0).artifactSetId() == artifactSet.id()
+            && bindings.get(0).projectId() == artifactSet.projectId()
+            && bindings.get(0).modelId() == artifactSet.modelId()
+            && bindings.get(0).fileId() == artifactSet.fileId()
+            && bindings.get(0).revisionId() == artifactSet.revisionId()
+            && bindings.get(0).sourceObjectVersionId()
                 == artifactSet.sourceObjectVersionId()
             && Objects.equals(
-                bindings.getFirst().desiredProfile(), artifactSet.desiredProfile()
+                bindings.get(0).desiredProfile(), artifactSet.desiredProfile()
             )
-            && bindings.getFirst().payloadArtifactSetId() == artifactSet.id()
-            && bindings.getFirst().payloadProjectId() == artifactSet.projectId()
-            && bindings.getFirst().payloadModelId() == artifactSet.modelId()
-            && bindings.getFirst().payloadRevisionId() == artifactSet.revisionId()
-            && bindings.getFirst().payloadSourceObjectVersionId()
+            && bindings.get(0).payloadArtifactSetId() == artifactSet.id()
+            && bindings.get(0).payloadProjectId() == artifactSet.projectId()
+            && bindings.get(0).payloadModelId() == artifactSet.modelId()
+            && bindings.get(0).payloadRevisionId() == artifactSet.revisionId()
+            && bindings.get(0).payloadSourceObjectVersionId()
                 == artifactSet.sourceObjectVersionId()
             && Objects.equals(
-                bindings.getFirst().payloadProfile(), artifactSet.desiredProfile()
+                bindings.get(0).payloadProfile(), artifactSet.desiredProfile()
             )
-            && exactOutboxPayload(bindings.getFirst().payloadJson(), artifactSet);
+            && exactOutboxPayload(bindings.get(0).payloadJson(), artifactSet);
         if (!exactRetry) {
             throw new IllegalStateException(
                 "BIM-LW outbox idempotency key is bound to another publication"
@@ -2600,6 +2731,59 @@ public class BimLwV2PublicationRepository {
     public record StartedAttempt(long attemptId, int attemptNo, long leaseEpoch, boolean joinedCallerTransaction) {
         public StartedAttempt(long attemptId, int attemptNo, long leaseEpoch) { this(attemptId, attemptNo, leaseEpoch, false); }
     }
+
+    public record ExactPendingIdentity(
+        long jobId, long projectId, long modelId, long fileId, long revisionId,
+        long revisionObjectId, long objectVersionId, long storageObjectId,
+        String physicalObjectVersionId, String sourceChecksum, long sourceSizeBytes,
+        long targetGeneration
+    ) {
+        public ExactPendingIdentity {
+            if (jobId <= 0 || projectId <= 0 || modelId <= 0 || fileId <= 0 || revisionId <= 0
+                || revisionObjectId <= 0 || objectVersionId <= 0 || storageObjectId <= 0
+                || physicalObjectVersionId == null || physicalObjectVersionId.isBlank()
+                || sourceChecksum == null || !sourceChecksum.matches("[0-9a-f]{64}")
+                || sourceSizeBytes <= 0 || targetGeneration <= 0) {
+                throw new IllegalArgumentException("BIM-LW exact pending identity is incomplete");
+            }
+        }
+
+        private boolean matches(TargetScope target) {
+            return projectId == target.projectId() && modelId == target.modelId()
+                && fileId == target.fileId() && revisionId == target.revisionId()
+                && revisionObjectId == target.sourceRevisionObjectId()
+                && objectVersionId == target.sourceObjectVersionId()
+                && "BIM_VIEW".equals(target.desiredProfile());
+        }
+
+        private boolean matches(DesiredTargetState target) {
+            return matches(target.targetScope()) && jobId == target.jobId()
+                && targetGeneration == target.targetGeneration()
+                && Objects.equals(storageObjectId, target.sourceStorageObjectId())
+                && physicalObjectVersionId.equals(target.sourcePhysicalObjectVersionId())
+                && sourceChecksum.equals(target.sourceChecksum()) && sourceSizeBytes == target.sourceSizeBytes()
+                && "application/ifc".equals(normalizeMimeType(target.sourceMimeType()))
+                && BimArtifactManifestV2.EXACT_SOURCE_SCHEMA_VERSION.equals(target.packageSchemaVersion());
+        }
+
+        private boolean matches(PublicationJobState target) {
+            return matches(target.targetScope()) && jobId == target.id()
+                && targetGeneration == target.targetGeneration()
+                && Objects.equals(storageObjectId, target.sourceStorageObjectId())
+                && physicalObjectVersionId.equals(target.sourcePhysicalObjectVersionId())
+                && sourceChecksum.equals(target.sourceChecksum()) && sourceSizeBytes == target.sourceSizeBytes()
+                && "application/ifc".equals(normalizeMimeType(target.sourceMimeType()));
+        }
+
+        @Override
+        public String toString() {
+            return "ExactPendingIdentity[scope=<redacted>]";
+        }
+    }
+
+    private record ExactPendingClaim(ExactPendingIdentity identity, BimLwV2AttemptOwnershipProbe slot) { }
+    private record MacPublication(ExactPendingIdentity expected, BimLwV2AttemptClaim claim,
+                                  BimLwV2AttemptOwnershipProbe slot) { }
 
     private enum StartPolicy {
         STARTABLE(Set.of("PENDING", "READY", "RETRYABLE_FAILED")),

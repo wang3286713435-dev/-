@@ -140,12 +140,12 @@ public final class NasProjectIntakeProcessor {
                     }
                     else {
                         var entry=entries.getFirst();
-                        try(var heartbeat=heartbeat(initial)) {
-                            var prepared=source(()->objects.prepareProjectIntakeMirror(initial.actorId(),context.root.projectId(),entry.fileId(),
+                        try {
+                            var prepared=heartbeat(initial).prepareForPublication(()->source(()->objects.prepareProjectIntakeMirror(
+                                initial.actorId(),context.root.projectId(),entry.fileId(),
                                 safety.prepareForIntake(context.root.projectId(),entry.fileId(),admitted,
                                     new ResumableNasInventoryReader.Entry(entry.relativePath(),com.zhuoyu.delivery.datasteward.nas.intake.inventory.PinnedDirectoryPort.Kind.FILE,
-                                        entry.sizeBytes(),entry.modifiedAt(),entry.identity(),null))));
-                            heartbeat.requireLive();
+                                        entry.sizeBytes(),entry.modifiedAt(),entry.identity(),null)))));
                             current.set(withLease(initial,(root,run)-> {
                                 scanner.admitWorkerRoot(Path.of(context.mapping.nasPath()),root.identity(),admitted.admissionId());
                                 objects.publishProjectIntakeMirror(prepared);
@@ -167,7 +167,8 @@ public final class NasProjectIntakeProcessor {
                             }
                             String recordedCode=code;
                             var decision=NasIntakeFailurePolicy.decide(recordedCode,entry.failures());
-                            if(decision.projectBlocked() || "NAS_INITIALIZATION_LEASE_LOST".equals(recordedCode)) throw fileFailure;
+                            if(decision.projectBlocked() || "NAS_INITIALIZATION_LEASE_LOST".equals(recordedCode)
+                                || NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT.equals(recordedCode)) throw fileFailure;
                             current.set(withLease(initial,(root,run)->{
                                 inventory.fileFailure(entry,recordedCode,decision);
                                 var before=run.progress();
@@ -217,7 +218,7 @@ public final class NasProjectIntakeProcessor {
                 diagnosticPhase.get()==null?"CONTEXT":diagnosticPhase.get().name(),NasIntakeFailureDiagnostic.summarize(failure));
             boolean temporary=Set.of("NAS_INITIALIZATION_SOURCE_BUSY","NAS_INITIALIZATION_SOURCE_TIMEOUT","NAS_INITIALIZATION_SOURCE_UNAVAILABLE",
                 "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY",
-                LEASE_CHECK_TIMEOUT).contains(code);
+                LEASE_CHECK_TIMEOUT,NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT).contains(code);
             try {withLease(lease,(root,run)->{
                 inventory.failure(lease.runHandle(),code,temporary);
                 if(temporary){runs.delay(lease,30);runs.yield(lease);}else runs.fail(lease);
@@ -290,33 +291,53 @@ public final class NasProjectIntakeProcessor {
     private StorageService.NasDirectoryManifest manifest(NasInitializationLease lease,long project,long generation) throws Exception {
         Files.createDirectories(temporary);
         Path file=Files.createTempFile(temporary,"nas-manifest-",".jsonl");
-        try(var heartbeat=heartbeat(lease)) {
-            MessageDigest digest=MessageDigest.getInstance("SHA-256");
-            long size=0;
-            try(var output=new java.security.DigestOutputStream(Files.newOutputStream(file),digest)) {
-                byte[] header=(mapper.writeValueAsString(Map.of("format","nas-directory-manifest-v1","generation",generation))+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                output.write(header);size=header.length;
-                long after=0;
-                while(true) {
-                    var page=inventory.manifestPage(lease.runHandle(),after,500);
-                    if(page.isEmpty()) break;
-                    for(var entry:page) {
-                        byte[] line=(mapper.writeValueAsString(entry)+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                        size=Math.addExact(size,line.length);
-                        if(size>128L*1024*1024) throw NasInitializationRepository.conflict("NAS_INTAKE_MANIFEST_LIMIT");
-                        output.write(line);after=((Number)entry.get("sequence")).longValue();
+        try {
+            var heartbeat=heartbeat(lease);
+            return heartbeat.prepareForPublication(()->{
+                MessageDigest digest=MessageDigest.getInstance("SHA-256");
+                long size=0;
+                try(var output=new java.security.DigestOutputStream(Files.newOutputStream(file),digest)) {
+                    byte[] header=(mapper.writeValueAsString(Map.of("format","nas-directory-manifest-v1","generation",generation))+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    output.write(header);size=header.length;
+                    long after=0;
+                    while(true) {
+                        var page=inventory.manifestPage(lease.runHandle(),after,500);
+                        if(page.isEmpty()) break;
+                        for(var entry:page) {
+                            byte[] line=(mapper.writeValueAsString(entry)+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            size=Math.addExact(size,line.length);
+                            if(size>128L*1024*1024) throw NasInitializationRepository.conflict("NAS_INTAKE_MANIFEST_LIMIT");
+                            output.write(line);after=((Number)entry.get("sequence")).longValue();
+                        }
+                        heartbeat.requireLive();
                     }
-                    heartbeat.requireLive();
                 }
-            }
-            heartbeat.requireLive();
-            return storage.storeNasDirectoryManifest(project,lease.runHandle(),generation,file,size,HexFormat.of().formatHex(digest.digest()));
+                heartbeat.requireLive();
+                return storage.storeNasDirectoryManifest(project,lease.runHandle(),generation,file,size,HexFormat.of().formatHex(digest.digest()));
+            });
         } finally {Files.deleteIfExists(file);}
     }
 
     private NasIntakeLeaseHeartbeat heartbeat(NasInitializationLease lease) {
-        return new NasIntakeLeaseHeartbeat(gate,HEARTBEATS,
-            ()->withLease(lease,(root,run)->{runs.renew(lease);return null;}),java.time.Duration.ofSeconds(20));
+        return new NasIntakeLeaseHeartbeat(gate,HEARTBEATS,()->renewLease(lease),java.time.Duration.ofSeconds(20));
+    }
+
+    void renewLease(NasInitializationLease lease) {
+        var renewed = new AtomicBoolean();
+        try (var work = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+            try {
+                initialization.withLease(lease, (root, run) -> {
+                    runs.renew(lease);
+                    renewed.set(true);
+                    return null;
+                });
+            } catch (RuntimeException failure) {
+                if (!renewed.get() && isApplicationQueryTimeout(failure)) {
+                    throw NasInitializationRepository.conflict(NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT);
+                }
+                throw failure;
+            }
+        }
     }
 
     private <T> T withLease(NasInitializationLease lease,
@@ -333,14 +354,18 @@ public final class NasProjectIntakeProcessor {
                 return action.apply(root, run);
             });
         } catch (RuntimeException failure) {
-            // Spring retains the application exception separately when rollback itself failed.
-            Throwable original = failure instanceof TransactionSystemException transaction
-                ? transaction.getApplicationException() : failure;
-            if (!entered.get() && original instanceof QueryTimeoutException) {
+            if (!entered.get() && isApplicationQueryTimeout(failure)) {
                 throw NasInitializationRepository.conflict(LEASE_CHECK_TIMEOUT);
             }
             throw failure;
         }
+    }
+
+    private static boolean isApplicationQueryTimeout(RuntimeException failure) {
+        // Spring retains the application exception separately when rollback itself failed.
+        Throwable original = failure instanceof TransactionSystemException transaction
+            ? transaction.getApplicationException() : failure;
+        return original instanceof QueryTimeoutException;
     }
 
     private <T> T source(Callable<T> action) throws Exception {

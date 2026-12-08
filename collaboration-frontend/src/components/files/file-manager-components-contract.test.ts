@@ -189,9 +189,19 @@ test('IFC model activation has one explicit event for double click and Enter', (
 
   assert.match(source, /modelPreviewEnabled:\s*boolean/);
   assert.match(source, /openModelPreview:\s*\[file:\s*FileBrowserFile\]/);
-  assert.match(source, /isIfcModelPreviewCandidate\(file\)/);
+  assert.match(source, /canOpenIfcFile\(file\)/);
+  assert.match(source, /v-if="isCurrentFile\(file\) && canOpenModel\(file\)"/);
   assert.match(source, /event\.key === 'Enter'/);
   assert.match(source, /activateResource\(resource\)/);
+  const singleClick = source.slice(
+    source.indexOf('function openResource('),
+    source.indexOf('function activateResource(')
+  );
+  const modelSelection = singleClick.slice(
+    singleClick.indexOf('if (canOpenModel(file))'),
+    singleClick.indexOf("emit('selectFile', file)")
+  );
+  assert.match(modelSelection, /emit\('closeDetail'\);\s*return;/);
 });
 
 test('file pagination exposes bounded previous and next controls', () => {

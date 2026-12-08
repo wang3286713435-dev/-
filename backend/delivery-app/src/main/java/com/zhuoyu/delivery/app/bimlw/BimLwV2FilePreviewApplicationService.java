@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2Expl
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExplicitRetryPort.ExplicitRetryResult;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
@@ -45,6 +46,18 @@ public class BimLwV2FilePreviewApplicationService {
     private final AuditLogApplicationService audit;
     private final BimLwV2PriorityRepository priorities;
     private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+    private BimLwMacManualRoute macRoute;
+    private BimLwMacExplicitRetry macRetries;
+
+    @Autowired(required = false)
+    void setMacRetries(BimLwMacExplicitRetry macRetries) {
+        this.macRetries = macRetries;
+    }
+
+    @Autowired(required = false)
+    public void setMacRoute(BimLwMacManualRoute macRoute) {
+        this.macRoute = macRoute;
+    }
 
     @Autowired
     public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy temporaryPreview) {
@@ -99,8 +112,15 @@ public class BimLwV2FilePreviewApplicationService {
         String fileId,
         Set<ModelPreviewAction> grantedActions
     ) {
+        return open(userId, projectId, fileId, grantedActions, null);
+    }
+
+    public FileModelPreviewResult open(
+        long userId, long projectId, String fileId,
+        Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId
+    ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
-        ResolvedSource source = sources.resolve(projectId, fileId);
+        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) return unavailable;
 
@@ -155,6 +175,10 @@ public class BimLwV2FilePreviewApplicationService {
             throw queuePaused;
         }
         ResolvedSource refreshed = sources.resolve(projectId, fileId);
+        if (refreshed.kind() != SourceKind.ELIGIBLE
+            || !source.expectedSubmissionSource().equals(refreshed.expectedSubmissionSource())) {
+            throw sourceChanged();
+        }
         Optional<JobSnapshot> created = findJob(refreshed);
         if (created.isEmpty()) {
             throw new IllegalStateException("BIM-LW submitted job is not visible");
@@ -170,9 +194,16 @@ public class BimLwV2FilePreviewApplicationService {
         Set<ModelPreviewAction> grantedActions,
         String idempotencyKey
     ) {
+        return prioritize(userId, projectId, fileId, grantedActions, idempotencyKey, null);
+    }
+
+    public BimLwDtos.PriorityUpdateResult prioritize(
+        long userId, long projectId, String fileId, Set<ModelPreviewAction> grantedActions,
+        String idempotencyKey, String expectedSourceRevisionId
+    ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
         requireAction(grantedActions, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
-        ResolvedSource source = sources.resolve(projectId, fileId);
+        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) {
             return new BimLwDtos.PriorityUpdateResult(
@@ -182,7 +213,7 @@ public class BimLwV2FilePreviewApplicationService {
         Optional<JobSnapshot> existing = findJob(source);
         if (existing.isEmpty()) {
             FileModelPreviewResult created = open(
-                userId, projectId, fileId, grantedActions
+                userId, projectId, fileId, grantedActions, source.sourceRevisionId()
             );
             return new BimLwDtos.PriorityUpdateResult(
                 created, BimLwDtos.PriorityClass.MANUAL_HIGH,
@@ -226,8 +257,15 @@ public class BimLwV2FilePreviewApplicationService {
         String fileId,
         Set<ModelPreviewAction> grantedActions
     ) {
+        return status(userId, projectId, fileId, grantedActions, null);
+    }
+
+    public FileModelPreviewResult status(
+        long userId, long projectId, String fileId,
+        Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId
+    ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
-        ResolvedSource source = sources.resolve(projectId, fileId);
+        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) return unavailable;
         if (source.internalModelId() != null
@@ -265,9 +303,23 @@ public class BimLwV2FilePreviewApplicationService {
         String fileId,
         Set<ModelPreviewAction> grantedActions
     ) {
+        return retry(userId, projectId, fileId, grantedActions, null);
+    }
+
+    public FileModelPreviewResult retry(
+        long userId, long projectId, String fileId,
+        Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId
+    ) {
+        return retry(userId, projectId, fileId, grantedActions, expectedSourceRevisionId, null);
+    }
+
+    public FileModelPreviewResult retry(
+        long userId, long projectId, String fileId,
+        Set<ModelPreviewAction> grantedActions, String expectedSourceRevisionId, String expectedJobId
+    ) {
         requireAction(grantedActions, ModelPreviewAction.VIEW_MODEL);
         requireAction(grantedActions, ModelPreviewAction.RETRY_LIGHTWEIGHT);
-        ResolvedSource source = sources.resolve(projectId, fileId);
+        ResolvedSource source = selectedSource(projectId, fileId, expectedSourceRevisionId);
         FileModelPreviewResult unavailable = unavailable(source, grantedActions);
         if (unavailable != null) return unavailable;
         if (source.internalModelId() != null
@@ -280,31 +332,34 @@ public class BimLwV2FilePreviewApplicationService {
             )) {
             return result(source, ModelPreviewState.READY, grantedActions, null, null);
         }
+        boolean mac = hasMacRoute(source);
+        if (mac && expectedSourceRevisionId == null) throw sourceChanged();
         JobSnapshot failed = findJob(source).filter(JobSnapshot::retryable)
             .orElseThrow(() -> new BusinessException(
                 "BIM_LW_RETRY_NOT_AVAILABLE",
                 "当前轻量化任务不可重试",
                 HttpStatus.CONFLICT
             ));
-        if (isTemporary(source)) {
-            throw new BusinessException("BIM_LW_TEMPORARY_RETRY_DISABLED", "临时项目模型重试尚未开放", HttpStatus.CONFLICT);
+        String jobHandle = codec.modelJobHandle(projectId, failed.jobId(), source.internalFileId(), failed.revisionId());
+        if ((mac || expectedJobId != null) && !jobHandle.equals(expectedJobId)) {
+            throw new BusinessException("BIM_LW_RETRY_NOT_AVAILABLE", "原任务已变化，请刷新文件后重新选择", HttpStatus.CONFLICT);
         }
-        BimLwV2ExplicitRetryPort retry = retryProvider.getIfAvailable();
-        if (retry == null) {
-            return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
+        ExplicitRetryResult retryResult;
+        long returnedJobId;
+        if (mac) {
+            if (macRetries == null) return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
+            var outcome = macRetries.requeue(userId, retryCommand(source, failed),
+                guard -> submissions.submitMacSuccessor(userId, source.expectedSubmissionSource(), failed.jobId(), guard).jobId());
+            retryResult = outcome.result();
+            returnedJobId = outcome.jobId();
+        } else {
+            if (isTemporary(source)) {
+                throw new BusinessException("BIM_LW_TEMPORARY_RETRY_DISABLED", "临时项目模型重试尚未开放", HttpStatus.CONFLICT);
+            }
+            returnedJobId = failed.jobId();
+            var retry = retryProvider.getIfAvailable();
+            retryResult = retry == null ? ExplicitRetryResult.NOT_ADMITTED : retry.requeue(retryCommand(source, failed));
         }
-        ExplicitRetryResult retryResult = retry.requeue(new ExplicitRetryCommand(
-            failed.jobId(),
-            source.projectId(),
-            source.internalModelId(),
-            source.internalFileId(),
-            source.internalRevisionId(),
-            source.internalRevisionObjectId(),
-            source.internalObjectVersionId(),
-            source.internalStorageObjectId(),
-            source.checksum(),
-            source.sizeBytes()
-        ));
         if (retryResult == ExplicitRetryResult.NOT_ADMITTED) {
             return result(source, ModelPreviewState.QUEUE_PAUSED, grantedActions, null, null);
         }
@@ -315,15 +370,34 @@ public class BimLwV2FilePreviewApplicationService {
                 HttpStatus.CONFLICT
             );
         }
-        JobSnapshot requeued = findJob(source).orElseThrow(() ->
-            new IllegalStateException("BIM-LW retried job is not visible"));
+        JobSnapshot requeued = findJob(source).filter(job -> job.jobId() == returnedJobId).orElseThrow(() ->
+            new BusinessException("BIM_LW_RETRY_NOT_AVAILABLE", "原任务已变化，请刷新文件", HttpStatus.CONFLICT));
         record(userId, source, "bim-lw-v2.file-preview.retry", requeued.jobId());
         return fromJob(userId, source, requeued, grantedActions);
+    }
+
+    private static ExplicitRetryCommand retryCommand(ResolvedSource source, JobSnapshot job) {
+        return new ExplicitRetryCommand(job.jobId(), source.projectId(), job.modelId(), source.internalFileId(),
+            source.internalRevisionId(), source.internalRevisionObjectId(), source.internalObjectVersionId(),
+            source.internalStorageObjectId(), source.checksum(), source.sizeBytes());
     }
 
     private Optional<JobSnapshot> findJob(ResolvedSource source) {
         if (source.internalModelId() == null) return Optional.empty();
         return jobs.find(source.exactSource());
+    }
+
+    private ResolvedSource selectedSource(long projectId, String fileId, String expectedSourceRevisionId) {
+        ResolvedSource source = sources.resolve(projectId, fileId);
+        if (expectedSourceRevisionId != null && !expectedSourceRevisionId.equals(source.sourceRevisionId())) {
+            throw sourceChanged();
+        }
+        return source;
+    }
+
+    private static BusinessException sourceChanged() {
+        return new BusinessException("BIM_LW_SOURCE_CHANGED",
+            "所选模型版本已变化，请返回文件列表刷新后重新选择", HttpStatus.CONFLICT);
     }
 
     private FileModelPreviewResult fromJob(
@@ -335,6 +409,11 @@ public class BimLwV2FilePreviewApplicationService {
         if (isTemporary(source) && ("PENDING".equals(job.status()) || "QUEUED".equals(job.status()))) {
             FileModelPreviewResult blocked = temporaryIntakeUnavailable(userId, source, actions, job);
             if (blocked != null) return blocked;
+            if (hasMacRoute(source)) {
+                return macRoute.ownsJob(source.projectId(), job.jobId())
+                    ? result(source, ModelPreviewState.QUEUED, actions, job, null)
+                    : temporaryDecisionResult(source, actions, job, BimLwV2TemporaryPreviewPolicy.Decision.PAUSED);
+            }
             var scope = temporaryPreview.intakeScope().orElseThrow();
             var decision = temporaryPreview.assessJob(job.jobId(), scope.nodeHandle(), true, false);
             if (decision != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {
@@ -352,18 +431,29 @@ public class BimLwV2FilePreviewApplicationService {
                 ModelPreviewState.FAILED;
             default -> ModelPreviewState.SOURCE_NOT_READY;
         };
-        return result(source, state, actions, job, null);
+        boolean canRetryMac = state == ModelPreviewState.FAILED && job.retryable()
+            && actions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT) && hasMacRoute(source)
+            && macRetries != null && macRetries.canRetry(userId, retryCommand(source, job));
+        return result(source, state, actions, job, null, canRetryMac);
     }
 
     private boolean isTemporary(ResolvedSource source) {
-        return temporaryPreview != null && temporaryPreview.isTemporaryProject(source.projectId());
+        return hasMacRoute(source)
+            || temporaryPreview != null && temporaryPreview.isTemporaryProject(source.projectId());
+    }
+
+    private boolean hasMacRoute(ResolvedSource source) {
+        return macRoute != null && macRoute.assignedTo(source.projectId());
     }
 
     private FileModelPreviewResult temporaryIntakeUnavailable(long userId, ResolvedSource source,
         Set<ModelPreviewAction> actions, JobSnapshot job) {
-        var decision = temporaryPreview.assess(userId, new BimLwV2TemporaryPreviewPolicy.Source(
+        var pinned = new BimLwV2TemporaryPreviewPolicy.Source(
             source.projectId(), source.internalFileId(), source.internalRevisionId(), source.internalRevisionObjectId(),
-            source.internalObjectVersionId(), source.checksum(), source.sizeBytes()), false);
+            source.internalObjectVersionId(), source.checksum(), source.sizeBytes());
+        var decision = hasMacRoute(source)
+            ? macRoute.assess(userId, pinned, false).decision()
+            : temporaryPreview.assess(userId, pinned, false);
         return decision == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED ? null
             : temporaryDecisionResult(source, actions, job, decision);
     }
@@ -404,6 +494,11 @@ public class BimLwV2FilePreviewApplicationService {
         JobSnapshot job,
         BimLwDtos.ViewerLaunch launch
     ) {
+        return result(source, state, actions, job, launch, false);
+    }
+
+    private FileModelPreviewResult result(ResolvedSource source, ModelPreviewState state, Set<ModelPreviewAction> actions,
+        JobSnapshot job, BimLwDtos.ViewerLaunch launch, boolean macRetryable) {
         boolean active = state == ModelPreviewState.QUEUED
             || state == ModelPreviewState.WORKER_UNAVAILABLE
             || state == ModelPreviewState.RUNNING;
@@ -433,7 +528,7 @@ public class BimLwV2FilePreviewApplicationService {
         );
         Set<ModelPreviewAction> safeActions = actions;
         boolean temporary = isTemporary(source);
-        if (temporary && actions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
+        if (temporary && !macRetryable && actions.contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
             var copy = new java.util.HashSet<>(actions); copy.remove(ModelPreviewAction.RETRY_LIGHTWEIGHT); safeActions = Set.copyOf(copy);
         }
         return new FileModelPreviewResult(
@@ -456,7 +551,7 @@ public class BimLwV2FilePreviewApplicationService {
             active && job != null && job.detailPhase() != null
                 ? PROGRESS_STALE_AFTER_MS : null,
             failed ? safeFailureCode(job) : null,
-            failed ? (temporary ? "模型轻量化失败，当前暂不支持重试" : "模型轻量化失败，可在确认来源版本后重试") : null,
+            failed ? (temporary && !macRetryable ? "模型轻量化失败，当前暂不支持重试" : "模型轻量化失败，可在确认来源版本后重试") : null,
             boundLaunch
         );
     }

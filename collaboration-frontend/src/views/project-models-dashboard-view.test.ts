@@ -31,3 +31,9 @@ test('polls only while real queue work exists and pauses in a hidden tab', () =>
   assert.match(source, /window\.setTimeout/);
   assert.doesNotMatch(source, /estimatedProgress|fakeProgress|Math\.random/);
 });
+
+test('queue actions pin the displayed file revision and only retry its displayed failed job', () => {
+  assert.match(source, /retryFileModelPreview\(workspace, item\.fileId, undefined, item\.sourceRevisionId, item\.jobId\)/);
+  assert.match(source, /expectedSourceRevisionId: item\.sourceRevisionId/);
+  assert.match(source, /retryingJobs\.has\(key\)/);
+});

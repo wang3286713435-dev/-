@@ -93,6 +93,10 @@ public class ResumableUploadLedgerCommitService {
         if (explicitVersion) {
             ControlledNasRepository.FileRecord target = existing
                 .filter(value -> Objects.equals(value.id(), claim.conflictFileId()))
+                // Validate the latest row under the same transaction as the revision append.
+                .flatMap(value -> files.findFileForUpdate(command.projectId(), value.id()))
+                .filter(value -> Objects.equals(value.logicalDirectoryId(), directory.id()))
+                .filter(value -> Objects.equals(value.originalName(), claim.target().originalName()))
                 .filter(value -> !"MODEL".equalsIgnoreCase(value.fileKind()))
                 .filter(value -> Objects.equals(
                     value.rowVersion(), claim.target().expectedTargetFileRowVersion()

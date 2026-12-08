@@ -191,7 +191,7 @@ export async function collaborationBinaryPut<T>(
   return send(refreshedCsrf.csrfToken);
 }
 
-async function readApiResponse<T>(response: Response): Promise<T> {
+export async function readApiResponse<T>(response: Response): Promise<T> {
   let payload: ApiResponse<T>;
   try {
     payload = (await response.json()) as ApiResponse<T>;

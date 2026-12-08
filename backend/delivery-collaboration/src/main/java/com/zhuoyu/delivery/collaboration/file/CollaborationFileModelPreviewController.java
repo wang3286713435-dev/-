@@ -44,9 +44,10 @@ public class CollaborationFileModelPreviewController {
         @PathVariable Long projectId,
         @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
-        String workspaceToken
+        String workspaceToken,
+        @RequestParam(name = "expectedSourceRevisionId", required = false) String expectedSourceRevisionId
     ) {
-        return noStore(service.open(projectId, fileId, workspaceToken));
+        return noStore(service.open(projectId, fileId, workspaceToken, expectedSourceRevisionId));
     }
 
     @GetMapping(FILE + "/model-preview-status")
@@ -55,9 +56,10 @@ public class CollaborationFileModelPreviewController {
         @PathVariable Long projectId,
         @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
-        String workspaceToken
+        String workspaceToken,
+        @RequestParam(name = "expectedSourceRevisionId", required = false) String expectedSourceRevisionId
     ) {
-        return noStore(service.status(projectId, fileId, workspaceToken));
+        return noStore(service.status(projectId, fileId, workspaceToken, expectedSourceRevisionId));
     }
 
     @PostMapping(FILE + ":retry-model-preview")
@@ -66,9 +68,12 @@ public class CollaborationFileModelPreviewController {
         @PathVariable Long projectId,
         @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
-        String workspaceToken
+        String workspaceToken,
+        @RequestParam(name = "expectedSourceRevisionId", required = false) String expectedSourceRevisionId,
+        @RequestParam(name = "expectedJobId", required = false) String expectedJobId
     ) {
-        return noStore(service.retry(projectId, fileId, workspaceToken));
+        return noStore(expectedJobId == null ? service.retry(projectId, fileId, workspaceToken, expectedSourceRevisionId)
+            : service.retry(projectId, fileId, workspaceToken, expectedSourceRevisionId, expectedJobId));
     }
 
     @GetMapping("/api/collaboration/projects/{projectId}/bim-lw/dashboard")
@@ -92,10 +97,11 @@ public class CollaborationFileModelPreviewController {
         @PathVariable String fileId,
         @RequestHeader(name = "Idempotency-Key") String idempotencyKey,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
-        String workspaceToken
+        String workspaceToken,
+        @RequestParam(name = "expectedSourceRevisionId", required = false) String expectedSourceRevisionId
     ) {
         return noStore(service.prioritize(
-            projectId, fileId, idempotencyKey, workspaceToken
+            projectId, fileId, idempotencyKey, workspaceToken, expectedSourceRevisionId
         ));
     }
 

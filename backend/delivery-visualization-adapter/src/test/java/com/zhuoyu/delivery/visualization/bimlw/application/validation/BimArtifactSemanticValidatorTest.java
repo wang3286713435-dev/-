@@ -552,10 +552,10 @@ class BimArtifactSemanticValidatorTest {
     @Test
     void defaultPropertiesBudgetCoversTheMeasuredIfcReferenceEnvelope() {
         assertThat(BimArtifactSemanticValidator.MAX_PROPERTIES_JSON_TOKENS)
-            .isGreaterThanOrEqualTo(4_500_000L);
+            .isGreaterThanOrEqualTo(13_402_034L);
         assertThat(
             BimArtifactSemanticValidator.MAX_PROPERTIES_JSON_TEXT_CHARACTERS
-        ).isGreaterThanOrEqualTo(20L * 1024 * 1024);
+        ).isGreaterThanOrEqualTo(54_970_870L);
     }
 
     @Test

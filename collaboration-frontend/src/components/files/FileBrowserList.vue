@@ -87,6 +87,8 @@
             || selectedKey === `file:${file.access.identity.fileId}`,
           'is-unavailable': fileBrowserAvailability(file) === 'UNAVAILABLE'
         }"
+        @click="handleModelRowClick(file, $event)"
+        @dblclick="handleModelRowClick(file, $event)"
         @contextmenu.prevent="openContextMenu(file, $event)"
       >
         <label v-if="selectionMode" class="file-browser-select">
@@ -101,7 +103,8 @@
           <button
             class="file-browser-name"
             type="button"
-            :aria-label="`查看文件详情 ${file.name}`"
+            :aria-label="canOpenModel(file) ? `选择文件 ${file.name}` : `查看文件详情 ${file.name}`"
+            :aria-pressed="canOpenModel(file) ? isCurrentFile(file) : undefined"
             @click="openResource(file, $event)"
             @dblclick="activateResource(file)"
             @keydown="handleResourceKeydown(file, $event)"
@@ -135,6 +138,14 @@
           {{ fileStatusLabel(file) }}
         </span>
         <div class="file-row-actions">
+          <button
+            v-if="isCurrentFile(file) && canOpenModel(file)"
+            type="button"
+            class="file-row-action"
+            :disabled="Boolean(actionKey)"
+            @click.stop="activateResource(file)"
+            @dblclick.stop
+          >轻量化 / 预览</button>
           <button
             v-if="fileBrowserCanPreview(file)"
             class="file-row-action"
@@ -216,7 +227,7 @@ import {
   fileBrowserAvailability
 } from './file-browser-resource';
 import { formatFileSize } from './file-list';
-import { isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
+import { canOpenIfcFile } from './file-model-preview-eligibility';
 import type {
   FileBrowserDirectory,
   FileBrowserFile,
@@ -236,6 +247,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   openDirectory: [directory: FileBrowserDirectory];
   selectFile: [file: FileBrowserFile];
+  closeDetail: [];
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
@@ -310,7 +322,12 @@ function openResource(
   }
   activeResourceKey.value = resourceKey(resource);
   if (resource.access.resourceType === 'FILE') {
-    emit('selectFile', resource as FileBrowserFile);
+    const file = resource as FileBrowserFile;
+    if (canOpenModel(file)) {
+      if (props.selectedKey !== null) emit('closeDetail');
+      return;
+    }
+    emit('selectFile', file);
   }
 }
 
@@ -322,7 +339,7 @@ function activateResource(resource: BrowserResource): void {
     return;
   }
   const file = resource as FileBrowserFile;
-  if (props.modelPreviewEnabled && isIfcModelPreviewCandidate(file)) {
+  if (canOpenModel(file)) {
     emit('openModelPreview', file);
     return;
   }
@@ -331,6 +348,23 @@ function activateResource(resource: BrowserResource): void {
     return;
   }
   emit('selectFile', file);
+}
+
+function canOpenModel(file: FileBrowserFile): boolean {
+  return props.modelPreviewEnabled && canOpenIfcFile(file);
+}
+
+function isCurrentFile(file: FileBrowserFile): boolean {
+  return activeResourceKey.value !== null
+    ? activeResourceKey.value === resourceKey(file)
+    : props.selectedKey === `file:${file.access.identity.fileId}`;
+}
+
+function handleModelRowClick(file: FileBrowserFile, event: MouseEvent): void {
+  if (!canOpenModel(file) || props.selectionMode || !(event.target instanceof Element)
+    || event.target.closest('button, a, input, select, label')) return;
+  if (event.type === 'dblclick') activateResource(file);
+  else openResource(file, event);
 }
 
 function toggleSelection(

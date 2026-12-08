@@ -2,6 +2,11 @@
 
 本目录是卓羽智能数据中台三会话协作的交接区。
 
+## 当前项目整体交接
+
+- [DataHub × Collab 项目归档与接手说明（2026-12-08）](main-agent/datahub-collab-project-transfer-20261208.md)：本仓库当前归档基线、平台分工、共享后端关系、未发布代码边界与后续路线。该文档中的生产快照标注了核实日期，接手时仍需现场复核。
+- [Collab 平台交接说明（2026-12-08）](main-agent/collab-platform-handoff-20261208.md)：Collab 页面/接口、队列通知、模型 Viewer、分支差异和员工验收路线，与 DataHub 总交接配套阅读。
+
 重要规则：
 
 - 主 agent 只在这里准备任务、验收口径和交接说明。

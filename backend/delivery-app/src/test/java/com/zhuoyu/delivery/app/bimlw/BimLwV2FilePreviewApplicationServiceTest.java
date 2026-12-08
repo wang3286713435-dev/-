@@ -8,16 +8,32 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
+import com.zhuoyu.delivery.collaboration.file.CollaborationFileModelPreviewController;
+import com.zhuoyu.delivery.collaboration.file.CollaborationFileModelPreviewService;
+import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
+import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
+import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
+import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.core.rbac.application.AuthorizationGateway;
+import com.zhuoyu.delivery.integration.collaboration.CollaborationFileModelPreviewGatewayAdapter;
 import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver;
 import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.ResolvedSource;
 import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.SourceKind;
 import com.zhuoyu.delivery.integration.collaboration.UnifiedFileOpaqueCodec;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.shared.exception.GlobalExceptionHandler;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExplicitRetryPort;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2WorkerAvailabilityReader;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
@@ -29,6 +45,7 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class BimLwV2FilePreviewApplicationServiceTest {
 
@@ -41,6 +58,56 @@ class BimLwV2FilePreviewApplicationServiceTest {
     private BimLwV2WorkerAvailabilityReader workerAvailability;
     private AuditLogApplicationService audit;
     private BimLwV2FilePreviewApplicationService service;
+
+    @Test
+    void selectedMacFileQueuesOnceAndPollingReusesItEvenWithWindowsOff() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        var windows = mock(BimLwV2TemporaryPreviewPolicy.class);
+        service.setTemporaryPreview(windows);
+        when(route.assignedTo(505L)).thenReturn(true);
+        var target = new BimLwMacManualRoute.Target("sha256:" + "e".repeat(64), "mac-ifc", "f".repeat(64), 8, 1);
+        when(route.assess(7L, source().expectedSubmissionSource().policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED, target));
+        when(route.ownsJob(505L, 1L)).thenReturn(true);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.empty()).thenReturn(Optional.empty())
+            .thenReturn(Optional.of(pendingJob()));
+
+        var before = service.status(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        assertThat(before.state()).isEqualTo(BimLwDtos.ModelPreviewState.SOURCE_NOT_READY);
+        verify(submissions, never()).submitExact(anyLong(), any());
+        var first = service.open(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        var repeated = service.open(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        var polled = service.status(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        assertThat(first.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
+        assertThat(polled.jobId()).isNotNull().isEqualTo(first.jobId()).isEqualTo(repeated.jobId());
+        verify(submissions).submitExact(7L, source().expectedSubmissionSource());
+        org.mockito.Mockito.verifyNoInteractions(windows, workerAvailability);
+    }
+
+    @Test
+    void assignedMacProjectDoesNotShowAnUnownedJobAsQueued() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        when(route.assignedTo(505L)).thenReturn(true);
+        when(route.assess(7L, source().expectedSubmissionSource().policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED,
+                new BimLwMacManualRoute.Target("sha256:" + "e".repeat(64), "mac-ifc", "f".repeat(64), 8, 1)));
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(pendingJob()));
+        var pending = service.status(7L, 505L, fileHandle(), allActions());
+        assertThat(pending.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUE_PAUSED);
+        org.mockito.Mockito.verifyNoInteractions(submissions, workerAvailability);
+    }
+
+    @Test
+    void aViewerCannotEnqueueAnUnprocessedMacFile() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        assertThatThrownBy(() -> service.open(7L, 505L, fileHandle(), Set.of(BimLwDtos.ModelPreviewAction.VIEW_MODEL)))
+            .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("COLLABORATION_PERMISSION_DENIED"));
+        org.mockito.Mockito.verifyNoInteractions(submissions);
+        verify(route, never()).assess(anyLong(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
@@ -79,6 +146,63 @@ class BimLwV2FilePreviewApplicationServiceTest {
     }
 
     private void verifyNoRetryCall() { org.mockito.Mockito.verifyNoInteractions(retries); }
+
+    @Test
+    void macRetryProjectsOnlyAnEligibleOriginalJobAndRejectsAStaleJobHandle() {
+        var route = mock(BimLwMacManualRoute.class);
+        var mac = mock(BimLwMacExplicitRetry.class);
+        service.setMacRoute(route);
+        service.setMacRetries(mac);
+        when(route.assignedTo(505L)).thenReturn(true);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()));
+        when(mac.canRetry(org.mockito.ArgumentMatchers.eq(7L), any())).thenReturn(true);
+        var status = service.status(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        assertThat(status.allowedActions()).contains(BimLwDtos.ModelPreviewAction.RETRY_LIGHTWEIGHT);
+        assertThatThrownBy(() -> service.retry(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId(), "obsolete"))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_RETRY_NOT_AVAILABLE");
+        assertThatThrownBy(() -> service.retry(7L, 505L, fileHandle(), Set.of(BimLwDtos.ModelPreviewAction.VIEW_MODEL),
+            source().sourceRevisionId(), status.jobId())).isInstanceOf(BusinessException.class).extracting("code")
+            .isEqualTo("COLLABORATION_PERMISSION_DENIED");
+        verify(mac, never()).requeue(anyLong(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(retries, submissions);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(longs = {1L, 2L})
+    void macRetryReturnsTheAdmittedOriginalOrSuccessorForTheSameRevision(long admittedId) {
+        var route = mock(BimLwMacManualRoute.class);
+        var mac = mock(BimLwMacExplicitRetry.class);
+        service.setMacRoute(route);
+        service.setMacRetries(mac);
+        when(route.assignedTo(505L)).thenReturn(true);
+        when(route.assess(7L, source().expectedSubmissionSource().policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED,
+                new BimLwMacManualRoute.Target("sha256:" + "e".repeat(64), "mac-ifc", "f".repeat(64), 8, 1)));
+        when(route.ownsJob(505L, admittedId)).thenReturn(true);
+        var pending = new JobSnapshot(admittedId, 74, 73341, "PENDING", null, null, false);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()), Optional.of(failedJob()), Optional.of(pending));
+        when(mac.canRetry(org.mockito.ArgumentMatchers.eq(7L), any())).thenReturn(true);
+        when(mac.requeue(org.mockito.ArgumentMatchers.eq(7L), any(), any())).thenReturn(
+            new BimLwMacExplicitRetry.Outcome(BimLwV2ExplicitRetryPort.ExplicitRetryResult.REQUEUED, admittedId));
+        var before = service.status(7L, 505L, fileHandle(), allActions(), source().sourceRevisionId());
+        var after = service.retry(7L, 505L, fileHandle(), allActions(), before.sourceRevisionId(), before.jobId());
+        assertThat(after.state()).isEqualTo(BimLwDtos.ModelPreviewState.QUEUED);
+        assertThat(after.sourceRevisionId()).isEqualTo(before.sourceRevisionId());
+        assertThat(after.jobId()).isEqualTo(new UnifiedFileOpaqueCodec().modelJobHandle(505L, admittedId,
+            source().internalFileId(), pending.revisionId()));
+    }
+
+    @Test
+    void macRetryRequiresTheFileRevisionSelectedByTheEmployee() {
+        var route = mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        when(route.assignedTo(505L)).thenReturn(true);
+        when(jobs.find(source().exactSource())).thenReturn(Optional.of(failedJob()));
+
+        assertThatThrownBy(() -> service.retry(7L, 505L, fileHandle(), allActions()))
+            .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("BIM_LW_SOURCE_CHANGED");
+        verifyNoRetryCall();
+    }
 
     @Test
     void temporaryExplicitRetryIsDisabledOnTheServerUntilItsOwnLifecycleIsReviewed() {
@@ -174,7 +298,7 @@ class BimLwV2FilePreviewApplicationServiceTest {
         )).thenReturn(launch());
 
         BimLwDtos.FileModelPreviewResult result = service.open(
-            7L, 505L, fileHandle(), allActions()
+            7L, 505L, fileHandle(), allActions(), source().sourceRevisionId()
         );
 
         assertThat(result.state()).isEqualTo(BimLwDtos.ModelPreviewState.READY);
@@ -367,6 +491,56 @@ class BimLwV2FilePreviewApplicationServiceTest {
             7L, 505L, fileHandle(), allActions()
         )).isInstanceOf(BusinessException.class)
             .hasMessageContaining("版本已变化");
+    }
+
+    @Test
+    void aReplacementFileCannotSupplyTheJobShownAfterSubmission() {
+        enableSubmission();
+        var original = source();
+        var replacement = new ResolvedSource(
+            SourceKind.ELIGIBLE, original.projectId(), original.fileId(),
+            "crh_" + "e".repeat(64), original.internalFileId(), 73_342L,
+            61_965L, 11_459L, 9_002L, "f".repeat(64), 2_048L,
+            "application/ifc", 75L, "bmm_replacement", "bmr_replacement", null, null
+        );
+        when(sources.resolve(505L, fileHandle())).thenReturn(original, replacement);
+        when(jobs.find(original.exactSource())).thenReturn(Optional.empty());
+        when(jobs.find(replacement.exactSource())).thenReturn(Optional.of(pendingJob()));
+
+        assertThatThrownBy(() -> service.open(7L, 505L, fileHandle(), allActions()))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code").isEqualTo("BIM_LW_SOURCE_CHANGED");
+        verify(submissions).submitExact(7L, original.expectedSubmissionSource());
+        verify(jobs, never()).find(replacement.exactSource());
+    }
+
+    @Test
+    void aStaleFileSelectionCannotOpenQueueRetryOrPrioritizeTheReplacement() throws Exception {
+        var workspaces = mock(WorkspaceAccessService.class);
+        var actor = mock(WorkspaceAccessContext.class);
+        var viewPermission = new ProjectPermission("BIM", "VIEW", DataScope.PROJECT);
+        when(workspaces.requireAccess(505L, "workspace", viewPermission)).thenReturn(actor);
+        when(actor.userId()).thenReturn(7L);
+        var gateway = new CollaborationFileModelPreviewGatewayAdapter(service, null, null,
+            mock(AuthorizationGateway.class));
+        var mvc = MockMvcBuilders.standaloneSetup(new CollaborationFileModelPreviewController(
+            new CollaborationFileModelPreviewService(workspaces, gateway, null)))
+            .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String path = "/api/collaboration/projects/505/files-v2/files/" + fileHandle();
+        var requests = java.util.List.of(
+            get(path + "/model-preview-status"), post(path + ":open-model-preview"),
+            post(path + ":retry-model-preview"),
+            post(path + ":prioritize-model-preview").header("Idempotency-Key", "selected-version")
+        );
+        for (var request : requests) {
+            mvc.perform(request.header(CollaborationController.SESSION_HEADER, "workspace")
+                    .param("expectedSourceRevisionId", "crh_" + "e".repeat(64)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BIM_LW_SOURCE_CHANGED"));
+        }
+        verify(workspaces, org.mockito.Mockito.times(requests.size()))
+            .requireAccess(505L, "workspace", viewPermission);
+        org.mockito.Mockito.verifyNoInteractions(jobs, submissions, retries, viewer);
     }
 
     @Test

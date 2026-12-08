@@ -146,6 +146,8 @@ const dashboardPageState = ref<DashboardPageState>('idle');
 const dashboardError = ref('');
 const actionFeedback = ref('');
 const actionFeedbackTone = ref<'success' | 'error'>('success');
+const retryingJobs = new Set<string>();
+let viewDisposed = false;
 let pollHandle: number | null = null;
 
 const canViewModels = computed(() =>
@@ -179,6 +181,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  viewDisposed = true;
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   cancelPoll();
   controller.dispose();
@@ -251,31 +254,38 @@ async function loadMore(): Promise<void> {
 
 function activateItem(item: BimLwProjectItemView): void {
   if (
-    item.allowedActions.includes('VIEW_MODEL')
-    || item.allowedActions.includes('SUBMIT_LIGHTWEIGHT')
+    (item.state === 'READY' && item.allowedActions.includes('VIEW_MODEL'))
+    || (item.state === 'NOT_LIGHTWEIGHTED' && item.sourceRevisionId && item.allowedActions.includes('SUBMIT_LIGHTWEIGHT'))
   ) navigateToPreview(item);
 }
 
 function openItem(item: BimLwProjectItemView): void {
-  if (item.allowedActions.includes('VIEW_MODEL')) navigateToPreview(item);
+  if (item.state === 'READY' && item.allowedActions.includes('VIEW_MODEL')) navigateToPreview(item);
 }
 
 function submitItem(item: BimLwProjectItemView): void {
-  if (item.allowedActions.includes('SUBMIT_LIGHTWEIGHT')) navigateToPreview(item);
+  if (item.state === 'NOT_LIGHTWEIGHTED' && item.sourceRevisionId && item.allowedActions.includes('SUBMIT_LIGHTWEIGHT')) navigateToPreview(item);
 }
 
 async function retryItem(item: BimLwProjectItemView): Promise<void> {
   const workspace = workspaceSession.value;
-  if (!workspace || !item.allowedActions.includes('RETRY_LIGHTWEIGHT')) return;
+  if (!workspace || workspace.projectId !== projectId.value || !canViewModels.value || item.state !== 'FAILED'
+    || !item.sourceRevisionId || !item.jobId || !item.allowedActions.includes('RETRY_LIGHTWEIGHT')) return;
+  const key = JSON.stringify([workspace.projectId, item.fileId, item.sourceRevisionId, item.jobId]);
+  if (retryingJobs.has(key)) return;
+  retryingJobs.add(key);
   try {
-    await retryFileModelPreview(workspace, item.fileId);
+    await retryFileModelPreview(workspace, item.fileId, undefined, item.sourceRevisionId, item.jobId);
+    if (viewDisposed || workspace !== workspaceSession.value) return;
     actionFeedbackTone.value = 'success';
     actionFeedback.value = '已重新提交轻量化任务。';
     await refreshDashboard(true);
   } catch (error) {
-    if (handleWorkspaceFailure(error)) return;
+    if (viewDisposed || workspace !== workspaceSession.value || handleWorkspaceFailure(error)) return;
     actionFeedbackTone.value = 'error';
     actionFeedback.value = friendlyCollaborationError(error);
+  } finally {
+    retryingJobs.delete(key);
   }
 }
 
@@ -283,7 +293,7 @@ function navigateToPreview(item: BimLwProjectItemView): void {
   void router.push({
     name: 'project-file-model-preview',
     params: { projectId: projectId.value, fileId: item.fileId },
-    query: { from: 'models' }
+    query: { from: 'models', expectedSourceRevisionId: item.sourceRevisionId ?? undefined }
   });
 }
 

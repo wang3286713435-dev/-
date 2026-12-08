@@ -46,9 +46,10 @@ public class CollaborationFileModelPreviewGatewayAdapter
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     ) {
-        return service.open(userId, projectId, fileId, actions);
+        return service.open(userId, projectId, fileId, actions, expectedSourceRevisionId);
     }
 
     @Override
@@ -56,9 +57,10 @@ public class CollaborationFileModelPreviewGatewayAdapter
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     ) {
-        return service.status(userId, projectId, fileId, actions);
+        return service.status(userId, projectId, fileId, actions, expectedSourceRevisionId);
     }
 
     @Override
@@ -66,9 +68,16 @@ public class CollaborationFileModelPreviewGatewayAdapter
         long userId,
         long projectId,
         String fileId,
-        Set<ModelPreviewAction> actions
+        Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId
     ) {
-        return service.retry(userId, projectId, fileId, actions);
+        return service.retry(userId, projectId, fileId, actions, expectedSourceRevisionId);
+    }
+
+    @Override
+    public FileModelPreviewResult retry(long userId, long projectId, String fileId, Set<ModelPreviewAction> actions,
+        String expectedSourceRevisionId, String expectedJobId) {
+        return service.retry(userId, projectId, fileId, actions, expectedSourceRevisionId, expectedJobId);
     }
 
     @Override
@@ -92,7 +101,8 @@ public class CollaborationFileModelPreviewGatewayAdapter
         long projectId,
         String fileId,
         Set<ModelPreviewAction> actions,
-        String idempotencyKey
+        String idempotencyKey,
+        String expectedSourceRevisionId
     ) {
         if (temporaryPreview == null || !temporaryPreview.isTemporaryProject(projectId)) {
             authorization.requireAllowed(
@@ -100,7 +110,7 @@ public class CollaborationFileModelPreviewGatewayAdapter
             );
         }
         return service.prioritize(
-            userId, projectId, fileId, actions, idempotencyKey
+            userId, projectId, fileId, actions, idempotencyKey, expectedSourceRevisionId
         );
     }
 

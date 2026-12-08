@@ -137,6 +137,7 @@
             :model-preview-enabled="modelPreviewEnabled"
             @open-directory="emit('openPageDirectory', $event)"
             @select-file="emit('selectFile', $event)"
+            @close-detail="emit('closeDetail')"
             @preview="emit('preview', $event)"
             @open-model-preview="emit('openModelPreview', $event)"
             @download="emit('download', $event)"

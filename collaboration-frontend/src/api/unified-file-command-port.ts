@@ -24,7 +24,8 @@ import type {
   UnifiedFileZipPrepareRequest
 } from '@zhuoyu/platform-contracts';
 
-import { collaborationBinaryPut, collaborationRequest } from './client';
+import { collaborationRequest } from './client';
+import { createOfficeUploadTransport } from './office-upload';
 import { ApiError } from '@/lib/api';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
@@ -173,6 +174,7 @@ export interface UnifiedFileCommandPort {
 export function createUnifiedFileCommandPort(
   fetcher: typeof fetch = globalThis.fetch
 ): UnifiedFileCommandPort {
+  const officeUpload = createOfficeUploadTransport(fetcher);
   return {
     async readVersions(workspace, fileId) {
       const result = await collaborationRequest<UnifiedFileFileVersionPage>(
@@ -189,6 +191,7 @@ export function createUnifiedFileCommandPort(
       return result;
     },
     async prepareVersionUpload(workspace, fileId, request, idempotencyKey) {
+      void officeUpload.probe();
       const result = await collaborationRequest<UnifiedFileUploadSession>(
         `${file(workspace, fileId)}/versions/uploads`,
         { method: 'POST', body: request, idempotencyKey },
@@ -331,6 +334,7 @@ export function createUnifiedFileCommandPort(
       }, fetcher);
     },
     async prepareUpload(workspace, request, idempotencyKey) {
+      void officeUpload.probe();
       const result = await collaborationRequest<UnifiedFileUploadSession>(
         `${base(workspace)}/uploads`,
         { method: 'POST', body: request, idempotencyKey },
@@ -348,7 +352,7 @@ export function createUnifiedFileCommandPort(
       contentType,
       signal
     ) {
-      const result = await collaborationBinaryPut<UnifiedFileUploadPart>(
+      const result = await officeUpload.put<UnifiedFileUploadPart>(
         `${base(workspace)}/uploads/${segment(sessionId)}`
           + `/entries/${positive(entryOrdinal)}/parts/${positive(partNumber)}`,
         body,
@@ -359,13 +363,12 @@ export function createUnifiedFileCommandPort(
             ...(contentType ? { 'X-Upload-Content-Type': contentType } : {})
           },
           signal
-        },
-        fetcher
+        }
       );
       if (
         !result
         || result.partNumber !== partNumber
-        || result.receivedBytes < 0
+        || result.receivedBytes !== body.size
         || typeof result.idempotent !== 'boolean'
       ) throw invalidResponse();
       return result;

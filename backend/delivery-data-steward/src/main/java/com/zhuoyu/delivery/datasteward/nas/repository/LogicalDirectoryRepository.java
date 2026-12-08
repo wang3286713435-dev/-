@@ -17,6 +17,7 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class LogicalDirectoryRepository {
@@ -518,6 +519,7 @@ public class LogicalDirectoryRepository {
         return lockWorkspace(projectId).orElseThrow();
     }
 
+    @Transactional
     public void updateDirectoryTree(
         Long projectId,
         Long directoryId,
@@ -529,6 +531,9 @@ public class LogicalDirectoryRepository {
         Integer sortOrder,
         Long operatorId
     ) {
+        if (!sourcePath.equals(targetPath)) {
+            requireMovableNasContents(projectId, directoryId, sourcePath);
+        }
         jdbcTemplate.update("""
             UPDATE data_nas_directory_records
             SET relative_path = CASE
@@ -562,6 +567,7 @@ public class LogicalDirectoryRepository {
         refreshFileLogicalPaths(projectId, targetPath, operatorId);
     }
 
+    @Transactional
     public void markSubtreeTombstone(
         Long projectId,
         Long directoryId,
@@ -569,6 +575,7 @@ public class LogicalDirectoryRepository {
         Long quarantineRecordId,
         Long operatorId
     ) {
+        requireMovableNasContents(projectId, directoryId, sourcePath);
         jdbcTemplate.update("""
             UPDATE data_nas_directory_records
             SET status = 'TOMBSTONE',
@@ -601,6 +608,44 @@ public class LogicalDirectoryRepository {
             .addValue("projectId", projectId)
             .addValue("quarantineRecordId", quarantineRecordId)
             .addValue("operatorId", operatorId));
+    }
+
+    private void requireMovableNasContents(Long projectId, Long directoryId, String path) {
+        var parameters = new MapSqlParameterSource("project", projectId)
+            .addValue("directory", directoryId).addValue("descendants", descendantPattern(path));
+        // NAS intake binds files with an UPDATE joined to their active directory.
+        // Hold the same directory rows while checking files and changing the subtree.
+        jdbcTemplate.queryForList("""
+            SELECT id FROM data_nas_directory_records
+            WHERE project_id = :project AND deleted = 0 AND status = 'ACTIVE'
+              AND (id = :directory OR relative_path LIKE :descendants ESCAPE '!')
+            ORDER BY id FOR UPDATE
+            """, parameters, Long.class);
+        var readOnlyFiles = jdbcTemplate.queryForList("""
+            SELECT f.id FROM data_nas_directory_records d
+            JOIN data_file_resources f ON f.project_id = d.project_id AND f.logical_directory_id = d.id
+            WHERE d.project_id = :project AND d.deleted = 0 AND d.status = 'ACTIVE'
+              AND (d.id = :directory OR d.relative_path LIKE :descendants ESCAPE '!')
+              AND f.deleted = 0 AND (f.source_type = 'NAS' OR f.storage_provider = 'NAS' OR f.storage_uri LIKE 'nas://%')
+              AND NOT EXISTS (
+                SELECT 1 FROM data_file_revisions r
+                JOIN data_file_revision_objects b ON b.project_id = r.project_id AND b.file_id = r.file_id
+                  AND b.revision_id = r.id AND b.current_read = 1 AND b.retired_at IS NULL
+                JOIN data_file_object_versions v ON v.id = b.object_version_id AND v.file_id = r.file_id
+                  AND v.active = 1 AND v.deleted = 0 AND v.delete_token = 0 AND v.storage_state = 'OBJECT_STORED'
+                JOIN data_storage_objects o ON o.id = v.storage_object_id AND o.deleted = 0
+                  AND o.delete_token = 0 AND o.storage_state = 'OBJECT_STORED'
+                WHERE r.id = f.current_revision_id AND r.file_id = f.id AND r.project_id = f.project_id
+                  AND r.status = 'READY' AND r.size_bytes = v.size_bytes AND v.size_bytes = o.size_bytes
+                  AND LOWER(r.checksum) = LOWER(v.checksum) AND LOWER(v.checksum) = LOWER(o.checksum)
+                FOR SHARE
+              )
+            LIMIT 1 FOR SHARE
+            """, parameters, Long.class);
+        if (!readOnlyFiles.isEmpty()) {
+            throw new BusinessException("FILE_NOT_OBJECTIFIED",
+                "此文件夹含有尚未对象化的 NAS 文件，暂时无法移动、重命名或移入回收站。", HttpStatus.PRECONDITION_FAILED);
+        }
     }
 
     public void restoreSubtree(Long projectId, Long quarantineRecordId, Long operatorId) {

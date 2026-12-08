@@ -60,7 +60,7 @@ public final class BimArtifactSemanticValidator {
     static final long MAX_JSON_BYTES = 128L * 1024 * 1024;
     static final long MAX_IMAGE_BYTES = 32L * 1024 * 1024;
     static final long MAX_COMPONENT_INDEX_JSON_TOKENS = 1_000_000L;
-    static final long MAX_PROPERTIES_JSON_TOKENS = 12_000_000L;
+    public static final long MAX_PROPERTIES_JSON_TOKENS = 16_000_000L;
     static final long MAX_RELATIONS_JSON_TOKENS = 8_500_000L;
     static final long MAX_MODEL_METADATA_JSON_TOKENS = 50_000L;
     static final long MAX_QUALITY_REPORT_JSON_TOKENS = 500_000L;

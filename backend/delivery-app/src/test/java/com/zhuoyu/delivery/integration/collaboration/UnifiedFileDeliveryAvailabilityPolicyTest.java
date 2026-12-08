@@ -9,6 +9,18 @@ import org.junit.jupiter.api.Test;
 class UnifiedFileDeliveryAvailabilityPolicyTest {
 
     @Test
+    void currentNasReadsAreLocalToTheSelectedResourceAndNeverShared() {
+        assertThat(UnifiedFileDeliveryAvailabilityPolicy.allowedActions(
+            "NAS_READ_ONLY", FileAvailabilityReason.AVAILABLE, false))
+            .containsExactlyInAnyOrder(FileAction.VIEW, FileAction.PREVIEW, FileAction.DOWNLOAD);
+        assertThat(UnifiedFileDeliveryAvailabilityPolicy.allowedActions(
+            "NAS_READ_ONLY", FileAvailabilityReason.UNSUPPORTED_PREVIEW, false))
+            .containsExactlyInAnyOrder(FileAction.VIEW, FileAction.DOWNLOAD);
+        assertThat(UnifiedFileDeliveryAvailabilityPolicy.allowedActions(
+            "NAS_READ_ONLY", FileAvailabilityReason.AVAILABLE, true)).containsExactly(FileAction.VIEW);
+    }
+
+    @Test
     void objectStoredWithoutFixedRevisionDoesNotAdvertiseContentActions() {
         assertThat(UnifiedFileDeliveryAvailabilityPolicy.allowedActions(
             "OBJECT_STORED",

@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.datasteward.filetask.*;
 import com.zhuoyu.delivery.datasteward.revision.*;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +46,12 @@ public class OfficePreviewService implements OfficePreviewTaskPort {
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.converter=new BoundedOfficeConverter(Path.of(executable),Path.of(workRoot),
             new BoundedOfficeConverter.Limits(200_000_000,100_000_000,500_000_000,Duration.ofMinutes(3)));
+    }
+
+    /** Produces an ephemeral PDF from an authorized snapshot; no durable revision or artifact is created. */
+    public BoundedOfficeConverter.Pdf renderReadOnlySnapshot(String extension, String sha256, long sizeBytes,
+        InputStream content, Runnable checkpoint) {
+        return converter.tryConvertSnapshot(extension, sha256, sizeBytes, content, checkpoint);
     }
 
     public static boolean supports(String name) { return Set.of("doc","docx","xls","xlsx","ppt","pptx").contains(extension(name)); }

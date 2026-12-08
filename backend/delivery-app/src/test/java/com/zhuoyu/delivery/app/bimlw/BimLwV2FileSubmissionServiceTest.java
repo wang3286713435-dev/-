@@ -9,6 +9,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.asset.application.EventApplicationService;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.visualization.bimlw.maintenance.BimLwV2IfcOnDemandNormalizationRepository;
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -32,6 +35,50 @@ class BimLwV2FileSubmissionServiceTest {
     @Mock private BimLwV2IfcOnDemandNormalizationRepository normalizer;
 
     private BimLwV2FileSubmissionService service;
+
+    @Test
+    void selectedMacTargetUsesNormalAdmittedManualJobWithItsOwnExactSourceAndBuild() {
+        var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
+        var windows = org.mockito.Mockito.mock(BimLwV2TemporaryPreviewPolicy.class);
+        service.setMacRoute(route);
+        service.setTemporaryPreview(windows);
+        var target = new BimLwMacManualRoute.Target("sha256:" + "1".repeat(64), "mac-ifc-v1", "2".repeat(64), 80, 2);
+        var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            900, 901, 902, 903, 904, "c".repeat(64), 1024);
+        when(route.assignedTo(900)).thenReturn(true);
+        when(route.assess(7, expected.policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED, target));
+        when(adoption.adoptForMacPreview(7, expected, target)).thenReturn(new BimLwV2ExistingModelAdoptionService.AdoptedModel(
+            900, 905, 901, 902, 903, 904, "c".repeat(64), 1024, "application/ifc", "IFC", "V1"));
+        when(jobs.createOrFindAdmittedJob(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq("user:7"), org.mockito.ArgumentMatchers.anyString())).thenReturn(OptionalLong.of(906));
+
+        assertThat(service.submitExact(7L, expected).jobId()).isEqualTo(906);
+        var cmd = ArgumentCaptor.forClass(BimLwV2PublicationRepository.CreateJobCommand.class);
+        verify(jobs).createOrFindAdmittedJob(cmd.capture(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq("user:7"), org.mockito.ArgumentMatchers.anyString());
+        assertThat(cmd.getValue().desiredWorkerBuildId()).isEqualTo(target.workerBuildId());
+        assertThat(cmd.getValue().sourceObjectVersionId()).isEqualTo(expected.sourceObjectVersionId());
+        assertThat(cmd.getValue().requestOrigin()).isEqualTo("MANUAL");
+        assertThat(cmd.getValue().priorityClass()).isEqualTo("MANUAL_HIGH");
+        verifyNoInteractions(windows);
+    }
+
+    @Test
+    void macAdmissionDenialCannotFallBackToAnotherQueueOrAutomaticImport() {
+        var route = org.mockito.Mockito.mock(BimLwMacManualRoute.class);
+        service.setMacRoute(route);
+        var expected = new BimLwV2FileSubmissionService.ExpectedSubmissionSource(
+            900, 901, 902, 903, 904, "c".repeat(64), 1024);
+        when(route.assignedTo(900)).thenReturn(true);
+        when(route.assess(7, expected.policySource(), false))
+            .thenReturn(new BimLwMacManualRoute.Assessment(BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN, null));
+        assertThatThrownBy(() -> service.submitExact(7L, expected)).isInstanceOfSatisfying(BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo("COLLABORATION_PERMISSION_DENIED"));
+        assertThatThrownBy(() -> service.submitAutomaticExact(7L, expected)).isInstanceOfSatisfying(BusinessException.class,
+            e -> assertThat(e.getCode()).isEqualTo("BIM_LW_QUEUE_PAUSED"));
+        verifyNoInteractions(adoption, jobs, events);
+    }
 
     @Test
     void legacySubmissionCannotAdoptATemporarySourceOutsideItsExactAdmissionFlow() {

@@ -96,6 +96,7 @@ export interface CandidatePipelineInput {
     sizeBytes: number;
   };
   analysisProvenance: IfcOpenShellAnalysisProvenance;
+  propertiesEncoding?: "COMPACT_SORTED_V1";
 }
 
 interface ArtifactDefinition {
@@ -164,6 +165,16 @@ export function jsonBytes(value: unknown): Uint8Array {
   );
 }
 
+function propertiesBytes(
+  value: unknown,
+  encoding: CandidatePipelineInput["propertiesEncoding"],
+): Uint8Array {
+  if (encoding === undefined) return jsonBytes(value);
+  return new TextEncoder().encode(
+    `${JSON.stringify(normalizeJson(value))}\n`,
+  );
+}
+
 function assertArtifactBudget(definition: ArtifactDefinition): void {
   const limit = definition.mimeType === "application/json"
     ? CANDIDATE_BUDGETS.maxJsonArtifactBytes
@@ -205,6 +216,12 @@ function spatialAssignment(
 export async function buildCandidateArtifactSet(
   input: CandidatePipelineInput,
 ): Promise<CandidateArtifactSet> {
+  if (
+    input.propertiesEncoding !== undefined
+    && input.propertiesEncoding !== "COMPACT_SORTED_V1"
+  ) {
+    throw new Error("properties encoding is invalid");
+  }
   if (
     input.source.byteLength === 0
     || input.source.byteLength > CANDIDATE_BUDGETS.maxSourceBytes
@@ -339,7 +356,7 @@ export async function buildCandidateArtifactSet(
       slot: "PROPERTIES",
       path: "properties.json",
       mimeType: "application/json",
-      content: jsonBytes(inspection.properties),
+      content: propertiesBytes(inspection.properties, input.propertiesEncoding),
     },
     {
       slot: "RELATIONS",
@@ -417,6 +434,9 @@ export async function buildCandidateArtifactSet(
     },
     thumbnail: { width: 512, height: 512, renderer: "SOFTWARE_SURFACE_V1" },
     preview: { width: 1600, height: 900, renderer: "SOFTWARE_SURFACE_V1" },
+    ...(input.propertiesEncoding === "COMPACT_SORTED_V1"
+      ? { propertiesEncoding: input.propertiesEncoding }
+      : {}),
   } satisfies Record<string, JsonValue>;
   const configHash = checksum(jsonBytes(configParameters));
   return {

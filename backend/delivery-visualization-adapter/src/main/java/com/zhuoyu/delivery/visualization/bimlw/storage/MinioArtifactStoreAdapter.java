@@ -13,6 +13,7 @@ import com.zhuoyu.delivery.datasteward.storage.StorageService.VerifiedBimArtifac
 import com.zhuoyu.delivery.datasteward.storage.StorageService.VerifiedBimArtifactV2Object;
 import com.zhuoyu.delivery.datasteward.storage.StorageService.VerifiedBimArtifactV2PayloadContent;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimProfile;
+import com.zhuoyu.delivery.visualization.bimlw.application.validation.BimArtifactSemanticValidator;
 import com.zhuoyu.delivery.visualization.bimlw.artifact.BimArtifactExpectedSource;
 import com.zhuoyu.delivery.visualization.bimlw.artifact.BimArtifactPackageReader;
 import com.zhuoyu.delivery.visualization.bimlw.artifact.VerifiedBimArtifactPackage;
@@ -59,7 +60,6 @@ public final class MinioArtifactStoreAdapter implements ArtifactStorePort {
         0x78, (byte) 0x9c
     };
     private static final long DEFAULT_MAX_JSON_TOKENS = 2_000_000L;
-    private static final long PROPERTIES_MAX_JSON_TOKENS = 12_000_000L;
     private static final Pattern SHA_256 = Pattern.compile("[0-9a-f]{64}");
     private static final JsonFactory STRICT_JSON = JsonFactory.builder()
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -606,7 +606,7 @@ public final class MinioArtifactStoreAdapter implements ArtifactStorePort {
 
     static long jsonTokenLimit(BimOutputSlot slot) {
         return slot == BimOutputSlot.PROPERTIES
-            ? PROPERTIES_MAX_JSON_TOKENS
+            ? BimArtifactSemanticValidator.MAX_PROPERTIES_JSON_TOKENS
             : DEFAULT_MAX_JSON_TOKENS;
     }
 

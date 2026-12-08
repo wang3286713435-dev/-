@@ -22,9 +22,9 @@ class CollaborationTemporaryPreviewAdapterTest {
         adapter.setTemporaryPreview(policy);
         var actions = Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT);
 
-        adapter.prioritize(700L, 900L, "lfh_fixture", actions, "fixture-key");
+        adapter.prioritize(700L, 900L, "lfh_fixture", actions, "fixture-key", null);
 
         verifyNoInteractions(authorization);
-        verify(service).prioritize(700L, 900L, "lfh_fixture", actions, "fixture-key");
+        verify(service).prioritize(700L, 900L, "lfh_fixture", actions, "fixture-key", null);
     }
 }

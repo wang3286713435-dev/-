@@ -70,6 +70,8 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/search",
                     "/api/collaboration/projects/*/files-v2/directories/*/entries",
                     "/api/collaboration/projects/*/files-v2/files/*",
+                    "/api/collaboration/projects/*/files-v2/files/*/nas-preview",
+                    "/api/collaboration/projects/*/files-v2/files/*/nas-download",
                     "/api/collaboration/projects/*/files-v2/files/*/thumbnail-content/*",
                     "/api/collaboration/projects/*/files-v2/trash",
                     "/api/collaboration/projects/*/files-v2/changes",

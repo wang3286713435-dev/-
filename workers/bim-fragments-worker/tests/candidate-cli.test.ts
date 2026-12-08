@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rm,
   symlink,
   unlink,
   writeFile,
@@ -17,7 +18,7 @@ import {
   executeCandidateCli,
   runCandidateCli,
 } from "../src/cli.js";
-import { MINIMAL_IFC } from "./fixtures/minimal-ifc.js";
+import { MINIMAL_IFC, MINIMAL_IFC_WITH_PROPERTY_SET } from "./fixtures/minimal-ifc.js";
 
 const FIXTURE_EVIDENCE_WORKER_BUILD_ID = `git-${"a".repeat(40)}`;
 const FIXTURE_FRAGMENTS_IMAGE_DIGEST = `sha256:${"b".repeat(64)}`;
@@ -756,6 +757,44 @@ describe("runCandidateCli", () => {
     expect(manifest.converter.workerBuildId).toBe(
       FIXTURE_FRAGMENTS_IMAGE_DIGEST,
     );
+  }, 30_000);
+
+  it("preserves all IFC properties and records the compact encoding requested by the Mac worker", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bim-lw-compact-"));
+    try {
+      const source = new TextEncoder().encode(MINIMAL_IFC_WITH_PROPERTY_SET);
+      const input = join(root, "fixture.ifc");
+      const evidence = join(root, "evidence");
+      await writeFile(input, source);
+      await writeEvidenceFixture(evidence, source);
+      const args = [
+        "--input", input, "--evidence", evidence, "--model-id", "fixture-model",
+        "--worker-build-id", FIXTURE_FRAGMENTS_IMAGE_DIGEST, "--ifc-image-digest", FIXTURE_IFC_IMAGE_DIGEST,
+      ];
+      const legacy = join(root, "legacy");
+      const compact = join(root, "compact");
+      await runCandidateCli([...args, "--output", legacy]);
+      await runCandidateCli([...args, "--output", compact, "--properties-encoding", "compact"]);
+
+      const original = await readFile(join(legacy, "properties.json"), "utf8");
+      const encoded = await readFile(join(compact, "properties.json"), "utf8");
+      expect(original).toContain("FireRating");
+      expect(encoded).toBe(JSON.stringify(JSON.parse(original)) + "\n");
+      expect(Buffer.byteLength(encoded)).toBeLessThan(Buffer.byteLength(original));
+
+      const oldManifest = JSON.parse(await readFile(join(legacy, "manifest.json"), "utf8"));
+      const newManifest = JSON.parse(await readFile(join(compact, "manifest.json"), "utf8"));
+      expect(oldManifest.config.parameters).not.toHaveProperty("propertiesEncoding");
+      expect(newManifest.config.parameters.propertiesEncoding).toBe("COMPACT_SORTED_V1");
+      expect(newManifest.config.hash).not.toBe(oldManifest.config.hash);
+      expect(newManifest.artifacts).toContainEqual(expect.objectContaining({
+        slot: "PROPERTIES",
+        sizeBytes: Buffer.byteLength(encoded),
+        checksum: createHash("sha256").update(encoded).digest("hex"),
+      }));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it("rejects a symbolic-link IFC input before loading evidence", async () => {

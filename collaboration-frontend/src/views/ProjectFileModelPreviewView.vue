@@ -14,7 +14,7 @@
     </header>
 
     <section
-      v-if="pageState !== 'ready' || !canViewModel || !controller.result"
+      v-if="pageState !== 'ready' || !canViewModel || !controller.result || controller.error"
       class="file-model-preview-feedback"
       :role="controller.error || pageState === 'error' ? 'alert' : 'status'"
       aria-live="polite"
@@ -25,7 +25,7 @@
       <p>{{ stateMessage }}</p>
       <div class="file-model-preview-actions">
         <button
-          v-if="controller.error && pageState === 'ready' && canViewModel"
+          v-if="controller.error && !versionChanged && pageState === 'ready' && canViewModel"
           class="primary-button"
           type="button"
           @click="openPreview"
@@ -65,6 +65,11 @@
         可以返回文件目录继续工作；转换任务会在后台保留。
       </p>
       <div class="file-model-preview-actions">
+        <RouterLink
+          v-if="isProcessing || controller.result.state === 'WORKER_UNAVAILABLE'"
+          class="secondary-button"
+          :to="{ name: 'project-models', params: { projectId } }"
+        >查看项目队列</RouterLink>
         <button
           v-if="canRetry"
           class="primary-button"
@@ -90,6 +95,7 @@ import {
   readFileModelPreviewStatus,
   retryFileModelPreview
 } from '@/api/file-model-preview';
+import { ApiError } from '@/lib/api';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import BimProgressStrip from '@/components/models/BimProgressStrip.vue';
 import BimLwV2Viewer from '@/components/models/BimLwV2Viewer.vue';
@@ -113,12 +119,16 @@ const {
   errorMessage
 } = useProjectWorkspace();
 const controller = shallowReactive(new FileModelPreviewController({
-  open: openFileModelPreview,
-  status: readFileModelPreviewStatus,
-  retry: retryFileModelPreview
+  open: (workspace, file, revision) => openFileModelPreview(workspace, file, undefined, revision),
+  status: (workspace, file, revision) => readFileModelPreviewStatus(workspace, file, undefined, revision),
+  retry: (workspace, file, revision, job) => retryFileModelPreview(workspace, file, undefined, revision, job)
 }));
 const fileId = computed(() => String(route.params.fileId ?? '').trim());
-const validFileId = computed(() => fileId.value.length > 0);
+const routeRevision = computed(() => route.query.expectedSourceRevisionId);
+const validFileId = computed(() => fileId.value.length > 0
+  && (routeRevision.value === undefined || typeof routeRevision.value === 'string' && !!routeRevision.value.trim()));
+const expectedSourceRevisionId = computed(() => typeof routeRevision.value === 'string' ? routeRevision.value : undefined);
+const versionChanged = computed(() => controller.error instanceof ApiError && controller.error.code === 'BIM_LW_SOURCE_CHANGED');
 const canViewModel = computed(() =>
   hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW')
 );
@@ -130,6 +140,7 @@ const isLoading = computed(() =>
 );
 const canRetry = computed(() =>
   controller.result?.state === 'FAILED'
+  && Boolean(controller.result.jobId && controller.result.sourceRevisionId)
   && controller.result.allowedActions.includes('RETRY_LIGHTWEIGHT')
 );
 const returnState = computed(() =>
@@ -143,10 +154,11 @@ const returnLabel = computed(() =>
   fromDashboard.value ? '返回轻量化模型' : '返回文件目录'
 );
 const previewTitle = computed(() =>
-  returnState.value?.fileName ?? '当前 IFC 模型'
+  returnState.value?.fileId === fileId.value ? returnState.value.fileName : '当前 IFC 模型'
 );
 const displayState = computed(() => controller.result?.state ?? pageState.value);
 const stateLabel = computed(() => ({
+  WORKER_UNAVAILABLE: '等待转换服务',
   READY: '可预览',
   QUEUED: '等待轻量化',
   RUNNING: '正在轻量化',
@@ -161,8 +173,11 @@ const stateTitle = computed(() => {
   if (pageState.value === 'expired') return '项目会话已失效';
   if (pageState.value === 'error') return '项目加载失败';
   if (!canViewModel.value && pageState.value === 'ready') return '没有模型查看权限';
+  if (versionChanged.value) return '文件版本已变化';
   if (controller.error) return '模型预览暂时无法访问';
   return ({
+    WORKER_UNAVAILABLE: '正在等待可用的转换服务',
+    READY: '正在打开模型',
     QUEUED: '模型已加入轻量化队列',
     RUNNING: '模型正在生成轻量化包',
     FAILED: '模型轻量化失败',
@@ -175,11 +190,13 @@ const stateTitle = computed(() => {
 const stateMessage = computed(() => {
   if (pageState.value !== 'ready') return errorMessage.value || '正在读取项目权限。';
   if (!canViewModel.value) return '当前角色没有查看 BIM 轻量化模型的权限。';
+  if (versionChanged.value) return '请返回文件目录，刷新后重新选择要打开的版本。';
   if (controller.error) return friendlyCollaborationError(controller.error);
   if (controller.result?.state === 'FAILED') {
     return controller.result.failureSummary || '转换任务失败，请由有权限的员工明确重试。';
   }
   return ({
+    WORKER_UNAVAILABLE: '当前没有可用的转换服务。页面会自动检查状态。',
     QUEUED: '任务已安全登记，等待可用的轻量化 Worker 领取。',
     RUNNING: 'Worker 正在转换当前精确文件版本，完成后页面会自动进入 Viewer。',
     SOURCE_NOT_READY: '当前版本尚未完成对象化，平台不会提交不完整的源文件。',
@@ -190,8 +207,9 @@ const stateMessage = computed(() => {
 });
 
 watch(
-  () => [pageState.value, workspaceSession.value?.projectId, fileId.value] as const,
+  () => [pageState.value, workspaceSession.value?.projectId, fileId.value, routeRevision.value, canViewModel.value] as const,
   () => {
+    controller.dispose();
     if (pageState.value === 'ready') void openPreview();
   },
   { immediate: true }
@@ -223,7 +241,7 @@ onBeforeUnmount(() => {
 async function openPreview(): Promise<void> {
   const workspace = workspaceSession.value;
   if (!workspace || !validFileId.value || !canViewModel.value) return;
-  await controller.open(workspace, fileId.value);
+  await controller.open(workspace, fileId.value, expectedSourceRevisionId.value ?? controller.sourceRevisionId);
 }
 
 async function reissueViewerLaunch(): Promise<ViewerLaunch> {
@@ -231,9 +249,15 @@ async function reissueViewerLaunch(): Promise<ViewerLaunch> {
   if (!workspace || !validFileId.value || !canViewModel.value) {
     throw new Error('模型预览身份不完整');
   }
-  const result = await openFileModelPreview(workspace, fileId.value);
+  const opened = controller.result;
+  if (!opened?.sourceRevisionId || !opened.viewerLaunch) throw new Error('当前模型版本不可用');
+  const result = await openFileModelPreview(workspace, fileId.value, undefined, opened.sourceRevisionId);
   if (result.state !== 'READY' || !result.viewerLaunch) {
     throw new Error('当前模型尚未具备可用的 Viewer 会话');
+  }
+  if (controller.result !== opened || result.modelId !== opened.modelId || result.revisionId !== opened.revisionId
+    || result.viewerLaunch.artifactSetDigest !== opened.viewerLaunch.artifactSetDigest) {
+    throw new Error('模型版本已变化，请返回目录重新选择。');
   }
   return result.viewerLaunch;
 }

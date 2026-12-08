@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.integration.collaboration;
 
 import com.zhuoyu.delivery.datasteward.storage.ResourceHandoff;
+import com.zhuoyu.delivery.integration.collaboration.uploadnotifications.CollaborationUploadNotifications;
 
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileAccessTargetGateway;
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileCommandGateway;
@@ -59,10 +60,16 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
     private final UnifiedFileOpaqueCodec codec;
 
     private TemporaryModelUploadPolicy temporaryModelUploads;
+    private CollaborationUploadNotifications uploadNotifications;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) {
         this.temporaryModelUploads = policy;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setUploadNotifications(CollaborationUploadNotifications notifications) {
+        this.uploadNotifications = notifications;
     }
 
     public DataHubUnifiedFileCommandGatewayAdapter(
@@ -488,11 +495,12 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         String sessionId,
         int entryOrdinal
     ) {
-        return uploadEntry(translate(() -> uploads.finalizeEntry(
+        var entry = translate(() -> uploads.finalizeEntry(
             new ResumableUploadFacade.FinalizeEntryRequest(
                 userId, projectId, sessionId, entryOrdinal
             )
-        )));
+        ));
+        return uploadResult(userId, projectId, sessionId, entry);
     }
 
     @Override
@@ -507,11 +515,20 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         if (request == null) {
             throw invalidContext();
         }
-        return uploadEntry(translate(() -> uploads.resolveConflict(
+        var entry = translate(() -> uploads.resolveConflict(
             new ResumableUploadFacade.ConflictDecisionRequest(
                 userId, projectId, sessionId, entryOrdinal, request.action()
             )
-        )));
+        ));
+        return uploadResult(userId, projectId, sessionId, entry);
+    }
+
+    private UnifiedFileCommandDtos.UploadEntry uploadResult(Long userId, Long projectId, String sessionId,
+                                                           ResumableUploadFacade.UploadEntryView entry) {
+        if (uploadNotifications != null && "AVAILABLE".equals(entry.state())) {
+            uploadNotifications.recordAvailable(userId, projectId, sessionId, entry.entryOrdinal());
+        }
+        return uploadEntry(entry);
     }
 
     @Override

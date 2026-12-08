@@ -32,6 +32,10 @@ public class ExactSourceGrantWorkerConfiguration {
         static final class LocalWorkerEnabled {
         }
 
+        @ConditionalOnProperty(prefix = "delivery.bim-lw.mac-worker", name = "enabled", havingValue = "true")
+        static final class MacWorkerEnabled {
+        }
+
         @ConditionalOnProperty(
             prefix = "delivery.bim-lw.remote-gateway",
             name = "enabled",

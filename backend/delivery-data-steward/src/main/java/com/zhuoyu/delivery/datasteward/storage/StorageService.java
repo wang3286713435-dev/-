@@ -143,6 +143,11 @@ public class StorageService implements ObjectificationReadPort {
     private static final Duration BIM_ARTIFACT_STAGED_MIN_CUTOFF =
         Duration.ofHours(24);
 
+    private final OkHttpClient objectStorageTransport = new OkHttpClient.Builder()
+        .connectTimeout(Duration.ofSeconds(3))
+        .readTimeout(Duration.ofMinutes(5))
+        .writeTimeout(Duration.ofMinutes(10))
+        .build();
     private final StorageProperties storageProperties;
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate durableLedgerTransaction;
@@ -5163,10 +5168,7 @@ public class StorageService implements ObjectificationReadPort {
         return MinioClient.builder()
             .endpoint(config.getEndpoint())
             .credentials(config.getAccessKey(), config.getSecretKey())
-            .httpClient(new OkHttpClient.Builder()
-                .connectTimeout(Duration.ofSeconds(3))
-                .readTimeout(Duration.ofMinutes(5))
-                .writeTimeout(Duration.ofMinutes(10))
+            .httpClient(objectStorageTransport.newBuilder()
                 .callTimeout(callTimeout)
                 .build())
             .build();

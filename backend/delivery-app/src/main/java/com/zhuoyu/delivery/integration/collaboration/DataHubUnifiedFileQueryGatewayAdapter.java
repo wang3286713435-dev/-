@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.integration.collaboration;
 
 import com.zhuoyu.delivery.collaboration.file.UnifiedFileQueryGateway;
+import com.zhuoyu.delivery.datasteward.nas.initialization.CurrentNasFileEligibility;
 import com.zhuoyu.delivery.datasteward.thumbnail.AuthoritativeFileThumbnailResolver;
 import com.zhuoyu.delivery.datasteward.thumbnail.FileThumbnailTarget;
 import com.zhuoyu.delivery.datasteward.revision.FileContentEvidenceRepository;
@@ -68,7 +69,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
 
     private static final String FILE_SELECT = """
         SELECT
-        """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + ", " + """
+        """ + FileContentEvidenceRepository.SUMMARY_COLUMNS + ", (" + CurrentNasFileEligibility.SQL + ") AS nas_read_only, " + """
             f.id AS file_row_id,
             f.project_id,
             f.asset_uuid,
@@ -226,10 +227,11 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         AND f.deleted = 0
         AND f.delete_token = 0
         AND UPPER(COALESCE(f.process_status, 'ACTIVE')) NOT IN (
-            'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE', 'CONTENT_VERIFICATION_PENDING'
+            'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE'
         )
         AND f.logical_quarantine_record_id IS NULL
-        """;
+        AND (UPPER(COALESCE(f.process_status, 'ACTIVE')) <> 'CONTENT_VERIFICATION_PENDING'
+             OR (""" + CurrentNasFileEligibility.SQL + "))";
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final UnifiedFileOpaqueCodec codec;
@@ -2137,6 +2139,9 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
     }
 
     private static String storageState(FileRow file) {
+        if (file.nasReadOnly() && file.revisionId() == null) {
+            return "NAS_READ_ONLY";
+        }
         if (file.activeObjectCount() == 0) {
             return "NAS_ONLY";
         }
@@ -2147,6 +2152,10 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
     }
 
     private static FileAvailabilityReason availabilityReason(FileRow file, String storageState) {
+        if ("NAS_READ_ONLY".equals(storageState)) {
+            return UnifiedFileDeliveryAvailabilityPolicy.nasPreviewSupported(file.name())
+                ? FileAvailabilityReason.AVAILABLE : FileAvailabilityReason.UNSUPPORTED_PREVIEW;
+        }
         return UnifiedFileAvailabilityPolicy.resolve(
             "FILE",
             file.sourceState(),
@@ -2300,6 +2309,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
             rs.getLong("row_version"),
             rs.getString("created_by_name"),
             rs.getString("modified_by_name"),
+            rs.getBoolean("nas_read_only"),
             nullableInt(rs, "active_count"),
             nullableInt(rs, "readable_count"),
             nullableInt(rs, "active_queue_count"),
@@ -2480,6 +2490,7 @@ public class DataHubUnifiedFileQueryGatewayAdapter implements UnifiedFileQueryGa
         long rowVersion,
         String createdByName,
         String modifiedByName,
+        boolean nasReadOnly,
         int activeObjectCount,
         int readableObjectCount,
         int activeQueueCount,

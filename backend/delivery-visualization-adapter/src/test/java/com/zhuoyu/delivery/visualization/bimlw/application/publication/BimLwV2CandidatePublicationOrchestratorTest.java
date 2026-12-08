@@ -146,6 +146,38 @@ class BimLwV2CandidatePublicationOrchestratorTest {
     }
 
     @Test
+    void macReadyTransactionUsesTheHostSlotRatherThanReenteringTheWorkerLeaseGate() {
+        Fixture fixture = new Fixture();
+        var expected = new BimLwV2PublicationRepository.ExactPendingIdentity(fixture.claim.jobId(),
+            2, 3, 4, 5, 6, 7, 8, "fixture-version", SOURCE, 12, 1);
+        var insideSql = new AtomicBoolean();
+        var hostChecks = new AtomicInteger();
+        var ordinaryChecks = new AtomicInteger();
+        var command = new BimLwV2CandidatePublicationOrchestrator.Command(fixture.claim, fixture.command.leaseOwner(),
+            fixture.command.packageRoot(), fixture.command.fragmentsProbe(), () -> {
+                assertThat(insideSql.get()).isFalse();
+                ordinaryChecks.incrementAndGet();
+            });
+        when(fixture.publicationRepository.publishExactMacReady(any(), eq(expected), eq(fixture.claim), any()))
+            .thenAnswer(invocation -> {
+                insideSql.set(true);
+                try {
+                    invocation.<com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2AttemptOwnershipProbe>
+                        getArgument(3).assertOwned();
+                } finally {
+                    insideSql.set(false);
+                }
+                return fixture.readyPublication;
+            });
+
+        assertThat(fixture.orchestrator.publishMac(command, expected, hostChecks::incrementAndGet).readyPublication())
+            .isSameAs(fixture.readyPublication);
+        assertThat(hostChecks.get()).isEqualTo(1);
+        assertThat(ordinaryChecks.get()).isPositive();
+        verify(fixture.publicationRepository, never()).publishVisualReady(any());
+    }
+
+    @Test
     void rejectsAMismatchedCandidateBeforeStagingAnyPayload() {
         Fixture fixture = new Fixture();
         when(fixture.candidate.config()).thenReturn(

@@ -35,23 +35,30 @@ public final class BimLwV2OpenIfcConfigIdentity {
         String ifcWorkerBuildId,
         String ifcImageDigest
     ) {
-        String version = requireVersion(ifcOpenShellVersion);
-        String workerBuildId = requireWorkerBuild(ifcWorkerBuildId);
-        String imageDigest = requireImageDigest(ifcImageDigest);
-        return HexFormat.of().formatHex(
-            sha256(canonicalJson(version, workerBuildId, imageDigest))
-        );
+        return configHash(ifcOpenShellVersion, ifcWorkerBuildId, ifcImageDigest, false);
     }
 
-    static String canonicalJson(
+    static String compactPropertiesConfigHash(
         String ifcOpenShellVersion,
         String ifcWorkerBuildId,
         String ifcImageDigest
     ) {
+        return configHash(ifcOpenShellVersion, ifcWorkerBuildId, ifcImageDigest, true);
+    }
+
+    private static String configHash(
+        String ifcOpenShellVersion,
+        String ifcWorkerBuildId,
+        String ifcImageDigest,
+        boolean compactProperties
+    ) {
         String version = requireVersion(ifcOpenShellVersion);
         String workerBuildId = requireWorkerBuild(ifcWorkerBuildId);
         String imageDigest = requireImageDigest(ifcImageDigest);
-        return """
+        String encoding = compactProperties
+            ? "\n  \"propertiesEncoding\": \"COMPACT_SORTED_V1\","
+            : "";
+        String json = """
             {
               "fragments": {
                 "compressed": true,
@@ -75,14 +82,15 @@ public final class BimLwV2OpenIfcConfigIdentity {
                 "height": 900,
                 "renderer": "SOFTWARE_SURFACE_V1",
                 "width": 1600
-              },
+              },%s
               "thumbnail": {
                 "height": 512,
                 "renderer": "SOFTWARE_SURFACE_V1",
                 "width": 512
               }
             }
-            """.formatted(imageDigest, version, workerBuildId);
+            """.formatted(imageDigest, version, workerBuildId, encoding);
+        return HexFormat.of().formatHex(sha256(json));
     }
 
     private static String requireVersion(String value) {

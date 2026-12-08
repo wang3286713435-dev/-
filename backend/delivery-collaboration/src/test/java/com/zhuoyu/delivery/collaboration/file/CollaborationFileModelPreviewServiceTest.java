@@ -52,26 +52,26 @@ class CollaborationFileModelPreviewServiceTest {
     @Test
     void mapsExistingBimViewPermissionToTheThreeIndependentPreviewActions() {
         BimLwDtos.FileModelPreviewResult expected = result();
-        when(gateway.open(7L, 505L, fileId(), allActions())).thenReturn(expected);
+        when(gateway.open(7L, 505L, fileId(), allActions(), null)).thenReturn(expected);
 
-        assertThat(service.open(505L, fileId(), "workspace")).isSameAs(expected);
+        assertThat(service.open(505L, fileId(), "workspace", null)).isSameAs(expected);
 
         verify(workspaces).requireAccess(505L, "workspace", BIM_VIEW);
-        verify(gateway).open(7L, 505L, fileId(), allActions());
+        verify(gateway).open(7L, 505L, fileId(), allActions(), null);
     }
 
     @Test
     void statusAndRetryRepeatWorkspaceValidationInsteadOfTrustingAFileHandle() {
-        when(gateway.status(7L, 505L, fileId(), allActions())).thenReturn(result());
-        when(gateway.retry(7L, 505L, fileId(), allActions())).thenReturn(result());
+        when(gateway.status(7L, 505L, fileId(), allActions(), null)).thenReturn(result());
+        when(gateway.retry(7L, 505L, fileId(), allActions(), null)).thenReturn(result());
 
-        service.status(505L, fileId(), "workspace");
-        service.retry(505L, fileId(), "workspace");
+        service.status(505L, fileId(), "workspace", null);
+        service.retry(505L, fileId(), "workspace", null);
 
         verify(workspaces, org.mockito.Mockito.times(2))
             .requireAccess(505L, "workspace", BIM_VIEW);
-        verify(gateway).status(7L, 505L, fileId(), allActions());
-        verify(gateway).retry(7L, 505L, fileId(), allActions());
+        verify(gateway).status(7L, 505L, fileId(), allActions(), null);
+        verify(gateway).retry(7L, 505L, fileId(), allActions(), null);
     }
 
     @Test

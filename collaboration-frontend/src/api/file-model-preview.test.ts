@@ -114,6 +114,18 @@ test('rejects READY without a matching one-time Viewer launch', async () => {
   );
 });
 
+test('an explicit retry carries the selected source revision and the failed job identity', async () => {
+  let url = '';
+  const fetcher: typeof fetch = async (input) => {
+    url = String(input);
+    return apiResponse(queuedResult());
+  };
+  await retryFileModelPreview(workspace, 'lfh_ifc', fetcher, 'lfr_current', 'bmj_job');
+  const params = new URL(url, 'https://collab.example').searchParams;
+  assert.equal(params.get('expectedSourceRevisionId'), 'lfr_current');
+  assert.equal(params.get('expectedJobId'), 'bmj_job');
+});
+
 function queuedResult(fileId = 'lfh_ifc'): FileModelPreviewResult {
   return {
     projectId: '503',

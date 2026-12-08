@@ -12,7 +12,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.apache.pdfbox.Loader;
 
 /** Local-only conversion. macOS sandbox is mandatory; no network or arbitrary document reads. */
@@ -20,6 +22,7 @@ public final class BoundedOfficeConverter {
     private final Path executable;
     private final Path workRoot;
     private final Limits limits;
+    private final ReentrantLock conversionSlot = new ReentrantLock(true);
 
     public record Limits(long maxSourceBytes, long maxPdfBytes, long maxWorkspaceBytes, Duration timeout) {
         public Limits {
@@ -40,20 +43,52 @@ public final class BoundedOfficeConverter {
         this.limits = limits;
     }
 
-    // Bound concurrency as well as per-document resources. Each invocation owns its process/profile.
-    public synchronized Pdf convert(OfficePreviewSource source, InputStream content, Runnable checkpoint) {
+    public Pdf convert(OfficePreviewSource source, InputStream content, Runnable checkpoint) {
+        conversionSlot.lock();
+        try (content) {
+            return convertBytes(source.extension(), source.checksum(), source.sizeBytes(), content, checkpoint);
+        } catch (IOException failure) {
+            throw new OfficePreviewException("OFFICE_IO_FAILED");
+        } finally {
+            conversionSlot.unlock();
+        }
+    }
+
+    /** Interactive reads share the background converter, without queuing HTTP threads behind it. */
+    public Pdf tryConvertSnapshot(String extension, String sha256, long sizeBytes, InputStream content,
+        Runnable checkpoint) {
+        try (content) {
+            if (extension == null || !Set.of("doc", "docx", "xls", "xlsx", "ppt", "pptx").contains(extension)) {
+                throw new OfficePreviewException("OFFICE_PREVIEW_UNSUPPORTED");
+            }
+            if (sizeBytes < 0 || sha256 == null || !sha256.matches("[0-9a-f]{64}")) {
+                throw new OfficePreviewException("OFFICE_SOURCE_CHANGED");
+            }
+            if (!conversionSlot.tryLock()) throw new OfficePreviewException("OFFICE_PREVIEW_BUSY");
+            try {
+                return convertBytes(extension, sha256, sizeBytes, content, checkpoint);
+            } finally {
+                conversionSlot.unlock();
+            }
+        } catch (IOException failure) {
+            throw new OfficePreviewException("OFFICE_IO_FAILED");
+        }
+    }
+
+    private Pdf convertBytes(String extension, String sha256, long sizeBytes, InputStream content,
+        Runnable checkpoint) {
         Path workspace = null;
         Path ipcDirectory = null;
         Process process = null;
         List<ProcessHandle> owned = new ArrayList<>();
         long deadline = System.nanoTime() + limits.timeout().toNanos();
-        try (content) {
-            if (source.sizeBytes() > limits.maxSourceBytes()) fail("OFFICE_SOURCE_TOO_LARGE");
+        try {
+            if (sizeBytes > limits.maxSourceBytes()) fail("OFFICE_SOURCE_TOO_LARGE");
             checkpoint.run();
             Files.createDirectories(workRoot);
             workspace = Files.createTempDirectory(workRoot, "office-",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath();
-            Path input = workspace.resolve("source." + source.extension());
+            Path input = workspace.resolve("source." + extension);
             MessageDigest digest = OfficePreviewSource.sha256();
             long count = 0;
             try (var output = Files.newOutputStream(input)) {
@@ -63,15 +98,15 @@ public final class BoundedOfficeConverter {
                     checkpoint.run();
                     checkDeadline(deadline);
                     count += read;
-                    if (count > limits.maxSourceBytes() || count > source.sizeBytes()) fail("OFFICE_SOURCE_TOO_LARGE");
+                    if (count > limits.maxSourceBytes() || count > sizeBytes) fail("OFFICE_SOURCE_TOO_LARGE");
                     digest.update(buffer, 0, read);
                     output.write(buffer, 0, read);
                 }
             }
-            if (count != source.sizeBytes() || !HexFormat.of().formatHex(digest.digest()).equals(source.checksum())) {
+            if (count != sizeBytes || !HexFormat.of().formatHex(digest.digest()).equals(sha256)) {
                 fail("OFFICE_SOURCE_CHANGED");
             }
-            checkSignature(input, source.extension());
+            checkSignature(input, extension);
             Path profile = Files.createDirectories(workspace.resolve("profile/user"));
             Files.writeString(profile.resolve("registrymodifications.xcu"), PROFILE);
             // The headless converter needs the macOS CJK fallback in /Library/Fonts.

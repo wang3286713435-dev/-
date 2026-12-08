@@ -44,28 +44,37 @@ public class CollaborationFileModelPreviewService {
     public FileModelPreviewResult open(
         Long projectId,
         String fileId,
-        String workspaceToken
+        String workspaceToken,
+        String expectedSourceRevisionId
     ) {
         WorkspaceAccessContext actor = actor(projectId, workspaceToken);
-        return gateway.open(actor.userId(), projectId, fileId, V1_ACTIONS);
+        return gateway.open(actor.userId(), projectId, fileId, V1_ACTIONS, expectedSourceRevisionId);
     }
 
     public FileModelPreviewResult status(
         Long projectId,
         String fileId,
-        String workspaceToken
+        String workspaceToken,
+        String expectedSourceRevisionId
     ) {
         WorkspaceAccessContext actor = actor(projectId, workspaceToken);
-        return gateway.status(actor.userId(), projectId, fileId, V1_ACTIONS);
+        return gateway.status(actor.userId(), projectId, fileId, V1_ACTIONS, expectedSourceRevisionId);
     }
 
     public FileModelPreviewResult retry(
         Long projectId,
         String fileId,
-        String workspaceToken
+        String workspaceToken,
+        String expectedSourceRevisionId
     ) {
         WorkspaceAccessContext actor = actor(projectId, workspaceToken);
-        return gateway.retry(actor.userId(), projectId, fileId, V1_ACTIONS);
+        return gateway.retry(actor.userId(), projectId, fileId, V1_ACTIONS, expectedSourceRevisionId);
+    }
+
+    public FileModelPreviewResult retry(Long projectId, String fileId, String workspaceToken,
+            String expectedSourceRevisionId, String expectedJobId) {
+        WorkspaceAccessContext actor = actor(projectId, workspaceToken);
+        return gateway.retry(actor.userId(), projectId, fileId, V1_ACTIONS, expectedSourceRevisionId, expectedJobId);
     }
 
     public ProjectBimLwDashboard dashboard(
@@ -92,11 +101,12 @@ public class CollaborationFileModelPreviewService {
         Long projectId,
         String fileId,
         String idempotencyKey,
-        String workspaceToken
+        String workspaceToken,
+        String expectedSourceRevisionId
     ) {
         WorkspaceAccessContext actor = actor(projectId, workspaceToken);
         return gateway.prioritize(
-            actor.userId(), projectId, fileId, V1_ACTIONS, idempotencyKey
+            actor.userId(), projectId, fileId, V1_ACTIONS, idempotencyKey, expectedSourceRevisionId
         );
     }
 

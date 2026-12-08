@@ -8,6 +8,8 @@ import com.zhuoyu.delivery.datasteward.revision.FileRevisionApplicationService;
 import com.zhuoyu.delivery.datasteward.revision.FileRevisionRepository;
 import com.zhuoyu.delivery.datasteward.revision.RevisionObjectRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy;
 import java.time.Clock;
 import java.util.Locale;
 import java.util.Objects;
@@ -33,6 +35,12 @@ public class BimLwV2ExistingModelAdoptionService {
     private final ModelIntegrationRepository models;
     private final Clock clock;
     private com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2TemporaryPreviewPolicy temporaryPreview;
+    private BimLwMacManualRoute macRoute;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMacRoute(BimLwMacManualRoute macRoute) {
+        this.macRoute = macRoute;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setTemporaryPreview(
@@ -76,6 +84,38 @@ public class BimLwV2ExistingModelAdoptionService {
             throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前临时项目模型不可提交", HttpStatus.FORBIDDEN);
         }
         return adopt(userId, source.projectId(), source.fileId(), null);
+    }
+
+    @Transactional
+    public AdoptedModel adoptForMacPreview(long userId,
+        BimLwV2FileSubmissionService.ExpectedSubmissionSource expected, BimLwMacManualRoute.Target selectedTarget) {
+        if (macRoute == null || !macRoute.assignedTo(expected.projectId())) {
+            throw queuePaused();
+        }
+        var lockedTarget = requireMacTarget(macRoute.assess(userId, expected.policySource(), true));
+        if (!lockedTarget.equals(selectedTarget)) throw queuePaused();
+        AdoptedModel model = adopt(userId, expected.projectId(), expected.fileId(), null);
+        if (!expected.matches(model)) throw sourceChanged();
+        return model;
+    }
+
+    static BimLwMacManualRoute.Target requireMacTarget(BimLwMacManualRoute.Assessment assessment) {
+        if (assessment.decision() == BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED && assessment.target() != null) {
+            return assessment.target();
+        }
+        if (assessment.decision() == BimLwV2TemporaryPreviewPolicy.Decision.FORBIDDEN) {
+            throw new BusinessException("COLLABORATION_PERMISSION_DENIED", "当前账号无权提交此项目模型", HttpStatus.FORBIDDEN);
+        }
+        if (assessment.decision() == BimLwV2TemporaryPreviewPolicy.Decision.SOURCE_CHANGED) throw sourceChanged();
+        throw queuePaused();
+    }
+
+    private static BusinessException sourceChanged() {
+        return new BusinessException("BIM_LW_SOURCE_CHANGED", "所选模型版本已变化，请刷新后重新选择", HttpStatus.CONFLICT);
+    }
+
+    private static BusinessException queuePaused() {
+        return new BusinessException("BIM_LW_QUEUE_PAUSED", "此项目的模型转换队列暂不可用", HttpStatus.CONFLICT);
     }
 
     @Transactional

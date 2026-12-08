@@ -107,8 +107,9 @@ class DataHubBimLwV2ProjectDashboardReaderTest {
         assertThat(inventory.items().getFirst().conversion().state().name()).isEqualTo(expectedState);
         assertThat(inventory.items().getFirst().conversion().allowedActions()).isEqualTo(expected);
         if (isTemporary && expectedState.equals("FAILED")) {
-            assertThat(dashboard.items().getFirst().failureSummary()).contains("暂不支持重试");
-            assertThat(inventory.items().getFirst().conversion().failureSummary()).contains("暂不支持重试");
+            String guidance = "模型轻量化失败，请打开原模型文件查看可用操作。";
+            assertThat(dashboard.items().getFirst().failureSummary()).isEqualTo(guidance);
+            assertThat(inventory.items().getFirst().conversion().failureSummary()).isEqualTo(guidance);
         }
         if (ready) {
             assertThat(dashboard.summary().ready()).isEqualTo(1L);

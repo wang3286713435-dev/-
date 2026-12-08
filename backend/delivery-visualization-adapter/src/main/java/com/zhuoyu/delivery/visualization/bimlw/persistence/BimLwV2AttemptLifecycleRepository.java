@@ -1,6 +1,9 @@
 package com.zhuoyu.delivery.visualization.bimlw.persistence;
 
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2ExpiredAttemptRecoveryPort;
+import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2AttemptLifecyclePort;
+import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2AttemptOwnershipProbe;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRepository.ExactPendingIdentity;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.context.BimLwV2AttemptClaim;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -45,6 +48,10 @@ public class BimLwV2AttemptLifecycleRepository
     private final NamedParameterJdbcTemplate jdbc;
     private final BimLwV2TemporaryMetadataTransactions temporaryTransactions;
     private BimLwV2TemporaryPreviewPolicy temporaryPreview;
+    private BimLwMacManualRoute macManualRoute;
+
+    @Autowired(required = false)
+    void setMacManualRoute(BimLwMacManualRoute route) { macManualRoute = Objects.requireNonNull(route); }
 
     @Autowired
     public void setTemporaryPreview(BimLwV2TemporaryPreviewPolicy policy) { temporaryPreview = Objects.requireNonNull(policy); }
@@ -78,6 +85,10 @@ public class BimLwV2AttemptLifecycleRepository
     }
 
     public void renewLease(RenewLeaseCommand command) {
+        renewLease(command, null);
+    }
+
+    private void renewLease(RenewLeaseCommand command, MacAttempt mac) {
         RenewLeaseCommand safe = Objects.requireNonNull(command, "command");
         validateClaim(safe.claim());
         String leaseOwner = requiredText(safe.leaseOwner(), 128, "leaseOwner");
@@ -87,6 +98,7 @@ public class BimLwV2AttemptLifecycleRepository
         inTransaction(safe.claim(), () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             verifyOwnedAttempt(lifecycle.attempt(), safe.claim(), leaseOwner, true);
+            requireMacAuthority(mac, safe.claim());
             if (!ledger.renewLease(
                 lifecycle.job(),
                 lifecycle.attempt(),
@@ -98,10 +110,14 @@ public class BimLwV2AttemptLifecycleRepository
                 );
             }
             return Boolean.TRUE;
-        });
+        }, true, mac);
     }
 
     public void failOwnedAttempt(FailOwnedAttemptCommand command) {
+        failOwnedAttempt(command, null);
+    }
+
+    private void failOwnedAttempt(FailOwnedAttemptCommand command, MacAttempt mac) {
         FailOwnedAttemptCommand safe = Objects.requireNonNull(command, "command");
         validateClaim(safe.claim());
         String leaseOwner = requiredText(safe.leaseOwner(), 128, "leaseOwner");
@@ -119,6 +135,7 @@ public class BimLwV2AttemptLifecycleRepository
         inTransaction(safe.claim(), () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             verifyOwnedAttempt(lifecycle.attempt(), safe.claim(), leaseOwner, true);
+            requireMacAuthority(mac, safe.claim());
             if (!ledger.failAttempt(
                 lifecycle.job(),
                 lifecycle.attempt(),
@@ -136,7 +153,7 @@ public class BimLwV2AttemptLifecycleRepository
                 );
             }
             return Boolean.TRUE;
-        });
+        }, true, mac);
     }
 
     /**
@@ -208,20 +225,21 @@ public class BimLwV2AttemptLifecycleRepository
     }
 
     public void markOutcomeUnknown(MarkOutcomeUnknownCommand command) {
-        markOutcomeUnknown(command, false);
+        markOutcomeUnknown(command, false, null);
     }
 
     public void markRemoteOutcomeUnknown(MarkOutcomeUnknownCommand command) {
-        markOutcomeUnknown(command, true);
+        markOutcomeUnknown(command, true, null);
     }
 
-    private void markOutcomeUnknown(MarkOutcomeUnknownCommand command, boolean remoteMetadataCaller) {
+    private void markOutcomeUnknown(MarkOutcomeUnknownCommand command, boolean remoteMetadataCaller, MacAttempt mac) {
         MarkOutcomeUnknownCommand safe = Objects.requireNonNull(command, "command");
         validateClaim(safe.claim());
         Supplier<Boolean> work = () -> {
             LockedLifecycle lifecycle = lockCurrentLifecycle(safe.claim());
             AttemptState attempt = lifecycle.attempt();
             verifyExactFence(attempt, safe.claim());
+            requireMacAuthority(mac, safe.claim());
             if (!"PUBLISHING".equals(attempt.status())) {
                 throw new IllegalStateException(
                     "BIM-LW attempt must be PUBLISHING before outcome becomes unknown"
@@ -239,9 +257,41 @@ public class BimLwV2AttemptLifecycleRepository
             }
             return Boolean.TRUE;
         };
-        if (remoteMetadataCaller) inTransaction(safe.claim(), work, false);
+        if (mac != null || remoteMetadataCaller) inTransaction(safe.claim(), work, false, mac);
         else inTransaction(work);
     }
+
+    public BimLwV2AttemptLifecyclePort forExactMac(ExactPendingIdentity expected, BimLwV2AttemptOwnershipProbe slot) {
+        var mac = new MacAttempt(Objects.requireNonNull(expected), Objects.requireNonNull(slot));
+        return new BimLwV2AttemptLifecyclePort() {
+            @Override public void renewLease(BimLwV2AttemptClaim claim, String owner, long seconds) {
+                BimLwV2AttemptLifecycleRepository.this.renewLease(new RenewLeaseCommand(claim, owner, seconds), mac);
+            }
+
+            @Override public void failOwnedAttempt(BimLwV2AttemptClaim claim, String owner,
+                FailureDisposition disposition, String code, String message) {
+                var mapped = switch (Objects.requireNonNull(disposition)) {
+                    case RETRYABLE -> AttemptFailureDisposition.RETRYABLE;
+                    case FINAL -> AttemptFailureDisposition.FINAL;
+                };
+                BimLwV2AttemptLifecycleRepository.this.failOwnedAttempt(
+                    new FailOwnedAttemptCommand(claim, owner, mapped, code, message), mac);
+            }
+
+            @Override public void markOutcomeUnknown(BimLwV2AttemptClaim claim) {
+                BimLwV2AttemptLifecycleRepository.this.markOutcomeUnknown(new MarkOutcomeUnknownCommand(claim), false, mac);
+            }
+        };
+    }
+
+    private void requireMacAuthority(MacAttempt mac, BimLwV2AttemptClaim claim) {
+        if (mac != null && (macManualRoute == null || macManualRoute.inFlight(mac.expected(), claim, mac.slot())
+            != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED)) {
+            throw new IllegalStateException("Mac attempt authority is no longer valid");
+        }
+    }
+
+    private record MacAttempt(ExactPendingIdentity expected, BimLwV2AttemptOwnershipProbe slot) { }
 
     private LockedLifecycle lockCurrentLifecycle(BimLwV2AttemptClaim claim) {
         TargetScope unlockedScope = ledger.readTargetScope(claim.jobId());
@@ -353,11 +403,18 @@ public class BimLwV2AttemptLifecycleRepository
         }
     }
 
-    private void inTransaction(BimLwV2AttemptClaim claim, Supplier<?> work) {
-        inTransaction(claim, work, true);
-    }
-
-    private void inTransaction(BimLwV2AttemptClaim claim, Supplier<?> work, boolean liveLease) {
+    private void inTransaction(BimLwV2AttemptClaim claim, Supplier<?> work, boolean liveLease, MacAttempt mac) {
+        if (mac != null) {
+            if (temporaryTransactions == null || mac.expected().jobId() != claim.jobId()) {
+                throw new IllegalStateException("Mac lifecycle scope does not match the claim");
+            }
+            Object result = temporaryTransactions.execute(status -> {
+                mac.slot().assertOwned();
+                return work.get();
+            });
+            if (result == null) throw new IllegalStateException("Mac lifecycle transaction returned no result");
+            return;
+        }
         if (jdbc == null) { inTransaction(work); return; }
         Long projectId = jdbc.queryForObject("SELECT project_id FROM visualization_bim_lw_jobs WHERE id=:jobId",
             Map.of("jobId", claim.jobId()), Long.class);
@@ -367,6 +424,9 @@ public class BimLwV2AttemptLifecycleRepository
         if (!temporary) { inTransaction(work); return; }
         if (temporaryPreview == null) throw new IllegalStateException("Temporary preview policy is required");
         Object result = temporaryTransactions.execute(status -> {
+            if (macManualRoute != null && macManualRoute.assignedTo(projectId)) {
+                throw new IllegalStateException("Mac attempt requires its exact lifecycle guard");
+            }
             var decision = liveLease ? temporaryPreview.assessAttempt(claim.jobId(), claim.attemptId(), true)
                 : temporaryPreview.assessOutcomeUnknownAttempt(claim.jobId(), claim.attemptId(), true);
             if (decision != BimLwV2TemporaryPreviewPolicy.Decision.ALLOWED) {

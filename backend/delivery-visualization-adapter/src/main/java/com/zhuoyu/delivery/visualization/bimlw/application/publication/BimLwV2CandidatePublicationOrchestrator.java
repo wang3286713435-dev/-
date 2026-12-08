@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.visualization.bimlw.application.publication;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimArtifactManifestV2;
 import com.zhuoyu.delivery.visualization.bimlw.application.binding.BimLwV2AttemptTargetMapper;
 import com.zhuoyu.delivery.visualization.bimlw.application.binding.BimLwV2ManifestBinder;
+import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2AttemptOwnershipProbe;
 import com.zhuoyu.delivery.visualization.bimlw.application.validation.BimArtifactSemanticValidator;
 import com.zhuoyu.delivery.visualization.bimlw.application.validation.BimArtifactValidationException;
 import com.zhuoyu.delivery.visualization.bimlw.application.validation.ExactStagedV2PayloadReader;
@@ -100,9 +101,25 @@ public final class BimLwV2CandidatePublicationOrchestrator {
     }
 
     public CandidatePublicationResult publish(Command command) {
+        return publish(command, publicationRepository::publishVisualReady);
+    }
+
+    public CandidatePublicationResult publishMac(Command command, BimLwV2PublicationRepository.ExactPendingIdentity expected,
+        BimLwV2AttemptOwnershipProbe hostSlot) {
+        Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(expected, "expected");
+        Objects.requireNonNull(hostSlot, "hostSlot");
+        if (expected.jobId() != command.claim().jobId()) {
+            throw new IllegalArgumentException("Mac publication does not match its claimed job");
+        }
+        // The SQL transaction checks the lease itself. Its host guard must not reenter JDBC.
+        return publish(command, ready -> publicationRepository.publishExactMacReady(ready, expected, command.claim(), hostSlot));
+    }
+
+    private CandidatePublicationResult publish(Command command, ReadyPublisher readyPublisher) {
         Command safe = Objects.requireNonNull(command, "command");
         try {
-            return publishBeforeOutcomeUncertainty(safe);
+            return publishBeforeOutcomeUncertainty(safe, readyPublisher);
         } catch (BimLwV2PublicationException classified) {
             throw classified;
         } catch (RuntimeException ownedFailure) {
@@ -111,7 +128,7 @@ public final class BimLwV2CandidatePublicationOrchestrator {
     }
 
     private CandidatePublicationResult publishBeforeOutcomeUncertainty(
-        Command safe
+        Command safe, ReadyPublisher readyPublisher
     ) {
         BimLwV2AttemptClaim claim = safe.claim();
         BimLwV2AttemptContext context = loadOwnedContext(claim);
@@ -263,7 +280,8 @@ public final class BimLwV2CandidatePublicationOrchestrator {
         return publishWithUncertainOutcome(
             safe,
             identity,
-            prepared.artifactSetId()
+            prepared.artifactSetId(),
+            readyPublisher
         );
     }
 
@@ -354,7 +372,8 @@ public final class BimLwV2CandidatePublicationOrchestrator {
     private CandidatePublicationResult publishWithUncertainOutcome(
         Command command,
         BimLwV2OperationIdentityFactory.OperationIdentity identity,
-        long artifactSetId
+        long artifactSetId,
+        ReadyPublisher readyPublisher
     ) {
         BimLwV2AttemptClaim claim = command.claim();
         try {
@@ -379,7 +398,7 @@ public final class BimLwV2CandidatePublicationOrchestrator {
 
             BimLwV2PublicationRepository.PublicationResult ready =
                 Objects.requireNonNull(
-                    publicationRepository.publishVisualReady(
+                    readyPublisher.publish(
                         new BimLwV2PublicationRepository.PublishReadyCommand(
                             artifactSetId,
                             claim.attemptId(),
@@ -581,6 +600,11 @@ public final class BimLwV2CandidatePublicationOrchestrator {
                 + ", packageRoot=<redacted>, fragmentsProbe=<redacted>"
                 + ", ownershipProbe=<redacted>]";
         }
+    }
+
+    @FunctionalInterface
+    private interface ReadyPublisher {
+        BimLwV2PublicationRepository.PublicationResult publish(BimLwV2PublicationRepository.PublishReadyCommand command);
     }
 
     @FunctionalInterface

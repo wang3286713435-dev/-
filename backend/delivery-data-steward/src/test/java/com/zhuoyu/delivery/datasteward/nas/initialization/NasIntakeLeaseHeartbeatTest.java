@@ -16,6 +16,30 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class NasIntakeLeaseHeartbeatTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"NAS_INTAKE_LEASE_RENEWAL_TIMEOUT", "NAS_INITIALIZATION_LEASE_LOST"})
+    void failedRenewalDuringPreparationDiscardsTheResultAndStopsFutureTicks(String failureCode) {
+        var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
+        var timer = mock(ScheduledExecutorService.class);
+        var callback = new AtomicReference<Runnable>();
+        var future = mock(ScheduledFuture.class);
+        when(timer.scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class)))
+            .thenAnswer(call -> { callback.set(call.getArgument(0)); return future; });
+        var renewal = mock(Runnable.class);
+        doThrow(NasInitializationRepository.conflict(failureCode)).when(renewal).run();
+        try (var parent = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+            var heartbeat = new NasIntakeLeaseHeartbeat(gate, timer, renewal, Duration.ofSeconds(20));
+            assertThatThrownBy(() -> heartbeat.prepareForPublication(() -> {
+                callback.get().run();
+                return "already-prepared-result";
+            })).hasFieldOrPropertyWithValue("code", failureCode);
+            callback.get().run();
+            verify(renewal, times(1)).run();
+            verify(future).cancel(false);
+        }
+        assertThat(gate.snapshot().activeWork()).isZero();
+    }
+
     @Test void rejectedScheduleDoesNotLeakTheReservedChild() {
         var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
         var timer = mock(ScheduledExecutorService.class);
@@ -27,6 +51,42 @@ class NasIntakeLeaseHeartbeatTest {
             assertThat(gate.snapshot().activeWork()).isEqualTo(1);
         }
         assertThat(gate.drain().mode()).isEqualTo(FileWorkGate.Mode.QUIESCENT);
+    }
+
+    @Test void renewalFinishingAfterBytesArePreparedCanStillPreventPublication() throws Exception {
+        var gate = new FileWorkGate(FileWorkGate.Mode.OPEN);
+        var timer = mock(ScheduledExecutorService.class);
+        var callback = new AtomicReference<Runnable>();
+        var future = mock(ScheduledFuture.class);
+        var renewalStarted = new CountDownLatch(1);
+        var endingPreparation = new CountDownLatch(1);
+        var releaseRenewal = new CountDownLatch(1);
+        when(timer.scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class)))
+            .thenAnswer(call -> { callback.set(call.getArgument(0)); return future; });
+        when(future.cancel(false)).thenAnswer(call -> { endingPreparation.countDown(); return true; });
+        var threads = Executors.newFixedThreadPool(2);
+        try (var parent = gate.open(FileWorkGate.Kind.NAS_SCAN)) {
+            var heartbeat = new NasIntakeLeaseHeartbeat(gate, timer, () -> {
+                renewalStarted.countDown();
+                await(releaseRenewal);
+                throw NasInitializationRepository.conflict(NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT);
+            }, Duration.ofSeconds(20));
+            var tick = threads.submit(callback.get());
+            assertThat(renewalStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            var result = threads.submit(() -> heartbeat.prepareForPublication(() -> "prepared"));
+            assertThat(endingPreparation.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(result.isDone()).isFalse();
+            releaseRenewal.countDown();
+            tick.get(3, TimeUnit.SECONDS);
+            assertThatThrownBy(() -> result.get(3, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .cause().hasFieldOrPropertyWithValue("code", NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT);
+        } finally {
+            releaseRenewal.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(gate.snapshot().activeWork()).isZero();
     }
 
     @Test void ownershipLossStopsTheCallbackRatherThanTreatingItAsOrdinaryDrain() {
@@ -44,7 +104,9 @@ class NasIntakeLeaseHeartbeatTest {
              var heartbeat = new NasIntakeLeaseHeartbeat(gate, timer, calls::incrementAndGet, Duration.ofMillis(1))) {
             owned.set(false); callback.get().run();
             assertThat(calls.get()).isZero();
-            assertThatThrownBy(heartbeat::requireLive).isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class);
+            assertThatThrownBy(heartbeat::requireLive)
+                .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class)
+                .hasFieldOrPropertyWithValue("code", "NAS_INITIALIZATION_LEASE_LOST");
         }
         assertThat(gate.snapshot().mode()).isEqualTo(FileWorkGate.Mode.RECOVERY_REQUIRED);
         assertThat(gate.snapshot().activeWork()).isZero();

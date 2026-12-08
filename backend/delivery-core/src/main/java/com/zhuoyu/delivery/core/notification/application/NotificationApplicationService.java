@@ -42,6 +42,7 @@ public class NotificationApplicationService {
             WHERE recipient_user_id = :userId
               AND deleted = 0
               AND active = 1
+              AND notification_type <> 'COLLAB_FILE_UPLOAD_AVAILABLE'
               %s
             ORDER BY CASE severity
                 WHEN 'CRITICAL' THEN 0
@@ -69,6 +70,7 @@ public class NotificationApplicationService {
             WHERE recipient_user_id = :userId
               AND deleted = 0
               AND active = 1
+              AND notification_type <> 'COLLAB_FILE_UPLOAD_AVAILABLE'
               AND read_at IS NULL
             """, new MapSqlParameterSource("userId", userId), Long.class);
         return new NotificationUnreadCountResponse(count == null ? 0L : count);
@@ -83,6 +85,7 @@ public class NotificationApplicationService {
             WHERE id = :id
               AND recipient_user_id = :userId
               AND deleted = 0
+              AND notification_type <> 'COLLAB_FILE_UPLOAD_AVAILABLE'
             """, new MapSqlParameterSource()
             .addValue("id", notificationId)
             .addValue("userId", userId));
@@ -100,6 +103,7 @@ public class NotificationApplicationService {
             WHERE recipient_user_id = :userId
               AND deleted = 0
               AND active = 1
+              AND notification_type <> 'COLLAB_FILE_UPLOAD_AVAILABLE'
               AND read_at IS NULL
             """, new MapSqlParameterSource("userId", userId));
     }

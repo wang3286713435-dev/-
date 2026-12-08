@@ -60,6 +60,15 @@ class ExactSourceGrantWorkerConfigurationTest {
     }
 
     @Test
+    void macWorkerCanReadItsClaimedVersionWithOtherWorkersOff() {
+        runner.withPropertyValues("delivery.bim-lw.mac-worker.enabled=true").run(context -> {
+            assertThat(context).hasSingleBean(ExactSourceGrantIssuer.class);
+            assertThat(context.getBean(ExactSourceGrantIssuer.class))
+                .isSameAs(context.getBean(ExactSourceGrantValidator.class));
+        });
+    }
+
+    @Test
     void bothExecutionModesDisabledCreateNoGrantAuthority() {
         runner.withPropertyValues(
             "delivery.bim-lw.activation.worker=false",

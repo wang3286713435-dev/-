@@ -550,4 +550,26 @@ public class NasGenerationContentSafetyVerifier {
                 && checksum.equalsIgnoreCase(mirror.checksum()),"STORAGE_CONTENT_SOURCE_CHANGED");
         }
     }
+
+    /** Only files outside even best-effort scanner coverage may take the immediate, attachment-only path. */
+    public boolean supportsImmediateAttachment(long size) {
+        long coverage=intakeScanner==null?0:Math.max(intakeScanner.qualifiedMaxBytes(),intakeScanner.attemptMaxBytes());
+        return size>Math.max(MAX_BYTES,coverage) && size<=intakeMaximumBytes;
+    }
+
+    /** Caller supplies inventory selected by file ID, never a client path. Native open verifies every descriptor. */
+    public NasPinnedAttachment prepareImmediateAttachment(AdmittedRoot admitted,Entry entry,String expectedChecksum) {
+        require(supportsImmediateAttachment(entry.sizeBytes()),"STORAGE_CONTENT_SCAN_COVERAGE_EXCEEDED");
+        try {
+            Path root=admitted.root(), file=root.resolve(entry.relativePath());
+            var frozen=FrozenIntakeBinding.capture(admitted,entry,root,file);
+            var store=Files.getFileStore(root);
+            SameContentReadRepairVerifier.requireTrustedMount(store.name(),store.type(),storeDigest,allowLocal);
+            return new NasPinnedAttachment(entry.sizeBytes(),expectedChecksum,
+                ()->openSource(root,file,entry.sizeBytes(),entry.modifiedAt().toEpochMilli(),intakeMaximumBytes,true,frozen),
+                ()->frozen.requireCurrent(root,file));
+        } catch(BusinessException failure) { throw failure; }
+        catch(Exception failure) { throw unavailable(); }
+    }
+
 }
