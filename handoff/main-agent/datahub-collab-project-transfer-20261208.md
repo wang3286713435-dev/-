@@ -56,10 +56,10 @@ flowchart LR
 - 归档前 HEAD：`90dc9e8a702a9121931517131051d40a62e5092c`
 - 新接手分支：`codex/datahub-transfer-20261208`
 - 归档 tag：`archive/datahub-collab-20261208`
-- 独立 Git bundle：`/Users/vc/.zhuoyu-delivery/archives/datahub-collab-20261208.bundle`，哈希保存在同名 `.sha256` 文件。
+- 归档以本地 Git 提交、接手分支和 annotated tag 保存；本次未生成独立 bundle，后续可从该 tag 导出。
 - 同期主 checkout：`/Users/vc/Documents/数字化交付平台`，当时在 `main`、HEAD `091b03d7b704b782f3937c444f0a3727d3c2b2e6`，且有本地未提交文件。
 - 归档分支与该 `main` 共同祖先之后的提交数量分别是 `main` 634 个、归档分支 269 个。两线已经明显分叉，禁止直接把归档分支整体合并或重置到主 checkout；需要先做提交/文件级差异审查。
-- 上述 tag、新接手分支和 Git bundle 均应指向本次最终归档提交；提交 SHA 以仓库实际 `git log` 为准。
+- 上述 tag 和新接手分支均指向本次最终归档提交；提交 SHA 以仓库实际 `git log` 为准。
 - 本次只做本地 Git 归档，不推送远程仓库。
 
 ## 4. 当前代码快照包含什么
