@@ -122,7 +122,7 @@ test('a READY file from a non-pilot project reads its fixed revision and opens a
     projectId: { value: project }, pageState: { value: 'ready' }, canViewFiles: { value: true },
     context: { value: { projectId: project } }, getCollaborationAuthEpoch: () => 1, hasProjectPermission: () => true,
     workspaceSession: { value: { projectId: project, expiresAt: '2099-01-01' } },
-    pendingFileModels: new Set(), fileActionScope: 0, fileActionAnnouncement: 0, fileModelStatus: {}, fileModelPreviewHref: {},
+    pendingFileModels: new Map(), fileActionScope: 0, fileActionAnnouncement: 0, fileModelStatus: {}, fileModelPreviewHref: {},
     withWorkspaceOperation: (op: () => unknown) => op(), activateFileBrowserIfc,
     readFileModelPreviewStatus: async (_workspace: unknown, fileId: string, _fetch: unknown, selection: {expectedSourceRevisionId: string}) => {
       reads.push([fileId, selection.expectedSourceRevisionId]);

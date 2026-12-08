@@ -81,16 +81,25 @@ test('every Viewer entry exposes a bottom loading strip with real determinate or
 });
 
 test('each platform host embeds the dedicated Viewer directly without nesting another platform page', () => {
+  const [datahubHost, collabHost] = hostComponents;
   for (const source of hostComponents) {
     assert.match(source, /<iframe[\s\S]*?:src="viewerUrl"/);
-    assert.match(source, /connectViewerFrame/);
-    assert.match(source, /targetOrigin:\s*viewerOrigin/);
-    assert.match(source, /onProgress:\s*\(progress\)/);
     assert.match(source, /viewerProgressConnection\?\.close\(\)/);
-    assert.match(source, /viewer\.zhuoyusmart\.top/);
 
     assert.doesNotMatch(source, /WorkspaceShell|AppLayout/);
     assert.doesNotMatch(source, /\/data-steward\/|\/p\/\$\{[^}]+\}\/models/);
     assert.doesNotMatch(source, /bim-viewer\.html[?#]/);
   }
+
+  assert.match(datahubHost, /connectViewerFrame/);
+  assert.match(datahubHost, /targetOrigin:\s*viewerOrigin/);
+  assert.match(datahubHost, /onProgress:\s*\(progress\)/);
+  assert.match(datahubHost, /viewer\.zhuoyusmart\.top/);
+
+  assert.match(collabHost, /attestedViewerEndpoint/);
+  assert.match(collabHost, /pending\.endpoint\.connect/);
+  assert.match(collabHost, /targetOrigin:\s*pending\.endpoint\.origin/);
+  assert.match(collabHost, /onProgress/);
+  assert.match(collabHost, /readReleasedEmployeeViewer/);
+  assert.match(collabHost, /sandbox="allow-scripts allow-same-origin"/);
 });
