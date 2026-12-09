@@ -1,14 +1,18 @@
-package com.zhuoyu.delivery.integration.collaboration;
+package com.zhuoyu.delivery.collaboration.file;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
-import com.zhuoyu.delivery.collaboration.file.UnifiedFileQueryService;
-import com.zhuoyu.delivery.datasteward.officepreview.BoundedOfficeConverter;
-import com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.FileAvailabilityReason;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
@@ -18,7 +22,6 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -29,19 +32,19 @@ class CurrentNasFileContentControllerTest {
     private static final String FILE = "file_test";
     private static final String NAME = "智能楼宇专用物联网架构有哪几种.docx";
     private final UnifiedFileQueryService queries = mock(UnifiedFileQueryService.class);
-    private final DataHubUnifiedFileAccessTargetGatewayAdapter targets = mock(DataHubUnifiedFileAccessTargetGatewayAdapter.class);
-    private final CurrentNasFileReadPort reader = mock(CurrentNasFileReadPort.class);
+    private final CurrentNasFileContentGateway gateway = mock(CurrentNasFileContentGateway.class);
     private final CurrentNasFileReadPort.Prepared source = mock(CurrentNasFileReadPort.Prepared.class);
-    @SuppressWarnings("unchecked")
-    private final ObjectProvider<OfficePreviewService> office = mock(ObjectProvider.class);
     private final MockHttpServletResponse response = new MockHttpServletResponse();
     private final CurrentNasFileContentController controller;
 
     CurrentNasFileContentControllerTest() {
         CollaborationProperties properties = new CollaborationProperties();
         properties.setAssetShareEnabled(true);
-        controller = new CurrentNasFileContentController(properties, queries, targets, reader, office);
-        when(targets.resolveRegisteredNasFile(PROJECT, FILE)).thenReturn(INTERNAL_FILE);
+        controller = new CurrentNasFileContentController(properties, queries, gateway);
+        when(gateway.resolveRegisteredNasFile(PROJECT, FILE)).thenReturn(INTERNAL_FILE);
+        when(gateway.extension(NAME)).thenReturn("docx");
+        when(gateway.extension("说明.pdf")).thenReturn("pdf");
+        when(gateway.supportsOfficePreview(NAME)).thenReturn(true);
     }
 
     private void allow(Set<FileAction> actions, String revision) {
@@ -57,7 +60,7 @@ class CurrentNasFileContentControllerTest {
     void downloadsCurrentBytesWithoutOpeningAnOfficeConverterOrIssuingObjectTickets() throws Exception {
         allow(Set.of(FileAction.VIEW, FileAction.DOWNLOAD), null);
         byte[] bytes = {80, 75, 3, 4, 23};
-        when(reader.prepareDownload(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
+        when(gateway.prepareDownload(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
         when(source.fileName()).thenReturn(NAME);
         when(source.sizeBytes()).thenReturn((long) bytes.length);
         when(source.openStream()).thenReturn(new ByteArrayInputStream(bytes));
@@ -71,15 +74,13 @@ class CurrentNasFileContentControllerTest {
         assertThat(disposition.getFilename()).isEqualTo(NAME);
         verify(source).requireCurrent();
         verify(source).close();
-        verifyNoInteractions(office);
+        verify(gateway, never()).renderOfficeSnapshot(any(), any(), anyLong(), any(), any());
     }
 
     @Test
     void convertsAuthorizedOfficeToInlinePdfAndRevalidatesBeforeDelivery() throws Exception {
         allow(Set.of(FileAction.VIEW, FileAction.PREVIEW), null);
-        var converter = mock(OfficePreviewService.class);
-        when(office.getIfAvailable()).thenReturn(converter);
-        when(reader.prepare(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
+        when(gateway.prepare(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
         when(source.fileName()).thenReturn(NAME);
         when(source.archiveOnly()).thenReturn(true);
         byte[] input = {80, 75, 3, 4};
@@ -87,8 +88,8 @@ class CurrentNasFileContentControllerTest {
         when(source.openStream()).thenReturn(new ByteArrayInputStream(input));
         when(source.sizeBytes()).thenReturn(4L);
         when(source.sha256()).thenReturn("a".repeat(64));
-        when(converter.renderReadOnlySnapshot(eq("docx"), eq("a".repeat(64)), eq(4L), any(), any()))
-            .thenReturn(new BoundedOfficeConverter.Pdf(pdf, "b".repeat(64), 1));
+        when(gateway.renderOfficeSnapshot(eq("docx"), eq("a".repeat(64)), eq(4L), any(), any()))
+            .thenReturn(pdf);
 
         controller.preview(PROJECT, FILE, null, response);
         assertThat(response.getContentAsByteArray()).isEqualTo(pdf);
@@ -106,7 +107,7 @@ class CurrentNasFileContentControllerTest {
             "PROJECT_ACCESS_DENIED", "无权限", HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> controller.download(843L, FILE, null, response)).isInstanceOf(BusinessException.class);
         assertThat(response.getContentAsByteArray()).isEmpty();
-        verifyNoInteractions(reader, targets);
+        verifyNoInteractions(gateway);
     }
 
     @Test
@@ -115,13 +116,13 @@ class CurrentNasFileContentControllerTest {
         assertThatThrownBy(() -> controller.download(PROJECT, FILE, null, response)).isInstanceOf(BusinessException.class);
         allow(Set.of(FileAction.VIEW, FileAction.PREVIEW), "rev_real");
         assertThatThrownBy(() -> controller.preview(PROJECT, FILE, null, response)).isInstanceOf(BusinessException.class);
-        verifyNoInteractions(reader, targets);
+        verifyNoInteractions(gateway);
     }
 
     @Test
     void aSpoofedPdfDoesNotInlineEvenIfReadActionIsPresent() throws Exception {
         allow(Set.of(FileAction.VIEW, FileAction.PREVIEW), null);
-        when(reader.prepare(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
+        when(gateway.prepare(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
         when(source.fileName()).thenReturn("说明.pdf");
         when(source.contentType()).thenReturn("text/html");
         assertThatThrownBy(() -> controller.preview(PROJECT, FILE, null, response)).isInstanceOf(BusinessException.class);
@@ -133,7 +134,7 @@ class CurrentNasFileContentControllerTest {
     @Test
     void aRevokedOrChangedSourceDoesNotReturnBytes() throws Exception {
         allow(Set.of(FileAction.VIEW, FileAction.DOWNLOAD), null);
-        when(reader.prepareDownload(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
+        when(gateway.prepareDownload(eq(PROJECT), eq(INTERNAL_FILE), any())).thenReturn(source);
         when(source.fileName()).thenReturn(NAME);
         when(source.openStream()).thenReturn(new ByteArrayInputStream(new byte[]{1}));
         doThrow(new BusinessException("SOURCE_CHANGED", "已变化", HttpStatus.CONFLICT)).when(source).requireCurrent();

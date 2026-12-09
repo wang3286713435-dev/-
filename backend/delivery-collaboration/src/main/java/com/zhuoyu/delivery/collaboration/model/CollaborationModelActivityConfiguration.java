@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.collaboration.modelevents;
+package com.zhuoyu.delivery.collaboration.model;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -12,8 +12,8 @@ import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = CollaborationModelActivityConfiguration.ENABLED, havingValue = "true")
-class CollaborationModelActivityConfiguration {
-    static final String ENABLED = "delivery.collaboration.model-activity.enabled";
+public class CollaborationModelActivityConfiguration {
+    public static final String ENABLED = "delivery.collaboration.model-activity.enabled";
 
     @Bean
     @Order(-3)

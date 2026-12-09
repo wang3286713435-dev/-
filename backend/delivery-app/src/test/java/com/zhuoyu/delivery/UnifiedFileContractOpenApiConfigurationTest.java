@@ -107,6 +107,19 @@ class UnifiedFileContractOpenApiConfigurationTest {
             "rowVersion"
         );
         assertThat(access.getRequired()).doesNotContain("contentSafety");
+        assertThat(components.getSchemas().get("UnifiedFileStorageState").getEnum()).containsExactly(
+            "OBJECT_STORED",
+            "NAS_ONLY",
+            "NAS_READ_ONLY",
+            "OBJECT_REPAIR_REQUIRED",
+            "NOT_APPLICABLE"
+        );
+        assertThat(access.getProperties().get("storageState").get$ref())
+            .isEqualTo("#/components/schemas/UnifiedFileStorageState");
+        Schema<?> browserEntry = components.getSchemas().get("UnifiedFileBrowserEntry");
+        assertThat(browserEntry.getProperties().get("bimPreviewReady").getType()).isEqualTo("boolean");
+        assertThat(browserEntry.getProperties().get("bimPreviewReady").getNullable()).isTrue();
+        assertThat(browserEntry.getRequired()).doesNotContain("bimPreviewReady");
         assertThat(access.getProperties().get("rowVersion").getFormat()).isEqualTo("int64");
         assertThat(access.getProperties().get("contentSafety").getAllOf()).isNotNull();
         assertThat(access.getProperties().get("contentSafety").getAllOf()).hasSize(1);
@@ -416,5 +429,63 @@ class UnifiedFileContractOpenApiConfigurationTest {
             .isEqualTo("createCollaborationZipDownloadTicket");
         assertThat(openApi.getPaths().get(base + "/zip-content/{ticket}").getGet().getOperationId())
             .isEqualTo("readCollaborationZipContent");
+    }
+
+    @Test
+    void publishes_collaboration_activity_notifications_office_upload_nas_retry_and_related_files_contracts() {
+        String base = "/api/collaboration/projects/{projectId}/files-v2";
+        OpenAPI openApi = new OpenAPI().components(new Components()).paths(new Paths()
+            .addPathItem("/api/collaboration/projects/{projectId}/bim-lw/activity", new PathItem().get(new Operation()))
+            .addPathItem(base + "/notifications", new PathItem().get(new Operation()))
+            .addPathItem(base + "/notifications/unread-count", new PathItem().get(new Operation()))
+            .addPathItem(base + "/notifications/{notificationId}:read", new PathItem().patch(new Operation()))
+            .addPathItem(base + "/uploads/{sessionId}/office-grants", new PathItem().post(new Operation()))
+            .addPathItem("/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}", new PathItem().put(new Operation()))
+            .addPathItem(base + "/files/{fileId}/nas-preview", new PathItem().get(new Operation()))
+            .addPathItem(base + "/files/{fileId}/nas-download", new PathItem().get(new Operation()))
+            .addPathItem(base + "/files/{fileId}/revisions/{revisionId}/preview-tasks:retry", new PathItem().post(new Operation()))
+            .addPathItem(base + "/files/{fileId}/related-files", new PathItem().get(new Operation()))
+            .addPathItem(base + "/files/{fileId}/related-files/{relatedFileId}/add", new PathItem().post(new Operation()))
+            .addPathItem(base + "/files/{fileId}/related-files/{relatedFileId}/remove", new PathItem().post(new Operation()))
+        );
+
+        UnifiedFileContractOpenApiConfiguration.customize(openApi);
+
+        assertThat(openApi.getComponents().getSchemas().keySet()).contains(
+            "UnifiedFileStorageState",
+            "CollaborationModelActivityStatus",
+            "CollaborationModelActivityItem",
+            "CollaborationModelActivityPage",
+            "CollaborationFileNotificationItem",
+            "CollaborationFileNotificationPage",
+            "CollaborationFileNotificationUnreadCount",
+            "OfficeUploadGrant",
+            "RelatedFileLink",
+            "RelatedFilesPage"
+        );
+        assertThat(openApi.getPaths().get("/api/collaboration/projects/{projectId}/bim-lw/activity").getGet().getOperationId())
+            .isEqualTo("listCollaborationModelActivity");
+        assertThat(openApi.getPaths().get(base + "/notifications").getGet().getOperationId())
+            .isEqualTo("listCollaborationFileNotifications");
+        assertThat(openApi.getPaths().get(base + "/notifications/unread-count").getGet().getOperationId())
+            .isEqualTo("countCollaborationUnreadFileNotifications");
+        assertThat(openApi.getPaths().get(base + "/notifications/{notificationId}:read").getPatch().getOperationId())
+            .isEqualTo("markCollaborationFileNotificationRead");
+        assertThat(openApi.getPaths().get(base + "/uploads/{sessionId}/office-grants").getPost().getOperationId())
+            .isEqualTo("issueCollaborationOfficeUploadGrant");
+        assertThat(openApi.getPaths().get("/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}").getPut().getOperationId())
+            .isEqualTo("storeOfficeUploadPart");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/nas-preview").getGet().getOperationId())
+            .isEqualTo("previewCollaborationCurrentNasFile");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/nas-download").getGet().getOperationId())
+            .isEqualTo("downloadCollaborationCurrentNasFile");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/revisions/{revisionId}/preview-tasks:retry").getPost().getOperationId())
+            .isEqualTo("retryCollaborationRevisionOfficePreview");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/related-files").getGet().getOperationId())
+            .isEqualTo("listCollaborationRelatedFiles");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/related-files/{relatedFileId}/add").getPost().getOperationId())
+            .isEqualTo("addCollaborationRelatedFile");
+        assertThat(openApi.getPaths().get(base + "/files/{fileId}/related-files/{relatedFileId}/remove").getPost().getOperationId())
+            .isEqualTo("removeCollaborationRelatedFile");
     }
 }

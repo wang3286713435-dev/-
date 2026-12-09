@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.collaboration.modelevents;
+package com.zhuoyu.delivery.collaboration.model;
 
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
@@ -7,6 +7,7 @@ import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdent
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import io.swagger.v3.oas.annotations.Operation;
 import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
@@ -19,23 +20,29 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @ConditionalOnProperty(name = CollaborationModelActivityConfiguration.ENABLED, havingValue = "true")
-class CollaborationModelActivityController {
-    static final String PATH = "/api/collaboration/projects/{projectId}/bim-lw/activity";
+public class CollaborationModelActivityController {
+    public static final String PATH = "/api/collaboration/projects/{projectId}/bim-lw/activity";
     private static final ProjectPermission VIEW = new ProjectPermission("BIM", "VIEW", DataScope.PROJECT);
     private final BoundWorkspaceIdentityProvider identity;
     private final WorkspaceAccessService access;
-    private final CollaborationModelActivity activity;
+    private final CollaborationModelActivityGateway activity;
 
-    CollaborationModelActivityController(BoundWorkspaceIdentityProvider identity, WorkspaceAccessService access,
-            CollaborationModelActivity activity) {
+    public CollaborationModelActivityController(
+        BoundWorkspaceIdentityProvider identity,
+        WorkspaceAccessService access,
+        CollaborationModelActivityGateway activity
+    ) {
         this.identity = identity;
         this.access = access;
         this.activity = activity;
     }
 
     @GetMapping(PATH)
-    ResponseEntity<ApiResponse<CollaborationModelActivity.Page>> list(@PathVariable String projectId,
-            @RequestParam(defaultValue = "20") int limit) {
+    @Operation(operationId = "listCollaborationModelActivity")
+    public ResponseEntity<ApiResponse<CollaborationModelActivityGateway.Page>> list(
+        @PathVariable String projectId,
+        @RequestParam(defaultValue = "20") int limit
+    ) {
         long project = parseProject(projectId);
         var user = identity.current().orElseThrow(() ->
             new BusinessException("COLLAB_SESSION_EXPIRED", "请重新进入项目", HttpStatus.UNAUTHORIZED));

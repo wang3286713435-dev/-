@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.app.bimlw;
+package com.zhuoyu.delivery.collaboration.file;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -14,7 +14,7 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
 /**
- * Lets the three collaboration preview-intent routes reach their cookie/CSRF,
+ * Lets the collaboration preview-intent routes reach their cookie/CSRF,
  * workspace, membership and BIM permission guards without requiring a DataHub
  * bearer token. No adjacent collaboration route is matched here.
  */

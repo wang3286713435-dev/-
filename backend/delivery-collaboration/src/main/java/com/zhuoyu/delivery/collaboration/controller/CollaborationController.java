@@ -9,6 +9,7 @@ import com.zhuoyu.delivery.collaboration.application.CollaborationDtos.ViewerSes
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyViewerFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -53,6 +54,13 @@ public class CollaborationController {
         return noStore(ApiResponse.success(service.requireContext(projectId, sessionToken)));
     }
 
+    /**
+     * LEGACY_V1_DEPRECATED: Legacy viewer session bootstrap endpoint retained for backward compatibility.
+     * New callers must use {@code /api/collaboration/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/viewer-launches}
+     * and {@code /api/collaboration/projects/{projectId}/bim-lw/viewer-launches:exchange}.
+     */
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping("/api/collaboration/projects/{projectId}/viewer-sessions")
     public ResponseEntity<ApiResponse<ViewerBootstrapResponse>> createViewerSession(
         @PathVariable Long projectId,

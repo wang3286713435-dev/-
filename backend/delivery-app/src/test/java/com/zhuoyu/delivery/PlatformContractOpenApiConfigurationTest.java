@@ -336,13 +336,18 @@ class PlatformContractOpenApiConfigurationTest {
                 .addProperty("phase", new StringSchema())
                 .addProperty("progressBasisPoints", new IntegerSchema())
                 .addProperty("allowedActions", new ArraySchema().items(new StringSchema())))
+            .addSchemas("ProjectBimLwExecutionCapability", new ObjectSchema()
+                .addProperty("route", new StringSchema())
+                .addProperty("availability", new StringSchema())
+                .addProperty("maxConcurrent", new IntegerSchema()))
             .addSchemas("ProjectBimLwDashboard", new ObjectSchema()
                 .addProperty("projectId", new StringSchema())
                 .addProperty("summary", new Schema<>().$ref("#/components/schemas/ProjectBimLwSummary"))
                 .addProperty("items", new ArraySchema()
                     .items(new Schema<>().$ref("#/components/schemas/ProjectBimLwItem")))
                 .addProperty("nextCursor", new StringSchema())
-                .addProperty("hasMore", new io.swagger.v3.oas.models.media.BooleanSchema()));
+                .addProperty("hasMore", new io.swagger.v3.oas.models.media.BooleanSchema())
+                .addProperty("executionCapability", new Schema<>().$ref("#/components/schemas/ProjectBimLwExecutionCapability")));
 
         PlatformContractOpenApiConfiguration.customize(
             new OpenAPI().components(components)
@@ -363,7 +368,13 @@ class PlatformContractOpenApiConfigurationTest {
         assertThat(components.getSchemas().get("ProjectBimLwItem").getRequired())
             .doesNotContain("sourceRevisionId", "sourceChecksum", "phase", "progressBasisPoints");
         assertThat(components.getSchemas().get("ProjectBimLwDashboard").getRequired())
-            .doesNotContain("nextCursor");
+            .doesNotContain("nextCursor", "executionCapability");
+        assertThat(((Schema<?>) components.getSchemas().get("ProjectBimLwDashboard").getProperties().get("executionCapability")).getNullable())
+            .isTrue();
+        assertThat(components.getSchemas().get("ProjectBimLwExecutionCapability").getRequired())
+            .containsExactlyInAnyOrder("route", "availability", "maxConcurrent");
+        assertThat(((Schema<?>) components.getSchemas().get("ProjectBimLwExecutionCapability").getProperties().get("maxConcurrent")).getNullable())
+            .isTrue();
     }
 
     @Test

@@ -1,7 +1,6 @@
-package com.zhuoyu.delivery.integration.collaboration.officeupload;
+package com.zhuoyu.delivery.collaboration.file;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zhuoyu.delivery.collaboration.file.UnifiedFileCommandGateway;
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
@@ -27,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.http.HttpStatus;
 
-final class OfficeUploadService {
+final class OfficeUploadService implements OfficeUploadGateway {
 
     private static final ProjectPermission UPLOAD = new ProjectPermission("FILE", "UPLOAD", DataScope.PROJECT);
     private static final int LIFETIME_SECONDS = 600;
@@ -54,7 +53,8 @@ final class OfficeUploadService {
         this.clock = clock;
     }
 
-    Grant issue(long project, String sessionId) {
+    @Override
+    public Grant issue(long project, String sessionId) {
         Identity actor = identity.current().orElseThrow(() -> new BusinessException(
             "COLLAB_SESSION_EXPIRED", "工作区会话不存在或已过期，请重新进入项目", HttpStatus.UNAUTHORIZED));
         WorkspaceAccessContext bound = requireEmployee(actor, project);
@@ -79,8 +79,9 @@ final class OfficeUploadService {
             bound.workspaceSessionId(), bound.memberAuthVersion(), project, sessionId, expiry.toEpochMilli())), expiry);
     }
 
-    UploadPart store(String grant, long project, String sessionId, int ordinal, int number, String checksum,
-                     String contentType, long length, InputStream bytes) {
+    @Override
+    public UploadPart store(String grant, long project, String sessionId, int ordinal, int number, String checksum,
+                            String contentType, long length, InputStream bytes) {
         Claims claims = unseal(grant);
         if (claims.projectId() != project || !sessionId.equals(claims.uploadSessionId())) {
             throw invalid();
@@ -154,13 +155,6 @@ final class OfficeUploadService {
 
     private static BusinessException invalid() {
         return new BusinessException("OFFICE_UPLOAD_GRANT_INVALID", "内网上传凭证无效", HttpStatus.FORBIDDEN);
-    }
-
-    public record Grant(String grant, Instant expiresAt) {
-        @Override
-        public String toString() {
-            return "OfficeUploadGrant[expiresAt=" + expiresAt + "]";
-        }
     }
 
     private record Claims(String webSessionId, Long userId, Long accountAuthVersion, Long workspaceSessionId,

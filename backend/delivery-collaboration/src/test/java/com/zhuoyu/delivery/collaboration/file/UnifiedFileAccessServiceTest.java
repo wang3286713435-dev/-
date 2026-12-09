@@ -180,6 +180,51 @@ class UnifiedFileAccessServiceTest {
             .isEqualTo("FILE_NOT_OBJECTIFIED");
 
         when(queryService.detail(PROJECT_ID, WORKSPACE_TOKEN, FILE_ID))
+            .thenReturn(detail("NAS_READ_ONLY", Set.of(FileAction.VIEW, FileAction.PREVIEW, FileAction.DOWNLOAD)));
+
+        assertThatThrownBy(() -> service.issueCurrent(
+            PROJECT_ID,
+            FILE_ID,
+            FileAction.PREVIEW,
+            WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_NOT_OBJECTIFIED");
+
+        assertThatThrownBy(() -> service.issueCurrent(
+            PROJECT_ID,
+            FILE_ID,
+            FileAction.DOWNLOAD,
+            WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_NOT_OBJECTIFIED");
+
+        assertThatThrownBy(() -> service.issueRevision(
+            PROJECT_ID,
+            FILE_ID,
+            REVISION_ID,
+            FileAction.PREVIEW,
+            WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_NOT_OBJECTIFIED");
+
+        assertThatThrownBy(() -> service.issueRevision(
+            PROJECT_ID,
+            FILE_ID,
+            REVISION_ID,
+            FileAction.DOWNLOAD,
+            WORKSPACE_TOKEN
+        ))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("FILE_NOT_OBJECTIFIED");
+
+        when(queryService.detail(PROJECT_ID, WORKSPACE_TOKEN, FILE_ID))
             .thenReturn(detail("OBJECT_REPAIR_REQUIRED", Set.of(FileAction.VIEW)));
 
         assertThatThrownBy(() -> service.issueCurrent(

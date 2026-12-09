@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.bimlw;
+package com.zhuoyu.delivery.visualization.bimlw.preview;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -15,7 +15,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerContext;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ReadinessLevel;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ViewerCapability;
-import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
 import java.time.Instant;
 import java.util.Set;
 import org.junit.jupiter.api.Test;

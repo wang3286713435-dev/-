@@ -337,7 +337,7 @@ class BimLwDtoContractTest {
         assertThat(recordFields(BimLwDtos.ProjectBimLwDashboard.class))
             .containsExactlyInAnyOrder(
                 "projectId", "summary", "items", "nextCursor", "hasMore",
-                "automation", "workers", "queue"
+                "automation", "workers", "queue", "executionCapability"
             );
 
         var item = new BimLwDtos.ProjectBimLwItem(

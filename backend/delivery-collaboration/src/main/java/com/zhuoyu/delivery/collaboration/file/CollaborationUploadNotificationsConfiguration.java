@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.collaboration.uploadnotifications;
+package com.zhuoyu.delivery.collaboration.file;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -13,8 +13,8 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = CollaborationUploadNotificationsConfiguration.ENABLED, havingValue = "true")
-class CollaborationUploadNotificationsConfiguration {
-    static final String ENABLED = "delivery.collaboration.upload-notifications.enabled";
+public class CollaborationUploadNotificationsConfiguration {
+    public static final String ENABLED = "delivery.collaboration.upload-notifications.enabled";
 
     @Bean
     @Order(-3)

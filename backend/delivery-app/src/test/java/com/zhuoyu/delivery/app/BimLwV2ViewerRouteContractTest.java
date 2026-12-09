@@ -12,7 +12,7 @@ class BimLwV2ViewerRouteContractTest {
     void allThreeSurfacesExposeTheSameLaunchSessionCatalogAndRangeFlow()
         throws Exception {
         String dataHub = source(
-            "../delivery-app/src/main/java/com/zhuoyu/delivery/integration/bimlw/DataHubBimLwV2ViewerController.java"
+            "../delivery-visualization-adapter/src/main/java/com/zhuoyu/delivery/visualization/bimlw/viewer/DataHubBimLwV2ViewerController.java"
         );
         String collab = source(
             "../delivery-collaboration/src/main/java/com/zhuoyu/delivery/collaboration/model/CollaborationBimLwV2ViewerController.java"

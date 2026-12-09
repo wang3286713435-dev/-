@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.bimlw;
+package com.zhuoyu.delivery.visualization.bimlw.preview;
 
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
@@ -6,7 +6,6 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.CreatePreviewS
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ExtendPreviewShareRequest;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ModelTimeline;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewShare;
-import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;

@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyViewerFeatu
 import com.zhuoyu.delivery.collaboration.security.CollaborationModelMutationsFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.collaboration.CollaborationBimDtos;
+import io.swagger.v3.oas.annotations.Operation;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,6 +24,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * LEGACY_V1_DEPRECATED: Legacy v1 model endpoints retained only for backward compatibility.
+ * New callers must use {@code /api/collaboration/projects/{projectId}/bim-lw/**} and
+ * {@code /api/collaboration/projects/{projectId}/files-v2/**}.
+ */
+@Deprecated
 @RestController
 public class CollaborationModelController {
 
@@ -71,6 +78,8 @@ public class CollaborationModelController {
         this(service, properties, bimLwEnabled, bimLwEnabled);
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @GetMapping("/api/collaboration/projects/{projectId}/models")
     public ResponseEntity<ApiResponse<List<CollaborationBimDtos.ModelSummary>>> listModels(
         @PathVariable Long projectId,
@@ -79,6 +88,8 @@ public class CollaborationModelController {
         return noStore(ApiResponse.success(service.listModels(projectId, workspaceToken)));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @GetMapping("/api/collaboration/projects/{projectId}/models/{modelId}")
     public ResponseEntity<ApiResponse<CollaborationBimDtos.ModelSummary>> getModel(
         @PathVariable Long projectId,
@@ -88,6 +99,8 @@ public class CollaborationModelController {
         return noStore(ApiResponse.success(service.getModel(projectId, modelId, workspaceToken)));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @GetMapping("/api/collaboration/projects/{projectId}/models/{modelId}/versions")
     public ResponseEntity<ApiResponse<List<CollaborationBimDtos.ModelRevision>>> listVersions(
         @PathVariable Long projectId,
@@ -97,6 +110,8 @@ public class CollaborationModelController {
         return noStore(ApiResponse.success(service.listVersions(projectId, modelId, workspaceToken)));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/models/{modelId}/versions/{revisionId}/notes"
     )
@@ -112,6 +127,8 @@ public class CollaborationModelController {
         return noStore(ApiResponse.success());
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/models/{modelId}/versions/{revisionId}:retry-processing"
     )
@@ -127,6 +144,8 @@ public class CollaborationModelController {
         ));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/models/{modelId}/versions/{revisionId}/viewer-tickets"
     )
@@ -157,6 +176,8 @@ public class CollaborationModelController {
             .body(ApiResponse.success(issued.ticket()));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/models/{modelId}/versions/{revisionId}/download-tickets"
     )
@@ -172,6 +193,8 @@ public class CollaborationModelController {
         ));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PatchMapping("/api/collaboration/projects/{projectId}/models/{modelId}/engineering-node")
     public ResponseEntity<ApiResponse<CollaborationBimDtos.ModelSummary>> moveEngineeringNode(
         @PathVariable Long projectId,
@@ -185,6 +208,8 @@ public class CollaborationModelController {
         ));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping("/api/collaboration/projects/{projectId}/models/{modelId}:archive")
     public ResponseEntity<ApiResponse<CollaborationBimDtos.ModelSummary>> archive(
         @PathVariable Long projectId,
@@ -195,6 +220,8 @@ public class CollaborationModelController {
         return noStore(ApiResponse.success(service.archive(projectId, modelId, workspaceToken)));
     }
 
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping("/api/collaboration/projects/{projectId}/models/{modelId}:restore")
     public ResponseEntity<ApiResponse<CollaborationBimDtos.ModelSummary>> restore(
         @PathVariable Long projectId,

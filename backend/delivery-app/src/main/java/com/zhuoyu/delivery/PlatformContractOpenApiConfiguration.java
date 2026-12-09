@@ -101,6 +101,7 @@ public class PlatformContractOpenApiConfiguration {
         "ProjectBimLwQueueSummary",
         "AutomationPolicyUpdateRequest",
         "PriorityUpdateResult",
+        "ProjectBimLwExecutionCapability",
         "ModelTimeline",
         "ModelVersion",
         "CreatePreviewShareRequest",
@@ -458,6 +459,8 @@ public class PlatformContractOpenApiConfiguration {
         fields.put("ProjectBimLwQueueSummary", List.of(
             "nextManualQueuedAt", "nextAutoQueuedAt"
         ));
+        fields.put("ProjectBimLwExecutionCapability", List.of("maxConcurrent"));
+        fields.put("ProjectBimLwDashboard", List.of("nextCursor", "executionCapability"));
         fields.put("ProjectBimLwItem", List.of(
             "sourceRevisionId", "sourceChecksum", "modelId", "revisionId",
             "jobId", "phase", "progressBasisPoints", "completedUnits",

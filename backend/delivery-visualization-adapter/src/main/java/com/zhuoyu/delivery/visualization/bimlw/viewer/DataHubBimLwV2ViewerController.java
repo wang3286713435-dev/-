@@ -1,17 +1,13 @@
-package com.zhuoyu.delivery.integration.bimlw;
+package com.zhuoyu.delivery.visualization.bimlw.viewer;
 
 import com.zhuoyu.delivery.core.auth.application.SecurityPrincipalAccessor;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
-import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCatalog;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ComponentPage;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ReadyModelPage;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCatalog;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerLaunch;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerLaunchExchangeRequest;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerSession;
-import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ReadyModelPage;
-import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
-import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHttpResponse;
-import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHeaders;
-import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerSurface;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.Resource;
@@ -21,10 +17,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 

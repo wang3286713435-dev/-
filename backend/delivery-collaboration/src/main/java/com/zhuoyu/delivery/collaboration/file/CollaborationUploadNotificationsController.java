@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.collaboration.uploadnotifications;
+package com.zhuoyu.delivery.collaboration.file;
 
 import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
@@ -7,6 +7,7 @@ import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdent
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import io.swagger.v3.oas.annotations.Operation;
 import java.util.Objects;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
@@ -20,38 +21,52 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @ConditionalOnProperty(name = CollaborationUploadNotificationsConfiguration.ENABLED, havingValue = "true")
-class CollaborationUploadNotificationsController {
-    static final String BASE = "/api/collaboration/projects/{projectId}/files-v2/notifications";
-    static final String UNREAD = BASE + "/unread-count";
-    static final String READ = BASE + "/{notificationId}:read";
+public class CollaborationUploadNotificationsController {
+    public static final String BASE = "/api/collaboration/projects/{projectId}/files-v2/notifications";
+    public static final String UNREAD = BASE + "/unread-count";
+    public static final String READ = BASE + "/{notificationId}:read";
     private static final ProjectPermission VIEW = new ProjectPermission("FILE", "VIEW", DataScope.PROJECT);
 
     private final BoundWorkspaceIdentityProvider identity;
     private final WorkspaceAccessService workspace;
-    private final CollaborationUploadNotifications notifications;
+    private final CollaborationUploadNotificationsGateway notifications;
 
-    CollaborationUploadNotificationsController(BoundWorkspaceIdentityProvider identity, WorkspaceAccessService workspace,
-                                               CollaborationUploadNotifications notifications) {
+    public CollaborationUploadNotificationsController(
+        BoundWorkspaceIdentityProvider identity,
+        WorkspaceAccessService workspace,
+        CollaborationUploadNotificationsGateway notifications
+    ) {
         this.identity = identity;
         this.workspace = workspace;
         this.notifications = notifications;
     }
 
     @GetMapping(BASE)
-    ResponseEntity<ApiResponse<CollaborationUploadNotifications.Page>> list(@PathVariable String projectId,
-        @RequestParam(defaultValue = "false") boolean unreadOnly, @RequestParam(defaultValue = "20") int limit) {
+    @Operation(operationId = "listCollaborationFileNotifications")
+    public ResponseEntity<ApiResponse<CollaborationUploadNotificationsGateway.Page>> list(
+        @PathVariable String projectId,
+        @RequestParam(defaultValue = "false") boolean unreadOnly,
+        @RequestParam(defaultValue = "20") int limit
+    ) {
         long project = positive(projectId);
         return noStore(notifications.list(employee(project), project, unreadOnly, limit));
     }
 
     @GetMapping(UNREAD)
-    ResponseEntity<ApiResponse<CollaborationUploadNotifications.Count>> unread(@PathVariable String projectId) {
+    @Operation(operationId = "countCollaborationUnreadFileNotifications")
+    public ResponseEntity<ApiResponse<CollaborationUploadNotificationsGateway.Count>> unread(
+        @PathVariable String projectId
+    ) {
         long project = positive(projectId);
-        return noStore(new CollaborationUploadNotifications.Count(notifications.unreadCount(employee(project), project)));
+        return noStore(new CollaborationUploadNotificationsGateway.Count(notifications.unreadCount(employee(project), project)));
     }
 
     @PatchMapping(READ)
-    ResponseEntity<ApiResponse<Void>> read(@PathVariable String projectId, @PathVariable String notificationId) {
+    @Operation(operationId = "markCollaborationFileNotificationRead")
+    public ResponseEntity<ApiResponse<Void>> read(
+        @PathVariable String projectId,
+        @PathVariable String notificationId
+    ) {
         long project = positive(projectId);
         Long user = employee(project);
         notifications.markRead(user, project, positive(notificationId));

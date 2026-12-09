@@ -463,6 +463,13 @@ public final class BimLwDtos {
         }
     }
 
+    public record ProjectBimLwExecutionCapability(
+        String route,
+        String availability,
+        Integer maxConcurrent
+    ) {
+    }
+
     public record ProjectBimLwDashboard(
         String projectId,
         ProjectBimLwSummary summary,
@@ -471,7 +478,11 @@ public final class BimLwDtos {
         boolean hasMore,
         AutomationPolicyView automation,
         List<WorkerNodeView> workers,
-        ProjectBimLwQueueSummary queue
+        ProjectBimLwQueueSummary queue,
+        @com.fasterxml.jackson.annotation.JsonInclude(
+            com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL
+        )
+        ProjectBimLwExecutionCapability executionCapability
     ) {
         public ProjectBimLwDashboard(
             String projectId,
@@ -480,7 +491,20 @@ public final class BimLwDtos {
             String nextCursor,
             boolean hasMore
         ) {
-            this(projectId, summary, items, nextCursor, hasMore, null, List.of(), null);
+            this(projectId, summary, items, nextCursor, hasMore, null, List.of(), null, null);
+        }
+
+        public ProjectBimLwDashboard(
+            String projectId,
+            ProjectBimLwSummary summary,
+            List<ProjectBimLwItem> items,
+            String nextCursor,
+            boolean hasMore,
+            AutomationPolicyView automation,
+            List<WorkerNodeView> workers,
+            ProjectBimLwQueueSummary queue
+        ) {
+            this(projectId, summary, items, nextCursor, hasMore, automation, workers, queue, null);
         }
 
         public ProjectBimLwDashboard {

@@ -1,9 +1,10 @@
-package com.zhuoyu.delivery.integration.collaboration.officeupload;
+package com.zhuoyu.delivery.collaboration.file;
 
 import com.zhuoyu.delivery.collaboration.security.CollaborationOriginGuard;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileCommandDtos.UploadPart;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.regex.Pattern;
@@ -21,40 +22,49 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @ConditionalOnProperty(name = OfficeUploadConfiguration.ENABLED, havingValue = "true")
-class OfficeUploadController {
+public class OfficeUploadController {
 
-    static final String GRANT_HEADER = "X-Zhuoyu-Upload-Grant";
-    static final String CHECKSUM_HEADER = "X-Upload-Part-Checksum";
-    static final String CONTENT_TYPE_HEADER = "X-Upload-Content-Type";
-    static final String ISSUE = "/api/collaboration/projects/{projectId}/files-v2/uploads/{sessionId}/office-grants";
-    static final String PART =
+    public static final String GRANT_HEADER = "X-Zhuoyu-Upload-Grant";
+    public static final String CHECKSUM_HEADER = "X-Upload-Part-Checksum";
+    public static final String CONTENT_TYPE_HEADER = "X-Upload-Content-Type";
+    public static final String ISSUE = "/api/collaboration/projects/{projectId}/files-v2/uploads/{sessionId}/office-grants";
+    public static final String PART =
         "/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}";
 
     private static final Pattern UUID = Pattern.compile(
         "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
-    private final OfficeUploadService service;
+    private final OfficeUploadGateway service;
     private final CollaborationOriginGuard origin;
 
-    OfficeUploadController(OfficeUploadService service, CollaborationOriginGuard origin) {
+    public OfficeUploadController(OfficeUploadGateway service, CollaborationOriginGuard origin) {
         this.service = service;
         this.origin = origin;
     }
 
     @PostMapping(ISSUE)
-    ResponseEntity<ApiResponse<OfficeUploadService.Grant>> issue(@PathVariable String projectId,
-        @PathVariable String sessionId, HttpServletRequest request) {
+    @Operation(operationId = "issueCollaborationOfficeUploadGrant")
+    public ResponseEntity<ApiResponse<OfficeUploadGateway.Grant>> issue(
+        @PathVariable String projectId,
+        @PathVariable String sessionId,
+        HttpServletRequest request
+    ) {
         origin.requireExact(request.getHeader(HttpHeaders.ORIGIN));
         return noStore(service.issue(positive(projectId, Long.MAX_VALUE), uploadId(sessionId)));
     }
 
     @PutMapping(path = PART, consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
-    ResponseEntity<ApiResponse<UploadPart>> part(@PathVariable String projectId,
-        @PathVariable String sessionId, @PathVariable String ordinal, @PathVariable String number,
+    @Operation(operationId = "storeOfficeUploadPart")
+    public ResponseEntity<ApiResponse<UploadPart>> part(
+        @PathVariable String projectId,
+        @PathVariable String sessionId,
+        @PathVariable String ordinal,
+        @PathVariable String number,
         @RequestHeader(name = GRANT_HEADER, required = false) String grant,
         @RequestHeader(name = CHECKSUM_HEADER, required = false) String checksum,
         @RequestHeader(name = CONTENT_TYPE_HEADER, required = false) String contentType,
-        HttpServletRequest request) {
+        HttpServletRequest request
+    ) {
         origin.requireExact(request.getHeader(HttpHeaders.ORIGIN));
         long project = positive(projectId, Long.MAX_VALUE);
         String upload = uploadId(sessionId);

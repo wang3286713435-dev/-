@@ -6,6 +6,7 @@ import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeature
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.file.UnifiedFileDtos;
+import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -100,6 +101,7 @@ public class UnifiedFileAccessController {
     }
 
     @PostMapping("/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tasks:retry")
+    @Operation(operationId = "retryCollaborationRevisionOfficePreview")
     public ResponseEntity<ApiResponse<Void>> retryOfficePreview(@PathVariable Long projectId,@PathVariable String fileId,
         @PathVariable String revisionId,
         @RequestHeader(name=CollaborationController.SESSION_HEADER,required=false) String workspaceToken) {

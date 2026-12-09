@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.integration.collaboration.modelevents;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityConfiguration;
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityGateway;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -17,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** This is a projection of the authoritative ledger, not a second notification database. */
 @Service
 @ConditionalOnProperty(name = CollaborationModelActivityConfiguration.ENABLED, havingValue = "true")
-public class CollaborationModelActivity {
+public class CollaborationModelActivity implements CollaborationModelActivityGateway {
     static final String LIST = """
         SELECT j.job_key, j.status,
                GREATEST(j.updated_at, COALESCE(latest.progress_updated_at, j.updated_at)) AS activity_at,
@@ -71,6 +72,7 @@ public class CollaborationModelActivity {
         this.cohortKey = cohortKey;
     }
 
+    @Override
     @Transactional(readOnly = true)
     public Page list(long recipient, long project, int limit) {
         if (recipient <= 0 || project <= 0) {
@@ -126,8 +128,4 @@ public class CollaborationModelActivity {
             this.message = message;
         }
     }
-
-    public record Item(String id, String status, String title, String message, String updatedAt,
-        @JsonInclude(JsonInclude.Include.ALWAYS) Integer progressPercent) {}
-    public record Page(String projectId, List<Item> items) {}
 }

@@ -1,8 +1,9 @@
 package com.zhuoyu.delivery.integration.collaboration.uploadnotifications;
 
+import com.zhuoyu.delivery.collaboration.file.CollaborationUploadNotificationsConfiguration;
+import com.zhuoyu.delivery.collaboration.file.CollaborationUploadNotificationsGateway;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.sql.Timestamp;
-import java.util.List;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -13,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @ConditionalOnProperty(name = CollaborationUploadNotificationsConfiguration.ENABLED, havingValue = "true")
-public class CollaborationUploadNotifications {
+public class CollaborationUploadNotifications implements CollaborationUploadNotificationsGateway {
     private static final String SCOPE = """
         recipient_user_id = :recipient
         AND notification_type = 'COLLAB_FILE_UPLOAD_AVAILABLE'
@@ -54,6 +55,7 @@ public class CollaborationUploadNotifications {
             .addValue("session", session).addValue("ordinal", ordinal));
     }
 
+    @Override
     @Transactional(readOnly = true)
     public Page list(Long recipient, Long project, boolean unreadOnly, int limit) {
         var items = jdbc.query("""
@@ -66,12 +68,14 @@ public class CollaborationUploadNotifications {
         return new Page(items, unreadCount(recipient, project));
     }
 
+    @Override
     public long unreadCount(Long recipient, Long project) {
         Long count = jdbc.queryForObject("SELECT COUNT(*) FROM core_notifications WHERE " + SCOPE
             + " AND read_at IS NULL", scope(recipient, project), Long.class);
         return count == null ? 0 : count;
     }
 
+    @Override
     @Transactional
     public void markRead(Long recipient, Long project, Long id) {
         var params = scope(recipient, project).addValue("id", id);
@@ -93,8 +97,4 @@ public class CollaborationUploadNotifications {
     private static String iso(Timestamp value) {
         return value == null ? null : value.toInstant().toString();
     }
-
-    public record Item(String id, String title, String message, String createdAt, String readAt) {}
-    public record Page(List<Item> items, long unreadCount) {}
-    public record Count(long unreadCount) {}
 }

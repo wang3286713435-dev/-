@@ -8,6 +8,7 @@ import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeature
 import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyFileAccessFeatureGate;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import io.swagger.v3.oas.annotations.Operation;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +64,12 @@ public class AssetContentController {
         this(service, false, properties);
     }
 
+    /**
+     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/preview-tickets}
+     * or {@code /nas-preview} instead.
+     */
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping("/api/collaboration/projects/{projectId}/files/{fileId}/preview-tickets")
     public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createCurrentPreviewTicket(
         @PathVariable Long projectId,
@@ -75,6 +82,12 @@ public class AssetContentController {
         ));
     }
 
+    /**
+     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-tickets}
+     * or {@code /nas-download} instead.
+     */
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping("/api/collaboration/projects/{projectId}/files/{fileId}/download-tickets")
     public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createCurrentDownloadTicket(
         @PathVariable Long projectId,
@@ -87,6 +100,11 @@ public class AssetContentController {
         ));
     }
 
+    /**
+     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets} instead.
+     */
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/files/{fileId}/versions/{revisionId}/preview-tickets"
     )
@@ -102,6 +120,11 @@ public class AssetContentController {
         ));
     }
 
+    /**
+     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets} instead.
+     */
+    @Deprecated
+    @Operation(deprecated = true)
     @PostMapping(
         "/api/collaboration/projects/{projectId}/files/{fileId}/versions/{revisionId}/download-tickets"
     )

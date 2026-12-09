@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.integration.collaboration.modelevents;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityGateway;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -55,7 +56,7 @@ class CollaborationModelActivityLedgerTest {
         jdbc.update("INSERT INTO visualization_bim_lw_artifact_sets VALUES (1,'READY',2,27)");
         jdbc.update("INSERT INTO visualization_bim_lw_ready_pointers VALUES (1,842,27,27,27,27,1,'VISUAL')");
         jdbc.update("DELETE FROM visualization_bim_lw_jobs WHERE status='FINAL_FAILED'");
-        assertThat(store.list(81, 842, 20).items()).extracting(CollaborationModelActivity.Item::status)
+        assertThat(store.list(81, 842, 20).items()).extracting(CollaborationModelActivityGateway.Item::status)
             .containsExactly("RUNNING", "READY");
     }
 

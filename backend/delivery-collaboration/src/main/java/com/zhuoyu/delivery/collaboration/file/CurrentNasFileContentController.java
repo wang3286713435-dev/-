@@ -1,14 +1,13 @@
-package com.zhuoyu.delivery.integration.collaboration;
+package com.zhuoyu.delivery.collaboration.file;
 
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
-import com.zhuoyu.delivery.collaboration.file.UnifiedFileQueryService;
 import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeatureGate;
 import com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewException;
-import com.zhuoyu.delivery.datasteward.officepreview.OfficePreviewService;
 import com.zhuoyu.delivery.shared.contract.file.FileAction;
 import com.zhuoyu.delivery.shared.contract.nas.CurrentNasFileReadPort;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +16,6 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -37,36 +35,47 @@ public class CurrentNasFileContentController {
     private final Semaphore deliverySlots = new Semaphore(4);
     private final CollaborationAssetShareFeatureGate featureGate;
     private final UnifiedFileQueryService queries;
-    private final DataHubUnifiedFileAccessTargetGatewayAdapter targets;
-    private final CurrentNasFileReadPort reader;
-    private final ObjectProvider<OfficePreviewService> office;
+    private final CurrentNasFileContentGateway gateway;
 
-    public CurrentNasFileContentController(CollaborationProperties properties, UnifiedFileQueryService queries,
-        DataHubUnifiedFileAccessTargetGatewayAdapter targets, CurrentNasFileReadPort reader,
-        ObjectProvider<OfficePreviewService> office) {
+    public CurrentNasFileContentController(
+        CollaborationProperties properties,
+        UnifiedFileQueryService queries,
+        CurrentNasFileContentGateway gateway
+    ) {
         this.featureGate = new CollaborationAssetShareFeatureGate(properties.isAssetShareEnabled());
         this.queries = queries;
-        this.targets = targets;
-        this.reader = reader;
-        this.office = office;
+        this.gateway = gateway;
     }
 
     @GetMapping(FILE + "/nas-preview")
-    public void preview(@PathVariable Long projectId, @PathVariable String fileId,
+    @Operation(operationId = "previewCollaborationCurrentNasFile")
+    public void preview(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String session,
-        HttpServletResponse response) throws IOException {
+        HttpServletResponse response
+    ) throws IOException {
         deliver(projectId, fileId, session, FileAction.PREVIEW, response);
     }
 
     @GetMapping(FILE + "/nas-download")
-    public void download(@PathVariable Long projectId, @PathVariable String fileId,
+    @Operation(operationId = "downloadCollaborationCurrentNasFile")
+    public void download(
+        @PathVariable Long projectId,
+        @PathVariable String fileId,
         @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String session,
-        HttpServletResponse response) throws IOException {
+        HttpServletResponse response
+    ) throws IOException {
         deliver(projectId, fileId, session, FileAction.DOWNLOAD, response);
     }
 
-    private void deliver(Long projectId, String fileId, String session, FileAction action,
-        HttpServletResponse response) throws IOException {
+    private void deliver(
+        Long projectId,
+        String fileId,
+        String session,
+        FileAction action,
+        HttpServletResponse response
+    ) throws IOException {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
         response.setHeader("X-Content-Type-Options", "nosniff");
         featureGate.requireEnabled();
@@ -77,13 +86,13 @@ public class CurrentNasFileContentController {
             throw new BusinessException("NAS_READ_BUSY", "正在读取其他文件，请稍后重试。", HttpStatus.SERVICE_UNAVAILABLE);
         }
         try {
-            long internalId = targets.resolveRegisteredNasFile(projectId, fileId);
+            long internalId = gateway.resolveRegisteredNasFile(projectId, fileId);
             try (var source = action == FileAction.DOWNLOAD
-                ? reader.prepareDownload(projectId, internalId, authorize)
-                : reader.prepare(projectId, internalId, authorize)) {
+                ? gateway.prepareDownload(projectId, internalId, authorize)
+                : gateway.prepare(projectId, internalId, authorize)) {
                 String name = source.fileName();
-                String extension = UnifiedFileDeliveryAvailabilityPolicy.extension(name);
-                if (action == FileAction.PREVIEW && !extension.isEmpty() && OfficePreviewService.supports(name)) {
+                String extension = gateway.extension(name);
+                if (action == FileAction.PREVIEW && !extension.isEmpty() && gateway.supportsOfficePreview(name)) {
                     writeOffice(source, name, extension, authorize, response);
                 } else {
                     writeOriginal(source, name, extension, action, response);
@@ -111,17 +120,17 @@ public class CurrentNasFileContentController {
         }
     }
 
-    private void writeOffice(CurrentNasFileReadPort.Prepared source, String name, String extension,
-        Runnable authorize, HttpServletResponse response) throws IOException {
-        var converter = office.getIfAvailable();
-        if (converter == null) {
-            throw new BusinessException("OFFICE_PREVIEW_UNAVAILABLE", "Office 预览暂不可用，可下载原文件。",
-                HttpStatus.SERVICE_UNAVAILABLE);
-        }
+    private void writeOffice(
+        CurrentNasFileReadPort.Prepared source,
+        String name,
+        String extension,
+        Runnable authorize,
+        HttpServletResponse response
+    ) throws IOException {
         byte[] pdf;
         try (InputStream content = source.openStream()) {
-            pdf = converter.renderReadOnlySnapshot(extension, source.sha256(), source.sizeBytes(), content,
-                periodicCheck(authorize)).bytes();
+            pdf = gateway.renderOfficeSnapshot(extension, source.sha256(), source.sizeBytes(), content,
+                periodicCheck(authorize));
         } catch (OfficePreviewException failure) {
             if ("OFFICE_PREVIEW_BUSY".equals(failure.getMessage())) {
                 response.setHeader(HttpHeaders.RETRY_AFTER, "3");
@@ -150,8 +159,13 @@ public class CurrentNasFileContentController {
         };
     }
 
-    private static void writeOriginal(CurrentNasFileReadPort.Prepared source, String name, String extension,
-        FileAction action, HttpServletResponse response) throws IOException {
+    private static void writeOriginal(
+        CurrentNasFileReadPort.Prepared source,
+        String name,
+        String extension,
+        FileAction action,
+        HttpServletResponse response
+    ) throws IOException {
         boolean inline = action == FileAction.PREVIEW;
         String mime = inline ? NATIVE_PREVIEW.get(extension) : "application/octet-stream";
         if (inline && (source.archiveOnly() || mime == null || !mime.equals(source.contentType()))) {

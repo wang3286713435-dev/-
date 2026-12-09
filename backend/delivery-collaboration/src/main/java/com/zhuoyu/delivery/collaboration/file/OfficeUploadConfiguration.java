@@ -1,8 +1,7 @@
-package com.zhuoyu.delivery.integration.collaboration.officeupload;
+package com.zhuoyu.delivery.collaboration.file;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
-import com.zhuoyu.delivery.collaboration.file.UnifiedFileCommandGateway;
 import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdentityProvider;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import java.net.URI;
@@ -23,9 +22,9 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = OfficeUploadConfiguration.ENABLED, havingValue = "true")
-class OfficeUploadConfiguration {
+public class OfficeUploadConfiguration {
 
-    static final String ENABLED = "delivery.collaboration.office-upload.enabled";
+    public static final String ENABLED = "delivery.collaboration.office-upload.enabled";
 
     @Bean
     OfficeUploadService officeUploadService(BoundWorkspaceIdentityProvider identity,

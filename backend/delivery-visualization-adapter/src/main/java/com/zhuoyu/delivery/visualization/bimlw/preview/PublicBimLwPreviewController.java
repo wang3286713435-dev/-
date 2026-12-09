@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.integration.bimlw;
+package com.zhuoyu.delivery.visualization.bimlw.preview;
 
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewComponentPage;
@@ -6,7 +6,6 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewCompone
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicExchangeRequest;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerContext;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerResourceCatalog;
-import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHttpResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;

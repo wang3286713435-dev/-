@@ -87,6 +87,22 @@ public class UnifiedFileContractOpenApiConfiguration {
             "FileThumbnailSource",
             Arrays.stream(FileThumbnailSource.values()).map(Enum::name).toList()
         );
+        addEnum(
+            components,
+            "UnifiedFileStorageState",
+            List.of(
+                "OBJECT_STORED",
+                "NAS_ONLY",
+                "NAS_READ_ONLY",
+                "OBJECT_REPAIR_REQUIRED",
+                "NOT_APPLICABLE"
+            )
+        );
+        addEnum(
+            components,
+            "CollaborationModelActivityStatus",
+            List.of("QUEUED", "RUNNING", "READY", "FAILED", "CANCELLED")
+        );
         components.addSchemas("UnifiedFileResourceIdentity", resourceIdentitySchema());
         components.addSchemas("UnifiedFileResourceAccess", resourceAccessSchema());
         components.addSchemas("UnifiedFileContentSafety", contentSafetySchema());
@@ -137,6 +153,17 @@ public class UnifiedFileContractOpenApiConfiguration {
         components.addSchemas("UnifiedFileFileTaskFailure", fileTaskFailureSchema());
         components.addSchemas("UnifiedFileFileTask", fileTaskSchema());
         components.addSchemas("UnifiedFileZipDownloadTicket", zipDownloadTicketSchema());
+        components.addSchemas("CollaborationModelActivityItem", collaborationModelActivityItemSchema());
+        components.addSchemas("CollaborationModelActivityPage", collaborationModelActivityPageSchema());
+        components.addSchemas("CollaborationFileNotificationItem", collaborationFileNotificationItemSchema());
+        components.addSchemas("CollaborationFileNotificationPage", collaborationFileNotificationPageSchema());
+        components.addSchemas(
+            "CollaborationFileNotificationUnreadCount",
+            collaborationFileNotificationUnreadCountSchema()
+        );
+        components.addSchemas("OfficeUploadGrant", officeUploadGrantSchema());
+        components.addSchemas("RelatedFileLink", relatedFileLinkSchema());
+        components.addSchemas("RelatedFilesPage", relatedFilesPageSchema());
         requireRuntimeBrowserPageCurrentDirectoryAccess(components);
         freezeMobileFileAccessOperationIds(openApi);
         freezeCollaborationFileCommandOperationIds(openApi);
@@ -262,6 +289,34 @@ public class UnifiedFileContractOpenApiConfiguration {
         setOperationId(openApi, base + "/zip-content/{ticket}", "GET", "readCollaborationZipContent");
         setOperationId(openApi, base + "/files/{fileId}/thumbnail-tickets", "POST", "createCollaborationCurrentFileThumbnailTicket");
         setOperationId(openApi, base + "/files/{fileId}/thumbnail-content/{ticket}", "GET", "readCollaborationCurrentFileThumbnailContent");
+        setOperationId(openApi, base + "/files/{fileId}/nas-preview", "GET", "previewCollaborationCurrentNasFile");
+        setOperationId(openApi, base + "/files/{fileId}/nas-download", "GET", "downloadCollaborationCurrentNasFile");
+        setOperationId(openApi, base + "/files/{fileId}/revisions/{revisionId}/preview-tasks:retry", "POST", "retryCollaborationRevisionOfficePreview");
+        setOperationId(openApi, base + "/files/{fileId}/related-files", "GET", "listCollaborationRelatedFiles");
+        setOperationId(openApi, base + "/files/{fileId}/related-files/{relatedFileId}/add", "POST", "addCollaborationRelatedFile");
+        setOperationId(openApi, base + "/files/{fileId}/related-files/{relatedFileId}/remove", "POST", "removeCollaborationRelatedFile");
+        setOperationId(openApi, base + "/notifications", "GET", "listCollaborationFileNotifications");
+        setOperationId(openApi, base + "/notifications/unread-count", "GET", "countCollaborationUnreadFileNotifications");
+        setOperationId(openApi, base + "/notifications/{notificationId}:read", "PATCH", "markCollaborationFileNotificationRead");
+        setOperationId(openApi, base + "/uploads/{sessionId}/office-grants", "POST", "issueCollaborationOfficeUploadGrant");
+        setOperationId(
+            openApi,
+            "/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}",
+            "PUT",
+            "storeOfficeUploadPart"
+        );
+        setOperationId(
+            openApi,
+            "/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{entryOrdinal}/parts/{partNumber}",
+            "PUT",
+            "storeOfficeUploadPart"
+        );
+        setOperationId(
+            openApi,
+            "/api/collaboration/projects/{projectId}/bim-lw/activity",
+            "GET",
+            "listCollaborationModelActivity"
+        );
     }
 
     private static void setOperationId(
@@ -319,7 +374,7 @@ public class UnifiedFileContractOpenApiConfiguration {
         );
         schema.addProperty("resourceType", new StringSchema()._enum(List.of("DIRECTORY", "FILE")));
         schema.addProperty("lifecycleState", new StringSchema());
-        schema.addProperty("storageState", new StringSchema());
+        schema.addProperty("storageState", ref("UnifiedFileStorageState"));
         schema.addProperty(
             "availabilityReason",
             new Schema<>().$ref("#/components/schemas/FileAvailabilityReason")
@@ -706,6 +761,78 @@ public class UnifiedFileContractOpenApiConfiguration {
         );
     }
 
+    private static ObjectSchema collaborationModelActivityItemSchema() {
+        return objectSchema(
+            List.of("id", "status", "title", "message", "updatedAt", "progressPercent"),
+            "id", new StringSchema(),
+            "status", ref("CollaborationModelActivityStatus"),
+            "title", new StringSchema(),
+            "message", new StringSchema(),
+            "updatedAt", dateTime(false),
+            "progressPercent", new IntegerSchema().format("int32").nullable(true)
+        );
+    }
+
+    private static ObjectSchema collaborationModelActivityPageSchema() {
+        return objectSchema(
+            List.of("projectId", "items"),
+            "projectId", new StringSchema(),
+            "items", new ArraySchema().items(ref("CollaborationModelActivityItem"))
+        );
+    }
+
+    private static ObjectSchema collaborationFileNotificationItemSchema() {
+        return objectSchema(
+            List.of("id", "title", "message", "createdAt", "readAt"),
+            "id", new StringSchema(),
+            "title", new StringSchema(),
+            "message", new StringSchema(),
+            "createdAt", dateTime(false),
+            "readAt", dateTime(true)
+        );
+    }
+
+    private static ObjectSchema collaborationFileNotificationPageSchema() {
+        return objectSchema(
+            List.of("items", "unreadCount"),
+            "items", new ArraySchema().items(ref("CollaborationFileNotificationItem")),
+            "unreadCount", int64()
+        );
+    }
+
+    private static ObjectSchema collaborationFileNotificationUnreadCountSchema() {
+        return objectSchema(
+            List.of("unreadCount"),
+            "unreadCount", int64()
+        );
+    }
+
+    private static ObjectSchema officeUploadGrantSchema() {
+        return objectSchema(
+            List.of("grant", "expiresAt"),
+            "grant", new StringSchema(),
+            "expiresAt", dateTime(false)
+        );
+    }
+
+    private static ObjectSchema relatedFileLinkSchema() {
+        return objectSchema(
+            List.of("fileId", "name", "locationLabel"),
+            "fileId", new StringSchema(),
+            "name", new StringSchema(),
+            "locationLabel", new StringSchema().nullable(true)
+        );
+    }
+
+    private static ObjectSchema relatedFilesPageSchema() {
+        return objectSchema(
+            List.of("editable", "files", "nextCursor"),
+            "editable", new BooleanSchema(),
+            "files", new ArraySchema().items(ref("RelatedFileLink")),
+            "nextCursor", new StringSchema().nullable(true)
+        );
+    }
+
     private static ObjectSchema breadcrumbSchema() {
         ObjectSchema schema = new ObjectSchema();
         schema.addProperty("directoryId", new StringSchema());
@@ -742,6 +869,7 @@ public class UnifiedFileContractOpenApiConfiguration {
                 .items(ref("UnifiedFileBreadcrumb"))
                 .nullable(true)
         );
+        schema.addProperty("bimPreviewReady", new BooleanSchema().nullable(true));
         schema.setRequired(List.of(
             "access",
             "name",

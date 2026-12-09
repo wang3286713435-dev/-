@@ -1,4 +1,4 @@
-package com.zhuoyu.delivery.app.bimlw;
+package com.zhuoyu.delivery.collaboration.file;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -15,12 +15,13 @@ class BimLwV2FileModelPreviewSecurityConfigurationTest {
         new BimLwV2FileModelPreviewSecurityConfiguration();
 
     @Test
-    void matchesOnlyTheThreeFrozenCollaborationRoutes() {
+    void matchesOnlyTheFrozenCollaborationRoutes() {
         RequestMatcher matcher = configuration.collaborationFileModelPreviewSecurityMatcher();
 
         assertThat(matches(matcher, "POST", "/api/collaboration/projects/505/files-v2/files/cfh_file:open-model-preview")).isTrue();
         assertThat(matches(matcher, "GET", "/api/collaboration/projects/505/files-v2/files/cfh_file/model-preview-status")).isTrue();
         assertThat(matches(matcher, "POST", "/api/collaboration/projects/505/files-v2/files/cfh_file:retry-model-preview")).isTrue();
+        assertThat(matches(matcher, "POST", "/api/collaboration/projects/505/files-v2/files/cfh_file:prioritize-model-preview")).isTrue();
 
         assertThat(matches(matcher, "GET", "/api/collaboration/projects/505/files-v2/files/cfh_file:open-model-preview")).isFalse();
         assertThat(matches(matcher, "POST", "/api/collaboration/projects/505/files-v2/files/cfh_file/model-preview-status")).isFalse();
@@ -28,6 +29,7 @@ class BimLwV2FileModelPreviewSecurityConfigurationTest {
         assertThat(matches(matcher, "POST", "/api/data-steward/projects/505/files-v2/files/cfh_file:open-model-preview")).isFalse();
         assertThat(matches(matcher, "GET", "/api/collaboration/projects/505/bim-lw/dashboard")).isTrue();
         assertThat(matches(matcher, "POST", "/api/collaboration/projects/505/bim-lw/dashboard")).isFalse();
+        assertThat(matches(matcher, "PATCH", "/api/collaboration/projects/505/bim-lw/automation-policy")).isTrue();
     }
 
     @Test

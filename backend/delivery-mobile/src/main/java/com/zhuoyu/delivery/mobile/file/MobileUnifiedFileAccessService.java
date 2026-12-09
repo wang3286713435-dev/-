@@ -366,17 +366,17 @@ public class MobileUnifiedFileAccessService {
             || !"ACTIVE".equals(detail.access().lifecycleState())) {
             throw resourceNotFound();
         }
-        if ("NAS_ONLY".equals(detail.access().storageState())) {
+        if ("OBJECT_REPAIR_REQUIRED".equals(detail.access().storageState())) {
             throw new BusinessException(
-                "FILE_NOT_OBJECTIFIED",
-                "文件尚未对象化，当前不能预览或下载",
+                "FILE_OBJECT_REPAIR_REQUIRED",
+                "对象副本需要修复，当前不能预览或下载",
                 HttpStatus.PRECONDITION_FAILED
             );
         }
         if (!"OBJECT_STORED".equals(detail.access().storageState())) {
             throw new BusinessException(
-                "FILE_OBJECT_REPAIR_REQUIRED",
-                "对象副本需要修复，当前不能预览或下载",
+                "FILE_NOT_OBJECTIFIED",
+                "文件尚未对象化，当前不能预览或下载",
                 HttpStatus.PRECONDITION_FAILED
             );
         }
