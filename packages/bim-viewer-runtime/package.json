@@ -1,13 +1,13 @@
 {
   "name": "@zhuoyu/bim-viewer-runtime",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs"
   },
   "exports": {
-    ".": "./src/main.js",
+    ".": "./src/session-entry.mjs",
     "./bootstrap-channel": {
       "types": "./src/viewer-bootstrap-channel.d.ts",
       "import": "./src/viewer-bootstrap-channel.mjs",
@@ -15,10 +15,40 @@
     },
     "./camera-clipping": "./src/viewer-camera-clipping.ts",
     "./worker-url": "./src/viewer-worker-url.mjs",
-    "./style.css": "./src/style.css"
+    "./style.css": "./src/style.css",
+    "./mount": {
+      "types": "./src/viewer-mount.d.ts",
+      "import": "./src/main.js",
+      "default": "./src/main.js"
+    },
+    "./touch-guard": "./src/viewer-touch-guard.mjs",
+    "./review-store": {
+      "types": "./src/viewer-review-store.d.mts",
+      "import": "./src/viewer-review-store.mjs",
+      "default": "./src/viewer-review-store.mjs"
+    },
+    "./review-contract": {
+      "types": "./src/viewer-review-contract.d.mts",
+      "import": "./src/viewer-review-contract.mjs",
+      "default": "./src/viewer-review-contract.mjs"
+    },
+    "./viewpoint-state": {
+      "types": "./src/viewer-viewpoint-state.d.mts",
+      "import": "./src/viewer-viewpoint-state.mjs",
+      "default": "./src/viewer-viewpoint-state.mjs"
+    }
   },
   "peerDependencies": {
     "@thatopen/fragments": "3.4.7",
     "three": ">=0.182.0 <0.184.0"
+  },
+  "devDependencies": {
+    "@thatopen/fragments": "3.4.7",
+    "three": "0.182.0",
+    "web-ifc": "0.0.77"
+  },
+  "packageManager": "pnpm@10.11.1+sha512.e519b9f7639869dc8d5c3c5dfef73b3f091094b0a006d7317353c72b124e80e1afd429732e28705ad6bfa1ee879c1fce46c128ccebd3192101f43dd67c667912",
+  "dependencies": {
+    "@noble/hashes": "2.0.1"
   }
 }

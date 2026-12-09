@@ -117,13 +117,11 @@ export function receiveViewerBootstrap({
   windowObject,
   allowedParentOrigins,
   timeoutMs = 10_000,
-  signal,
 }) {
   return receiveViewerConnection({
     windowObject,
     allowedParentOrigins,
     timeoutMs,
-    signal,
   }).then((connection) => {
     connection.close();
     return connection.payload;

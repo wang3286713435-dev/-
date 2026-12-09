@@ -1,0 +1,7 @@
+.viewer-account-avatar{display:grid;place-items:center;width:28px;height:28px;flex:0 0 28px;border-radius:50%;background:#dbeafa;color:#245b8d;overflow:hidden}
+.viewer-account-avatar-icon{display:grid;place-items:center}
+.viewer-account-initial{font-size:15px;font-weight:650;line-height:1}
+.viewer-account-button .viewer-account-label{display:flex;flex-direction:column;align-items:flex-start;max-width:160px;min-width:0;gap:1px;text-align:left}
+.viewer-account-name,.viewer-account-username{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.viewer-account-username{font-size:11px;font-weight:400;line-height:1.35;color:#52687d}
+@media(max-width:900px),(pointer:coarse){.viewer-account-button .viewer-account-label{display:none}}
