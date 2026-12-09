@@ -1,15 +1,18 @@
 """Independent branch tickets, private model assets and grouped team viewpoints (single + multi-model federation)."""
 import contextlib
+import gzip
 import hashlib
 import html as html_text
 import hmac
 import json
+import math
 import mimetypes
 import os
 import re
 import secrets
 import shutil
 import sqlite3
+import zlib
 from copy import deepcopy
 from functools import lru_cache
 from http.cookies import SimpleCookie, CookieError
@@ -23,6 +26,24 @@ ARTIFACT = re.compile(r'(?:manifest\.json|model\.frag|component-index\.json|rela
 MODEL_ARTIFACT = re.compile(r'models/([-_A-Za-z0-9]{1,64})/assets/(.+)')
 SINGLE_PREFIX = re.compile(r'(?:models/[-_A-Za-z0-9]{1,64}/)?assets/(.+)')
 STATIC = re.compile(r'(?:assets/)(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:js|mjs|css|wasm|png|jpg|jpeg|svg|ico|woff2?)')
+COMPRESSIBLE = frozenset({'.json', '.js', '.mjs', '.css', '.frag', '.svg', '.html'})
+
+
+def accepts_gzip(value):
+    qualities = {}
+    for entry in value.lower().split(','):
+        parts = entry.strip().split(';')
+        name = parts[0].strip()
+        quality = 1.0
+        for parameter in parts[1:]:
+            key, separator, raw = parameter.strip().partition('=')
+            if key == 'q':
+                try:
+                    quality = float(raw) if separator else 0.0
+                except ValueError:
+                    quality = 0.0
+        qualities[name] = quality if math.isfinite(quality) and 0 <= quality <= 1 else 0.0
+    return qualities.get('gzip', qualities.get('*', 0)) > 0
 SQL = """CREATE TABLE IF NOT EXISTS branch_signing_keys(
  scope TEXT PRIMARY KEY, secret BLOB NOT NULL CHECK(length(secret)=32));
 CREATE TABLE IF NOT EXISTS branches(
@@ -132,7 +153,7 @@ class Branches:
         elif stage == 'packaging':
             percent = 80 + 18 * done // total if total else None
         else:
-            percent = {'queued': 0, 'verifying': 99, 'ready': 100}.get(stage)
+            percent = {'queued': 0, 'verifying': 98, 'uploading': 99, 'ready': 100}.get(stage)
         result['progress'] = dict(stage=stage, completed=done, total=total, percent=percent)
         if row['error']:
             result['error'] = row['error']
@@ -379,6 +400,7 @@ class Branches:
         require(file.is_file(), 404)
         mime = {'.js': 'application/javascript', '.mjs': 'application/javascript', '.frag': 'application/octet-stream', '.json': 'application/json'}.get(file.suffix, mimetypes.guess_type(file)[0] or 'application/octet-stream')
         local_range_allowed = (route != 'assets/federation.json') and q.get('delivery') == ['local']
+        compressible = file.suffix.lower() in COMPRESSIBLE
         with file.open('rb') as stream:
             size = os.fstat(stream.fileno()).st_size
             byte_range = h.headers.get('Range') if local_range_allowed else None
@@ -395,18 +417,40 @@ class Branches:
                 h.send_response(206)
                 h.send_header('Content-Range', f'bytes {offset}-{size - 1}/{size}')
                 size -= offset
+                compress = False
             else:
+                compress = size >= 512 and compressible and accepts_gzip(h.headers.get('Accept-Encoding', ''))
                 h.send_response(200)
             h.send_header('Content-Type', mime)
-            h.send_header('Content-Length', str(size))
+            if compressible:
+                h.send_header('Vary', 'Accept-Encoding')
+            if compress:
+                h.send_header('Content-Encoding', 'gzip')
+            else:
+                h.send_header('Content-Length', str(size))
             h.end_headers()
             if h.command != 'HEAD':
-                shutil.copyfileobj(stream, h.wfile, 65536)
+                if compress:
+                    compressor = zlib.compressobj(4, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+                    while chunk := stream.read(65536):
+                        encoded = compressor.compress(chunk)
+                        if encoded:
+                            h.wfile.write(encoded)
+                    flushed = compressor.flush()
+                    if flushed:
+                        h.wfile.write(flushed)
+                else:
+                    shutil.copyfileobj(stream, h.wfile, 65536)
 
     def send(self, h, data, mime):
+        compress = len(data) >= 512 and accepts_gzip(h.headers.get('Accept-Encoding', ''))
+        payload = gzip.compress(data, compresslevel=4, mtime=0) if compress else data
         h.send_response(200)
         h.send_header('Content-Type', mime)
-        h.send_header('Content-Length', str(len(data)))
+        h.send_header('Vary', 'Accept-Encoding')
+        if compress:
+            h.send_header('Content-Encoding', 'gzip')
+        h.send_header('Content-Length', str(len(payload)))
         h.end_headers()
         if h.command != 'HEAD':
-            h.wfile.write(data)
+            h.wfile.write(payload)

@@ -58,7 +58,8 @@ def asset_url(config, branch, name, now, deadline):
     if os.environ.get('ZHUOYU_BRANCH_COS') != '1' or now >= deadline:
         return None
     try:
-        with contextlib.closing(sqlite3.connect(config['db'], timeout=.12)) as db, db:
+        with contextlib.closing(sqlite3.connect(config['db'], timeout=1.5)) as db, db:
+            db.execute('PRAGMA busy_timeout=1500')
             row = db.execute("""SELECT f.key,f.wanted,o.url,o.valid_until FROM branch_cos_files f
                  LEFT JOIN branch_cos_objects o ON o.key=f.key
                  WHERE f.branch=? AND f.name=?""", (branch, name)).fetchone()
@@ -164,6 +165,8 @@ def synchronize(config, client, now, *, cleanup_only=False):
     stats = dict(catalogs=0, signed=0, deleted=0, failures=0)
     with (home.parent / 'branch-cos.lock').open('a') as lock, contextlib.closing(sqlite3.connect(config['db'], timeout=8)) as db:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA busy_timeout=8000')
         db.executescript(SCHEMA)
         active = db.execute("""SELECT id FROM branches WHERE scope=? AND status='ready' AND expires>?
             AND id NOT IN (SELECT branch FROM branch_cos_inventory)""", (scope, now)).fetchall()
@@ -222,6 +225,46 @@ def synchronize(config, client, now, *, cleanup_only=False):
                     stats['failures'] += 1
     return stats
 
+def sync_branch(config, client, branch_id, now):
+    if not isinstance(branch_id, str) or not re.fullmatch(r'[a-f0-9]{32}', branch_id):
+        raise ValueError('Invalid branch')
+    scope = scope_key(config)
+    home = Path(config['db']).absolute().parent / 'branches'
+    stats = dict(catalogs=0, signed=0, deleted=0, failures=0)
+    with (home.parent / 'branch-cos.lock').open('a') as lock, contextlib.closing(sqlite3.connect(config['db'], timeout=8)) as db:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA busy_timeout=8000')
+        db.executescript(SCHEMA)
+        branch_row = db.execute(
+            "SELECT expires FROM branches WHERE id=? AND scope=? AND status IN ('pending','ready') AND expires>?",
+            (branch_id, scope, now),
+        ).fetchone()
+        if not branch_row:
+            return stats
+        deadline = branch_row[0]
+        if not db.execute('SELECT 1 FROM branch_cos_inventory WHERE branch=?', (branch_id,)).fetchone():
+            try:
+                catalog(config, home, branch_id, db)
+                stats['catalogs'] += 1
+            except (OSError, KeyError, ValueError, sqlite3.Error):
+                stats['failures'] += 1
+                return stats
+        rows = db.execute("""SELECT f.key,f.name,f.branch,f.bytes,? AS expiry,o.valid_until
+           FROM branch_cos_files f LEFT JOIN branch_cos_objects o ON o.key=f.key
+           WHERE f.branch=? AND f.wanted=1
+           ORDER BY CASE WHEN f.name='model.frag' OR f.name LIKE '%/model.frag' THEN 0 ELSE 1 END""",
+                          (deadline, branch_id)).fetchall()
+        for row in rows:
+            try:
+                if sync_one(config, home, db, client, row, now):
+                    stats['signed'] += 1
+            except Exception:
+                with db:
+                    db.execute('UPDATE branch_cos_objects SET url=NULL,valid_until=0 WHERE key=?', (row[0],))
+                stats['failures'] += 1
+    return stats
+
 def sdk_client(file):
     from qcloud_cos import CosConfig, CosS3Client
     st = file.stat()
@@ -244,11 +287,15 @@ if __name__ == '__main__':
     cli.add_argument('--credential-config', required=True, type=Path)
     cli.add_argument('--once', action='store_true')
     cli.add_argument('--cleanup-only', action='store_true')
+    cli.add_argument('--branch')
     args = cli.parse_args()
     logging.disable(logging.CRITICAL)
     try:
         cfg = json.loads(args.config.read_bytes())
-        stats = synchronize(cfg, sdk_client(args.credential_config), int(time.time()), cleanup_only=args.cleanup_only)
+        client = sdk_client(args.credential_config)
+        now = int(time.time())
+        stats = (sync_branch(cfg, client, args.branch, now)
+                 if args.branch else synchronize(cfg, client, now, cleanup_only=args.cleanup_only))
         print(json.dumps(stats))
         raise SystemExit(int(bool(stats['failures'])))
     except Exception as error:

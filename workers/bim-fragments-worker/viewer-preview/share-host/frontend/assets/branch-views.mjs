@@ -62,7 +62,7 @@ export function attachBranchTools({ document, viewer, review, isBranch = false }
   }
 
   function progressText(progress) {
-    const labels = {queued:'正在排队', geometry:'正在处理可见构件', packaging:'正在打包', verifying:'正在校验模型'};
+    const labels = {queued:'正在排队', geometry:'正在处理可见构件', packaging:'正在打包', verifying:'正在校验模型', uploading:'正在同步加速节点'};
     const label = labels[progress?.stage] || '正在生成视点链接';
     return Number.isFinite(progress?.percent) && progress.stage !== 'queued'
       ? label + ' · ' + progress.percent + '%' : label;

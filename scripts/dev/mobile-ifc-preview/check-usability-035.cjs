@@ -181,12 +181,13 @@ async function checkDevice(browser,name,config,prepared,report,output){
    const label=page.locator('#viewer-access-validity');await label.waitFor({state:'visible'});
    const metadata=await page.evaluate(()=>({expiresAtUnix:Number(document.querySelector('meta[name="zhuoyu-viewer-access-expires-at"]')?.content),serverNowUnix:Number(document.querySelector('meta[name="zhuoyu-viewer-server-now"]')?.content)}));
    assert.equal(metadata.expiresAtUnix,config.expiresAtUnix);assert(metadata.serverNowUnix>0&&metadata.serverNowUnix<metadata.expiresAtUnix);
-   const text=await label.textContent(),matched=text.match(/^凭据剩余有效期：(\d+)分钟$/);assert(matched);const minutes=Number(matched[1]);
+   const parseValidity=value=>{const m=value.match(/^凭据剩余有效期：(?:(\d+)天(\d+)小时)?(\d+)分钟$/);return m?(Number(m[1]||0)*1440+Number(m[2]||0)*60+Number(m[3])):null;};
+   const text=await label.textContent(),minutes=parseValidity(text);assert(minutes!==null);
    const expected=Math.ceil((config.expiresAtUnix-Date.now()/1000)/60);assert(Math.abs(minutes-expected)<=1,'minutes match the actual server deadline within one display minute');
    item.accessValidity={metadata,text,minutes,expectedMinutes:expected};
    const box=await label.boundingBox();assert(box.x>=0&&box.y>=0&&box.x+box.width<=(mobile?390:1280)+.5&&box.y+box.height<=(mobile?844:900)+.5,'validity fits the actual settings viewport');
    await screenshot(page,path.join(output,name+'-validity.png'));
-   if(!mobile){await page.waitForFunction(before=>document.querySelector('#viewer-access-validity')?.textContent!==before,text,{timeout:65000});const after=await label.textContent();assert.equal(Number(after.match(/(\d+)分钟/)[1]),minutes-1);item.accessValidity.nextMinuteText=after;}
+   if(!mobile){await page.waitForFunction(before=>document.querySelector('#viewer-access-validity')?.textContent!==before,text,{timeout:65000});const after=await label.textContent();assert.equal(parseValidity(after),minutes-1);item.accessValidity.nextMinuteText=after;}
    item.checks.push('fresh authorized entry, server deadline metadata and settings minutes fit the real viewport'+(!mobile?'; real next-minute countdown observed':''));
    assert.deepEqual(item.httpErrors,[]);assert.deepEqual(item.pageErrors,[]);assert.deepEqual(item.consoleErrors,[]);item.result='PASS';return;
   }

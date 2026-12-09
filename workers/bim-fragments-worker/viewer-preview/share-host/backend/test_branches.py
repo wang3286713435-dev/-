@@ -160,6 +160,14 @@ class BranchTest(unittest.TestCase):
         self.assertEqual(self.call('GET',prefix+'models/mep/assets/properties/component-999.json',cookie=gate)[0],404)
         self.assertEqual(self.call('GET',prefix+'models/mep/assets/properties/component-1.json',cookie=gate)[0],200)
         self.assertEqual(self.call('GET',prefix+'team/viewpoints',cookie=gate)[0],401)
+        # Parent login session cookie works seamlessly on the branch without re-logging in,
+        # while a branch session cookie + branch gate alone cannot access parent routes (403).
+        inherited=gate+'; '+parent.split('; ',1)[1]
+        self.assertEqual(self.call('GET',prefix+'team/session',cookie=inherited)[1]['user']['username'],'zhuoyu-01')
+        self.assertEqual(self.call('GET',prefix+'team/viewpoints',cookie=inherited)[0],200)
+        self.assertEqual(self.call('GET','team/session',cookie=inherited)[0],403)
+        self.assertEqual(self.call('GET','team/viewpoints',cookie=inherited)[0],403)
+        self.assertEqual(self.call('GET','team/branches',cookie=inherited)[0],403)
         self.assertEqual(self.call('POST',prefix+'team/login',self.priv['other'],gate)[0],200)
         child=self.login(prefix,gate,'zhuoyu-05');other=self.login(prefix,gate,'zhuoyu-01')
         self.assertEqual(self.call('POST',prefix+'team/authorize',{'binding':ctx['binding']},child)[0],200)
@@ -220,5 +228,56 @@ class BranchTest(unittest.TestCase):
         self.assertEqual(status,202)
         self.assertEqual((job['childViewpointCount'],job['sourceViewpointExists']),(0,True))
         self.assertEqual(self.call('GET','team/branches/'+job['id']+'/source-viewpoint',cookie=parent)[1]['snapshot'],flat)
+
+    def test_cos_sync_hook_and_gateway_gzip(self):
+        import gzip as gzip_mod
+        parent=self.login('','parent=parent-cookie','zhuoyu-01')
+        view=self.save('',parent,'gzip与COS同步测试',self.snap)[1]
+        job=self.call('POST','team/branches',{'viewpointId':view['id']},parent)[1]
+        seen_cmds=[]
+        def runner_with_hook(args,**kwargs):
+            seen_cmds.append(list(args))
+            if args and args[0]=='cos-hook':
+                return SimpleNamespace(returncode=1) # Non-zero COS exit must not fail branch readiness
+            working=Path(args[args.index('--output')+1]);self.mock_geometry(args,**kwargs)
+            assets=working/'artifacts';big_json=(json.dumps({'items':['x'*32]*40})).encode()
+            (assets/'properties.json').write_bytes(big_json)
+            (assets/'model.frag').write_bytes(b'frag-payload-'*120)
+            sha=hashlib.sha256((assets/'model.frag').read_bytes()).hexdigest()
+            src=self.config['binding']['sources'][0]
+            manifest=dict(source=dict(checksum=src['modelId'][7:],sizeBytes=350205043),artifacts=[dict(slot='FRAGMENTS_MODEL',checksum=sha)])
+            (assets/'manifest.json').write_text(json.dumps(manifest))
+            bjson=json.loads((working/'branch.json').read_text())
+            bjson['binding']['sources'][0]['fragmentSha256']=sha
+            bjson['initialSnapshot']['binding']['sources'][0]['fragmentSha256']=sha
+            bjson['geometryUnit']['fragmentSha256']=sha
+            (working/'branch.json').write_text(json.dumps(bjson))
+            return SimpleNamespace(returncode=0)
+
+        self.assertTrue(branch_worker.work(self.config,self.source,Path('test-runner'),now=self.now,
+            run=runner_with_hook,cos_sync_cmd=['cos-hook','--cfg','x']))
+        self.assertIn(['cos-hook','--cfg','x','--branch',job['id']],seen_cmds)
+        resp=self.call('GET','team/branches/'+job['id'],cookie=parent)[1]
+        self.assertEqual(resp['status'],'ready')
+
+        prefix='b/'+job['id']+'/'
+        _,_,gate=self.call('GET',prefix+'?share='+resp['shareUrl'].split('share=')[1])
+        orig_bootstrap=self.state['bootstrap']
+        self.state['bootstrap']=b'(() => { /* ' + b'x'*600 + b' */ })();'
+        self.addCleanup(lambda: self.state.__setitem__('bootstrap', orig_bootstrap))
+        for route in (prefix+'share-bootstrap.js', prefix+'assets/properties.json', prefix+'assets/model.frag'):
+            conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port)
+            conn.request('GET',self.base+route,headers={'Cookie':gate,'Accept-Encoding':'gzip'})
+            r=conn.getresponse();raw=r.read();conn.close()
+            self.assertEqual(r.status,200,route)
+            self.assertEqual(r.getheader('Content-Encoding'),'gzip',route)
+            self.assertGreater(len(gzip_mod.decompress(raw)),512)
+        conn=http.client.HTTPConnection('127.0.0.1',self.http.server_port)
+        conn.request('GET',self.base+prefix+'models/mep/assets/model.frag?delivery=local',
+                     headers={'Cookie':gate,'Accept-Encoding':'gzip','Range':'bytes=0-'})
+        r=conn.getresponse();raw=r.read();conn.close()
+        self.assertEqual(r.status,206)
+        self.assertIsNone(r.getheader('Content-Encoding'))
+        self.assertTrue(raw.startswith(b'frag-payload-'))
 
 if __name__=='__main__':unittest.main()

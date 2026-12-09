@@ -111,7 +111,18 @@ def verify(stage, snapshot, config):
     (stage / 'branch.json').write_bytes(encode(kept))
 
 
-def work(config, source, runner, *, now=None, run=subprocess.run, federation=None):
+def sync_branch_cos(config, branch_id, cos_sync_cmd, run):
+    if not cos_sync_cmd:
+        return
+    store_progress(config, branch_id, 'uploading', 0, 1)
+    try:
+        run([*cos_sync_cmd, '--branch', branch_id], check=False,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def work(config, source, runner, *, now=None, run=subprocess.run, federation=None, cos_sync_cmd=None):
     scope = scope_key(config)
     home = branch_home(config)
     home.mkdir(mode=0o700, exist_ok=True)
@@ -135,6 +146,7 @@ def work(config, source, runner, *, now=None, run=subprocess.run, federation=Non
         snapshot = json.loads(row['payload'])
         if dest.exists():
             verify(dest, snapshot, config)
+            sync_branch_cos(config, row['id'], cos_sync_cmd, run)
         else:
             if shutil.disk_usage(home).free < 4 * 1024**3:
                 raise Problem(507, 'INSUFFICIENT_DISK')
@@ -163,6 +175,7 @@ def work(config, source, runner, *, now=None, run=subprocess.run, federation=Non
                 store_progress(config, row['id'], 'verifying')
                 verify(stage, snapshot, config)
                 stage.rename(dest)
+                sync_branch_cos(config, row['id'], cos_sync_cmd, run)
         status, error = 'ready', None
     except Problem as problem:
         status, error = 'failed', problem.code or 'GEOMETRY_FAILED'
@@ -181,6 +194,7 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path)
     parser.add_argument('--federation', type=Path)
     parser.add_argument('--runner', type=Path, required=True)
+    parser.add_argument('--cos-sync-cmd', nargs='+')
     opts = parser.parse_args()
     if not opts.source and not opts.federation:
         parser.error('Provide --source or --federation')
@@ -196,5 +210,5 @@ if __name__ == '__main__':
         with contextlib.closing(sqlite3.connect(config['db'], timeout=10)) as db, db:
             init_branch_schema(db)
         while True:
-            if not work(config, opts.source, opts.runner, federation=opts.federation):
+            if not work(config, opts.source, opts.runner, federation=opts.federation, cos_sync_cmd=opts.cos_sync_cmd):
                 time.sleep(3)

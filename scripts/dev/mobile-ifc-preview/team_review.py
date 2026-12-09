@@ -156,7 +156,7 @@ def attach(base, state, config_file):
             self.view_scope=context['scope'] if context else scope
             self.binding=context['binding'] if context else binding
             self.binding_digest=digest(encode(self.binding))
-            self.member_cookie=cookie_name+('-'+context['id'] if context else '')
+            self.member_cookie=cookie_name
             gate=context if context else state
             now=int(state['clock']())
             try:
@@ -177,7 +177,7 @@ def attach(base, state, config_file):
                     token_hash=digest(token.value.encode()) if token else None
                     user=db.execute('''SELECT m.username,m.display_name,s.expires FROM sessions s JOIN members m
                      ON m.scope=? AND s.username=m.username WHERE s.token=? AND s.scope=?
-                     AND s.expires>? AND m.enabled=1''',(scope,token_hash,self.view_scope,now)).fetchone() if token else None
+                     AND s.expires>? AND m.enabled=1''',(scope,token_hash,scope,now)).fetchone() if token else None
                     saving=self.command=='POST' and route=='viewpoints'
                     if saving:
                         require(save_slot.acquire(blocking=False),429)
@@ -228,13 +228,13 @@ def attach(base, state, config_file):
                 guess=derive(password,member['salt'] if member else DUMMY_SALT)
                 require(member and hmac.compare_digest(guess,member['verifier']),401)
                 db.execute('DELETE FROM attempts WHERE scope=? AND bucket=?',(scope,bucket))
-                db.execute('DELETE FROM sessions WHERE expires<=? OR (token=? AND scope=?)',(now,token_hash,self.view_scope))
+                db.execute('DELETE FROM sessions WHERE expires<=? OR (token=? AND scope=?)',(now,token_hash,scope))
                 raw=secrets.token_urlsafe(32)
                 expires=min(now+86400,self.context['expiresAtUnix'] if self.context else state['expiresAtUnix'])
-                db.execute('INSERT INTO sessions VALUES(?,?,?,?)',(digest(raw.encode()),self.view_scope,username,expires))
+                db.execute('INSERT INTO sessions VALUES(?,?,?,?)',(digest(raw.encode()),scope,username,expires))
                 return 200,{'user':{'username':username,'displayName':member['display_name']}},private_cookie(raw,expires-now)
             if method=='POST' and route=='logout':
-                db.execute('DELETE FROM sessions WHERE token=? AND scope=?',(token_hash,self.view_scope))
+                db.execute('DELETE FROM sessions WHERE token=? AND scope=?',(token_hash,scope))
                 return 200,{'user':None},private_cookie('',0)
             require(user is not None,401)
             username=user['username']

@@ -93,4 +93,23 @@ class TestCache(unittest.TestCase):
         self.assertTrue(self.get(fed_id, 'models/S/assets/model.frag', until=self.now + 300))
         self.assertTrue(self.get(fed_id, 'models/AXIS2425/assets/model.frag', until=self.now + 300))
 
+    def test_sync_branch_runs_before_ready(self):
+        pending_id = 'd' * 32
+        art = self.root / 'branches' / pending_id / 'artifacts'
+        (art / 'properties').mkdir(parents=True)
+        frag_data = b'pending-frag' * 100
+        (art / 'model.frag').write_bytes(frag_data)
+        (art / 'manifest.json').write_text(json.dumps({
+            'artifacts': [{'path': 'model.frag', 'sizeBytes': len(frag_data), 'checksum': hashlib.sha256(frag_data).hexdigest()}],
+            'localPreview': {'properties': {'shards': []}},
+        }))
+        self.conn.execute("INSERT INTO branches VALUES(?,?,?,?,?,'pending',NULL)",
+                          (pending_id, self.scope, pending_id, 'pending-view', self.now + 300))
+        self.conn.commit()
+        stats = cos.sync_branch(self.cfg, self.cloud, pending_id, self.now)
+        self.assertEqual(stats['failures'], 0)
+        self.assertEqual(stats['catalogs'], 1)
+        self.assertGreaterEqual(stats['signed'], 2)
+        self.assertTrue(self.get(pending_id, 'model.frag', until=self.now + 300))
+
 if __name__=='__main__':unittest.main()
