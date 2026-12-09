@@ -95,6 +95,7 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
 <footer class="viewer-footer"><div id="status" class="status" role="status" aria-live="polite">正在初始化 Viewer</div><p class="gesture-card">单指旋转 · 双指缩放/平移${showLevelOrbitHint ? '/水平绕看' : ''} · 短按选构件</p></footer>
     </section>`;
   root.querySelector('#model-title').textContent = title;
+  root.querySelector('#model-title').title = title;
   root.querySelector('.model-kicker').textContent = sample ? '独立模型预览 · 本次转换产物' : '工程模型 · 固定版本';
 }
 
