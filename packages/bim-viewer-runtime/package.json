@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "verify:collab-sync": "node scripts/verify-collab-viewer-sync.mjs",
+    "package:collab-receiver": "node scripts/package-collab-receiver.mjs"
   },
   "exports": {
     ".": "./src/session-entry.mjs",
