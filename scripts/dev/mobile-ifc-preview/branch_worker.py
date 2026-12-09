@@ -188,13 +188,18 @@ def work(config, source, runner, *, now=None, run=subprocess.run, federation=Non
     return True
 
 
-if __name__ == '__main__':
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--source', type=Path)
     parser.add_argument('--federation', type=Path)
     parser.add_argument('--runner', type=Path, required=True)
-    parser.add_argument('--cos-sync-cmd', nargs='+')
+    parser.add_argument('--cos-sync-cmd', nargs=argparse.REMAINDER)
+    return parser
+
+
+if __name__ == '__main__':
+    parser = build_parser()
     opts = parser.parse_args()
     if not opts.source and not opts.federation:
         parser.error('Provide --source or --federation')

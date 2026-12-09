@@ -280,4 +280,11 @@ class BranchTest(unittest.TestCase):
         self.assertIsNone(r.getheader('Content-Encoding'))
         self.assertTrue(raw.startswith(b'frag-payload-'))
 
+    def test_cos_sync_cli_accepts_subcommand_flags(self):
+        opts=branch_worker.build_parser().parse_args([
+            '--config','a','--runner','r',
+            '--cos-sync-cmd','/usr/bin/python3','-B','cred.py','--config','c'])
+        self.assertEqual(str(opts.config),'a')
+        self.assertEqual(opts.cos_sync_cmd,['/usr/bin/python3','-B','cred.py','--config','c'])
+
 if __name__=='__main__':unittest.main()
