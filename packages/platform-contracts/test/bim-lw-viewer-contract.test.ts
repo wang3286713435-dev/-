@@ -7,7 +7,9 @@ import {
   BIM_LW_VIEWER_ERROR_CODES,
   BIM_LW_VIEWER_OPERATIONS,
   BIM_LW_VIEWER_SESSION_HEADER,
+  COLLABORATION_MODEL_ACTIVITY_STATUSES,
   PUBLIC_BIM_LW_PREVIEW_PATHS,
+  collaborationBimLwActivityPath,
   collaborationBimLwModelTimelinePath,
   collaborationBimLwPreviewShareCollectionPath,
   collaborationBimLwPreviewShareExpiryPath,
@@ -27,14 +29,17 @@ import {
   mobileBimLwViewerExchangePath,
   publicBimLwPreviewComponentPropertiesPath,
   publicBimLwPreviewResourceContentPath,
+  type CollaborationModelActivityPage,
   type ComponentPage,
   type FileModelPreviewResult,
   type ProjectBimLwDashboard,
+  type ProjectBimLwExecutionCapability,
   type ReadyModelPage,
   type ViewerArtifactCatalog
 } from '../src/index.js';
 import {
   assertBimLwViewerOperations,
+  renderBimLwViewerContracts,
   type OpenApiDocument
 } from '../scripts/openapi-generator.js';
 
@@ -114,6 +119,10 @@ test('exports encoded paths for all three surfaces', () => {
   assert.equal(
     collaborationProjectBimLwAutomationPolicyPath('项目/505'),
     '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F505/bim-lw/automation-policy'
+  );
+  assert.equal(
+    collaborationBimLwActivityPath('项目/505'),
+    '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F505/bim-lw/activity'
   );
   assert.equal(
     dataHubGlobalBimLwAutomationPolicyPath,
@@ -207,6 +216,9 @@ test('freezes all shared Viewer, preview and dashboard operation ids', () => {
   paths['/api/collaboration/projects/{projectId}/bim-lw/automation-policy'] = {
     patch: { operationId: 'updateCollaborationProjectBimLwAutomationPolicy' }
   };
+  paths['/api/collaboration/projects/{projectId}/bim-lw/activity'] = {
+    get: { operationId: 'listCollaborationModelActivity' }
+  };
   paths['/api/core/admin/bim-lw/automation-policy'] = {
     get: { operationId: 'readGlobalBimLwAutomationPolicy' },
     patch: { operationId: 'updateGlobalBimLwAutomationPolicy' }
@@ -294,4 +306,129 @@ test('derives file preview state and action aliases from the generated result', 
   };
   assert.equal(active.phase, 'CONVERTING');
   assert.equal(active.progressBasisPoints, undefined);
+});
+
+test('exports project executionCapability and collaboration model activity contracts', () => {
+  assert.deepEqual(COLLABORATION_MODEL_ACTIVITY_STATUSES, [
+    'QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED'
+  ]);
+  const capability: ProjectBimLwExecutionCapability = {
+    route: 'MAC_OCI',
+    availability: 'AVAILABLE',
+    maxConcurrent: 1
+  };
+  const dashboard: ProjectBimLwDashboard = {
+    projectId: '505',
+    summary: {
+      ifcTotal: 1, rvtTotal: 0, ready: 1, queued: 0,
+      running: 0, failed: 0, notLightweighted: 0, sourceNotReady: 0
+    },
+    items: [],
+    hasMore: false,
+    automation: {
+      safetyEnabled: true, globalEnabled: true, projectEnabled: true,
+      effectiveEnabled: true, globalRowVersion: 1, projectRowVersion: 1,
+      modifiableScopes: ['PROJECT']
+    },
+    workers: [],
+    queue: {
+      manualHighWaiting: 0,
+      autoNormalWaiting: 0,
+      nextManualQueuedAt: null,
+      nextAutoQueuedAt: null
+    },
+    executionCapability: capability
+  };
+  const activity: CollaborationModelActivityPage = {
+    projectId: '505',
+    items: [{
+      id: 'bimact_opaque',
+      status: 'RUNNING',
+      title: '模型轻量化进行中',
+      message: '系统正在处理本次提交的模型。',
+      updatedAt: '2026-12-08T10:00:00Z',
+      progressPercent: 45
+    }]
+  };
+  assert.equal(dashboard.executionCapability?.route, 'MAC_OCI');
+  assert.equal(activity.items[0].progressPercent, 45);
+
+  const schemaNames = [
+    'ViewerAction', 'FileModelPreviewResult', 'ProjectBimLwSummary', 'ProjectBimLwItem',
+    'AutomationPolicyView', 'WorkerNodeView', 'ProjectBimLwQueueSummary', 'AutomationPolicyUpdateRequest',
+    'PriorityUpdateResult', 'ViewerArtifactCode', 'ReadyModelSummary', 'ReadyModelPage', 'ViewerLaunch',
+    'ViewerLaunchExchangeRequest', 'ViewerSession', 'ViewerArtifact', 'ViewerArtifactCatalog',
+    'StandardMappingStatus', 'ComponentRow', 'ComponentPage', 'ReadinessLevel', 'ViewerCapability',
+    'ModelTimeline', 'ModelVersion', 'CreatePreviewShareRequest', 'ExtendPreviewShareRequest',
+    'PreviewShare', 'PublicExchangeRequest', 'PublicViewerContext', 'Vector3', 'ComponentBounds',
+    'PreviewComponentSummary', 'PreviewComponentPage', 'PropertyItem', 'PropertyGroup',
+    'PreviewComponentProperties', 'PublicViewerResource', 'PublicViewerResourceCatalog'
+  ];
+  const schemas: Record<string, Record<string, unknown>> = Object.fromEntries(
+    schemaNames.map((name) => [name, { type: 'object', properties: {} }])
+  );
+  schemas.ProjectBimLwExecutionCapability = {
+    type: 'object',
+    required: ['route', 'availability', 'maxConcurrent'],
+    properties: {
+      route: { type: 'string' },
+      availability: { type: 'string' },
+      maxConcurrent: { type: 'integer', nullable: true }
+    }
+  };
+  schemas.ProjectBimLwDashboard = {
+    type: 'object',
+    required: ['projectId', 'summary', 'items', 'hasMore', 'automation', 'workers', 'queue'],
+    properties: {
+      projectId: { type: 'string' },
+      summary: { $ref: '#/components/schemas/ProjectBimLwSummary' },
+      items: { type: 'array', items: { $ref: '#/components/schemas/ProjectBimLwItem' } },
+      nextCursor: { type: 'string', nullable: true },
+      hasMore: { type: 'boolean' },
+      automation: { $ref: '#/components/schemas/AutomationPolicyView' },
+      workers: { type: 'array', items: { $ref: '#/components/schemas/WorkerNodeView' } },
+      queue: { $ref: '#/components/schemas/ProjectBimLwQueueSummary' },
+      executionCapability: { allOf: [{ $ref: '#/components/schemas/ProjectBimLwExecutionCapability' }], nullable: true }
+    }
+  };
+  schemas.CollaborationModelActivityStatus = {
+    type: 'string',
+    enum: [...COLLABORATION_MODEL_ACTIVITY_STATUSES]
+  };
+  schemas.CollaborationModelActivityItem = {
+    type: 'object',
+    required: ['id', 'status', 'title', 'message', 'updatedAt', 'progressPercent'],
+    properties: {
+      id: { type: 'string' },
+      status: { $ref: '#/components/schemas/CollaborationModelActivityStatus' },
+      title: { type: 'string' },
+      message: { type: 'string' },
+      updatedAt: { type: 'string' },
+      progressPercent: { type: 'integer', nullable: true }
+    }
+  };
+  schemas.CollaborationModelActivityPage = {
+    type: 'object',
+    required: ['projectId', 'items'],
+    properties: {
+      projectId: { type: 'string' },
+      items: { type: 'array', items: { $ref: '#/components/schemas/CollaborationModelActivityItem' } }
+    }
+  };
+
+  const generated = renderBimLwViewerContracts({ components: { schemas } } as OpenApiDocument);
+  assert.match(generated, /export interface ProjectBimLwExecutionCapability/);
+  assert.match(generated, /maxConcurrent: number \| null;/);
+  assert.match(generated, /nextCursor\?: string \| null;/);
+  assert.match(generated, /executionCapability\?: ProjectBimLwExecutionCapability \| null;/);
+  assert.match(generated, /export const COLLABORATION_MODEL_ACTIVITY_STATUSES =/);
+  assert.match(generated, /export interface CollaborationModelActivityItem/);
+  assert.match(generated, /export interface CollaborationModelActivityPage/);
+
+  const checkedIn = readFileSync(
+    new URL('../src/generated/bim-lw-viewer-contracts.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(checkedIn, /maxConcurrent: number \| null;/);
+  assert.match(checkedIn, /nextCursor\?: string \| null;/);
 });

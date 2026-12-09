@@ -6,6 +6,7 @@ import {
   assertCollaborationMessagingOperations,
   assertCollaborationFileManagerM1Operations,
   assertCollaborationFileManagerM2Operations,
+  assertCollaborationFileSupplementalOperations,
   assertMobileMessagingOperations,
   assertMobileUnifiedFileAccessOperations,
   assertProjectContractQueryOperations,
@@ -54,6 +55,7 @@ if (values['nas-initialization-only']) {
 assertMobileUnifiedFileAccessOperations(document);
 assertCollaborationFileManagerM1Operations(document);
 assertCollaborationFileManagerM2Operations(document);
+assertCollaborationFileSupplementalOperations(document);
 assertCollaborationMessagingOperations(document);
 assertMobileMessagingOperations(document);
 assertProjectContractQueryOperations(document);

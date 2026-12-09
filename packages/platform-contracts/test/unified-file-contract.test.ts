@@ -6,10 +6,14 @@ import {
   FILE_ACTIONS,
   FILE_SEARCH_MATCH_TYPES,
   FILE_SEARCH_SCOPES,
+  UNIFIED_FILE_STORAGE_STATES,
   MOBILE_FILE_CONTENT_PATH_PREFIX,
   MOBILE_UNIFIED_FILE_ACCESS_OPERATIONS,
   UNIFIED_FILE_THUMBNAIL_OPERATIONS,
+  COLLABORATION_FILE_SUPPLEMENTAL_OPERATIONS,
   UNIFIED_FILE_ERROR_CODES,
+  collaborationCurrentNasDownloadPath,
+  collaborationCurrentNasPreviewPath,
   collaborationFileManagerDirectoryPath,
   collaborationFileManagerDirectoryCopyPath,
   collaborationFileManagerBatchPath,
@@ -22,6 +26,14 @@ import {
   collaborationFileManagerVersionUploadPath,
   collaborationFileManagerZipDownloadTicketPath,
   collaborationFileManagerZipTasksPath,
+  collaborationFileNotificationReadPath,
+  collaborationFileNotificationsPath,
+  collaborationFileNotificationsUnreadCountPath,
+  collaborationOfficeUploadGrantPath,
+  collaborationRelatedFileActionPath,
+  collaborationRelatedFilesPath,
+  collaborationRevisionOfficePreviewRetryPath,
+  officeUploadPartPath,
   mobileCurrentDownloadTicketPath,
   mobileCurrentPreviewTicketPath,
   mobileCurrentThumbnailContentPath,
@@ -30,6 +42,10 @@ import {
   collaborationCurrentThumbnailTicketPath,
   mobileRevisionDownloadTicketPath,
   mobileRevisionPreviewTicketPath,
+  type CollaborationFileNotificationPage,
+  type CollaborationFileNotificationUnreadCount,
+  type OfficeUploadGrant,
+  type RelatedFilesPage,
   type UnifiedFileAccessTicket,
   type UnifiedFileBrowserPage,
   type UnifiedFileDetail,
@@ -39,6 +55,7 @@ import {
   renderUnifiedFileContracts,
   assertCollaborationFileManagerM1Operations,
   assertCollaborationFileManagerM2Operations,
+  assertCollaborationFileSupplementalOperations,
   assertMobileUnifiedFileAccessOperations,
   type OpenApiSchema,
   type OpenApiDocument
@@ -591,6 +608,108 @@ test('freezes collaboration M2 command paths and operation ids', () => {
   );
 });
 
+test('freezes collaboration supplemental file paths, dtos, and operation ids', () => {
+  assert.equal(
+    collaborationFileNotificationsPath('项目/503'),
+    '/api/collaboration/projects/%E9%A1%B9%E7%9B%AE%2F503/files-v2/notifications'
+  );
+  assert.equal(
+    collaborationFileNotificationsUnreadCountPath('503'),
+    '/api/collaboration/projects/503/files-v2/notifications/unread-count'
+  );
+  assert.equal(
+    collaborationFileNotificationReadPath('503', '9/1'),
+    '/api/collaboration/projects/503/files-v2/notifications/9%2F1:read'
+  );
+  assert.equal(
+    collaborationOfficeUploadGrantPath('503', 'sess/1'),
+    '/api/collaboration/projects/503/files-v2/uploads/sess%2F1/office-grants'
+  );
+  assert.equal(
+    officeUploadPartPath('503', 'sess/1', 2, 4),
+    '/api/office-upload/v1/projects/503/uploads/sess%2F1/entries/2/parts/4'
+  );
+  assert.equal(
+    collaborationCurrentNasPreviewPath('503', 'cfh/a'),
+    '/api/collaboration/projects/503/files-v2/files/cfh%2Fa/nas-preview'
+  );
+  assert.equal(
+    collaborationCurrentNasDownloadPath('503', 'cfh/a'),
+    '/api/collaboration/projects/503/files-v2/files/cfh%2Fa/nas-download'
+  );
+  assert.equal(
+    collaborationRevisionOfficePreviewRetryPath('503', 'cfh_a', 'rev/2'),
+    '/api/collaboration/projects/503/files-v2/files/cfh_a/revisions/rev%2F2/preview-tasks:retry'
+  );
+  assert.equal(
+    collaborationRelatedFilesPath('503', 'cfh/a'),
+    '/api/collaboration/projects/503/files-v2/files/cfh%2Fa/related-files'
+  );
+  assert.equal(
+    collaborationRelatedFileActionPath('503', 'cfh_a', 'cfh/b', 'add'),
+    '/api/collaboration/projects/503/files-v2/files/cfh_a/related-files/cfh%2Fb/add'
+  );
+  assert.equal(
+    collaborationRelatedFileActionPath('503', 'cfh_a', 'cfh_b', 'remove'),
+    '/api/collaboration/projects/503/files-v2/files/cfh_a/related-files/cfh_b/remove'
+  );
+  assert.equal(COLLABORATION_FILE_SUPPLEMENTAL_OPERATIONS.listRelatedFiles, 'listCollaborationRelatedFiles');
+  assert.deepEqual(UNIFIED_FILE_STORAGE_STATES, [
+    'OBJECT_STORED',
+    'NAS_ONLY',
+    'NAS_READ_ONLY',
+    'OBJECT_REPAIR_REQUIRED',
+    'NOT_APPLICABLE'
+  ]);
+
+  const notificationPage: CollaborationFileNotificationPage = {
+    items: [{
+      id: '101',
+      title: '文件已入库',
+      message: '上传的文件已入库',
+      createdAt: '2026-12-08T10:00:00Z',
+      readAt: null
+    }],
+    unreadCount: 1
+  };
+  const unread: CollaborationFileNotificationUnreadCount = { unreadCount: 1 };
+  const grant: OfficeUploadGrant = { grant: 'opaque-grant', expiresAt: '2026-12-08T10:10:00Z' };
+  const related: RelatedFilesPage = {
+    editable: true,
+    files: [{ fileId: 'cfh_2', name: 'spec.pdf', locationLabel: '根目录' }],
+    nextCursor: null
+  };
+  assert.equal(notificationPage.unreadCount, unread.unreadCount);
+  assert.equal(grant.grant, 'opaque-grant');
+  assert.equal(related.files[0].fileId, 'cfh_2');
+
+  const base = '/api/collaboration/projects/{projectId}/files-v2';
+  const paths: NonNullable<OpenApiDocument['paths']> = {
+    [`${base}/notifications`]: { get: { operationId: 'listCollaborationFileNotifications' } },
+    [`${base}/notifications/unread-count`]: { get: { operationId: 'countCollaborationUnreadFileNotifications' } },
+    [`${base}/notifications/{notificationId}:read`]: { patch: { operationId: 'markCollaborationFileNotificationRead' } },
+    [`${base}/uploads/{sessionId}/office-grants`]: { post: { operationId: 'issueCollaborationOfficeUploadGrant' } },
+    '/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}': {
+      put: { operationId: 'storeOfficeUploadPart' }
+    },
+    [`${base}/files/{fileId}/nas-preview`]: { get: { operationId: 'previewCollaborationCurrentNasFile' } },
+    [`${base}/files/{fileId}/nas-download`]: { get: { operationId: 'downloadCollaborationCurrentNasFile' } },
+    [`${base}/files/{fileId}/revisions/{revisionId}/preview-tasks:retry`]: {
+      post: { operationId: 'retryCollaborationRevisionOfficePreview' }
+    },
+    [`${base}/files/{fileId}/related-files`]: { get: { operationId: 'listCollaborationRelatedFiles' } },
+    [`${base}/files/{fileId}/related-files/{relatedFileId}/add`]: { post: { operationId: 'addCollaborationRelatedFile' } },
+    [`${base}/files/{fileId}/related-files/{relatedFileId}/remove`]: { post: { operationId: 'removeCollaborationRelatedFile' } }
+  };
+
+  assert.doesNotThrow(() => assertCollaborationFileSupplementalOperations({ paths }));
+  paths[`${base}/files/{fileId}/related-files`]!.get!.operationId = 'drift';
+  assert.throws(
+    () => assertCollaborationFileSupplementalOperations({ paths }),
+    /collaboration file supplemental operation drift/
+  );
+});
+
 test('generates the TypeScript contract from OpenAPI components', () => {
   const nullableString = { type: 'string', nullable: true };
   const document: OpenApiDocument = {
@@ -600,6 +719,10 @@ test('generates the TypeScript contract from OpenAPI components', () => {
         FileAvailabilityReason: {
           type: 'string',
           enum: ['AVAILABLE', 'SOURCE_MISSING_CONFIRMED', 'NOT_OBJECTIFIED', 'PROCESSING', 'RECYCLED', 'ACCESS_REVOKED', 'UNSUPPORTED_PREVIEW']
+        },
+        UnifiedFileStorageState: {
+          type: 'string',
+          enum: [...UNIFIED_FILE_STORAGE_STATES]
         },
         UnifiedFileErrorCode: {
           type: 'string',
@@ -645,7 +768,7 @@ test('generates the TypeScript contract from OpenAPI components', () => {
             identity: { $ref: '#/components/schemas/UnifiedFileResourceIdentity' },
             resourceType: { type: 'string', enum: ['DIRECTORY', 'FILE'] },
             lifecycleState: { type: 'string' },
-            storageState: { type: 'string' },
+            storageState: { $ref: '#/components/schemas/UnifiedFileStorageState' },
             availabilityReason: { $ref: '#/components/schemas/FileAvailabilityReason' },
             allowedActions: {
               type: 'array',
@@ -723,7 +846,8 @@ test('generates the TypeScript contract from OpenAPI components', () => {
             breadcrumbs: {
               type: ['array', 'null'],
               items: { $ref: '#/components/schemas/UnifiedFileBreadcrumb' }
-            }
+            },
+            bimPreviewReady: { type: 'boolean', nullable: true }
           }
         },
         UnifiedFileBrowserPage: {
@@ -857,7 +981,59 @@ test('generates the TypeScript contract from OpenAPI components', () => {
           }
         },
         ...m1CommandSchemas(nullableString),
-        ...m2CommandSchemas(nullableString)
+        ...m2CommandSchemas(nullableString),
+        CollaborationFileNotificationItem: {
+          type: 'object',
+          required: ['id', 'title', 'message', 'createdAt', 'readAt'],
+          properties: {
+            id: { type: 'string' },
+            title: { type: 'string' },
+            message: { type: 'string' },
+            createdAt: { type: 'string' },
+            readAt: nullableString
+          }
+        },
+        CollaborationFileNotificationPage: {
+          type: 'object',
+          required: ['items', 'unreadCount'],
+          properties: {
+            items: { type: 'array', items: { $ref: '#/components/schemas/CollaborationFileNotificationItem' } },
+            unreadCount: { type: 'integer' }
+          }
+        },
+        CollaborationFileNotificationUnreadCount: {
+          type: 'object',
+          required: ['unreadCount'],
+          properties: {
+            unreadCount: { type: 'integer' }
+          }
+        },
+        OfficeUploadGrant: {
+          type: 'object',
+          required: ['grant', 'expiresAt'],
+          properties: {
+            grant: { type: 'string' },
+            expiresAt: { type: 'string' }
+          }
+        },
+        RelatedFileLink: {
+          type: 'object',
+          required: ['fileId', 'name', 'locationLabel'],
+          properties: {
+            fileId: { type: 'string' },
+            name: { type: 'string' },
+            locationLabel: nullableString
+          }
+        },
+        RelatedFilesPage: {
+          type: 'object',
+          required: ['editable', 'files', 'nextCursor'],
+          properties: {
+            editable: { type: 'boolean' },
+            files: { type: 'array', items: { $ref: '#/components/schemas/RelatedFileLink' } },
+            nextCursor: nullableString
+          }
+        }
       }
     }
   };
@@ -886,4 +1062,13 @@ test('generates the TypeScript contract from OpenAPI components', () => {
   assert.match(generated, /contentPath: string;/);
   assert.doesNotMatch(generated, /objectKey:/);
   assert.match(generated, /export const FILE_ACTIONS =/);
+  assert.match(generated, /export const UNIFIED_FILE_STORAGE_STATES =/);
+  assert.match(generated, /storageState: UnifiedFileStorageState;/);
+  assert.match(generated, /bimPreviewReady\?: boolean \| null;/);
+  assert.match(generated, /export interface CollaborationFileNotificationItem/);
+  assert.match(generated, /export interface CollaborationFileNotificationPage/);
+  assert.match(generated, /export interface CollaborationFileNotificationUnreadCount/);
+  assert.match(generated, /export interface OfficeUploadGrant/);
+  assert.match(generated, /export interface RelatedFileLink/);
+  assert.match(generated, /export interface RelatedFilesPage/);
 });

@@ -1,0 +1,13 @@
+{
+  "name": "@zhuoyu/file-manager-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./content-safety": "./src/content-safety.ts"
+  },
+  "scripts": {
+    "test": "node --test src/file-scan-indicator.test.mjs && ../../frontend/node_modules/.bin/tsx --test src/content-safety.test.ts"
+  },
+  "packageManager": "pnpm@10.11.1"
+}

@@ -158,6 +158,20 @@ const COLLABORATION_FILE_MANAGER_M2_OPERATION_GATES = [
   ['/api/collaboration/projects/{projectId}/files-v2/zip-content/{ticket}', 'get', 'readCollaborationZipContent']
 ] as const;
 
+const COLLABORATION_FILE_SUPPLEMENTAL_OPERATION_GATES = [
+  ['/api/collaboration/projects/{projectId}/files-v2/notifications', 'get', 'listCollaborationFileNotifications'],
+  ['/api/collaboration/projects/{projectId}/files-v2/notifications/unread-count', 'get', 'countCollaborationUnreadFileNotifications'],
+  ['/api/collaboration/projects/{projectId}/files-v2/notifications/{notificationId}:read', 'patch', 'markCollaborationFileNotificationRead'],
+  ['/api/collaboration/projects/{projectId}/files-v2/uploads/{sessionId}/office-grants', 'post', 'issueCollaborationOfficeUploadGrant'],
+  ['/api/office-upload/v1/projects/{projectId}/uploads/{sessionId}/entries/{ordinal}/parts/{number}', 'put', 'storeOfficeUploadPart'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/nas-preview', 'get', 'previewCollaborationCurrentNasFile'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/nas-download', 'get', 'downloadCollaborationCurrentNasFile'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tasks:retry', 'post', 'retryCollaborationRevisionOfficePreview'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/related-files', 'get', 'listCollaborationRelatedFiles'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/related-files/{relatedFileId}/add', 'post', 'addCollaborationRelatedFile'],
+  ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}/related-files/{relatedFileId}/remove', 'post', 'removeCollaborationRelatedFile']
+] as const;
+
 const RESUMABLE_UPLOAD_OPERATION_GATES = [
   ['/api/data-steward/projects/{projectId}/uploads', 'post', 'createResumableUploadSession'],
   ['/api/data-steward/projects/{projectId}/uploads/{sessionId}', 'get', 'readResumableUploadSession'],
@@ -224,6 +238,7 @@ const BIM_LW_VIEWER_OPERATION_GATES = [
   ['/api/collaboration/projects/{projectId}/files-v2/files/{fileId}:prioritize-model-preview', 'post', 'prioritizeCollaborationFileModelPreview'],
   ['/api/collaboration/projects/{projectId}/bim-lw/dashboard', 'get', 'readCollaborationProjectBimLwDashboard'],
   ['/api/collaboration/projects/{projectId}/bim-lw/automation-policy', 'patch', 'updateCollaborationProjectBimLwAutomationPolicy'],
+  ['/api/collaboration/projects/{projectId}/bim-lw/activity', 'get', 'listCollaborationModelActivity'],
   ['/api/core/admin/bim-lw/automation-policy', 'get', 'readGlobalBimLwAutomationPolicy'],
   ['/api/core/admin/bim-lw/automation-policy', 'patch', 'updateGlobalBimLwAutomationPolicy'],
   ['/api/mobile/v1/projects/{projectId}/bim-lw/models/{modelId}/revisions/{revisionId}/viewer-launches', 'post', 'createMobileBimLwViewerLaunch'],
@@ -421,6 +436,7 @@ const PROJECT_CONTRACT_QUERY_OPERATION_GATES = [
 const CONTRACT_SCHEMA_NAMES = [
   'FileAction',
   'FileAvailabilityReason',
+  'UnifiedFileStorageState',
   'UnifiedFileErrorCode',
   'UnifiedFileResourceIdentity',
   'UnifiedFileResourceAccess',
@@ -467,7 +483,13 @@ const CONTRACT_SCHEMA_NAMES = [
   'UnifiedFileCancelTaskRequest',
   'UnifiedFileFileTaskFailure',
   'UnifiedFileFileTask',
-  'UnifiedFileZipDownloadTicket'
+  'UnifiedFileZipDownloadTicket',
+  'CollaborationFileNotificationItem',
+  'CollaborationFileNotificationPage',
+  'CollaborationFileNotificationUnreadCount',
+  'OfficeUploadGrant',
+  'RelatedFileLink',
+  'RelatedFilesPage'
 ] as const;
 
 const RESUMABLE_UPLOAD_CONTRACT_SCHEMA_NAMES = [
@@ -513,7 +535,11 @@ const BIM_LW_VIEWER_CONTRACT_SCHEMA_NAMES = [
   'FileModelPreviewResult',
   'ProjectBimLwSummary',
   'ProjectBimLwItem',
+  'ProjectBimLwExecutionCapability',
   'ProjectBimLwDashboard',
+  'CollaborationModelActivityStatus',
+  'CollaborationModelActivityItem',
+  'CollaborationModelActivityPage',
   'AutomationPolicyView',
   'WorkerNodeView',
   'ProjectBimLwQueueSummary',
@@ -644,6 +670,8 @@ const ENUM_CONSTANT_NAMES: Record<string, string> = {
   MobileNotificationDeliveryState: 'MOBILE_NOTIFICATION_DELIVERY_STATES',
   FileAction: 'FILE_ACTIONS',
   FileAvailabilityReason: 'FILE_AVAILABILITY_REASONS',
+  UnifiedFileStorageState: 'UNIFIED_FILE_STORAGE_STATES',
+  CollaborationModelActivityStatus: 'COLLABORATION_MODEL_ACTIVITY_STATUSES',
   ResumableUploadState: 'RESUMABLE_UPLOAD_STATES',
   ResumableUploadConflictAction: 'RESUMABLE_UPLOAD_CONFLICT_ACTIONS',
   ResumableUploadErrorCode: 'RESUMABLE_UPLOAD_ERROR_CODES',
@@ -1059,6 +1087,18 @@ export function assertCollaborationFileManagerM2Operations(document: OpenApiDocu
     if (operationId !== expectedOperationId) {
       throw new Error(
         `collaboration file manager M2 operation drift: ${method.toUpperCase()} ${path}`
+        + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
+      );
+    }
+  }
+}
+
+export function assertCollaborationFileSupplementalOperations(document: OpenApiDocument): void {
+  for (const [path, method, expectedOperationId] of COLLABORATION_FILE_SUPPLEMENTAL_OPERATION_GATES) {
+    const operationId = document.paths?.[path]?.[method]?.operationId;
+    if (operationId !== expectedOperationId) {
+      throw new Error(
+        `collaboration file supplemental operation drift: ${method.toUpperCase()} ${path}`
         + ` expected ${expectedOperationId}, received ${operationId ?? 'missing'}`
       );
     }

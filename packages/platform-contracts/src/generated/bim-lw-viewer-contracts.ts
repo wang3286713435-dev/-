@@ -66,15 +66,39 @@ export interface ProjectBimLwItem {
   queuedForSeconds?: number | null;
 }
 
+export interface ProjectBimLwExecutionCapability {
+  route: string;
+  availability: string;
+  maxConcurrent: number | null;
+}
+
 export interface ProjectBimLwDashboard {
   projectId: string;
   summary: ProjectBimLwSummary;
   items: ProjectBimLwItem[];
-  nextCursor?: string;
+  nextCursor?: string | null;
   hasMore: boolean;
   automation: AutomationPolicyView;
   workers: WorkerNodeView[];
   queue: ProjectBimLwQueueSummary;
+  executionCapability?: ProjectBimLwExecutionCapability | null;
+}
+
+export const COLLABORATION_MODEL_ACTIVITY_STATUSES = ['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED'] as const;
+export type CollaborationModelActivityStatus = (typeof COLLABORATION_MODEL_ACTIVITY_STATUSES)[number];
+
+export interface CollaborationModelActivityItem {
+  id: string;
+  status: CollaborationModelActivityStatus;
+  title: string;
+  message: string;
+  updatedAt: string;
+  progressPercent: number | null;
+}
+
+export interface CollaborationModelActivityPage {
+  projectId: string;
+  items: CollaborationModelActivityItem[];
 }
 
 export interface AutomationPolicyView {

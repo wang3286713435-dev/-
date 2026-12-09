@@ -23,9 +23,15 @@ function load(filename) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const module = { exports: {} };
-  const localRequire = (specifier) => specifier.startsWith('.')
-    ? load(resolve(dirname(filename), /\.(vue|ts)$/.test(specifier) ? specifier : `${specifier}.ts`))
-    : require(specifier);
+  const localRequire = (specifier) => {
+    if (specifier === '@zhuoyu/file-manager-ui/content-safety') {
+      return load(resolve(root, 'packages/file-manager-ui/src/content-safety.ts'));
+    }
+    if (specifier.startsWith('.')) {
+      return load(resolve(dirname(filename), /\.(vue|ts)$/.test(specifier) ? specifier : `${specifier}.ts`));
+    }
+    return require(specifier);
+  };
   new Function('require', 'module', 'exports', compiled)(localRequire, module, module.exports);
   return module.exports;
 }

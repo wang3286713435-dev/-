@@ -69,6 +69,20 @@ export const UNIFIED_FILE_THUMBNAIL_OPERATIONS = {
   collaborationContent: 'readCollaborationCurrentFileThumbnailContent'
 } as const;
 
+export const COLLABORATION_FILE_SUPPLEMENTAL_OPERATIONS = {
+  listNotifications: 'listCollaborationFileNotifications',
+  countUnreadNotifications: 'countCollaborationUnreadFileNotifications',
+  markNotificationRead: 'markCollaborationFileNotificationRead',
+  issueOfficeUploadGrant: 'issueCollaborationOfficeUploadGrant',
+  storeOfficeUploadPart: 'storeOfficeUploadPart',
+  previewCurrentNasFile: 'previewCollaborationCurrentNasFile',
+  downloadCurrentNasFile: 'downloadCollaborationCurrentNasFile',
+  retryRevisionOfficePreview: 'retryCollaborationRevisionOfficePreview',
+  listRelatedFiles: 'listCollaborationRelatedFiles',
+  addRelatedFile: 'addCollaborationRelatedFile',
+  removeRelatedFile: 'removeCollaborationRelatedFile'
+} as const;
+
 export const MOBILE_MESSAGING_PATHS = {
   inbox: '/api/mobile/v1/messaging/inbox',
   unreadSummary: '/api/mobile/v1/messaging/unread-summary',
@@ -161,6 +175,7 @@ export const BIM_LW_VIEWER_OPERATIONS = {
   collaborationPrioritizeFilePreview: 'prioritizeCollaborationFileModelPreview',
   collaborationProjectDashboard: 'readCollaborationProjectBimLwDashboard',
   collaborationUpdateProjectAutomationPolicy: 'updateCollaborationProjectBimLwAutomationPolicy',
+  collaborationActivity: 'listCollaborationModelActivity',
   dataHubReadGlobalAutomationPolicy: 'readGlobalBimLwAutomationPolicy',
   dataHubUpdateGlobalAutomationPolicy: 'updateGlobalBimLwAutomationPolicy',
   mobileLaunch: 'createMobileBimLwViewerLaunch',
@@ -379,6 +394,10 @@ export const collaborationProjectBimLwDashboardPath = (
 export const collaborationProjectBimLwAutomationPolicyPath = (
   projectId: string
 ): string => `/api/collaboration/projects/${segment(projectId)}/bim-lw/automation-policy`;
+
+export const collaborationBimLwActivityPath = (
+  projectId: string
+): string => `/api/collaboration/projects/${segment(projectId)}/bim-lw/activity`;
 
 export const dataHubGlobalBimLwAutomationPolicyPath =
   '/api/core/admin/bim-lw/automation-policy' as const;
@@ -799,6 +818,77 @@ export function collaborationCurrentThumbnailContentPath(
   ticket: string
 ): string {
   return `/api/collaboration/projects/${segment(projectId)}/files-v2/files/${segment(fileId)}/thumbnail-content/${segment(ticket)}`;
+}
+
+export function collaborationFileNotificationsPath(projectId: string): string {
+  return `${collaborationFileManagerProjectPath(projectId)}/notifications`;
+}
+
+export function collaborationFileNotificationsUnreadCountPath(projectId: string): string {
+  return `${collaborationFileNotificationsPath(projectId)}/unread-count`;
+}
+
+export function collaborationFileNotificationReadPath(
+  projectId: string,
+  notificationId: string
+): string {
+  return `${collaborationFileNotificationsPath(projectId)}/${segment(notificationId)}:read`;
+}
+
+export function collaborationOfficeUploadGrantPath(
+  projectId: string,
+  sessionId: string
+): string {
+  return `${collaborationFileManagerProjectPath(projectId)}/uploads/${segment(sessionId)}/office-grants`;
+}
+
+export function officeUploadPartPath(
+  projectId: string,
+  sessionId: string,
+  entryOrdinal: number,
+  partNumber: number
+): string {
+  return `/api/office-upload/v1/projects/${segment(projectId)}/uploads/${segment(sessionId)}`
+    + `/entries/${entryOrdinal}/parts/${partNumber}`;
+}
+
+export function collaborationCurrentNasPreviewPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `${collaborationFileModelPreviewRoot(projectId, fileId)}/nas-preview`;
+}
+
+export function collaborationCurrentNasDownloadPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `${collaborationFileModelPreviewRoot(projectId, fileId)}/nas-download`;
+}
+
+export function collaborationRevisionOfficePreviewRetryPath(
+  projectId: string,
+  fileId: string,
+  revisionId: string
+): string {
+  return `${collaborationFileModelPreviewRoot(projectId, fileId)}`
+    + `/revisions/${segment(revisionId)}/preview-tasks:retry`;
+}
+
+export function collaborationRelatedFilesPath(
+  projectId: string,
+  fileId: string
+): string {
+  return `${collaborationFileModelPreviewRoot(projectId, fileId)}/related-files`;
+}
+
+export function collaborationRelatedFileActionPath(
+  projectId: string,
+  fileId: string,
+  relatedFileId: string,
+  action: 'add' | 'remove'
+): string {
+  return `${collaborationRelatedFilesPath(projectId, fileId)}/${segment(relatedFileId)}/${action}`;
 }
 
 export function mobileRevisionPreviewTicketPath(

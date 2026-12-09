@@ -6,6 +6,9 @@ export type FileAction = (typeof FILE_ACTIONS)[number];
 export const FILE_AVAILABILITY_REASONS = ['AVAILABLE', 'SOURCE_MISSING_CONFIRMED', 'NOT_OBJECTIFIED', 'PROCESSING', 'RECYCLED', 'ACCESS_REVOKED', 'UNSUPPORTED_PREVIEW'] as const;
 export type FileAvailabilityReason = (typeof FILE_AVAILABILITY_REASONS)[number];
 
+export const UNIFIED_FILE_STORAGE_STATES = ['OBJECT_STORED', 'NAS_ONLY', 'NAS_READ_ONLY', 'OBJECT_REPAIR_REQUIRED', 'NOT_APPLICABLE'] as const;
+export type UnifiedFileStorageState = (typeof UNIFIED_FILE_STORAGE_STATES)[number];
+
 export const UNIFIED_FILE_ERROR_CODES = ['FILE_RESOURCE_NOT_FOUND', 'FILE_ACCESS_CONTEXT_INVALID', 'FILE_ACTION_FORBIDDEN', 'FILE_DIRECTORY_BINDING_MISSING', 'FILE_TARGET_NAME_CONFLICT', 'FILE_DIRECTORY_CYCLE', 'FILE_REVISION_CONFLICT', 'FILE_TASK_QUOTA_EXCEEDED', 'FILE_SCAN_REJECTED', 'FILE_RESOURCE_TRASHED', 'FILE_REVISION_NOT_SWITCHABLE', 'FILE_NOT_OBJECTIFIED', 'FILE_OBJECT_REPAIR_REQUIRED', 'FILE_ACCESS_TICKET_EXPIRED', 'FILE_ACCESS_TARGET_CHANGED', 'FILE_CONCURRENT_MODIFICATION', 'FILE_IDEMPOTENCY_CONFLICT', 'FILE_UPLOAD_SESSION_NOT_FOUND', 'FILE_UPLOAD_SESSION_STATE_INVALID', 'FILE_UPLOAD_PART_INVALID', 'FILE_UPLOAD_CONFLICT_DECISION_INVALID', 'FILE_MODEL_UPLOAD_REQUIRES_MODEL_CONTEXT', 'FILE_TRASH_ENTRY_NOT_FOUND', 'FILE_VERSION_UPLOAD_TARGET_CHANGED', 'FILE_TASK_NOT_FOUND', 'FILE_TASK_STATE_INVALID', 'FILE_ZIP_SOURCE_INVALID', 'FILE_ZIP_NOT_READY', 'FILE_THUMBNAIL_NOT_READY', 'FILE_THUMBNAIL_NOT_AVAILABLE', 'FILE_THUMBNAIL_VERSION_CHANGED', 'FILE_THUMBNAIL_TICKET_INVALID'] as const;
 export type UnifiedFileErrorCode = (typeof UNIFIED_FILE_ERROR_CODES)[number];
 
@@ -25,7 +28,7 @@ export interface UnifiedFileResourceAccess {
   identity: UnifiedFileResourceIdentity;
   resourceType: 'DIRECTORY' | 'FILE';
   lifecycleState: string;
-  storageState: string;
+  storageState: UnifiedFileStorageState;
   availabilityReason: FileAvailabilityReason;
   allowedActions: FileAction[];
   rowVersion: number | null;
@@ -69,6 +72,7 @@ export interface UnifiedFileBrowserEntry {
   matchType: FileSearchMatchType | null;
   matchedValue: string | null;
   breadcrumbs: UnifiedFileBreadcrumb[] | null;
+  bimPreviewReady?: boolean | null;
 }
 
 export interface UnifiedFileBrowserPage {
@@ -373,4 +377,38 @@ export interface UnifiedFileZipDownloadTicket {
   contentPath: string;
   expiresAt: string;
   rangeSupported: boolean;
+}
+
+export interface CollaborationFileNotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  createdAt: string;
+  readAt: string | null;
+}
+
+export interface CollaborationFileNotificationPage {
+  items: CollaborationFileNotificationItem[];
+  unreadCount: number;
+}
+
+export interface CollaborationFileNotificationUnreadCount {
+  unreadCount: number;
+}
+
+export interface OfficeUploadGrant {
+  grant: string;
+  expiresAt: string;
+}
+
+export interface RelatedFileLink {
+  fileId: string;
+  name: string;
+  locationLabel: string | null;
+}
+
+export interface RelatedFilesPage {
+  editable: boolean;
+  files: RelatedFileLink[];
+  nextCursor: string | null;
 }
