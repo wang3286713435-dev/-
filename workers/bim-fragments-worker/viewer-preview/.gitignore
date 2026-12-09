@@ -1,3 +1,4 @@
+node_modules/
+dist/
 public/assets
 public/fragments-worker.mjs
-.vite

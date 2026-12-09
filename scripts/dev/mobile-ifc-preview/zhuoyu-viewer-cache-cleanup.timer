@@ -1,0 +1,12 @@
+[Unit]
+Description=Check registered Viewer COS cache expiry every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00
+Persistent=true
+AccuracySec=15s
+Unit=zhuoyu-viewer-cache-cleanup.service
+
+[Install]
+WantedBy=timers.target
+

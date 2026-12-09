@@ -1,0 +1,29 @@
+[Unit]
+Description=Delete expired registered private Viewer COS cache
+Wants=network-online.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=oneshot
+User=zhuoyu-viewer-cleanup
+Group=zhuoyu-viewer-cleanup
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/zhuoyu-viewer-preview/cache-cleanup/cleanup-viewer-cos-cache.py --registry /var/lib/zhuoyu-viewer-cache-cleanup/registry.json --state /var/lib/zhuoyu-viewer-cache-cleanup/state.json --audit /var/lib/zhuoyu-viewer-cache-cleanup/last-run.json --apply
+TimeoutStartSec=15min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/zhuoyu-viewer-cache-cleanup
+CapabilityBoundingSet=
+MemoryMax=128M
+TasksMax=16
+

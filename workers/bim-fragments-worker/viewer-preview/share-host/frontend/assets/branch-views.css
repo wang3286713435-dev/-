@@ -1,0 +1,48 @@
+#share-branch-dialog {
+  box-sizing: border-box;
+  width: min(25rem, calc(100vw - 2rem)); padding: 18px;
+  color: #182b40; background: white; border: 1px solid #bdcddd; border-radius: 12px;
+  box-shadow: 0 16px 44px #18324f29; font: 15px/1.4 system-ui, sans-serif;
+}
+#share-branch-dialog::backdrop { background: #15263760; }
+#share-branch-dialog header, #share-branch-dialog [data-link] { display: flex; align-items: center; gap: 8px; }
+#share-branch-dialog header { justify-content: space-between; }
+#share-branch-dialog h2 { margin: 0; font-size: 1.05rem; }
+#share-branch-dialog [data-name] { overflow-wrap: anywhere; font-weight: 600; }
+#share-branch-dialog [data-link][hidden], .branch-tree[hidden], .branch-tree-children[hidden] { display: none; }
+#share-branch-dialog button, #share-branch-dialog input, .branch-tree button {
+  border: 1px solid #b8cadc; border-radius: 6px; background: white; color: #183653;
+  padding: 5px 9px; min-height: 40px; font: inherit;
+}
+#share-branch-dialog button { flex: 0 0 auto; }
+#share-branch-dialog input { width: 100%; min-width: 0; font-size: 16px; }
+#share-branch-dialog button[data-copy] { color: white; background: #2563a6; }
+.branch-tree { margin: 8px 0 0 3px; padding: 4px 0 0 8px; border-top: 1px solid #d4dfed; }
+.branch-tree summary { cursor: pointer; padding: 4px 0; color: #36536c; font-weight: 600; }
+.branch-tree p, .retained-views p { margin: 4px 0; }
+.branch-tree p:empty, .retained-views p:empty, .retained-views[hidden] { display: none; }
+.viewer-review-panel .branch-tree button { border: 0; text-align: start; cursor: pointer; background: transparent; }
+.viewer-review-panel .branch-tree button:hover, .viewer-review-panel .branch-tree button:focus-visible { background: #e4effa; }
+.branch-tree-children { list-style: none; margin: 0 0 0 6px; padding: 0; }
+.branch-tree-children li { position: relative; padding-left: 19px; }
+.branch-tree-children li::before, .branch-tree-children li::after { content: ''; position: absolute; left: 0; pointer-events: none; }
+.branch-tree-children li::before { top: 0; bottom: 0; border-left: 1px solid #8da6bb; }
+.branch-tree-children li:last-child::before { bottom: 50%; }
+.branch-tree-children li::after { top: 50%; width: 17px; border-top: 1px solid #8da6bb; }
+.branch-tree-children button { width: 100%; overflow-wrap: anywhere; }
+.retained-views { border-top: 1px solid #bdcddd; margin-top: 10px; padding-top: 6px; }
+#share-branch-dialog [data-link] { display: grid; }
+#share-branch-dialog .view-share-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+#share-branch-dialog [data-open-share] { color: #16599a; display: inline-flex; align-items: center; min-height: 44px; }
+@media (pointer: coarse), (max-width: 900px) {
+  .branch-tree summary, .branch-tree button, #share-branch-dialog button { min-height: 44px; }
+}
+.viewer-review-record [data-branch-status] {
+  display: grid; gap: 4px; margin-top: 3px;
+  color: #304e6a; font-size: .82rem; font-variant-numeric: tabular-nums;
+}
+.viewer-review-record progress {
+  display: block; width: 100%; height: 6px; accent-color: #2563a6;
+}
+.viewer-review-record .viewer-review-row { flex-wrap: wrap; }
+.viewer-review-record [data-delete-viewpoint] { color: #923e35; }

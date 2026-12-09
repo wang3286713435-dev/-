@@ -1,0 +1,34 @@
+{
+  "origin": "https://viewer-preview.zhuoyusmart.top",
+  "shareId": "beam-hall-mep-20261204-qac8ln",
+  "db": "/var/lib/zhuoyu-viewer-beamhall-review/review.sqlite3",
+  "binding": {
+    "projectId": "2026120401",
+    "sources": [
+      {
+        "modelId": "sample-5ff87c75921caf160a1069f5c6423f7c66bc4015a7bc49e3af5a074db7d77234",
+        "revisionId": "snapshot-5ff87c75921caf160a1069f5c6423f7c66bc4015a7bc49e3af5a074db7d77234-350205043",
+        "fragmentSha256": "83313743c27a3e9b7f101894d610c1b2d7dc6e0b139d3de8ccedb96506463e94",
+        "placement": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "geometryScale": 1
+      }
+    ]
+  }
+}

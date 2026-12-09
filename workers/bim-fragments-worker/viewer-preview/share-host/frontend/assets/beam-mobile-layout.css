@@ -1,0 +1,19 @@
+@media (max-width: 900px), (pointer: coarse) {
+  .viewer-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-header .model-heading {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .model-header .viewer-account-button {
+    flex: 0 0 44px;
+  }
+
+  #viewer-toolbar, #viewer-workspace {
+    min-width: 0;
+  }
+}

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><title>卓羽账号登录</title><link rel="icon" href="data:,"></head>
+<body>
+<main class="bridge-card" aria-label="卓羽账号">
+ <section id="bridge-profile" class="bridge-profile" aria-label="当前登录账号" hidden>
+  <span class="bridge-avatar" aria-hidden="true"><span id="bridge-avatar-initial"><!-- Lucide UserRound, ISC; reused from the shared Viewer. --><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"></circle><path d="M20 21a8 8 0 0 0-16 0"></path></svg></span></span>
+  <div class="bridge-identity"><strong id="bridge-profile-name">已登录</strong><span id="bridge-profile-login" hidden></span><span id="bridge-profile-status" hidden></span></div>
+ </section>
+ <p id="bridge-status" class="bridge-status" role="status">正在建立安全连接…</p>
+ <form id="bridge-login" class="bridge-form" hidden>
+  <label for="bridge-account">账号</label><input id="bridge-account" name="username" type="text" autocomplete="username" placeholder="请输入账号" maxlength="256" required>
+  <label for="bridge-password">密码</label><input id="bridge-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" maxlength="4096" required>
+  <button type="submit">登录并进入项目</button>
+ </form>
+ <div class="bridge-account-actions"><button id="bridge-guest" type="button" class="bridge-secondary" hidden>游客浏览</button><button id="bridge-logout" type="button" class="bridge-secondary" hidden>退出登录</button></div>
+ <dialog id="bridge-logout-dialog" aria-labelledby="bridge-logout-title"><h2 id="bridge-logout-title">退出账号？</h2><p>这将结束当前协同平台登录及其工作区会话，其他已打开的协同页面也需要重新登录。</p><div class="bridge-dialog-actions"><button id="bridge-logout-cancel" type="button" class="bridge-secondary" autofocus>取消</button><button id="bridge-logout-confirm" type="button">确认退出</button></div></dialog>
+</main>
+<script type="module" src="/main.js"></script>
+</body></html>

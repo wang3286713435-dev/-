@@ -1,0 +1,53 @@
+/* The canvas overlay provides the containing block even when the legacy tool
+   host switches to a scrollable stack. Ignore its per-frame anchor coordinates. */
+.viewer-tool-overlay[data-mobile="false"]:has([data-desktop-section]) {
+  transform: translateZ(0);
+}
+.viewer-tool-overlay[data-mobile="false"] .viewer-tool-overlay__tool[data-desktop-section] {
+  position: fixed !important;
+  inset: 0 auto auto 0 !important;
+  max-inline-size: 100%;
+}
+.viewer-tool-overlay [data-desktop-section] .viewer-tool-overlay__title {
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.viewer-tool-overlay [data-desktop-section] .viewer-tool-overlay__title::after {
+  content: '';
+  inline-size: 20px;
+  block-size: 3px;
+  margin-inline-start: auto;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: .3;
+}
+.viewer-tool-overlay [data-desktop-section][data-dragging="true"] .viewer-tool-overlay__title {
+  cursor: grabbing;
+}
+.viewer-tool-overlay .viewer-tool-overlay__tool[data-desktop-section][data-folded="true"] {
+  display: block;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  overflow: hidden;
+}
+.viewer-tool-overlay [data-desktop-section][data-folded="true"] > :not(.section-floating-tab) {
+  display: none !important;
+}
+.viewer-tool-overlay [data-desktop-section] .section-floating-tab {
+  display: block;
+  inline-size: 44px;
+  min-inline-size: 0;
+  block-size: 44px;
+  padding: 0 3px;
+  color: #174e80;
+  background: #e7f0f7;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  touch-action: none;
+}

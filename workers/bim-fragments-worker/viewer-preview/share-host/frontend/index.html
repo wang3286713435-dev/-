@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN" data-viewer-mode="__VIEWER_MODE__" data-review-project-id="__REVIEW_PROJECT_ID__"__GEOMETRY_UNIT_ATTR__>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="theme-color" content="#2563a6">
+<meta name="zhuoyu-viewer-code-base" content="__CODE_BASE__">
+<link rel="icon" href="data:,">
+<title>__TITLE__</title>
+<link rel="stylesheet" href="__CODE_BASE__/__CORE_CSS__">
+<link rel="stylesheet" href="./assets/team-login.css">
+<link rel="stylesheet" href="./assets/beam-mobile-layout.css">
+<link rel="stylesheet" href="./assets/branch-views.css">
+<link rel="stylesheet" href="./assets/section-floating.css">
+<script type="module" src="./assets/model-viewer.mjs"></script>
+</head>
+<body><div id="app"></div><dialog id="team-account-dialog" aria-labelledby="team-login-title">
+<header><h2 id="team-login-title">模型团队账号</h2><button type="button" data-close aria-label="关闭账号面板">关闭</button></header>
+<form>
+<label>账号<input name="username" required maxlength="64" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+<label>密码<input name="password" type="password" required autocomplete="current-password"></label>
+<button type="submit">登录</button>
+</form>
+<p data-identity hidden></p>
+<button type="button" data-logout hidden>退出登录</button>
+<p role="status" aria-live="polite"></p>
+</dialog>
+<dialog id="share-branch-dialog" aria-labelledby="share-branch-heading">
+<header><h2 id="share-branch-heading">分享视点</h2><button type="button" data-dismiss>关闭</button></header>
+<p data-name></p><p role="status" aria-live="polite"></p>
+<div data-link hidden><input type="url" readonly aria-label="视点分享链接"><div class="view-share-actions"><a data-open-share target="_blank" rel="noopener noreferrer">在新标签页打开</a><button type="button" data-copy>复制链接</button></div></div>
+</dialog>
+</body>
+</html>
