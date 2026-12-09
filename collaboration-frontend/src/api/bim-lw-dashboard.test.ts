@@ -97,7 +97,7 @@ test('preserves the explicit project Mac route even when its execution health ca
   for (const capability of [healthyLooking, { ...healthyLooking, availability: 'NEW_SERVER_VALUE' }]) {
     const backendPage = { ...page(), executionCapability: capability };
     const result = await readProjectBimLwDashboard(
-      workspace, { cursor: null, pageSize: 50 }, async () => apiResponse(backendPage)
+      workspace, { cursor: null, pageSize: 50 }, async () => apiResponse(backendPage as unknown as ProjectBimLwDashboard)
     );
     assert.deepEqual(result.executionCapability, { route: 'MAC_OCI', availability: 'UNKNOWN', maxConcurrent: null });
     assert.deepEqual(result.items, backendPage.items);

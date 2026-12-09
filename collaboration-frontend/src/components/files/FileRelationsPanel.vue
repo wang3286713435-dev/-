@@ -34,18 +34,23 @@
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
-import type { UnifiedFileBrowserPage } from '@zhuoyu/platform-contracts';
+import {
+  collaborationRelatedFileActionPath,
+  collaborationRelatedFilesPath,
+  type RelatedFileLink,
+  type RelatedFilesPage,
+  type UnifiedFileBrowserPage
+} from '@zhuoyu/platform-contracts';
 import { collaborationRequest } from '@/api/client';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { readUnifiedFileDetail } from '@/api/unified-file-browser-read-port';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type { FileBrowserFile } from '@/types/file-manager';
 
-type Link = { fileId: string; name: string; locationLabel: string | null };
 const props = defineProps<{ workspace: ActiveCollaborationWorkspace; fileId: string }>();
 const emit = defineEmits<{ select: [file: FileBrowserFile] }>();
-const links = ref<Link[]>([]);
-const matches = ref<Link[]>([]);
+const links = ref<RelatedFileLink[]>([]);
+const matches = ref<RelatedFileLink[]>([]);
 const linkCursor = ref<string | null>(null);
 const keyword = ref('');
 const nextCursor = ref<string | null>(null);
@@ -57,7 +62,7 @@ const error = ref('');
 let active = true;
 onBeforeUnmount(() => { active = false; });
 const base = computed(() => `/api/collaboration/projects/${props.workspace.projectId}/files-v2`);
-const path = computed(() => `${base.value}/files/${encodeURIComponent(props.fileId)}/related-files`);
+const path = computed(() => collaborationRelatedFilesPath(String(props.workspace.projectId), props.fileId));
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return;
@@ -68,7 +73,7 @@ async function run(action: () => Promise<void>) {
   finally { if (active) busy.value = false; }
 }
 async function load(cursor?: string | null) {
-  const result = await collaborationRequest<{ editable: boolean; files: Link[]; nextCursor: string | null }>(
+  const result = await collaborationRequest<RelatedFilesPage>(
     cursor ? path.value + '?' + new URLSearchParams({ cursor }) : path.value
   );
   if (active) { links.value = cursor ? [...links.value, ...result.files] : result.files;
@@ -104,7 +109,15 @@ function search(cursor?: string | null) {
 }
 function change(id: string, add: boolean) {
   return run(async () => {
-    await collaborationRequest(`${path.value}/${encodeURIComponent(id)}/${add ? 'add' : 'remove'}`, { method: 'POST' });
+    await collaborationRequest(
+      collaborationRelatedFileActionPath(
+        String(props.workspace.projectId),
+        props.fileId,
+        id,
+        add ? 'add' : 'remove'
+      ),
+      { method: 'POST' }
+    );
     if (!active) return;
     clearResults();
     await load();

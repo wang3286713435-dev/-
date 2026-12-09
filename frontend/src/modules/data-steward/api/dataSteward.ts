@@ -1,7 +1,36 @@
 import { http } from '@/app/http';
 import { readSession } from '@/app/session';
 import type { ApiResponse } from '@/modules/core/api/types';
-import type { FileDeliveryUnifiedDownloadDecision } from '@zhuoyu/platform-contracts';
+import {
+  dataHubCurrentFileDownloadDecisionPath,
+  dataHubFileDeliveryDownloadSessionPath,
+  dataHubFileDeliveryPreparationPath,
+  dataHubFileDeliveryPreparationStatusPath,
+  dataHubFileSharePath,
+  dataHubFileShareRevokePath,
+  dataHubResumableUploadConflictPath,
+  dataHubResumableUploadFinalizePath,
+  dataHubResumableUploadPartPath,
+  dataHubResumableUploadSessionActionPath,
+  dataHubResumableUploadSessionPath,
+  dataHubResumableUploadsPath,
+  dataHubResumableUploadTargetPath,
+  type FileDeliveryAuthenticatedDownloadSession,
+  type FileDeliveryPreparation,
+  type FileDeliveryPreparationState,
+  type FileDeliveryShareCreateRequest,
+  type FileDeliveryShareCreateResult,
+  type FileDeliveryShareGrant,
+  type FileDeliveryShareState,
+  type FileDeliveryUnifiedDownloadDecision,
+  type ResumableUploadConflictAction,
+  type ResumableUploadEntry,
+  type ResumableUploadPartReceipt,
+  type ResumableUploadPrepareEntry,
+  type ResumableUploadPrepareRequest,
+  type ResumableUploadSession,
+  type ResumableUploadTarget
+} from '@zhuoyu/platform-contracts';
 
 const OBJECTIFICATION_READ_TIMEOUT_MS = 45_000;
 const OBJECTIFICATION_WRITE_TIMEOUT_MS = 120_000;
@@ -1005,77 +1034,15 @@ export interface FileDownloadStrategy {
   message: string;
 }
 
-export type FileDeliveryPreparationState =
-  | 'NOT_CACHED'
-  | 'QUEUED'
-  | 'UPLOADING'
-  | 'VERIFYING'
-  | 'READY'
-  | 'QUOTA_WAITING'
-  | 'FAILED'
-  | 'CANCELLED';
-
-export type FileDeliveryShareState =
-  | 'PENDING_CACHE'
-  | 'PREPARATION_FAILED'
-  | 'ACTIVE'
-  | 'EXPIRED'
-  | 'REVOKED'
-  | 'EXHAUSTED'
-  | 'SOURCE_INVALID';
-
-export interface FileDeliveryPreparation {
-  preparationId: string;
-  projectId: string;
-  fileId: string;
-  revisionId: string;
-  checksum: string;
-  state: FileDeliveryPreparationState;
-  cacheHit: boolean;
-  uploadedBytes: number;
-  totalBytes: number;
-  progressPercent: number | null;
-  errorCode: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface FileDeliveryShareGrant {
-  shareId: string;
-  projectId: string;
-  fileId: string;
-  revisionId: string;
-  checksum: string;
-  fileName: string;
-  sizeBytes: number;
-  mimeType: string;
-  expiresAt: string | null;
-  maxDownloads: number;
-  usedDownloads: number;
-  state: FileDeliveryShareState;
-  cacheState: string;
-  createdAt: string;
-}
-
-export interface FileDeliveryShareCreateResult {
-  grant: FileDeliveryShareGrant;
-  publicUrl: string;
-  extractCode: string;
-}
-
-export interface FileDeliveryAuthenticatedDownloadSession {
-  downloadSessionId: string;
-  projectId: string;
-  fileId: string;
-  revisionId: string;
-  checksum: string;
-  downloadUrl: string;
-  expiresAt: string;
-  rangeSupported: boolean;
-  cacheHit: boolean;
-  sourceClient: 'DATAHUB' | 'COLLAB' | 'MOBILE' | string;
-  newlyIssued: boolean;
-}
+export type {
+  FileDeliveryAuthenticatedDownloadSession,
+  FileDeliveryPreparation,
+  FileDeliveryPreparationState,
+  FileDeliveryShareCreateRequest,
+  FileDeliveryShareCreateResult,
+  FileDeliveryShareGrant,
+  FileDeliveryShareState
+};
 
 export interface StorageMigrationSummary {
   projectId: number;
@@ -2762,7 +2729,7 @@ export async function createFileDeliveryDownloadSession(
   idempotencyKey: string
 ) {
   const { data } = await http.post<ApiResponse<FileDeliveryAuthenticatedDownloadSession>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/download-sessions`,
+    dataHubFileDeliveryDownloadSessionPath(String(projectId), String(fileId)),
     undefined,
     { headers: { 'Idempotency-Key': idempotencyKey } }
   );
@@ -2775,7 +2742,7 @@ export async function decideCurrentFileDownload(
   idempotencyKey: string
 ): Promise<FileDeliveryUnifiedDownloadDecision> {
   const { data } = await http.post<ApiResponse<FileDeliveryUnifiedDownloadDecision>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/download-decisions`,
+    dataHubCurrentFileDownloadDecisionPath(String(projectId), String(fileId)),
     undefined,
     { headers: { 'Idempotency-Key': idempotencyKey } }
   );
@@ -2784,14 +2751,14 @@ export async function decideCurrentFileDownload(
 
 export async function prepareFileDeliveryShare(projectId: number, fileId: number) {
   const { data } = await http.post<ApiResponse<FileDeliveryPreparation>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/preparations`
+    dataHubFileDeliveryPreparationPath(String(projectId), String(fileId))
   );
   return data.data;
 }
 
 export async function readFileDeliveryPreparation(projectId: number, preparationId: string) {
   const { data } = await http.get<ApiResponse<FileDeliveryPreparation>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/preparations/${encodeURIComponent(preparationId)}`
+    dataHubFileDeliveryPreparationStatusPath(String(projectId), preparationId)
   );
   return data.data;
 }
@@ -2799,10 +2766,10 @@ export async function readFileDeliveryPreparation(projectId: number, preparation
 export async function createFileDeliveryShare(
   projectId: number,
   fileId: number,
-  payload: { revisionId: string; checksum: string; expiresInDays: number; maxDownloads: number }
+  payload: FileDeliveryShareCreateRequest
 ) {
   const { data } = await http.post<ApiResponse<FileDeliveryShareCreateResult>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/shares`,
+    dataHubFileSharePath(String(projectId), String(fileId)),
     payload
   );
   return data.data;
@@ -2810,14 +2777,14 @@ export async function createFileDeliveryShare(
 
 export async function listFileDeliveryShares(projectId: number, fileId: number) {
   const { data } = await http.get<ApiResponse<FileDeliveryShareGrant[]>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/files/${fileId}/shares`
+    dataHubFileSharePath(String(projectId), String(fileId))
   );
   return data.data ?? [];
 }
 
 export async function revokeFileDeliveryShare(projectId: number, shareId: string) {
   const { data } = await http.post<ApiResponse<FileDeliveryShareGrant>>(
-    `/api/data-steward/file-delivery/projects/${projectId}/shares/${encodeURIComponent(shareId)}:revoke`
+    dataHubFileShareRevokePath(String(projectId), shareId)
   );
   return data.data;
 }
@@ -4164,46 +4131,20 @@ export async function uploadNasFile(
   return data.data;
 }
 
-export interface ResumableUploadPreparedEntry {
-  entryOrdinal: number;
-  requestedRelativePath: string | null;
-  originalName: string;
-  contentType: string | null;
-  state: string;
-  sizeBytes: number;
-  chunkSizeBytes: number;
-  partCount: number;
-  receivedPartNumbers: number[];
-  targetDirectoryId: string;
-}
-
-export interface ResumableUploadSession {
-  sessionId: string;
-  projectId: string;
-  state: string;
-  expiresAt: string;
-  entries: ResumableUploadPreparedEntry[];
-}
-
-export interface ResumableUploadPartReceipt {
-  partNumber: number;
-  receivedBytes: number;
-  idempotent: boolean;
-  state: string;
-}
-
-export interface ResumableUploadPrepareEntry {
-  targetDirectoryId: string;
-  requestedRelativePath: string;
-  originalName: string;
-  contentType?: string;
-  declaredSizeBytes: number;
-  declaredChecksum?: string;
-}
+export type ResumableUploadPreparedEntry = ResumableUploadEntry;
+export type {
+  ResumableUploadConflictAction,
+  ResumableUploadEntry,
+  ResumableUploadPartReceipt,
+  ResumableUploadPrepareEntry,
+  ResumableUploadPrepareRequest,
+  ResumableUploadSession,
+  ResumableUploadTarget
+};
 
 export async function resolveResumableUploadTarget(projectId: number, directoryPath?: string) {
-  const { data } = await http.post<ApiResponse<{ targetDirectoryId: string }>>(
-    `/api/data-steward/projects/${projectId}/uploads/upload-targets:resolve`,
+  const { data } = await http.post<ApiResponse<ResumableUploadTarget>>(
+    dataHubResumableUploadTargetPath(String(projectId)),
     { directoryPath: directoryPath || '' }
   );
   return data.data;
@@ -4211,17 +4152,17 @@ export async function resolveResumableUploadTarget(projectId: number, directoryP
 
 export async function prepareResumableUploadSession(
   projectId: number,
-  payload: { idempotencyKey: string; entries: ResumableUploadPrepareEntry[] }
+  payload: ResumableUploadPrepareRequest
 ) {
   const { data } = await http.post<ApiResponse<ResumableUploadSession>>(
-    `/api/data-steward/projects/${projectId}/uploads`, payload
+    dataHubResumableUploadsPath(String(projectId)), payload
   );
   return data.data;
 }
 
 export async function fetchResumableUploadSession(projectId: number, sessionId: string) {
   const { data } = await http.get<ApiResponse<ResumableUploadSession>>(
-    `/api/data-steward/projects/${projectId}/uploads/${encodeURIComponent(sessionId)}`
+    dataHubResumableUploadSessionPath(String(projectId), sessionId)
   );
   return data.data;
 }
@@ -4236,8 +4177,7 @@ export async function uploadResumableUploadPart(
   contentType?: string
 ) {
   const { data } = await http.put<ApiResponse<ResumableUploadPartReceipt>>(
-    `/api/data-steward/projects/${projectId}/uploads/${encodeURIComponent(sessionId)}`
-      + `/entries/${entryOrdinal}/parts/${partNumber}`,
+    dataHubResumableUploadPartPath(String(projectId), sessionId, entryOrdinal, partNumber),
     content,
     {
       headers: {
@@ -4253,8 +4193,7 @@ export async function uploadResumableUploadPart(
 
 export async function finalizeResumableUploadEntry(projectId: number, sessionId: string, entryOrdinal: number) {
   const { data } = await http.post<ApiResponse<ResumableUploadPreparedEntry>>(
-    `/api/data-steward/projects/${projectId}/uploads/${encodeURIComponent(sessionId)}`
-      + `/entries/${entryOrdinal}:finalize`
+    dataHubResumableUploadFinalizePath(String(projectId), sessionId, entryOrdinal)
   );
   return data.data;
 }
@@ -4263,11 +4202,10 @@ export async function resolveResumableUploadConflict(
   projectId: number,
   sessionId: string,
   entryOrdinal: number,
-  action: 'OVERWRITE' | 'SKIP'
+  action: ResumableUploadConflictAction
 ) {
   const { data } = await http.post<ApiResponse<ResumableUploadPreparedEntry>>(
-    `/api/data-steward/projects/${projectId}/uploads/${encodeURIComponent(sessionId)}`
-      + `/entries/${entryOrdinal}:conflict`,
+    dataHubResumableUploadConflictPath(String(projectId), sessionId, entryOrdinal),
     { action }
   );
   return data.data;
@@ -4278,9 +4216,9 @@ export async function changeResumableUploadSessionState(
   sessionId: string,
   action: 'PAUSE' | 'RESUME' | 'CANCEL'
 ) {
-  const lower = action.toLowerCase();
+  const lower = action.toLowerCase() as 'pause' | 'resume' | 'cancel';
   const { data } = await http.post<ApiResponse<ResumableUploadSession>>(
-    `/api/data-steward/projects/${projectId}/uploads/${encodeURIComponent(sessionId)}:${lower}`
+    dataHubResumableUploadSessionActionPath(String(projectId), sessionId, lower)
   );
   return data.data;
 }

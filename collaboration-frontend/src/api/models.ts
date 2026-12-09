@@ -1,4 +1,10 @@
-import { collaborationBimLwViewerLaunchPath } from '@zhuoyu/platform-contracts';
+import {
+  BIM_LW_VIEWER_SESSION_HEADER,
+  collaborationBimLwViewerArtifactContentPath,
+  collaborationBimLwViewerCatalogPath,
+  collaborationBimLwViewerExchangePath,
+  collaborationBimLwViewerLaunchPath
+} from '@zhuoyu/platform-contracts';
 import { collaborationRawPut, collaborationRequest } from './client';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type {
@@ -17,10 +23,6 @@ import type {
   PrepareNewModelUploadRequest,
   UpdateModelEngineeringNodeRequest
 } from '@/types/assets';
-
-function bimLwV2Path(workspace: ActiveCollaborationWorkspace): string {
-  return `/api/collaboration/projects/${workspace.projectId}/bim-lw`;
-}
 
 export function createBimLwV2ViewerLaunch(
   workspace: ActiveCollaborationWorkspace,
@@ -41,7 +43,7 @@ export function exchangeBimLwV2ViewerLaunch(
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<BimLwV2ViewerSession> {
   return collaborationRequest(
-    `${bimLwV2Path(workspace)}/viewer-launches:exchange`,
+    collaborationBimLwViewerExchangePath(String(workspace.projectId)),
     { method: 'POST', body: { launchCode } },
     fetcher
   );
@@ -53,8 +55,8 @@ export function getBimLwV2ViewerCatalog(
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<BimLwV2ViewerArtifactCatalog> {
   return collaborationRequest(
-    `${bimLwV2Path(workspace)}/viewer-session/artifacts`,
-    { headers: { 'X-Zhuoyu-BIM-Viewer-Session': sessionHandle } },
+    collaborationBimLwViewerCatalogPath(String(workspace.projectId)),
+    { headers: { [BIM_LW_VIEWER_SESSION_HEADER]: sessionHandle } },
     fetcher
   );
 }
@@ -63,8 +65,10 @@ export function bimLwV2ArtifactContentPath(
   workspace: ActiveCollaborationWorkspace,
   artifactHandle: string
 ): string {
-  return `${bimLwV2Path(workspace)}/viewer-session`
-    + `/artifacts/${artifactHandle}/content`;
+  return collaborationBimLwViewerArtifactContentPath(
+    String(workspace.projectId),
+    artifactHandle
+  );
 }
 
 export function listProjectModels(

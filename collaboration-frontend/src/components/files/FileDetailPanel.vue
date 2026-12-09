@@ -92,6 +92,24 @@
         >
           {{ downloadPreparing?.(file) ? '准备下载…' : '下载文件' }}
         </button>
+        <button
+          v-if="fileBrowserReadOnlyNasActions(file).includes('PREVIEW')"
+          class="primary-button"
+          type="button"
+          :disabled="Boolean(actionKey)"
+          @click="emit('preview', file)"
+        >
+          预览文件
+        </button>
+        <button
+          v-if="fileBrowserReadOnlyNasActions(file).includes('DOWNLOAD')"
+          class="secondary-button"
+          type="button"
+          :disabled="downloadPreparing?.(file)"
+          @click="emit('download', file)"
+        >
+          {{ downloadPreparing?.(file) ? '准备下载…' : '下载文件' }}
+        </button>
         <div v-if="managementActions(file).length" class="file-detail-manage">
           <button
             v-for="action in managementActions(file)"
@@ -123,8 +141,8 @@
         :download-preparing="revisionId => downloadPreparing?.(file!, revisionId) ?? false"
         :preview-revision="versionPreviewRevision"
         :can-preview="fileBrowserActions(file).includes('PREVIEW')"
-        :can-upload="file.access.allowedActions.includes('UPLOAD_VERSION')"
-        :can-switch="file.access.allowedActions.includes('SWITCH_CURRENT')"
+        :can-upload="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('UPLOAD_VERSION')"
+        :can-switch="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('SWITCH_CURRENT')"
         :upload-state="versionUploadState"
         :upload-progress="versionUploadProgress"
         :error-message="versionErrorMessage"
@@ -157,7 +175,8 @@ import FileVersionTimeline from './FileVersionTimeline.vue';
 import {
   fileBrowserCanPreview,
   fileBrowserActions,
-  fileBrowserAvailability
+  fileBrowserAvailability,
+  fileBrowserReadOnlyNasActions
 } from './file-browser-resource';
 import { formatFileSize } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
@@ -192,8 +211,10 @@ const emit = defineEmits<{
 }>();
 
 function availabilityLabel(file: FileBrowserFile): string {
+  const availability = fileBrowserAvailability(file);
+  if (availability === 'NAS_READ_ONLY') return 'NAS 只读（未对象化）';
   if (file.access.storageState === 'NAS_ONLY') return '未对象化';
-  if (fileBrowserAvailability(file) === 'UNAVAILABLE') return '文件暂不可用';
+  if (availability === 'UNAVAILABLE') return '文件暂不可用';
   return '内容可访问';
 }
 
@@ -212,8 +233,10 @@ function actionLabel(action: FileAction): string {
 
 function hasVisibleAction(file: FileBrowserFile): boolean {
   const actions = fileBrowserActions(file);
+  const readOnlyNasActions = fileBrowserReadOnlyNasActions(file);
   return actions.includes('DOWNLOAD')
-    || fileBrowserCanPreview(file);
+    || fileBrowserCanPreview(file)
+    || readOnlyNasActions.length > 0;
 }
 
 function fileKindLabel(kind: string): string {

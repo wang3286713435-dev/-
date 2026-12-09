@@ -1,3 +1,13 @@
+import type {
+  ViewerAction,
+  ViewerArtifact,
+  ViewerArtifactCatalog,
+  ViewerLaunch,
+  ViewerSession
+} from '@zhuoyu/platform-contracts';
+
+export type { ViewerAction };
+
 export type CollaborationFileSummary = {
   fileId: number;
   originalName: string;
@@ -95,44 +105,13 @@ export type CollaborationViewerAccessTicket = {
   expiresAt: string;
 };
 
-export type BimLwV2ViewerLaunch = {
-  launchCode: string;
-  projectId: string;
-  modelId: string;
-  revisionId: string;
-  artifactSetDigest: string;
-  expiresAt: string;
-  allowedActions: string[];
-};
+export type BimLwV2ViewerLaunch = ViewerLaunch;
 
-export type BimLwV2ViewerSession = {
-  sessionHandle: string;
-  projectId: string;
-  modelId: string;
-  revisionId: string;
-  artifactSetDigest: string;
-  expiresAt: string;
-  allowedActions: string[];
-};
+export type BimLwV2ViewerSession = ViewerSession;
 
-export type BimLwV2ViewerArtifact = {
-  artifactHandle: string;
-  artifactCode: 'FRAGMENTS_MODEL' | 'PROPERTIES' | 'RELATIONS'
-    | 'COMPONENT_INDEX' | 'MODEL_METADATA' | 'QUALITY_REPORT'
-    | 'THUMBNAIL_IMAGE' | 'PREVIEW_IMAGE' | 'MANIFEST';
-  contentType: string;
-  sizeBytes: number;
-  checksum: string;
-  rangeSupported: boolean;
-};
+export type BimLwV2ViewerArtifact = ViewerArtifact;
 
-export type BimLwV2ViewerArtifactCatalog = {
-  projectId: string;
-  modelId: string;
-  revisionId: string;
-  artifactSetDigest: string;
-  artifacts: BimLwV2ViewerArtifact[];
-};
+export type BimLwV2ViewerArtifactCatalog = ViewerArtifactCatalog;
 
 export type UpdateModelEngineeringNodeRequest = {
   sectionNodeId: number | null;

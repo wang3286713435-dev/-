@@ -1,17 +1,23 @@
 import type {
+  FileDeliveryAuthenticatedDownloadSession,
   FileSearchScope as ContractSearchScope,
   FileDeliveryUnifiedDownloadDecision,
   UnifiedFileAccessTicket,
   UnifiedFileBrowserEntry,
   UnifiedFileBrowserPage,
   UnifiedFileDetail,
+  UnifiedFileStorageState,
   UnifiedFileThumbnailAccessTicket
 } from '@zhuoyu/platform-contracts';
 import {
   collaborationCurrentFileDownloadDecisionPath,
+  collaborationCurrentNasDownloadPath,
+  collaborationCurrentNasPreviewPath,
+  collaborationFileDeliveryDownloadSessionPath,
   collaborationFileRevisionDownloadDecisionPath,
   collaborationCurrentThumbnailContentPath,
-  collaborationCurrentThumbnailTicketPath
+  collaborationCurrentThumbnailTicketPath,
+  collaborationRevisionOfficePreviewRetryPath
 } from '@zhuoyu/platform-contracts';
 
 import { collaborationRequest } from './client';
@@ -34,19 +40,34 @@ import type {
 } from '@/types/file-manager';
 
 const ROOT_PAGE_SIZE = 100;
-export type CollaborationFileDeliveryDownloadSession = {
-  downloadSessionId: string;
-  projectId: string;
-  fileId: string;
-  revisionId: string;
-  checksum: string;
-  downloadUrl: string;
-  expiresAt: string;
-  rangeSupported: boolean;
-  cacheHit: boolean;
-  sourceClient: 'COLLAB';
-  newlyIssued: boolean;
-};
+
+export function currentNasFilePreviewPath(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string
+): string {
+  const normalizedFileId = fileId.trim();
+  if (!Number.isSafeInteger(workspace.projectId) || workspace.projectId <= 0 || !normalizedFileId) {
+    throw new ApiError('FILE_ACCESS_CONTEXT_INVALID', '文件身份无效');
+  }
+  return collaborationCurrentNasPreviewPath(String(workspace.projectId), normalizedFileId);
+}
+
+export function currentNasFileDownloadPath(
+  workspace: ActiveCollaborationWorkspace,
+  fileId: string
+): string {
+  const normalizedFileId = fileId.trim();
+  if (!Number.isSafeInteger(workspace.projectId) || workspace.projectId <= 0 || !normalizedFileId) {
+    throw new ApiError('FILE_ACCESS_CONTEXT_INVALID', '文件身份无效');
+  }
+  return collaborationCurrentNasDownloadPath(String(workspace.projectId), normalizedFileId);
+}
+
+export function isNasReadOnlyStorageState(
+  storageState: UnifiedFileStorageState
+): boolean {
+  return storageState === 'NAS_READ_ONLY';
+}
 
 export function createUnifiedFileBrowserReadPort(
   fetcher: typeof fetch = globalThis.fetch
@@ -253,11 +274,17 @@ export async function retryUnifiedFileOfficePreview(
   revisionId: string,
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<void> {
-  if (!Number.isSafeInteger(workspace.projectId) || workspace.projectId <= 0 || !fileId.trim() || !revisionId.trim()) {
+  const normalizedFileId = fileId.trim();
+  const normalizedRevisionId = revisionId.trim();
+  if (!Number.isSafeInteger(workspace.projectId) || workspace.projectId <= 0 || !normalizedFileId || !normalizedRevisionId) {
     throw new ApiError('FILE_ACCESS_CONTEXT_INVALID', '文件版本身份无效');
   }
   await collaborationRequest<null>(
-    `/api/collaboration/projects/${workspace.projectId}/files-v2/files/${encodeURIComponent(fileId.trim())}/revisions/${encodeURIComponent(revisionId.trim())}/preview-tasks:retry`,
+    collaborationRevisionOfficePreviewRetryPath(
+      String(workspace.projectId),
+      normalizedFileId,
+      normalizedRevisionId
+    ),
     { method: 'POST' }, fetcher
   );
 }
@@ -302,7 +329,7 @@ export async function issueCollaborationFileDeliveryDownloadSession(
   fileId: string,
   idempotencyKey: string,
   fetcher: typeof fetch = globalThis.fetch
-): Promise<CollaborationFileDeliveryDownloadSession> {
+): Promise<FileDeliveryAuthenticatedDownloadSession> {
   const normalizedFileId = fileId.trim();
   const normalizedKey = idempotencyKey.trim();
   if (!normalizedFileId) {
@@ -314,8 +341,11 @@ export async function issueCollaborationFileDeliveryDownloadSession(
       '下载请求身份无效，请重新发起下载'
     );
   }
-  const session = await collaborationRequest<CollaborationFileDeliveryDownloadSession>(
-    fileDeliveryDownloadSessionPath(workspace.projectId, normalizedFileId),
+  const session = await collaborationRequest<FileDeliveryAuthenticatedDownloadSession>(
+    collaborationFileDeliveryDownloadSessionPath(
+      String(workspace.projectId),
+      normalizedFileId
+    ),
     {
       method: 'POST',
       idempotencyKey: normalizedKey
@@ -476,7 +506,7 @@ function mapPage(
 }
 
 function mapEntry(
-  entry: UnifiedFileBrowserEntry & { bimPreviewReady?: true },
+  entry: UnifiedFileBrowserEntry,
   rootId: string
 ): FileBrowserDirectory | FileBrowserFile {
   const searchMetadata = mapSearchMetadata(entry, rootId);
@@ -703,15 +733,6 @@ function fileRevisionAccessTicketPath(
   }/revisions/${encodeURIComponent(revisionId)}/${suffix}`;
 }
 
-function fileDeliveryDownloadSessionPath(
-  projectId: number,
-  fileId: string
-): string {
-  return `/api/collaboration/projects/${projectId}/files-v2/files/${
-    encodeURIComponent(fileId)
-  }/delivery-download-sessions`;
-}
-
 function isDirectory(
   entry: FileBrowserDirectory | FileBrowserFile
 ): entry is FileBrowserDirectory {
@@ -803,7 +824,7 @@ function requireFileDetail(
 }
 
 function requireFileDeliveryDownloadSession(
-  session: CollaborationFileDeliveryDownloadSession,
+  session: FileDeliveryAuthenticatedDownloadSession,
   projectId: number,
   fileId: string
 ): void {

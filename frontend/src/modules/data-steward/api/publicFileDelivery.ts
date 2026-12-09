@@ -1,3 +1,12 @@
+import {
+  publicFileShareAccessPath,
+  publicFileShareDownloadPath,
+  publicFileSharePath,
+  type FileDeliveryPublicShareSummary,
+  type FileDeliveryShareAccessSession,
+  type FileDeliveryShareDownloadSession,
+  type FileDeliveryShareState
+} from '@zhuoyu/platform-contracts';
 import type { ApiResponse } from '@/modules/core/api/types';
 
 const PUBLIC_SHARE_UNAVAILABLE_MESSAGE = '分享服务暂时不可用，请稍后重试';
@@ -5,51 +14,16 @@ const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
 const PUBLIC_REQUEST_ATTEMPTS = 2;
 const PUBLIC_REQUEST_RETRY_DELAY_MS = 150;
 
-export type PublicFileShareState =
-  | 'PENDING_CACHE'
-  | 'PREPARATION_FAILED'
-  | 'ACTIVE'
-  | 'REVOKED'
-  | 'EXPIRED'
-  | 'EXHAUSTED'
-  | 'SOURCE_INVALID';
-
-export interface PublicFileShareSummary {
-  shareId: string;
-  fileName: string;
-  sizeBytes: number;
-  mimeType: string | null;
-  expiresAt: string | null;
-  remainingDownloads: number;
-  state: PublicFileShareState;
-  codeRequired: boolean;
-  cacheState: 'NOT_CACHED' | 'QUEUED' | 'UPLOADING' | 'VERIFYING' | 'READY'
-    | 'EVICTABLE' | 'EVICTING' | 'DELETED' | 'FAILED';
-  uploadedBytes: number;
-  totalBytes: number;
-  progressPercent: number | null;
-  lastProgressAt: string | null;
-  activatedAt: string | null;
-}
-
-export interface PublicFileShareAccessSession {
-  accessSessionId: string;
-  shareId: string;
-  fileName: string;
-  sizeBytes: number;
-  mimeType: string | null;
-  expiresAt: string;
-}
-
-export interface PublicFileShareDownloadSession {
-  downloadSessionId: string;
-  shareId: string;
-  downloadUrl: string;
-  expiresAt: string;
-  rangeSupported: boolean;
-  countedDownload: boolean;
-  remainingDownloads: number;
-}
+export type PublicFileShareState = FileDeliveryShareState;
+export type PublicFileShareSummary = FileDeliveryPublicShareSummary;
+export type PublicFileShareAccessSession = FileDeliveryShareAccessSession;
+export type PublicFileShareDownloadSession = FileDeliveryShareDownloadSession;
+export type {
+  FileDeliveryPublicShareSummary,
+  FileDeliveryShareAccessSession,
+  FileDeliveryShareDownloadSession,
+  FileDeliveryShareState
+};
 
 export class PublicFileDeliveryError extends Error {
   constructor(
@@ -73,7 +47,7 @@ export function readPublicFileShare(
   fetcher: typeof fetch = globalThis.fetch
 ): Promise<PublicFileShareSummary> {
   return publicRequest(
-    `/api/public/file-shares/${encodeURIComponent(requireShareToken(shareToken))}`,
+    publicFileSharePath(requireShareToken(shareToken)),
     {},
     fetcher
   );
@@ -87,7 +61,7 @@ export function createPublicFileShareAccessSession(
   const normalizedCode = normalizeExtractCode(extractCode);
   if (!normalizedCode) throw new TypeError('请输入 6 位数字提取码');
   return publicRequest(
-    `/api/public/file-shares/${encodeURIComponent(requireShareToken(shareToken))}/access-sessions`,
+    publicFileShareAccessPath(requireShareToken(shareToken)),
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -107,8 +81,7 @@ export function createPublicFileShareDownloadSession(
   const requestKey = idempotencyKey.trim();
   if (!accessId || !requestKey) throw new TypeError('下载会话参数无效');
   return publicRequest(
-    `/api/public/file-shares/${encodeURIComponent(requireShareToken(shareToken))}`
-      + `/access-sessions/${encodeURIComponent(accessId)}/download-sessions`,
+    publicFileShareDownloadPath(requireShareToken(shareToken), accessId),
     {
       method: 'POST',
       headers: { 'Idempotency-Key': requestKey }

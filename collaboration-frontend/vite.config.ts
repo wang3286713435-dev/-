@@ -30,6 +30,10 @@ export default defineConfig(({ mode }) => {
       alias: [
         { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
         {
+          find: /^@zhuoyu\/file-manager-ui\/content-safety$/,
+          replacement: fileURLToPath(new URL('../packages/file-manager-ui/src/content-safety.ts', import.meta.url))
+        },
+        {
           find: /^@zhuoyu\/platform-contracts$/,
           replacement: fileURLToPath(new URL('../packages/platform-contracts/src/index.ts', import.meta.url))
         }

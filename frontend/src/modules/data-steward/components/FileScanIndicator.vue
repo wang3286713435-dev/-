@@ -15,7 +15,7 @@
 
 <script setup lang="ts">
 import { WarnTriangleFilled } from '@element-plus/icons-vue';
-import { hasUnfinishedContentScan } from '../../../../../packages/file-manager-ui/src/content-safety';
+import { hasUnfinishedContentScan } from '@zhuoyu/file-manager-ui/content-safety';
 
 defineProps<{ file: unknown }>();
 </script>

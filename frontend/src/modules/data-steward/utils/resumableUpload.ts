@@ -120,8 +120,9 @@ export class BrowserResumableUploadCoordinator {
         targetDirectoryId: target.targetDirectoryId,
         requestedRelativePath: entry.relativePath,
         originalName: entry.file.name,
-        contentType: entry.file.type || undefined,
-        declaredSizeBytes: entry.file.size
+        contentType: entry.file.type || null,
+        declaredSizeBytes: entry.file.size,
+        declaredChecksum: null
       }))
     });
     this.registerSession(session, entries);

@@ -36,7 +36,7 @@ function model(revisionNumber: number | null = 7): ModelFileInventoryItem {
   return {
     file: {
       access: {
-        projectId: '700', resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'AVAILABLE',
+        projectId: '700', resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_STORED',
         availabilityReason: 'AVAILABLE', allowedActions: ['VIEW'], rowVersion: 1,
         identity: { fileId: 'model-a', revisionId: 'opaque-revision-991', directoryId: null, parentId: null,
           trashEntryId: null, copyTaskId: null, zipTaskId: null, uploadSessionId: null }

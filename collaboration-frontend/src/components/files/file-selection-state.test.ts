@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { FileSelectionController } from './file-selection-state';
+import type { UnifiedFileStorageState } from '@zhuoyu/platform-contracts';
+
+import { FileSelectionController, selectableActions } from './file-selection-state';
 import type { FileBrowserDirectory, FileBrowserFile } from '@/types/file-manager';
 
 function file(
   fileId: string,
   actions: FileBrowserFile['access']['allowedActions'],
   rowVersion = 1,
-  storageState = 'OBJECT_STORED'
+  storageState: UnifiedFileStorageState = 'OBJECT_STORED'
 ): FileBrowserFile {
   return {
     name: `${fileId}.pdf`,
@@ -84,18 +86,22 @@ test('selection is project-scoped and computes only the common server-authorized
   assert.equal(controller.toggle(first, [first]), false);
 });
 
-test('page and shift-range selection exclude unavailable or versionless resources', () => {
+test('page and shift-range selection exclude unavailable, NAS_READ_ONLY, or versionless resources', () => {
   const controller = new FileSelectionController(503);
+  const nasReadOnly = file('lfh_nas_ro', ['VIEW', 'PREVIEW', 'DOWNLOAD', 'MOVE', 'COPY', 'TRASH', 'ZIP'], 1, 'NAS_READ_ONLY');
+  assert.deepEqual(selectableActions(nasReadOnly), []);
   const resources = [
     file('lfh_a', ['MOVE', 'COPY', 'TRASH', 'ZIP']),
     file('lfh_nas', ['MOVE', 'COPY', 'TRASH', 'ZIP'], 1, 'NAS_ONLY'),
+    nasReadOnly,
     file('lfh_b', ['MOVE', 'COPY', 'TRASH', 'ZIP']),
     file('lfh_stale', ['MOVE', 'COPY', 'TRASH', 'ZIP'], Number.NaN)
   ];
 
   controller.toggle(resources[0]!, resources);
-  controller.toggle(resources[2]!, resources, true);
+  controller.toggle(resources[3]!, resources, true);
   assert.deepEqual(controller.selectedKeys, ['file:lfh_a', 'file:lfh_b']);
+  assert.equal(controller.toggle(nasReadOnly, resources), false);
 
   controller.clear();
   assert.equal(controller.selectPage(resources), 2);

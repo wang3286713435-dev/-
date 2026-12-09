@@ -110,3 +110,42 @@ test('version columns keep desktop track alignment and do not force the desktop 
   assert.match(css, /@media \(max-width: 760px\)[\s\S]*?\.file-browser-row,\s*\.file-browser-row\.has-selection\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/);
   assert.match(css, /@media \(max-width: 430px\)[\s\S]*?\.file-browser-row,\s*\.file-browser-row\.has-selection\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
 });
+
+test('NAS_READ_ONLY rows render read-only status and current-file preview/download buttons without unavailable styling', async () => {
+  const nasReadOnly = {
+    access: {
+      projectId: '503',
+      resourceType: 'FILE',
+      lifecycleState: 'ACTIVE',
+      storageState: 'NAS_READ_ONLY',
+      availabilityReason: 'AVAILABLE',
+      allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD'],
+      rowVersion: 0,
+      identity: {
+        directoryId: 'dir-models',
+        parentId: null,
+        fileId: 'file-nas-ro',
+        revisionId: null,
+        trashEntryId: null,
+        copyTaskId: null,
+        zipTaskId: null,
+        uploadSessionId: null
+      }
+    },
+    name: '只读档案.pdf',
+    versionLabel: null,
+    currentRevisionNumber: null,
+    fileKind: 'DOCUMENT',
+    mimeType: 'application/pdf',
+    sizeBytes: 512,
+    updatedAt: null
+  };
+  const html = await renderList([nasReadOnly as unknown as ReturnType<typeof file>]);
+  const rows = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map(([row]) => row);
+  const row = rows[1]!;
+  assert.doesNotMatch(row, /is-unavailable/);
+  assert.match(row, /NAS 只读（未对象化）/);
+  assert.match(row, />预览<\/button>/);
+  assert.match(row, />下载<\/button>/);
+  assert.doesNotMatch(row, /暂无可用操作/);
+});

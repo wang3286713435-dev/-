@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  collaborationFileNotificationReadPath,
+  collaborationFileNotificationsPath,
+  collaborationFileNotificationsUnreadCountPath,
+  type CollaborationFileNotificationItem,
+  type CollaborationFileNotificationPage,
+  type CollaborationFileNotificationUnreadCount
+} from '@zhuoyu/platform-contracts';
 import { collaborationRequest } from './client';
 
 const notificationId = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -9,27 +17,39 @@ const notification = z.object({
   message: z.string(),
   createdAt: z.string().datetime({ offset: true }),
   readAt: z.string().datetime({ offset: true }).nullable()
-});
-const inbox = z.object({ items: z.array(notification), unreadCount });
-export type FileNotification = z.infer<typeof notification>;
+}) satisfies z.ZodType<CollaborationFileNotificationItem>;
+const inbox = z.object({
+  items: z.array(notification),
+  unreadCount
+}) satisfies z.ZodType<CollaborationFileNotificationPage>;
+const unreadCountResponse = z.object({
+  unreadCount
+}) satisfies z.ZodType<CollaborationFileNotificationUnreadCount>;
+export type FileNotification = CollaborationFileNotificationItem;
 
-function inboxPath(projectId: number): string {
+function validProjectId(projectId: number): string {
   if (!Number.isSafeInteger(projectId) || projectId < 1) throw new Error('项目编号无效');
-  return `/api/collaboration/projects/${projectId}/files-v2/notifications`;
+  return String(projectId);
 }
 
 export function createFileNotificationsApi(fetcher: typeof fetch = globalThis.fetch) {
   return {
     async count(projectId: number, signal: AbortSignal): Promise<number> {
-      const result = await collaborationRequest<unknown>(inboxPath(projectId) + '/unread-count', { signal }, fetcher);
-      return z.object({ unreadCount }).parse(result).unreadCount;
+      const result = await collaborationRequest<unknown>(
+        collaborationFileNotificationsUnreadCountPath(validProjectId(projectId)),
+        { signal },
+        fetcher
+      );
+      return unreadCountResponse.parse(result).unreadCount;
     },
-    async list(projectId: number, unreadOnly: boolean, signal: AbortSignal) {
-      const path = inboxPath(projectId) + '?limit=20' + (unreadOnly ? '&unreadOnly=true' : '');
+    async list(projectId: number, unreadOnly: boolean, signal: AbortSignal): Promise<CollaborationFileNotificationPage> {
+      const path = collaborationFileNotificationsPath(validProjectId(projectId))
+        + '?limit=20'
+        + (unreadOnly ? '&unreadOnly=true' : '');
       return inbox.parse(await collaborationRequest<unknown>(path, { signal }, fetcher));
     },
     async markRead(projectId: number, id: string, signal: AbortSignal): Promise<void> {
-      const path = inboxPath(projectId) + '/' + notificationId.parse(id) + ':read';
+      const path = collaborationFileNotificationReadPath(validProjectId(projectId), notificationId.parse(id));
       await collaborationRequest<null>(path, { method: 'PATCH', csrf: 'required', signal }, fetcher);
     }
   };

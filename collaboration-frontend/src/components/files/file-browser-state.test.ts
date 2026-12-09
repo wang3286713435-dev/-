@@ -158,7 +158,7 @@ function directoryAccess(directoryId: string, parentId: string | null) {
     projectId: '503',
     resourceType: 'DIRECTORY' as const,
     lifecycleState: 'ACTIVE',
-    storageState: 'DIRECTORY',
+    storageState: 'NOT_APPLICABLE' as const,
     availabilityReason: 'AVAILABLE' as const,
     allowedActions: ['VIEW' as const],
     rowVersion: 1,

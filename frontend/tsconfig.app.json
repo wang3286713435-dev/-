@@ -17,7 +17,8 @@
     "types": ["vite/client", "react", "react-dom"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@zhuoyu/file-manager-ui/content-safety": ["../packages/file-manager-ui/src/content-safety.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "../packages/file-manager-ui/src/content-safety.ts"],

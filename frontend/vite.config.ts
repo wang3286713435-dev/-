@@ -20,7 +20,10 @@ export default defineConfig(({ mode }) => {
     },
     resolve: {
       alias: {
-        '@': fileURLToPath(new URL('./src', import.meta.url))
+        '@': fileURLToPath(new URL('./src', import.meta.url)),
+        '@zhuoyu/file-manager-ui/content-safety': fileURLToPath(
+          new URL('../packages/file-manager-ui/src/content-safety.ts', import.meta.url)
+        )
       }
     },
     server: {

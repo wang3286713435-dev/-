@@ -10,7 +10,9 @@ const otherCandidate = 'nsc_22222222-2222-4222-8222-222222222222';
 const project = 'nsp_33333333-3333-4333-8333-333333333333';
 const run: NasInitializationRun = { projectHandle: project, runHandle: 'nsr_44444444-4444-4444-8444-444444444444', generation: 1,
   rowVersion: 1, mode: 'INITIALIZE', status: 'QUEUED', phase: 'DISCOVER', updatedAt: '2026-11-02T00:00:00Z', canCancel: true, canResume: false,
-  progress: { observed: 0, eligible: 0, objectified: 0, verified: 0, excluded: 0, waiting: 0, problem: 0, observedBytes: 0, verifiedBytes: 0 } };
+  canPause: false, canRetry: false, projectNavigationPath: null,
+  progress: { observed: 0, eligible: 0, objectified: 0, verified: 0, excluded: 0, waiting: 0, problem: 0, observedBytes: 0, verifiedBytes: 0,
+    inventoryComplete: false, totalFiles: null, totalBytes: null, transferredBytes: null } };
 function newProjectProof(handle = candidate): NasProjectPreflight {
   return { candidateHandle: handle, name: '项目文件夹', disposition: 'NEW_PROJECT', canInitialize: false,
     projectHandle: null, rootRowVersion: null, reasonCode: 'NAS_PROJECT_CREATION_REQUIRED', candidateRowVersion: 1,

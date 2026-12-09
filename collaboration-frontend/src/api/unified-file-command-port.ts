@@ -1,5 +1,17 @@
-import type {
-  UnifiedFileBatchCommandRequest,
+import {
+  collaborationFileManagerBatchPath,
+  collaborationFileManagerDirectoryCopyPath,
+  collaborationFileManagerDirectoryPath,
+  collaborationFileManagerFileCommandPath,
+  collaborationFileManagerFileVersionsPath,
+  collaborationFileManagerSwitchVersionPath,
+  collaborationFileManagerTaskCancelPath,
+  collaborationFileManagerTaskPath,
+  collaborationFileManagerUploadPartPath,
+  collaborationFileManagerVersionUploadPath,
+  collaborationFileManagerZipDownloadTicketPath,
+  collaborationFileManagerZipTasksPath,
+  type UnifiedFileBatchCommandRequest,
   UnifiedFileBatchCommandResult,
   UnifiedFileCancelTaskRequest,
   UnifiedFileCommandResult,
@@ -184,15 +196,19 @@ export function createUnifiedFileCommandPort(
   const officeUpload = createOfficeUploadTransport(fetcher);
   const port: UnifiedFileCommandPort = {
     async readVersions(workspace, fileId) {
+      const normalizedFileId = required(fileId, '文件身份无效');
       const result = await collaborationRequest<UnifiedFileFileVersionPage>(
-        `${file(workspace, fileId)}/versions`,
+        collaborationFileManagerFileVersionsPath(
+          String(workspace.projectId),
+          normalizedFileId
+        ),
         {},
         fetcher
       );
       if (
         !result
         || result.projectId !== String(workspace.projectId)
-        || result.fileId !== required(fileId, '文件身份无效')
+        || result.fileId !== normalizedFileId
         || !Array.isArray(result.items)
       ) throw invalidResponse();
       return result;
@@ -200,7 +216,10 @@ export function createUnifiedFileCommandPort(
     async prepareVersionUpload(workspace, fileId, request, idempotencyKey) {
       void officeUpload.probe();
       const result = await collaborationRequest<UnifiedFileUploadSession>(
-        `${file(workspace, fileId)}/versions/uploads`,
+        collaborationFileManagerVersionUploadPath(
+          String(workspace.projectId),
+          required(fileId, '资源身份无效')
+        ),
         { method: 'POST', body: request, idempotencyKey },
         fetcher
       );
@@ -210,14 +229,21 @@ export function createUnifiedFileCommandPort(
       return command(
         workspace,
         'SWITCH_CURRENT',
-        `${file(workspace, fileId)}/revisions/${segment(revisionId)}:switch-current`,
+        collaborationFileManagerSwitchVersionPath(
+          String(workspace.projectId),
+          required(fileId, '资源身份无效'),
+          required(revisionId, '资源身份无效')
+        ),
         { method: 'POST', body: request },
         fetcher
       );
     },
     async copyDirectory(workspace, directoryId, request, idempotencyKey) {
       const result = await collaborationRequest<UnifiedFileFileTask>(
-        `${directory(workspace, directoryId)}:copy`,
+        collaborationFileManagerDirectoryCopyPath(
+          String(workspace.projectId),
+          required(directoryId, '资源身份无效')
+        ),
         { method: 'POST', body: request, idempotencyKey },
         fetcher
       );
@@ -225,7 +251,7 @@ export function createUnifiedFileCommandPort(
     },
     async batch(workspace, request, idempotencyKey) {
       const result = await collaborationRequest<UnifiedFileBatchCommandResult>(
-        `${base(workspace)}/batch`,
+        collaborationFileManagerBatchPath(String(workspace.projectId)),
         { method: 'POST', body: request, idempotencyKey },
         fetcher
       );
@@ -240,7 +266,7 @@ export function createUnifiedFileCommandPort(
     },
     async prepareZip(workspace, request, idempotencyKey) {
       const result = await collaborationRequest<UnifiedFileFileTask>(
-        `${base(workspace)}/zip-tasks`,
+        collaborationFileManagerZipTasksPath(String(workspace.projectId)),
         { method: 'POST', body: request, idempotencyKey },
         fetcher
       );
@@ -249,7 +275,10 @@ export function createUnifiedFileCommandPort(
     async readTask(workspace, taskId) {
       const normalizedTaskId = required(taskId, '任务身份无效');
       const result = await collaborationRequest<UnifiedFileFileTask>(
-        `${base(workspace)}/tasks/${segment(normalizedTaskId)}`,
+        collaborationFileManagerTaskPath(
+          String(workspace.projectId),
+          normalizedTaskId
+        ),
         {},
         fetcher
       );
@@ -258,7 +287,10 @@ export function createUnifiedFileCommandPort(
     async cancelTask(workspace, taskId, request) {
       const normalizedTaskId = required(taskId, '任务身份无效');
       const result = await collaborationRequest<UnifiedFileFileTask>(
-        `${base(workspace)}/tasks/${segment(normalizedTaskId)}:cancel`,
+        collaborationFileManagerTaskCancelPath(
+          String(workspace.projectId),
+          normalizedTaskId
+        ),
         { method: 'POST', body: request },
         fetcher
       );
@@ -267,7 +299,10 @@ export function createUnifiedFileCommandPort(
     async createZipDownloadTicket(workspace, taskId) {
       const normalizedTaskId = required(taskId, '任务身份无效');
       const result = await collaborationRequest<UnifiedFileZipDownloadTicket>(
-        `${base(workspace)}/zip-tasks/${segment(normalizedTaskId)}/download-tickets`,
+        collaborationFileManagerZipDownloadTicketPath(
+          String(workspace.projectId),
+          normalizedTaskId
+        ),
         { method: 'POST' },
         fetcher
       );
@@ -283,9 +318,15 @@ export function createUnifiedFileCommandPort(
       return result;
     },
     async createDirectory(workspace, request, idempotencyKey) {
-      return command(workspace, 'CREATE_DIR', `${base(workspace)}/directories`, {
-        method: 'POST', body: request, idempotencyKey
-      }, fetcher);
+      return command(
+        workspace,
+        'CREATE_DIR',
+        collaborationFileManagerDirectoryPath(String(workspace.projectId)),
+        {
+          method: 'POST', body: request, idempotencyKey
+        },
+        fetcher
+      );
     },
     async renameDirectory(workspace, directoryId, request) {
       return command(workspace, 'RENAME', `${directory(workspace, directoryId)}/name`, {
@@ -308,19 +349,49 @@ export function createUnifiedFileCommandPort(
       }, fetcher);
     },
     async moveFile(workspace, fileId, request) {
-      return command(workspace, 'MOVE', `${file(workspace, fileId)}:move`, {
-        method: 'POST', body: request
-      }, fetcher);
+      return command(
+        workspace,
+        'MOVE',
+        collaborationFileManagerFileCommandPath(
+          String(workspace.projectId),
+          required(fileId, '资源身份无效'),
+          'move'
+        ),
+        {
+          method: 'POST', body: request
+        },
+        fetcher
+      );
     },
     async copyFile(workspace, fileId, request, idempotencyKey) {
-      return command(workspace, 'COPY', `${file(workspace, fileId)}:copy`, {
-        method: 'POST', body: request, idempotencyKey
-      }, fetcher);
+      return command(
+        workspace,
+        'COPY',
+        collaborationFileManagerFileCommandPath(
+          String(workspace.projectId),
+          required(fileId, '资源身份无效'),
+          'copy'
+        ),
+        {
+          method: 'POST', body: request, idempotencyKey
+        },
+        fetcher
+      );
     },
     async trashFile(workspace, fileId, request) {
-      return command(workspace, 'TRASH', `${file(workspace, fileId)}:trash`, {
-        method: 'POST', body: request
-      }, fetcher);
+      return command(
+        workspace,
+        'TRASH',
+        collaborationFileManagerFileCommandPath(
+          String(workspace.projectId),
+          required(fileId, '资源身份无效'),
+          'trash'
+        ),
+        {
+          method: 'POST', body: request
+        },
+        fetcher
+      );
     },
     async readTrash(workspace, cursor, limit) {
       const parameters = new URLSearchParams({ limit: String(safeLimit(limit)) });
@@ -373,8 +444,12 @@ export function createUnifiedFileCommandPort(
         requireWritablePart(ledger, entryOrdinal, partNumber, body.size);
       }
       const result = await officeUpload.put<UnifiedFileUploadPart>(
-        `${base(workspace)}/uploads/${segment(sessionId)}`
-          + `/entries/${positive(entryOrdinal)}/parts/${positive(partNumber)}`,
+        collaborationFileManagerUploadPartPath(
+          String(workspace.projectId),
+          required(sessionId, '资源身份无效'),
+          positive(entryOrdinal),
+          positive(partNumber)
+        ),
         body,
         {
           contentType: 'application/octet-stream',

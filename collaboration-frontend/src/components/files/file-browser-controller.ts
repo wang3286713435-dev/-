@@ -587,7 +587,7 @@ function emptyFileBrowserPage(projectId: number): FileBrowserPage {
       projectId: String(projectId),
       resourceType: 'DIRECTORY',
       lifecycleState: 'UNAVAILABLE',
-      storageState: 'DIRECTORY',
+      storageState: 'NOT_APPLICABLE',
       availabilityReason: 'ACCESS_REVOKED',
       allowedActions: [],
       rowVersion: null,

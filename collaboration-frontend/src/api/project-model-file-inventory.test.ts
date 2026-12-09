@@ -10,7 +10,7 @@ export function inventoryPage(fileId = 'lfh-model-a'): ModelFileInventoryPage {
   return { projectId: '700', summary: { total: 1, ifc: 0, rvt: 0, other: 1, notLightweighted: 0,
     formats: { OBJ: 1 }, states: { UNSUPPORTED: 1 } }, items: [{ sourceFormat: 'OBJ', conversionSupported: false,
     state: 'UNSUPPORTED', conversion: null, file: { access: { projectId: '700', identity: { directoryId: null, parentId: 'dir-a', fileId, revisionId: 'rev-a', trashEntryId: null, copyTaskId: null, zipTaskId: null, uploadSessionId: null },
-      resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_PRIMARY', availabilityReason: 'AVAILABLE', allowedActions: ['VIEW', 'DOWNLOAD'], rowVersion: 1 },
+      resourceType: 'FILE', lifecycleState: 'ACTIVE', storageState: 'OBJECT_STORED', availabilityReason: 'AVAILABLE', allowedActions: ['VIEW', 'DOWNLOAD'], rowVersion: 1 },
     name: '现场模型.obj', extension: 'obj', mimeType: 'text/plain', sizeBytes: 100, revisionNumber: 1,
     modifiedAt: null, hasChildren: false, locationLabel: '项目文件 / 现场', platformAssetCode: null,
     matchType: null, matchedValue: null, breadcrumbs: [{ directoryId: 'dir-a', name: '现场' }] } }], nextCursor: null, hasMore: false };

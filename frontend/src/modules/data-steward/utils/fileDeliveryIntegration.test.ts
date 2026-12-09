@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import {
+  dataHubCurrentFileDownloadDecisionPath,
+  dataHubFileDeliveryDownloadSessionPath,
+  dataHubFileDeliveryPreparationPath,
+  dataHubFileSharePath,
+  dataHubFileShareRevokePath
+} from '@zhuoyu/platform-contracts';
 
 const apiSource = readFileSync(
   new URL('../api/dataSteward.ts', import.meta.url),
@@ -20,12 +27,32 @@ const routerSource = readFileSync(
 );
 
 test('wires DataHub file delivery to the frozen preparation and share routes', () => {
-  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/preparations/);
-  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/download-sessions/);
-  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/download-decisions/);
+  assert.match(apiSource, /dataHubFileDeliveryPreparationPath\(/);
+  assert.match(apiSource, /dataHubFileDeliveryDownloadSessionPath\(/);
+  assert.match(apiSource, /dataHubCurrentFileDownloadDecisionPath\(/);
   assert.match(apiSource, /'Idempotency-Key': idempotencyKey/);
-  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/files\/\$\{fileId\}\/shares/);
-  assert.match(apiSource, /\/file-delivery\/projects\/\$\{projectId\}\/shares\/\$\{encodeURIComponent\(shareId\)\}:revoke/);
+  assert.match(apiSource, /dataHubFileSharePath\(/);
+  assert.match(apiSource, /dataHubFileShareRevokePath\(/);
+  assert.equal(
+    dataHubFileDeliveryPreparationPath('101', '202'),
+    '/api/data-steward/file-delivery/projects/101/files/202/preparations'
+  );
+  assert.equal(
+    dataHubFileDeliveryDownloadSessionPath('101', '202'),
+    '/api/data-steward/file-delivery/projects/101/files/202/download-sessions'
+  );
+  assert.equal(
+    dataHubCurrentFileDownloadDecisionPath('101', '202'),
+    '/api/data-steward/file-delivery/projects/101/files/202/download-decisions'
+  );
+  assert.equal(
+    dataHubFileSharePath('101', '202'),
+    '/api/data-steward/file-delivery/projects/101/files/202/shares'
+  );
+  assert.equal(
+    dataHubFileShareRevokePath('101', 'share/1'),
+    '/api/data-steward/file-delivery/projects/101/shares/share%2F1:revoke'
+  );
   assert.match(browserSource, /command: 'high-speed-share'/);
   assert.match(browserSource, /文件对象化后可生成高速分享/);
 });

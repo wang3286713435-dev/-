@@ -19,8 +19,6 @@ import {
 import { ApiError } from '@/lib/api';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
-type ProjectBimLwDashboardResponse = ProjectBimLwDashboard & { executionCapability?: unknown };
-
 export type ValidProjectBimLwDashboard = Omit<ProjectBimLwDashboard, 'nextCursor' | 'executionCapability'> & {
   nextCursor: string | null;
   executionCapability: ProjectMacExecutionCapability | null;
@@ -71,7 +69,7 @@ export async function readProjectBimLwDashboard(
     query.set('cursor', cursor);
   }
   query.set('pageSize', String(input.pageSize));
-  const result = await collaborationRequest<ProjectBimLwDashboardResponse>(
+  const result = await collaborationRequest<ProjectBimLwDashboard>(
     `${collaborationProjectBimLwDashboardPath(projectId)}?${query.toString()}`,
     { method: 'GET' },
     fetcher
@@ -116,7 +114,7 @@ export async function updateProjectBimLwAutomationPolicy(
 }
 
 function validateDashboard(
-  result: ProjectBimLwDashboardResponse,
+  result: ProjectBimLwDashboard,
   projectId: string
 ): ValidProjectBimLwDashboard {
   if (result?.projectId !== projectId) throw unavailable();

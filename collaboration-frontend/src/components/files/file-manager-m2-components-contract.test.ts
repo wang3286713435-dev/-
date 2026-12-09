@@ -51,3 +51,21 @@ test('batch result dialog renders every item outcome instead of claiming all-or-
   assert.match(content, /item\.message/);
   assert.match(content, /role="dialog"/);
 });
+
+test('NAS_READ_ONLY status and read-only current-file preview/download stay separate from objectified actions', () => {
+  const list = source('FileBrowserList.vue');
+  const detail = source('FileDetailPanel.vue');
+  const candidate = source('UnifiedProjectFilesCandidate.vue');
+
+  assert.match(list, /NAS 只读（未对象化）/);
+  assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('PREVIEW'\)/);
+  assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('DOWNLOAD'\)/);
+  assert.match(detail, /NAS 只读（未对象化）/);
+  assert.match(detail, /fileBrowserReadOnlyNasActions\(file\)\.includes\('PREVIEW'\)/);
+  assert.match(detail, /fileBrowserReadOnlyNasActions\(file\)\.includes\('DOWNLOAD'\)/);
+  assert.match(detail, /:can-download="fileBrowserActions\(file\)\.includes\('DOWNLOAD'\)"/);
+  assert.match(detail, /:can-upload="fileBrowserAvailability\(file\) === 'AVAILABLE'/);
+  assert.match(detail, /:can-switch="fileBrowserAvailability\(file\) === 'AVAILABLE'/);
+  assert.match(candidate, /currentNasFilePreviewPath\(props\.workspace, fileId\)/);
+  assert.match(candidate, /currentNasFileDownloadPath\(props\.workspace, fileId\)/);
+});

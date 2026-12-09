@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import type { ViewerAction } from '@zhuoyu/platform-contracts';
 import { bindEmployeeViewerRelease } from './employee-viewer-release';
 import { employeeViewerReleaseInput } from './employee-viewer-release-input';
 import { connectViewerFrame, receiveViewerBootstrap } from './employee-viewer-channel.mjs';
@@ -98,7 +99,7 @@ test('the employee channel delivers only the fixed geometry grant on its one-tim
 
 test('the ordinary fixed launch/session/catalog proof reaches the paired receiver on the local private port', async () => {
   const scope = { projectId: '951', modelId: '14', revisionId: '21', artifactSetDigest: '8'.repeat(64) };
-  const launch = { ...scope, allowedActions: ['VIEW_MODEL','VIEW_COMPONENT_PROPERTIES'] };
+  const launch = { ...scope, allowedActions: ['VIEW_MODEL','VIEW_COMPONENT_PROPERTIES'] as ViewerAction[] };
   const session = await validateProjectSingleViewerSession('951', launch, { ...launch, sessionHandle: 'bimsession_test_only',
     expiresAt: new Date(Date.now() + 60_000).toISOString() });
   const slot = (artifactCode: 'FRAGMENTS_MODEL'|'PROPERTIES'|'MANIFEST', digit: string) => ({
@@ -127,7 +128,7 @@ test('the ordinary fixed launch/session/catalog proof reaches the paired receive
 
 test('fixed opaque identifiers are accepted unchanged only for the matching project, model, revision and digest', async () => {
   const selected = {projectId:'951',modelId:'bmm_'+ 'a'.repeat(64),revisionId:'bmr_'+ 'b'.repeat(64),
-    artifactSetDigest:'c'.repeat(64), allowedActions:['VIEW_MODEL']};
+    artifactSetDigest:'c'.repeat(64), allowedActions:['VIEW_MODEL'] as ViewerAction[]};
   const session = { ...selected,sessionHandle:'bimsession_synthetic',expiresAt:'2099-01-01T00:00:00Z' };
   const validated = await validateProjectSingleViewerSession('951', selected, session);
   assert.equal(validated.revisionId, selected.revisionId);

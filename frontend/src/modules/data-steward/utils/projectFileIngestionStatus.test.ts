@@ -10,9 +10,9 @@ function run(overrides: Partial<NasInitializationRun> = {}): NasInitializationRu
   return {
     projectHandle: firstProject, runHandle, generation: 1, rowVersion: 4,
     mode: 'INITIALIZE', status: 'RUNNING', phase: 'OBJECTIFY', updatedAt: '2026-11-02T08:00:00Z',
-    canCancel: true, canResume: false,
+    canCancel: true, canResume: false, canPause: false, canRetry: false, projectNavigationPath: null,
     progress: { observed: 10, eligible: 10, objectified: 4, verified: 4, excluded: 0, waiting: 0, problem: 0,
-      observedBytes: 100, verifiedBytes: 40, inventoryComplete: true, totalFiles: 10, totalBytes: 100 },
+      observedBytes: 100, verifiedBytes: 40, inventoryComplete: true, totalFiles: 10, totalBytes: 100, transferredBytes: null },
     ...overrides
   };
 }

@@ -6,7 +6,8 @@ import {
   fileBrowserCanPreview,
   fileBrowserActions,
   fileBrowserAvailability,
-  fileBrowserContextActions
+  fileBrowserContextActions,
+  fileBrowserReadOnlyNasActions
 } from './file-browser-resource';
 import type { FileBrowserFile } from '@/types/file-manager';
 
@@ -162,4 +163,49 @@ test('inline preview eligibility requires both server permission and a safe MIME
     ...file,
     access: { ...file.access, allowedActions: ['VIEW', 'DOWNLOAD'] }
   }), false);
+});
+
+test('NAS_READ_ONLY exposes only current-file PREVIEW/DOWNLOAD and never masquerades as OBJECT_STORED', () => {
+  const file: FileBrowserFile = {
+    access: {
+      projectId: '503',
+      resourceType: 'FILE',
+      lifecycleState: 'ACTIVE',
+      storageState: 'NAS_READ_ONLY',
+      availabilityReason: 'AVAILABLE',
+      allowedActions: ['VIEW', 'PREVIEW', 'DOWNLOAD', 'RENAME', 'MOVE', 'COPY', 'TRASH', 'SHARE'],
+      rowVersion: 0,
+      identity: {
+        directoryId: 'directory-12',
+        parentId: null,
+        fileId: 'file-nas-ro',
+        revisionId: null,
+        trashEntryId: null,
+        copyTaskId: null,
+        zipTaskId: null,
+        uploadSessionId: null
+      }
+    },
+    name: '归档图纸.pdf',
+    fileKind: 'DOCUMENT',
+    mimeType: 'application/pdf',
+    sizeBytes: 4096,
+    updatedAt: null
+  };
+
+  assert.equal(fileBrowserAvailability(file), 'NAS_READ_ONLY');
+  assert.notEqual(fileBrowserAvailability(file), 'AVAILABLE');
+  assert.deepEqual(fileBrowserActions(file), []);
+  assert.equal(fileBrowserCanPreview(file), false);
+  assert.equal(canInlinePreview(file), false);
+  assert.deepEqual(fileBrowserReadOnlyNasActions(file), ['PREVIEW', 'DOWNLOAD']);
+  assert.deepEqual(fileBrowserContextActions(file), ['PREVIEW', 'DOWNLOAD']);
+
+  const downloadOnly = { ...file, access: { ...file.access, allowedActions: ['VIEW' as const, 'DOWNLOAD' as const] } };
+  assert.deepEqual(fileBrowserReadOnlyNasActions(downloadOnly), ['DOWNLOAD']);
+  assert.deepEqual(fileBrowserContextActions(downloadOnly), ['DOWNLOAD']);
+
+  const trashed = { ...file, access: { ...file.access, lifecycleState: 'TRASHED' } };
+  assert.equal(fileBrowserAvailability(trashed), 'UNAVAILABLE');
+  assert.deepEqual(fileBrowserReadOnlyNasActions(trashed), []);
 });

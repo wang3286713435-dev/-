@@ -9,7 +9,7 @@ function item(projectId: number, active = false): NasProjectCurrentRunItem {
   const run: NasInitializationRun = {
     projectHandle, runHandle: `nsr_22222222-2222-4222-8222-${projectId.toString().padStart(12, '0')}`,
     generation: 1, rowVersion: 1, mode: 'INITIALIZE', status: 'RUNNING', phase: 'OBJECTIFY',
-    updatedAt: '2026-11-02T08:00:00Z', canCancel: true, canResume: false,
+    updatedAt: '2026-11-02T08:00:00Z', canCancel: true, canResume: false, canPause: false, canRetry: false, projectNavigationPath: null,
     progress: { observed: 4, eligible: 4, objectified: 2, verified: 1, excluded: 0,
       waiting: 2, problem: 1, observedBytes: 4000, verifiedBytes: 1000,
       inventoryComplete: true, totalFiles: 4, totalBytes: 4000, transferredBytes: 2000 }

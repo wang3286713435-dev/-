@@ -44,10 +44,12 @@ import {
 import { onBeforeUnmount, ref, watch } from 'vue';
 
 import {
+  buildDataHubBimLwViewerBootstrap,
   buildDataHubBimLwViewerUrl,
   createDataHubBimLwViewerLaunch,
   exchangeDataHubBimLwViewerLaunch,
-  fetchDataHubBimLwViewerCatalog
+  fetchDataHubBimLwViewerCatalog,
+  resolveDataHubViewerAllowedActions
 } from '@/modules/visualization/api/bimLwV2Viewer';
 
 const props = defineProps<{
@@ -98,27 +100,26 @@ async function load(): Promise<void> {
       props.projectId, session.sessionHandle
     );
     if (generation !== loadGeneration) return;
-    const fragment = catalog.artifacts.find((item) => item.artifactCode === 'FRAGMENTS_MODEL');
-    const componentIndex = catalog.artifacts.find((item) => item.artifactCode === 'COMPONENT_INDEX');
-    const relations = catalog.artifacts.find((item) => item.artifactCode === 'RELATIONS');
+    const allowedActions = resolveDataHubViewerAllowedActions(
+      launch.allowedActions,
+      session.allowedActions
+    );
     viewerUrl.value = buildDataHubBimLwViewerUrl(
       props.projectId,
       props.model.modelId,
       props.model.revisionId,
       session.sessionHandle,
-      catalog.artifacts
+      catalog.artifacts,
+      allowedActions
     );
-    if (!fragment || !componentIndex || !relations) throw new Error('轻量化产物不完整');
-    viewerBootstrap = {
-      surface: 'datahub',
+    viewerBootstrap = buildDataHubBimLwViewerBootstrap({
       projectId: props.projectId,
       modelId: props.model.modelId,
       revisionId: props.model.revisionId,
-      session: session.sessionHandle,
-      fragment: fragment.artifactHandle,
-      componentIndex: componentIndex.artifactHandle,
-      relations: relations.artifactHandle
-    };
+      launch,
+      session,
+      catalog
+    });
     state.value = 'ready';
   } catch (error) {
     if (generation !== loadGeneration) return;

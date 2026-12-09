@@ -1,9 +1,13 @@
+import {
+  collaborationOfficeUploadGrantPath,
+  officeUploadPartPath,
+  type OfficeUploadGrant
+} from '@zhuoyu/platform-contracts';
 import { ApiError } from '@/lib/api';
 import { binaryPutWithProgress, collaborationBinaryPut, collaborationRequest, readApiResponse, type CollaborationBinaryPutOptions } from './client';
 
 const officeOrigin = 'https://files-lan.zhuoyusmart.top';
-const partPath = /^(\/api\/collaboration\/projects\/([1-9]\d*)\/files-v2\/uploads\/([A-Za-z0-9_-]{1,128}))(\/entries\/[1-9]\d*\/parts\/[1-9]\d*)$/;
-type Grant = { grant: string; expiresAt: string };
+const partPath = /^\/api\/collaboration\/projects\/([1-9]\d*)\/files-v2\/uploads\/([A-Za-z0-9_-]{1,128})\/entries\/([1-9]\d*)\/parts\/([1-9]\d*)$/;
 
 // Discover uploads separately from downloads: an older, download-only gateway
 // is a valid public-route fallback. Ordinary page visits never run this probe.
@@ -14,7 +18,7 @@ export function createOfficeUploadTransport(
   let officeReady = false;
   let nextProbe = 0;
   let probing: Promise<boolean> | undefined;
-  const grants = new Map<string, { expires: number; value: Promise<Grant> }>();
+  const grants = new Map<string, { expires: number; value: Promise<OfficeUploadGrant> }>();
   const crossOrigin: RequestInit = {
     mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer'
   };
@@ -34,14 +38,14 @@ export function createOfficeUploadTransport(
     }
     return probing;
   }
-  function sessionGrant(sessionPath: string): Promise<Grant> {
-    const cached = grants.get(sessionPath);
+  function sessionGrant(grantPath: string): Promise<OfficeUploadGrant> {
+    const cached = grants.get(grantPath);
     if (cached && cached.expires > Date.now() + 2000) return cached.value;
     // A newly granted session can displace only a local cache entry; the
     // server-side upload and its already stored parts survive eviction.
     if (!cached && grants.size >= 32) grants.delete(grants.keys().next().value!);
-    const entry = { expires: Infinity, value: collaborationRequest<Grant>(
-      sessionPath + '/office-grants', { method: 'POST' }, fetcher
+    const entry = { expires: Infinity, value: collaborationRequest<OfficeUploadGrant>(
+      grantPath, { method: 'POST' }, fetcher
     ).then(grant => {
       const expiry = Date.parse(grant?.expiresAt);
       if (!grant?.grant || typeof grant.grant !== 'string' || !Number.isFinite(expiry) || expiry <= Date.now()) {
@@ -50,10 +54,10 @@ export function createOfficeUploadTransport(
       entry.expires = expiry;
       return grant;
     }).catch(error => {
-      if (grants.get(sessionPath) === entry) grants.delete(sessionPath);
+      if (grants.get(grantPath) === entry) grants.delete(grantPath);
       throw error;
     }) };
-    grants.set(sessionPath, entry);
+    grants.set(grantPath, entry);
     return entry.value;
   }
   async function put<T>(path: string, body: Blob, options: CollaborationBinaryPutOptions): Promise<T> {
@@ -61,11 +65,17 @@ export function createOfficeUploadTransport(
     options.signal?.throwIfAborted();
     const target = partPath.exec(path);
     if (!target || !await probe()) return publicPut();
-    const [, session, projectId, sessionId, part] = target;
-    const url = officeOrigin + '/api/office-upload/v1/projects/' + projectId + '/uploads/' + sessionId + part;
+    const [, projectId, sessionId, entryOrdinalRaw, partNumberRaw] = target;
+    const grantPath = collaborationOfficeUploadGrantPath(projectId, sessionId);
+    const url = officeOrigin + officeUploadPartPath(
+      projectId,
+      sessionId,
+      Number(entryOrdinalRaw),
+      Number(partNumberRaw)
+    );
     for (let attempt = 0; ; attempt++) {
       options.signal?.throwIfAborted();
-      const grant = await sessionGrant(session);
+      const grant = await sessionGrant(grantPath);
       options.signal?.throwIfAborted();
       const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/octet-stream',
         'X-Zhuoyu-Upload-Grant': grant.grant });
@@ -96,8 +106,8 @@ export function createOfficeUploadTransport(
       } catch (error) {
         if (attempt !== 0 || !(error instanceof ApiError) || error.code !== 'OFFICE_UPLOAD_GRANT_EXPIRED' || error.status !== 410) throw error;
         // Another part may already have replaced the expired grant.
-        const current = grants.get(session);
-        if (current && await current.value === grant && grants.get(session) === current) grants.delete(session);
+        const current = grants.get(grantPath);
+        if (current && await current.value === grant && grants.get(grantPath) === current) grants.delete(grantPath);
       }
     }
   }

@@ -169,13 +169,36 @@
               : '下载' }}
           </button>
           <button
+            v-if="fileBrowserReadOnlyNasActions(file).includes('PREVIEW')"
+            class="file-row-action"
+            type="button"
+            :disabled="Boolean(actionKey)"
+            @click.stop="emit('preview', file)"
+          >
+            {{ actionKey === `preview:${file.access.identity.fileId}`
+              ? '打开中…'
+              : '预览' }}
+          </button>
+          <button
+            v-if="fileBrowserReadOnlyNasActions(file).includes('DOWNLOAD')"
+            class="file-row-action"
+            type="button"
+            :disabled="downloadPreparing?.(file)"
+            @click.stop="emit('download', file)"
+          >
+            {{ downloadPreparing?.(file)
+              ? '准备中…'
+              : '下载' }}
+          </button>
+          <button
             v-if="contextActions(file).length"
             class="file-row-action file-row-action--mobile"
             type="button"
             @click="openTouchContextMenu(file, $event)"
           >操作</button>
           <span
-            v-if="fileBrowserAvailability(file) === 'UNAVAILABLE'"
+            v-if="fileBrowserAvailability(file) === 'UNAVAILABLE'
+              || (fileBrowserAvailability(file) === 'NAS_READ_ONLY' && fileBrowserReadOnlyNasActions(file).length === 0)"
             class="file-row-unavailable"
           >
             暂无可用操作
@@ -225,7 +248,8 @@ import {
   fileBrowserCanPreview,
   fileBrowserActions,
   fileBrowserAvailability,
-  fileBrowserContextActions
+  fileBrowserContextActions,
+  fileBrowserReadOnlyNasActions
 } from './file-browser-resource';
 import { formatFileSize } from './file-list';
 import { isIfcModelPreviewCandidate } from './file-model-preview-eligibility';
@@ -348,7 +372,7 @@ function activateResource(resource: BrowserResource): void {
     emit('openModelPreview', file);
     return;
   }
-  if (fileBrowserCanPreview(file)) {
+  if (fileBrowserCanPreview(file) || fileBrowserReadOnlyNasActions(file).includes('PREVIEW')) {
     emit('preview', file);
     return;
   }
@@ -505,11 +529,12 @@ function actionLabel(action: FileAction): string {
 }
 
 function fileStatusLabel(file: FileBrowserFile): string {
+  if (file.access.lifecycleState !== 'ACTIVE') return '文件暂不可用';
+  if (file.access.storageState === 'NAS_READ_ONLY') return 'NAS 只读（未对象化）';
   if (file.access.storageState === 'NAS_ONLY') return '未对象化';
   if (file.access.storageState === 'OBJECT_REPAIR_REQUIRED') {
     return '文件暂不可用';
   }
-  if (file.access.lifecycleState !== 'ACTIVE') return '文件暂不可用';
   return '可访问';
 }
 

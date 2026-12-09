@@ -8,8 +8,9 @@ const project = 'nsp_11111111-1111-4111-8111-111111111111';
 function run(generation: number, owner = project): NasInitializationRun {
   return { projectHandle: owner, runHandle: `nsr_33333333-3333-4333-8333-${generation.toString().padStart(12, '0')}`,
     generation, rowVersion: 1, mode: 'INITIALIZE', status: 'CANCELLED', phase: 'INVENTORY', updatedAt: '2026-10-25T00:00:00Z',
-    canCancel: false, canResume: false,
-    progress: { observed: 0, eligible: 0, objectified: 0, verified: 0, excluded: 0, waiting: 0, problem: 0, observedBytes: 0, verifiedBytes: 0 } };
+    canCancel: false, canResume: false, canPause: false, canRetry: false, projectNavigationPath: null,
+    progress: { observed: 0, eligible: 0, objectified: 0, verified: 0, excluded: 0, waiting: 0, problem: 0, observedBytes: 0, verifiedBytes: 0,
+      inventoryComplete: false, totalFiles: null, totalBytes: null, transferredBytes: null } };
 }
 
 test('revoked history access removes cached records and pagination', async () => {

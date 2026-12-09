@@ -1,8 +1,14 @@
 import { z } from 'zod';
+import {
+  collaborationBimLwActivityPath,
+  type CollaborationModelActivityItem,
+  type CollaborationModelActivityPage,
+  type CollaborationModelActivityStatus
+} from '@zhuoyu/platform-contracts';
 import { collaborationRequest } from './client';
 import { ApiError } from '@/lib/api';
 
-const status = z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED']);
+const status = z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED']) satisfies z.ZodType<CollaborationModelActivityStatus>;
 const item = z.object({
   id: z.string().trim().min(1).max(160),
   status,
@@ -10,12 +16,12 @@ const item = z.object({
   message: z.string().max(1024),
   updatedAt: z.string().datetime({ offset: true }),
   progressPercent: z.number().int().min(0).max(100).nullable()
-});
+}) satisfies z.ZodType<CollaborationModelActivityItem>;
 const activity = z.object({
   projectId: z.string(),
   items: z.array(item).max(20)
-});
-export type IfcActivity = z.infer<typeof item>;
+}) satisfies z.ZodType<CollaborationModelActivityPage>;
+export type IfcActivity = CollaborationModelActivityItem;
 
 export async function readIfcActivity(
   projectId: number,
@@ -26,7 +32,7 @@ export async function readIfcActivity(
     throw new ApiError('COLLAB_IFC_ACTIVITY_SCOPE_INVALID', '无效的项目');
   }
   const result = await collaborationRequest<unknown>(
-    `/api/collaboration/projects/${projectId}/bim-lw/activity?limit=20`,
+    `${collaborationBimLwActivityPath(String(projectId))}?limit=20`,
     { method: 'GET', signal }, fetcher
   );
   const parsed = activity.safeParse(result);

@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import {
   createUnifiedFileBrowserReadPort,
+  currentNasFileDownloadPath,
+  currentNasFilePreviewPath,
   issueCollaborationFileDownloadDecision,
   issueCollaborationFileDeliveryDownloadSession,
   issueUnifiedFileAccessTicket,
@@ -48,6 +50,25 @@ test('Office retry uses only the captured revision with Cookie and accepts a pen
     return Response.json({ code: 'OK', message: 'accepted', traceId: 'office-retry', data: null }, { status: 202 });
   });
   assert.equal(requested, '/api/collaboration/projects/503/files-v2/files/lfh_file/revisions/lrh_prior/preview-tasks:retry');
+});
+
+test('NAS read-only preview and download paths use the current-file NAS endpoints and reject blank identities', () => {
+  assert.equal(
+    currentNasFilePreviewPath(workspace, 'lfh_nas_1'),
+    '/api/collaboration/projects/503/files-v2/files/lfh_nas_1/nas-preview'
+  );
+  assert.equal(
+    currentNasFileDownloadPath(workspace, 'lfh_nas_1'),
+    '/api/collaboration/projects/503/files-v2/files/lfh_nas_1/nas-download'
+  );
+  assert.throws(
+    () => currentNasFilePreviewPath(workspace, ' '),
+    { code: 'FILE_ACCESS_CONTEXT_INVALID' }
+  );
+  assert.throws(
+    () => currentNasFileDownloadPath(workspace, ''),
+    { code: 'FILE_ACCESS_CONTEXT_INVALID' }
+  );
 });
 
 test('Office retry does not repeat revoked access or request an absent revision', async () => {

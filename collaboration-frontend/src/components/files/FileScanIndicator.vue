@@ -20,7 +20,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import FileManagerIcon from './FileManagerIcon.vue';
-import { hasUnfinishedContentScan } from '../../../../packages/file-manager-ui/src/content-safety';
+import { hasUnfinishedContentScan } from '@zhuoyu/file-manager-ui/content-safety';
 
 defineProps<{ file: unknown }>();
 const dismissed = ref(false);

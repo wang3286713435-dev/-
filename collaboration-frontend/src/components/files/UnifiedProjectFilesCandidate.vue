@@ -206,6 +206,8 @@ import type {
 
 import {
   createUnifiedFileBrowserReadPort,
+  currentNasFileDownloadPath,
+  currentNasFilePreviewPath,
   issueCollaborationFileDownloadDecision,
   issueUnifiedFileAccessTicket,
   issueUnifiedFileRevisionAccessTicket,
@@ -227,7 +229,12 @@ import {
   FileDetailRequestGate,
   type FileDetailRequest
 } from './file-detail-request-gate';
-import { fileBrowserActions, fileBrowserCanPreview } from './file-browser-resource';
+import {
+  fileBrowserActions,
+  fileBrowserAvailability,
+  fileBrowserCanPreview,
+  fileBrowserReadOnlyNasActions
+} from './file-browser-resource';
 import { isControlledPreviewSupported } from './file-list';
 import { takeFileModelPreviewReturnState } from './file-model-preview-return-state';
 import { UnifiedFileChangePoller } from './file-change-poller';
@@ -859,6 +866,23 @@ function resetVersionState(): void {
 }
 
 async function previewFile(file: FileBrowserFile): Promise<void> {
+  if (fileBrowserAvailability(file) === 'NAS_READ_ONLY') {
+    const fileId = file.access.identity.fileId;
+    if (!fileId || actionKey.value || !fileBrowserReadOnlyNasActions(file).includes('PREVIEW')) return;
+    const nasPreviewUrl = currentNasFilePreviewPath(props.workspace, fileId);
+    const popup = window.open('about:blank', '_blank');
+    if (popup) {
+      try {
+        popup.opener = null;
+      } catch {
+        // Some browsers protect the opener property; the controlled URL stays same-origin.
+      }
+      popup.location.href = nasPreviewUrl;
+    } else {
+      window.location.assign(nasPreviewUrl);
+    }
+    return;
+  }
   if (!fileBrowserCanPreview(file)) return;
   failedOfficePreview.value = null;
   const fileId = file.access.identity.fileId;
@@ -947,7 +971,14 @@ async function previewFile(file: FileBrowserFile): Promise<void> {
 
 async function downloadFile(file: FileBrowserFile): Promise<void> {
   const fileId = file.access.identity.fileId;
-  if (!fileId || !fileBrowserActions(file).includes('DOWNLOAD')) return;
+  if (!fileId) return;
+  if (fileBrowserAvailability(file) === 'NAS_READ_ONLY') {
+    if (!fileBrowserReadOnlyNasActions(file).includes('DOWNLOAD')) return;
+    handoffFileDownload(currentNasFileDownloadPath(props.workspace, fileId));
+    if (active) downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
+    return;
+  }
+  if (!fileBrowserActions(file).includes('DOWNLOAD')) return;
   const handedOff = await downloads.value.request({ fileId, name: file.name, revisionId: file.access.identity.revisionId });
   if (active && handedOff) downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
 }
