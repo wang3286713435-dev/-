@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f6f8fb">
+  <title>模型轻量化 · 卓羽智能</title>
+  <link rel="icon" href="./brand.png">
+  <link rel="stylesheet" href="./panel.css">
+  <script type="module" src="./panel.js"></script>
+</head>
+<body>
+  <header class="site-bar">
+    <div class="site-bar-inner">
+      <div class="brand"><img src="./brand.png" alt="" width="32" height="32"><b>卓羽智能</b><span class="brand-separator" aria-hidden="true"></span><span class="product-name">模型工作台</span></div>
+      <div class="identity" id="identity" aria-live="polite">正在连接 DataHub…</div>
+    </div>
+  </header>
+  <main>
+    <section id="login-section" class="login-surface" hidden aria-labelledby="login-title">
+      <div class="eyeline"><span class="small-mark" aria-hidden="true"></span>DataHub</div>
+      <h1 id="login-title">登录模型工作台</h1>
+      <p>使用员工账号查看、轻量化及分享模型。</p>
+      <form id="login-form">
+        <label>账号<input name="loginName" autocomplete="username" required></label>
+        <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
+        <p class="inline-error" id="login-error" role="alert" hidden></p>
+        <button class="primary" type="submit" id="login-submit">登录</button>
+      </form>
+    </section>
+    <section id="connection" class="connection" role="status">
+      <span id="connection-message">正在连接模型工作台…</span>
+      <button type="button" class="quiet" id="retry-connection" hidden>重新连接</button>
+    </section>
+    <div id="workspace" hidden>
+      <div class="page-heading">
+        <div><h1>模型轻量化</h1><p>导入 IFC 模型，在线预览并分享转换成果。</p></div>
+      </div>
+      <section class="drop-zone" id="drop-zone" aria-labelledby="drop-title">
+        <div class="file-graphic" aria-hidden="true"><div class="sheet-back"></div><div class="sheet-front"><span>IFC</span></div></div>
+        <div class="drop-text"><h2 id="drop-title">将 IFC 模型拖到这里</h2><p>支持多文件，添加后自动开始轻量化。</p></div>
+        <button type="button" class="primary choose-files" id="choose-files"><span class="plus-icon" aria-hidden="true"></span>选择文件</button>
+        <input type="file" multiple accept=".ifc" id="file-picker" hidden>
+      </section>
+      <div id="upload-issues" class="notice" role="alert" hidden><div id="upload-messages"></div><button type="button" aria-label="关闭上传提示" class="icon-close" id="dismiss-issues"></button></div>
+      <section class="library" aria-labelledby="library-title">
+        <div class="library-toolbar">
+          <div class="library-heading"><h2 id="library-title">模型列表</h2><span class="count" id="model-count">0</span></div>
+          <label class="search"><span class="search-icon" aria-hidden="true"></span><input type="search" id="model-search" aria-label="查找模型" placeholder="查找模型" autocomplete="off"></label>
+        </div>
+        <p class="list-note">轻量化成果在云端保留 30 天。</p>
+        <div class="list-head" aria-hidden="true"><span>模型名称</span><span>状态</span><span>保留至</span><span>操作</span></div>
+        <ul class="model-list" id="model-list" aria-label="模型"></ul>
+        <div class="empty" id="empty" hidden><span class="empty-files" aria-hidden="true"></span><h3 id="empty-title">还没有模型</h3><p id="empty-description">添加 IFC 文件后，可在这里查看进度和转换结果。</p></div>
+        <p role="status" class="list-feedback" id="list-feedback" hidden></p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <div class="dialog-heading"><div><h2 id="share-title">分享模型</h2><p id="share-model"></p></div><button type="button" class="icon-close" id="close-share" aria-label="关闭分享窗口"></button></div>
+    <div class="dialog-body">
+      <p id="share-pending" role="status">正在读取分享链接…</p>
+      <div id="current-share" hidden>
+        <label class="field" id="link-picker-label" hidden>已有链接<select id="link-picker"></select></label>
+        <label class="field" for="share-url">分享链接</label>
+        <div class="link-copy"><input id="share-url" readonly><button class="quiet" type="button" id="copy-link">复制链接</button></div>
+        <p class="field-note" id="share-deadline"></p>
+        <label class="toggle-field"><input id="show-qr" type="checkbox"><span class="switch" aria-hidden="true"></span>显示二维码</label>
+        <figure id="qr-figure" hidden><img id="qr-image" alt="模型分享二维码" width="152" height="152"><figcaption id="qr-caption">微信扫码打开模型</figcaption></figure>
+      </div>
+      <form id="new-share" hidden>
+        <label class="field" for="share-days">新链接有效期</label>
+        <div class="days-control"><input type="number" inputmode="numeric" id="share-days" min="1" max="30" step="1" value="7" required><span>天</span></div>
+        <p class="field-note" id="share-limit"></p>
+        <label class="toggle-field"><input id="new-qr" type="checkbox"><span class="switch" aria-hidden="true"></span>生成二维码</label>
+        <div class="form-actions"><button type="button" class="quiet" id="cancel-create">取消</button><button class="primary" type="submit" id="create-share">创建分享链接</button></div>
+      </form>
+      <p class="inline-error" id="share-error" role="alert" hidden></p>
+      <button class="quiet" type="button" id="retry-shares" hidden>重试读取链接</button>
+    </div>
+    <div class="dialog-footer" id="share-footer" hidden><button type="button" class="quiet" id="another-link"><span class="plus-icon" aria-hidden="true"></span>新建链接</button><button type="button" class="primary" id="finish-share">完成</button></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
