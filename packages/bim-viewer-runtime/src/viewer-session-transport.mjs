@@ -1,15 +1,20 @@
 export const VIEWER_SESSION_HEADER = 'X-Zhuoyu-BIM-Viewer-Session';
 
-export function buildViewerArtifactRequest(sessionHandle) {
+export function buildViewerArtifactRequest(sessionHandle, rangeStart) {
   if (typeof sessionHandle !== 'string' || !sessionHandle.startsWith('bimsession_')) {
     throw new Error('Viewer 短会话无效，请返回平台重新进入');
+  }
+  if (rangeStart !== undefined && (!Number.isSafeInteger(rangeStart) || rangeStart <= 0)) {
+    throw new RangeError('几何续读偏移无效');
   }
   return {
     cache: 'no-store',
     credentials: 'omit',
+    ...(rangeStart === undefined ? {} : {redirect:'error'}),
     headers: {
       Accept: '*/*',
       [VIEWER_SESSION_HEADER]: sessionHandle,
+      ...(rangeStart === undefined ? {} : {Range:`bytes=${rangeStart}-`}),
     },
   };
 }

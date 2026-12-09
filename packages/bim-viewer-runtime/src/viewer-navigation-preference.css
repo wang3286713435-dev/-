@@ -1,0 +1,3 @@
+.viewer-inertia-setting{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:6px 2px;font-size:14px}
+.viewer-inertia-setting input{width:22px;height:22px;margin:0 6px;accent-color:#2563a6;flex:0 0 auto}
+#viewer-inertia-state{margin:0;color:#52687d;font-size:12px;line-height:1.5}

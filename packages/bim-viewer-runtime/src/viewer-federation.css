@@ -1,0 +1,18 @@
+.viewer-toolbar__icon[data-icon='federation'] { --viewer-toolbar-icon: url('./icons/toolbar-federation.svg'); }
+.viewer-federation-panel { width: 370px; }
+.viewer-federation-panel .viewer-toolbar-panel__heading { position: sticky; top: -12px; z-index: 1; flex-shrink: 0; padding-block: 6px; background: var(--viewer-toolbar-surface); box-shadow: 0 1px 0 var(--viewer-toolbar-line); }
+.viewer-federation-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.viewer-federation-row { display: flex; align-items: center; gap: 6px; border: 1px solid #cfdeeb; border-radius: 7px; padding: 4px 6px; }
+.viewer-federation-row__label { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 56px; cursor: pointer; }
+.viewer-federation-row__label > input { flex: 0 0 20px; width: 20px; height: 20px; margin: 0; accent-color: #2563a6; }
+.viewer-federation-row__copy { display: flex; flex-direction: column; min-width: 0; gap: 2px; font-size: 13px; }
+.viewer-federation-row__file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #49627a; font-size: 11px; }
+.viewer-federation-row__copy > small { color: #52687d; font-size: 11px; }
+.viewer-federation-row[data-status='failed'] { border-color: #ac5c47; }
+.viewer-federation-row[data-status='loading'] { border-style: dashed; }
+@media (max-width: 900px), (pointer: coarse) {
+ #viewer-toolbar { overflow-x: auto; overscroll-behavior-inline: contain; min-width: 0; }
+ .viewer-federation-panel { width: auto; }
+ .viewer-federation-panel .viewer-toolbar-panel__heading { top: -10px; }
+ .viewer-federation-row__label { min-height: 60px; }
+}

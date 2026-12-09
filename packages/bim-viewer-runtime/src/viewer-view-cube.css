@@ -1,0 +1,47 @@
+.viewer-view-cube {
+  position: absolute;
+  z-index: 8;
+  top: 8px;
+  right: max(8px, env(safe-area-inset-right));
+  width: 116px;
+  height: 106px;
+  min-width: 44px;
+  min-height: 44px;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  pointer-events: none;
+  color: oklch(.37 .04 252);
+}
+.viewer-view-cube > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.viewer-view-cube [role='button'] { cursor: pointer; outline: none; pointer-events: auto; }
+.viewer-view-cube__surface {
+  fill: oklch(.985 .006 252 / .96);
+  stroke: oklch(.76 .025 252 / .9);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.viewer-view-cube__label {
+  fill: currentColor;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  font-weight: 650;
+  pointer-events: none;
+}
+.viewer-view-cube__hit { fill: transparent; stroke: transparent; }
+.viewer-view-cube__point { fill: oklch(.985 .006 252); stroke: oklch(.76 .025 252 / .8); stroke-width: 1; pointer-events: none; }
+.viewer-view-cube__face:hover .viewer-view-cube__surface,
+.viewer-view-cube__face:focus-visible .viewer-view-cube__surface,
+.viewer-view-cube__face:active .viewer-view-cube__surface { fill: oklch(.9 .06 252); stroke: oklch(.5 .14 252); stroke-width: 2; }
+.viewer-view-cube__corner:hover .viewer-view-cube__point,
+.viewer-view-cube__corner:focus-visible .viewer-view-cube__point,
+.viewer-view-cube__corner:active .viewer-view-cube__point { fill: oklch(.5 .14 252); stroke: oklch(.985 .006 252); stroke-width: 2; r: 5px; }
+.viewer-view-cube[aria-disabled='true'] { opacity: .4; }
+.viewer-view-cube[aria-disabled='true'] [role='button'] { pointer-events: none; }
+@media (max-width: 900px), (pointer: coarse) {
+  .viewer-view-cube { top: 4px; right: max(4px, env(safe-area-inset-right)); width: 104px; height: 95px; }
+  .viewer-view-cube__hit { r: 15px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .viewer-view-cube__surface { transition: fill 150ms ease-out, stroke 150ms ease-out; }
+}

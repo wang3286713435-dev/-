@@ -1,0 +1,13 @@
+.viewer-review-loading{position:fixed;inset:auto;left:50%;top:50%;margin:0;transform:translate(-50%,-50%);z-index:100;display:flex;align-items:center;gap:12px;box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding:12px 14px;border:1px solid #bccddd;border-radius:12px;background:rgba(248,252,255,.97);color:#183a57;box-shadow:0 4px 18px #183a5726;font:14px/1.45 system-ui,-apple-system,"PingFang SC",sans-serif}
+.viewer-review-loading::backdrop{background:transparent}
+.viewer-review-loading[hidden],.viewer-review-loading:not([open]){display:none}
+.viewer-review-loading__ring{box-sizing:border-box;flex:0 0 26px;width:26px;height:26px;border:3px solid #cbdceb;border-top-color:#2563a6;border-radius:50%;animation:viewer-review-loading-turn .8s linear infinite}
+.viewer-review-loading[open] .viewer-review-loading__ring{will-change:transform}
+.viewer-review-loading__copy{display:flex;flex-direction:column;min-width:0;gap:2px}
+.viewer-review-loading__copy strong{font-size:14px;font-weight:650}
+.viewer-review-loading__phase{font-size:12px;color:#52687d;overflow-wrap:anywhere}
+.viewer-review-loading button{flex:0 0 auto;min-width:44px;min-height:44px;padding:6px 10px;border:0;border-radius:8px;background:#e7eff7;color:#183a57;font:600 12px/1.4 system-ui,sans-serif;cursor:pointer}
+.viewer-review-loading button:focus-visible{outline:2px solid #2563a6;outline-offset:2px}
+@keyframes viewer-review-loading-turn{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.viewer-review-loading[open] .viewer-review-loading__ring{animation:none;will-change:auto}}
+@media(max-width:600px),(pointer:coarse){.viewer-review-loading{gap:10px;padding:10px 12px}.viewer-review-loading__copy strong{font-size:14px}}

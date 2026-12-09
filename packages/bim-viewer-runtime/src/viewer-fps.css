@@ -1,0 +1,38 @@
+.viewer-fps {
+  position: absolute;
+  right: max(8px, env(safe-area-inset-right, 0px));
+  bottom: var(--viewer-fps-bottom, max(6px, env(safe-area-inset-bottom, 0px)));
+  z-index: 4;
+  max-inline-size: calc(100% - 16px);
+  padding: 3px 7px;
+  border: 1px solid oklch(.85 .025 252);
+  border-radius: 5px;
+  color: oklch(.35 .055 252);
+  background: oklch(.975 .009 252 / .95);
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.viewer-footer:has(> .viewer-fps) {
+  position: relative;
+  padding-inline-end: max(132px, calc(124px + env(safe-area-inset-right, 0px)));
+  padding-block-end: max(6px, env(safe-area-inset-bottom, 0px));
+}
+.viewer-footer > .viewer-fps { z-index: auto; }
+@media (max-width: 900px), (pointer: coarse) {
+  .viewer-fps { font-size: 10px; padding: 2px 5px; }
+  .viewer-footer:has(> .viewer-fps) {
+    position: absolute; left: 8px; right: 8px; bottom: max(4px, env(safe-area-inset-bottom, 0px));
+    z-index: 7; min-height: 22px; padding: 0; border: 0; background: transparent; pointer-events: none;
+  }
+  .viewer-footer > .viewer-fps { right: 0; bottom: 0; }
+  .viewer-footer:has(> .viewer-fps) .status {
+    max-width: calc(100% - 112px); padding: 3px 6px; border-radius: 5px;
+    background: oklch(.975 .009 252 / .8); font-size: 10px;
+  }
+  .viewer-footer:has(> .viewer-fps) .status:empty { display: none; }
+}

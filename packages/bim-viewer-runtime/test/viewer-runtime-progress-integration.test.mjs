@@ -6,7 +6,7 @@ const source = await readFile(new URL('../src/main.js', import.meta.url), 'utf8'
 
 test('the Viewer streams geometry and reports every real loading phase over the private channel', () => {
   assert.match(source, /receiveViewerConnection/);
-  assert.match(source, /readViewerResponseBuffer/);
+  assert.match(source, /readGeometryArtifact/);
   assert.doesNotMatch(source, /response\.arrayBuffer\(\)/);
   for (const phase of [
     'CREATING_SESSION',
