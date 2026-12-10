@@ -1,54 +1,50 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-const viewerEntries = await Promise.all([
-  readFile(new URL('../../../frontend/bim-viewer.html', import.meta.url), 'utf8'),
-  readFile(
-    new URL('../../../collaboration-frontend/bim-viewer.html', import.meta.url),
-    'utf8'
-  ),
-]);
+const collabViewerEntry = await readFile(
+  new URL('../../../collaboration-frontend/bim-viewer.html', import.meta.url),
+  'utf8'
+);
 const viewerStyles = await readFile(
   new URL('../src/style.css', import.meta.url),
   'utf8'
 );
-const hostComponents = await Promise.all([
-  readFile(
-    new URL(
-      '../../../frontend/src/modules/visualization/components/BimLwV2Viewer.vue',
-      import.meta.url
-    ),
-    'utf8'
+const collabHost = await readFile(
+  new URL(
+    '../../../collaboration-frontend/src/components/models/BimLwV2Viewer.vue',
+    import.meta.url
   ),
-  readFile(
-    new URL(
-      '../../../collaboration-frontend/src/components/models/BimLwV2Viewer.vue',
-      import.meta.url
-    ),
-    'utf8'
-  ),
-]);
+  'utf8'
+);
 
-test('every Viewer entry is a pure model surface without a second platform shell', () => {
-  for (const source of viewerEntries) {
-    assert.match(source, /class="viewer-card"/);
-    assert.match(source, /class="toolbar"/);
-    assert.match(source, /class="stage-wrap"/);
-    assert.match(source, /id="stage"/);
-    assert.match(source, /id="status"/);
+test('DataHub no longer ships a BIM Viewer shell or visualization module', () => {
+  assert.equal(
+    existsSync(new URL('../../../frontend/bim-viewer.html', import.meta.url)),
+    false
+  );
+  assert.equal(
+    existsSync(new URL('../../../frontend/src/modules/visualization', import.meta.url)),
+    false
+  );
+});
 
-    assert.doesNotMatch(source, /class="rail"/);
-    assert.doesNotMatch(source, /class="logo"/);
-    assert.doesNotMatch(source, /class="rail-label"/);
-    assert.doesNotMatch(source, /class="topbar"/);
-    assert.doesNotMatch(source, /class="facts"/);
-    assert.doesNotMatch(source, /class="footnote"/);
-    assert.doesNotMatch(source, /<h1[\s>]/);
-    assert.doesNotMatch(source, /返回(?:项目|平台|DataHub)/);
-  }
+test('the Collab Viewer entry is a pure model surface without a second platform shell', () => {
+  assert.match(collabViewerEntry, /class="viewer-card"/);
+  assert.match(collabViewerEntry, /class="toolbar"/);
+  assert.match(collabViewerEntry, /class="stage-wrap"/);
+  assert.match(collabViewerEntry, /id="stage"/);
+  assert.match(collabViewerEntry, /id="status"/);
 
-  assert.equal(viewerEntries[0], viewerEntries[1]);
+  assert.doesNotMatch(collabViewerEntry, /class="rail"/);
+  assert.doesNotMatch(collabViewerEntry, /class="logo"/);
+  assert.doesNotMatch(collabViewerEntry, /class="rail-label"/);
+  assert.doesNotMatch(collabViewerEntry, /class="topbar"/);
+  assert.doesNotMatch(collabViewerEntry, /class="facts"/);
+  assert.doesNotMatch(collabViewerEntry, /class="footnote"/);
+  assert.doesNotMatch(collabViewerEntry, /<h1[\s>]/);
+  assert.doesNotMatch(collabViewerEntry, /返回(?:项目|平台|DataHub)/);
 });
 
 test('the pure Viewer surface fills its iframe without reserving space for removed chrome', () => {
@@ -66,13 +62,11 @@ test('the pure Viewer surface fills its iframe without reserving space for remov
   assert.doesNotMatch(viewerStyles, /\.(?:shell|topbar|facts|footnote)\s*\{/);
 });
 
-test('every Viewer entry exposes a bottom loading strip with real determinate or indeterminate progress', () => {
-  for (const source of viewerEntries) {
-    assert.match(source, /id="viewer-progress"[^>]*role="status"/);
-    assert.match(source, /id="progress-phase"/);
-    assert.match(source, /id="progress"/);
-    assert.match(source, /<progress[^>]*id="progress-bar"[^>]*max="10000"/);
-  }
+test('the Collab Viewer entry exposes a bottom loading strip with real determinate or indeterminate progress', () => {
+  assert.match(collabViewerEntry, /id="viewer-progress"[^>]*role="status"/);
+  assert.match(collabViewerEntry, /id="progress-phase"/);
+  assert.match(collabViewerEntry, /id="progress"/);
+  assert.match(collabViewerEntry, /<progress[^>]*id="progress-bar"[^>]*max="10000"/);
   assert.match(
     viewerStyles,
     /\.viewer-progress-strip\s*\{[^}]*position:\s*absolute[^}]*bottom:\s*0/s
@@ -80,21 +74,13 @@ test('every Viewer entry exposes a bottom loading strip with real determinate or
   assert.match(viewerStyles, /@media \(prefers-reduced-motion:\s*reduce\)/);
 });
 
-test('each platform host embeds the dedicated Viewer directly without nesting another platform page', () => {
-  const [datahubHost, collabHost] = hostComponents;
-  for (const source of hostComponents) {
-    assert.match(source, /<iframe[\s\S]*?:src="viewerUrl"/);
-    assert.match(source, /viewerProgressConnection\?\.close\(\)/);
+test('the Collab platform host embeds the dedicated Viewer directly without nesting another platform page', () => {
+  assert.match(collabHost, /<iframe[\s\S]*?:src="viewerUrl"/);
+  assert.match(collabHost, /viewerProgressConnection\?\.close\(\)/);
 
-    assert.doesNotMatch(source, /WorkspaceShell|AppLayout/);
-    assert.doesNotMatch(source, /\/data-steward\/|\/p\/\$\{[^}]+\}\/models/);
-    assert.doesNotMatch(source, /bim-viewer\.html[?#]/);
-  }
-
-  assert.match(datahubHost, /connectViewerFrame/);
-  assert.match(datahubHost, /targetOrigin:\s*viewerOrigin/);
-  assert.match(datahubHost, /onProgress:\s*\(progress\)/);
-  assert.match(datahubHost, /viewer\.zhuoyusmart\.top/);
+  assert.doesNotMatch(collabHost, /WorkspaceShell|AppLayout/);
+  assert.doesNotMatch(collabHost, /\/data-steward\/|\/p\/\$\{[^}]+\}\/models/);
+  assert.doesNotMatch(collabHost, /bim-viewer\.html[?#]/);
 
   assert.match(collabHost, /attestedViewerEndpoint/);
   assert.match(collabHost, /pending\.endpoint\.connect/);

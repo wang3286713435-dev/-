@@ -39,11 +39,12 @@ test('guards every shell request writeback with the captured session generation'
   assert.match(source, /globalSearchResult\.value = null/);
 });
 
-test('opens the global BIM collaboration menu at the validated Collab lobby', () => {
+test('opens the Collab lobby menu at the validated Collab lobby without Hermes drawer', () => {
   assert.match(source, /@select="handleSidebarMenuSelect"/);
-  assert.match(source, /item\.key === 'bim-collaboration'/);
+  assert.match(source, /item\.key === 'collab-lobby'/);
   assert.match(source, /validateCollaborationLobbyUrl\(/);
   assert.match(source, /window\.location\.assign\(lobbyUrl\.toString\(\)\)/);
+  assert.doesNotMatch(source, /HermesWorkspaceDrawer|DataStewardPanel/);
 });
 
 test('notification center separates notifications and collaboration messages in accessible tabs', () => {

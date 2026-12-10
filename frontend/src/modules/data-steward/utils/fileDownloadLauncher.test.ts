@@ -33,15 +33,14 @@ test('does not expire the hidden frame while a large download may still be activ
   assert.doesNotMatch(source, /setTimeout|DOWNLOAD_FRAME_LIFETIME/);
 });
 
-test('file manager download actions use the hidden channel while previews keep popup handling', () => {
+test('file manager download actions use the hidden channel without DataHub preview popups', () => {
   const browser = readFileSync(new URL('../components/AssetProjectFileBrowser.vue', import.meta.url), 'utf8');
   const detail = readFileSync(new URL('../pages/AssetProjectDetailPage.vue', import.meta.url), 'utf8');
 
-  assert.match(browser, /function openNativePreview[\s\S]{0,360}let popup = tryOpenBlankPopup\(\)/);
-  assert.match(browser, /function openControlledFileAccess[\s\S]{0,520}let popup = action === 'PREVIEW' \? tryOpenBlankPopup\(\) : null/);
-  assert.match(browser, /action === 'DOWNLOAD'[\s\S]{0,240}launchControlledDownload\(ticket\.accessUrl\)/);
-  assert.match(detail, /action === 'DOWNLOAD'[\s\S]{0,240}launchControlledDownload\(ticket\.accessUrl\)/);
-  assert.match(detail, /function downloadBimModel[\s\S]{0,700}launchControlledDownload\(ticket\.accessUrl\)/);
+  assert.doesNotMatch(browser, /function openNativePreview|function openGlandarPreviewOrSubmit/);
+  assert.match(browser, /function openControlledFileAccess[\s\S]{0,600}launchControlledDownload\(ticket\.accessUrl\)/);
+  assert.match(detail, /async function downloadSelectedFile[\s\S]{0,360}launchControlledDownload\(ticket\.accessUrl\)/);
+  assert.doesNotMatch(detail, /openFileAccess\('PREVIEW'/);
 });
 
 test('batch download links also use the hidden download channel', () => {

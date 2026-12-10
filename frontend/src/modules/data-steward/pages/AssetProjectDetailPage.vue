@@ -14,9 +14,6 @@
         </div>
         <div class="project-workbench-identity__status">
           <el-tag :type="projectPrimaryStatusTag" effect="plain">{{ projectPrimaryStatusLabel }}</el-tag>
-          <el-tag :type="masterDataStatusTag" effect="plain">
-            {{ masterDataStatusLabel }}
-          </el-tag>
           <el-tag type="info" effect="plain">当前项目</el-tag>
         </div>
       </div>
@@ -273,13 +270,9 @@
           <el-descriptions-item label="成员数量">{{ formatCount(businessSummary.membersSummary.memberCount) }}</el-descriptions-item>
         </el-descriptions>
         <el-button v-if="authStore.currentUser?.systemRoleCodes?.includes('SUPER_ADMIN')" @click="router.push('/admin/employees')">管理项目成员</el-button>
-        <el-collapse class="mt-16"><el-collapse-item title="高级项目设置" name="advanced">
-          <el-button v-if="!legacyProjectMode" @click="openAssetTab('master-data')">工程主数据与交付标准</el-button>
-          <el-button v-if="!legacyProjectMode" @click="openAssetTab('archive')">归档与交付记录</el-button>
-        </el-collapse-item></el-collapse>
       </section>
 
-      <section v-else-if="workspaceViewKey === 'files'" class="workspace-view workspace-files">
+      <section v-else class="workspace-view workspace-files">
         <div class="workspace-section-head">
           <div>
             <h2>文件治理</h2>
@@ -294,7 +287,7 @@
         </div>
 
         <section class="workspace-files-layout">
-          <div class="workspace-files-layout__browser" @pointerdown="handleFileWorkspacePointerDown">
+          <div class="workspace-files-layout__browser">
             <section v-if="Number.isFinite(projectId)" class="project-quality-list">
               <div class="project-quality-list__header">
                 <div>
@@ -391,83 +384,9 @@
                 />
               </div>
             </section>
-            <section
-              v-if="fileInspector && activeFileSubtabKey === 'all'"
-              :key="fileInspectorKey"
-              class="workspace-file-inspector workspace-file-inspector--float"
-              :class="{ 'is-dragging': fileInspectorDrag.active }"
-              :style="fileInspectorStyle"
-              role="dialog"
-              aria-label="文件详情预览"
-            >
-              <div class="workspace-panel__header workspace-file-inspector__dragbar" @pointerdown="startFileInspectorDrag">
-                <div>
-                  <span>DETAIL</span>
-                  <div class="project-file-scan-name"><strong>{{ fileInspector.fileName }}</strong><FileScanIndicator :file="fileInspector" /></div>
-                </div>
-                <div class="workspace-file-inspector__window-actions" @pointerdown.stop>
-                  <el-button circle text :icon="Close" aria-label="关闭文件详情面板" @click="closeFileInspector" />
-                </div>
-              </div>
-              <div class="workspace-file-preview">
-                <div v-loading="inspectorPreviewLoading" class="workspace-file-preview__thumb">
-                  <template v-if="inspectorPreviewEmbedUrl && isInspectorImagePreview">
-                    <img :src="inspectorPreviewEmbedUrl" :alt="fileInspector.fileName" />
-                  </template>
-                  <template v-else-if="inspectorPdfPreviewUrl && isInspectorPdfPreview">
-                    <iframe :src="inspectorPdfPreviewUrl" :title="`${fileInspector.fileName} 缩略预览`" />
-                  </template>
-                  <div v-else class="workspace-file-preview__thumb-placeholder">
-                    <strong>{{ inspectorPreviewThumbnailLabel }}</strong>
-                    <span>{{ inspectorPreviewThumbnailHint }}</span>
-                  </div>
-                </div>
-                <div class="workspace-file-preview__summary">
-                  <span>{{ fileKindLabel(fileInspector.fileKind) }}</span>
-                  <strong>{{ formatBytes(fileInspector.sizeBytes) }}</strong>
-                  <small>{{ inspectorPreviewSummary }}</small>
-                </div>
-              </div>
-              <dl class="workspace-detail-list">
-                <div>
-                  <dt>项目内路径</dt>
-                  <dd>{{ fileInspectorDisplayPath }}</dd>
-                </div>
-                <div>
-                  <dt>文件大小</dt>
-                  <dd>{{ formatBytes(fileInspector.sizeBytes) }}</dd>
-                </div>
-                <div>
-                  <dt>归属</dt>
-                  <dd>{{ fileInspector.ownershipNodeLabel || '待确认归属' }}</dd>
-                </div>
-                <div>
-                  <dt>对象存储</dt>
-                  <dd>{{ fileStorageModeLabel(fileInspector) }}</dd>
-                </div>
-                <div>
-                  <dt>版本</dt>
-                  <dd>{{ fileInspector.version || '-' }}</dd>
-                </div>
-                <div>
-                  <dt>更新时间</dt>
-                  <dd>{{ formatDate(fileInspector.updatedAt) }}</dd>
-                </div>
-              </dl>
-              <div class="workspace-file-inspector__actions">
-                <el-button type="primary" :disabled="!fileInspector.fileId" @click="fileInspector.fileId && openFileDetailById(fileInspector.fileId)">查看详情</el-button>
-                <el-button :disabled="!fileInspector.fileId" @click="fileInspector.fileId && openPreviewById(fileInspector.fileId)">预览状态</el-button>
-              </div>
-              <el-alert
-                title="安全边界：不展示真实 NAS 路径，预览和下载必须走 file-access 受控票据。"
-                type="warning"
-                show-icon
-                :closable="false"
-              />
-            </section>
             <el-empty v-if="!Number.isFinite(projectId)" description="请先选择项目" :image-size="56" />
 
-            <section v-if="Number.isFinite(projectId) && activeFileSubtabKey === 'all'" class="asset-job-panel" data-m1e-checksum-jobs>
+            <section v-if="Number.isFinite(projectId)" class="asset-job-panel" data-m1e-checksum-jobs>
               <div class="asset-job-panel__header">
                 <div>
                   <h2>checksum 后台任务</h2>
@@ -537,317 +456,6 @@
         </section>
       </section>
 
-      <section v-else-if="workspaceViewKey === 'master-data'" class="workspace-view workspace-master-data">
-        <nav class="workspace-subtabs" aria-label="工程主数据二级导航">
-          <button
-            v-for="item in masterDataWorkspaceSubtabs"
-            :key="item.key"
-            type="button"
-            :class="{ 'is-active': item.key === 'tree' }"
-            @click="openMasterDataWorkspaceSubtab(item.key)"
-          >
-            {{ item.label }}
-          </button>
-        </nav>
-
-        <section class="workspace-master-primary">
-          <FileOwnershipTreePanel
-            v-if="Number.isFinite(projectId)"
-            :project-id="projectId"
-            :active="workspaceViewKey === 'master-data'"
-            :focus-node-path="ownershipFocusNodePath"
-            primary-view
-            @updated="handleOwnershipUpdated"
-          />
-          <el-empty v-else description="请先选择项目" :image-size="56" />
-        </section>
-
-        <section class="workspace-master-support" aria-label="工程主数据辅助信息">
-          <div class="workspace-master-steps workspace-master-steps--compact">
-            <article v-for="item in masterDataSteps" :key="item.title" :class="{ 'is-done': item.done, 'is-current': item.current }">
-              <span>{{ item.index }}</span>
-              <strong>{{ item.title }}</strong>
-              <em>{{ item.status }}</em>
-            </article>
-          </div>
-
-          <aside class="workspace-panel workspace-panel--compact">
-            <div class="workspace-panel__header">
-              <div>
-                <span>BLOCKERS</span>
-                <strong>阻塞项 / 待处理</strong>
-              </div>
-            </div>
-            <div class="workspace-blocker-list">
-              <button v-for="item in masterDataBlockers" :key="item.key" type="button" @click="openWorkspaceTab(item)">
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <em>{{ item.helper }}</em>
-              </button>
-            </div>
-          </aside>
-
-          <aside class="workspace-panel workspace-panel--compact">
-            <div class="workspace-panel__header">
-              <div>
-                <span>NODE INFO</span>
-                <strong>当前节点属性</strong>
-              </div>
-            </div>
-            <dl class="workspace-detail-list">
-              <div>
-                <dt>部位树</dt>
-                <dd>{{ masterDataSectionReady ? '已确认' : '待确认' }}</dd>
-              </div>
-              <div>
-                <dt>节点类型</dt>
-                <dd>{{ masterDataNodeTypesReady ? '已锁定' : '待锁定' }}</dd>
-              </div>
-              <div>
-                <dt>交付物标准</dt>
-                <dd>{{ initializationStatus?.standardStatus?.deliverableStandardReady ? '已配置' : '待配置' }}</dd>
-              </div>
-              <div>
-                <dt>最近更新</dt>
-                <dd>{{ formatDate(qualityOverview?.latestEventAt) }}</dd>
-              </div>
-            </dl>
-            <el-button type="primary" @click="router.push({ name: 'project-master-data-initialization', params: { projectId } })">
-              打开初始化向导
-            </el-button>
-          </aside>
-        </section>
-      </section>
-
-      <section v-else-if="workspaceViewKey === 'delivery'" class="workspace-view workspace-delivery">
-        <div class="workspace-section-head">
-          <div>
-            <h2>交付闭环</h2>
-            <p>把应交项、缺失项、审核、整改和导出预检查放在同一条工作线上。</p>
-          </div>
-          <div class="workspace-delivery-tabs">
-            <button type="button" class="is-active">交付状态</button>
-            <button type="button" @click="router.push({ name: 'project-work-document-delivery', params: { projectId } })">文档交付</button>
-            <button type="button" @click="router.push({ name: 'project-work-drawing-delivery', params: { projectId } })">图纸交付</button>
-            <button type="button" @click="router.push({ name: 'project-work-rectifications', params: { projectId } })">整改闭环</button>
-            <button type="button" @click="openAssetTab('archive')">交付包草案</button>
-          </div>
-        </div>
-
-        <section class="workspace-next-action">
-          <div>
-            <span>下一步行动</span>
-            <strong>{{ deliveryNextAction }}</strong>
-            <p>不生成真实文件包，不复制 NAS 文件；正式交付仍走文档/图纸交付页。</p>
-          </div>
-          <el-button type="primary" @click="router.push({ name: 'project-work-document-delivery', params: { projectId } })">
-            进入待补交列表
-          </el-button>
-        </section>
-
-        <section class="workspace-delivery-layout">
-          <div class="workspace-panel">
-            <div class="workspace-delivery-state-grid">
-              <WorkspaceMetricCard
-                v-for="item in deliveryStateSummary"
-                :key="item.label"
-                :label="item.label"
-                :value="item.value"
-                :helper="item.helper"
-                :tone="item.tone"
-              />
-            </div>
-            <el-table :data="deliveryRows" class="master-table workspace-compact-table" empty-text="暂无交付状态">
-              <el-table-column prop="name" label="交付项" min-width="180" />
-              <el-table-column prop="type" label="类型" width="110" />
-              <el-table-column prop="status" label="状态" width="120">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="row.tag">{{ row.status }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="action" label="下一步" min-width="180" />
-            </el-table>
-          </div>
-
-          <aside class="workspace-side-rail">
-            <section class="workspace-panel">
-              <div class="workspace-panel__header">
-                <div>
-                  <span>REVIEW</span>
-                  <strong>审核进度</strong>
-                </div>
-              </div>
-              <div class="workspace-timeline">
-                <article v-for="item in deliveryReviewSteps" :key="item.label" :class="{ 'is-active': item.active }">
-                  <span></span>
-                  <div>
-                    <strong>{{ item.label }}</strong>
-                    <em>{{ item.helper }}</em>
-                  </div>
-                </article>
-              </div>
-            </section>
-            <section class="workspace-panel">
-              <div class="workspace-panel__header">
-                <div>
-                  <span>QUICK ACTIONS</span>
-                  <strong>快捷操作</strong>
-                </div>
-              </div>
-              <div class="workspace-quick-actions">
-                <el-button @click="router.push({ name: 'project-work-document-delivery', params: { projectId } })">选择文件补交</el-button>
-                <el-button @click="router.push({ name: 'project-work-rectifications', params: { projectId } })">整改记录</el-button>
-                <el-button @click="openAssetTab('archive')">导出预检查</el-button>
-              </div>
-            </section>
-          </aside>
-        </section>
-      </section>
-
-      <section v-else-if="workspaceViewKey === 'bim'" class="workspace-view workspace-bim">
-        <nav class="workspace-subtabs" aria-label="BIM 协同二级导航">
-          <button class="is-active" type="button">BIM 看板</button>
-          <button type="button">模型预览</button>
-          <button type="button">轻量化状态</button>
-          <button type="button">Viewer 入口</button>
-        </nav>
-        <div class="workspace-section-head">
-          <div>
-            <h2>BIM 协同</h2>
-            <p>展示当前项目已登记模型和葛兰岱尔轻量化 Viewer；仅读取已有状态，不启动转换任务。</p>
-          </div>
-          <el-button type="primary" :disabled="!activeGlandarModel" @click="openActiveGlandarViewer">
-            打开独立 Viewer
-          </el-button>
-        </div>
-
-        <div class="workspace-bim-kpis">
-          <WorkspaceMetricCard
-            v-for="item in bimKpiCards"
-            :key="item.label"
-            :label="item.label"
-            :value="item.value"
-            :helper="item.helper"
-            :tone="item.tone"
-          />
-        </div>
-
-        <section class="workspace-bim-layout">
-          <div class="workspace-bim-viewer" :class="{ 'has-glandar-viewer': Boolean(activeGlandarFrameUrl) }">
-            <iframe
-              v-if="activeGlandarFrameUrl"
-              class="workspace-bim-viewer__iframe"
-              :src="activeGlandarFrameUrl"
-              title="葛兰岱尔轻量化模型预览"
-              loading="lazy"
-            />
-            <div v-else class="workspace-bim-viewer__empty">
-              <strong>{{ bimEmptyTitle }}</strong>
-              <span>{{ bimEmptyDescription }}</span>
-            </div>
-            <div v-if="activeGlandarFrameUrl" class="workspace-bim-viewer__toolbar">
-              <button type="button" disabled>平移 / 旋转 / 剖切 / 测量由 Viewer 内部工具栏控制</button>
-            </div>
-            <p>{{ bimViewerHint }}</p>
-          </div>
-
-          <aside class="workspace-side-rail">
-            <section class="workspace-panel">
-              <div class="workspace-panel__header">
-                <div>
-                  <span>MODELS</span>
-                  <strong>模型列表</strong>
-                </div>
-              </div>
-              <div class="workspace-model-list">
-                <article
-                  v-for="item in bimModelRows"
-                  :key="item.key"
-                  :class="{ 'is-active': item.fileId === selectedBimModelFileId, 'is-empty': item.empty }"
-                  tabindex="0"
-                  @click="selectBimModelRow(item)"
-                  @dblclick="openBimModelFileLocation(item)"
-                  @keydown.enter.prevent="openBimModelFileLocation(item)"
-                >
-                  <div>
-                    <strong>{{ item.name }}</strong>
-                    <span>{{ item.version }}</span>
-                    <em v-if="item.action">{{ item.action }}</em>
-                  </div>
-                  <div class="workspace-model-list__actions">
-                    <el-tag size="small" :type="item.tag">{{ item.status }}</el-tag>
-                    <el-button
-                      v-if="!item.empty"
-                      size="small"
-                      :type="item.viewerAvailable ? 'primary' : 'default'"
-                      :loading="lightweightSubmittingFileId === item.fileId"
-                      :disabled="!item.viewerAvailable && !item.supported"
-                      @click.stop="handleBimModelPrimaryAction(item)"
-                    >
-                      {{ item.viewerAvailable ? '打开 Viewer' : '提交轻量化' }}
-                    </el-button>
-                    <el-button
-                      v-if="!item.empty && isBimModelLargeDownloadCandidate(item)"
-                      size="small"
-                      :loading="accessActionLoading === 'DOWNLOAD'"
-                      @click.stop="downloadBimModel(item)"
-                    >
-                      加速下载
-                    </el-button>
-                  </div>
-                </article>
-              </div>
-            </section>
-
-            <section class="workspace-panel">
-              <div class="workspace-panel__header">
-                <div>
-                  <span>LIGHTWEIGHT</span>
-                  <strong>轻量化状态</strong>
-                </div>
-              </div>
-              <div class="workspace-model-list">
-                <article v-for="item in bimTaskRows" :key="item.name">
-                  <div>
-                    <strong>{{ item.name }}</strong>
-                    <span>{{ item.progress }}</span>
-                  </div>
-                  <el-tag size="small" :type="item.tag">{{ item.status }}</el-tag>
-                </article>
-              </div>
-            </section>
-          </aside>
-        </section>
-      </section>
-
-      <section v-else class="workspace-view workspace-archive">
-        <div class="workspace-section-head">
-          <div>
-            <span>ARCHIVE</span>
-            <h2>档案目录</h2>
-            <p>以交付包草案、档案目录和清单导出为入口；本页不生成真实 ZIP，也不复制 NAS 文件。</p>
-          </div>
-          <el-button type="primary" @click="router.push({ name: 'project-work-delivery-package', params: { projectId } })">
-            打开档案目录
-          </el-button>
-        </div>
-
-        <section class="workspace-archive-grid">
-          <article v-for="item in archiveSummaryRows" :key="item.label" class="workspace-panel">
-            <span>{{ item.label }}</span>
-            <strong>{{ item.value }}</strong>
-            <p>{{ item.helper }}</p>
-          </article>
-        </section>
-
-        <el-alert
-          title="导出预检查是只读 dry-run：不生成真实文件包，不访问、不复制 NAS 文件，不代表正式导出完成。"
-          type="info"
-          show-icon
-          :closable="false"
-        />
-      </section>
-
     </main>
 
     <Teleport to="body">
@@ -914,42 +522,6 @@
             </el-descriptions>
           </section>
 
-          <section v-loading="previewLoading && !currentPreview" class="asset-detail-section">
-            <h3>预览能力</h3>
-            <template v-if="currentPreview">
-              <el-descriptions :column="1" border size="small">
-                <el-descriptions-item label="预览状态">
-                  <el-tag :type="previewRiskTagType(currentPreview)">
-                    {{ previewStatusLabel(currentPreview) }}
-                  </el-tag>
-                </el-descriptions-item>
-                <el-descriptions-item label="预览方式">{{ previewModeLabel(currentPreview) }}</el-descriptions-item>
-                <el-descriptions-item label="转换状态">{{ conversionStatusLabel(currentPreview) }}</el-descriptions-item>
-                <el-descriptions-item label="后续处理">
-                  {{ previewOnlineStateText(currentPreview) }}
-                </el-descriptions-item>
-                <el-descriptions-item label="预览权限">
-                  <el-tag :type="currentPreview.previewAllowed ? 'success' : 'info'" size="small">
-                    {{ currentPreview.previewAllowed ? '允许预览' : '不可预览' }}
-                  </el-tag>
-                </el-descriptions-item>
-                <el-descriptions-item label="下载权限">
-                  <el-tag :type="currentPreview.downloadAllowed ? 'success' : 'info'" size="small">
-                    {{ currentPreview.downloadAllowed ? '允许下载' : '不可下载' }}
-                  </el-tag>
-                </el-descriptions-item>
-              </el-descriptions>
-              <el-alert
-                class="preview-message"
-                :title="previewActionHint(currentPreview)"
-                :type="previewRiskTagType(currentPreview)"
-                show-icon
-                :closable="false"
-              />
-            </template>
-            <el-empty v-else description="尚未加载预览状态" :image-size="44" />
-          </section>
-
           <section class="asset-detail-section">
             <h3>来源与路径</h3>
             <el-descriptions :column="1" border size="small">
@@ -957,12 +529,7 @@
               <el-descriptions-item label="存储提供方">{{ selectedFile.storageProvider }}</el-descriptions-item>
               <el-descriptions-item label="文件位置提示">{{ filePathHint(selectedFile) }}</el-descriptions-item>
               <el-descriptions-item label="底层路径">
-                <template v-if="selectedFile.storagePath">
-                  <el-tag type="info" size="small">底层路径已隐藏，请使用平台受控预览或下载入口</el-tag>
-                </template>
-                <template v-else>
-                  <el-tag type="info" size="small">路径已隐藏，请使用平台受控预览或下载入口</el-tag>
-                </template>
+                <el-tag type="info" size="small">底层路径已隐藏，日常文件浏览与预览请前往项目协同</el-tag>
               </el-descriptions-item>
               <el-descriptions-item label="创建时间">{{ formatDate(selectedFile.createdAt) }}</el-descriptions-item>
               <el-descriptions-item label="更新时间">{{ formatDate(selectedFile.updatedAt) }}</el-descriptions-item>
@@ -972,19 +539,17 @@
 
           <section class="asset-detail-actions">
             <el-button type="primary" @click="openMetadataDialog(selectedFile)">人工治理</el-button>
-            <el-button :icon="View" :loading="previewLoading" @click="openPreview(selectedFile)">查看预览状态</el-button>
             <el-button
-              type="success"
-              :disabled="!selectedFile"
-              :loading="accessActionLoading === 'PREVIEW'"
-              @click="selectedFile && openFileAccess('PREVIEW', selectedFile.fileId)"
+              :disabled="!project?.canEnterCollaboration"
+              :loading="collaborationLaunching"
+              @click="openProjectCollaboration"
             >
-              打开预览
+              前往协同查看
             </el-button>
             <el-button
-              :disabled="!currentPreview?.downloadAllowed"
+              :disabled="!selectedFile"
               :loading="accessActionLoading === 'DOWNLOAD'"
-              @click="selectedFile && openFileAccess('DOWNLOAD', selectedFile.fileId)"
+              @click="selectedFile && downloadSelectedFile(selectedFile.fileId)"
             >
               下载文件
             </el-button>
@@ -992,68 +557,6 @@
         </div>
       </section>
     </Teleport>
-
-    <el-dialog v-model="previewDialogVisible" title="文件预览状态" width="640px">
-      <div v-loading="previewLoading" class="preview-dialog-body">
-        <template v-if="selectedPreview">
-          <div class="preview-state-panel">
-            <el-tag :type="previewRiskTagType(selectedPreview)" size="large">
-              {{ previewStatusLabel(selectedPreview) }}
-            </el-tag>
-            <div>
-              <strong>{{ selectedPreview.fileName }}</strong>
-              <span>{{ selectedPreview.projectCode }} {{ selectedPreview.projectName }}</span>
-            </div>
-          </div>
-          <el-alert
-            title="当前仅提供受控预览入口和转换状态判断，不读取文件正文，也不执行真实模型轻量化或 Office/CAD 转换。"
-            type="info"
-            show-icon
-            :closable="false"
-          />
-          <el-descriptions class="preview-descriptions" :column="1" border size="small">
-            <el-descriptions-item label="平台文件ID">{{ selectedPreview.fileId }}</el-descriptions-item>
-            <el-descriptions-item label="文件类型">{{ selectedPreview.fileKind }} {{ selectedPreview.fileExt }}</el-descriptions-item>
-            <el-descriptions-item label="预览方式">{{ previewModeLabel(selectedPreview) }}</el-descriptions-item>
-            <el-descriptions-item label="转换状态">{{ conversionStatusLabel(selectedPreview) }}</el-descriptions-item>
-            <el-descriptions-item label="是否可直接预览">
-              {{ previewOnlineStateText(selectedPreview) }}
-            </el-descriptions-item>
-            <el-descriptions-item label="访问权限">{{ selectedPreview.accessPolicyMessage }}</el-descriptions-item>
-            <el-descriptions-item label="业务提示">{{ previewActionHint(selectedPreview) }}</el-descriptions-item>
-            <el-descriptions-item label="策略说明">{{ selectedPreview.message }}</el-descriptions-item>
-            <el-descriptions-item label="可用动作">
-              <el-tag
-                v-for="action in selectedPreview.supportedActions"
-                :key="action"
-                class="quality-flag"
-                size="small"
-              >
-                {{ previewActionLabel(action) }}
-              </el-tag>
-            </el-descriptions-item>
-          </el-descriptions>
-          <div class="preview-actions">
-            <el-button
-              type="primary"
-              :disabled="!canOpenPreview(selectedPreview)"
-              :loading="accessActionLoading === 'PREVIEW'"
-              @click="openFileAccess('PREVIEW', selectedPreview.fileId)"
-            >
-              打开预览
-            </el-button>
-            <el-button
-              :disabled="!selectedPreview.downloadAllowed"
-              :loading="accessActionLoading === 'DOWNLOAD'"
-              @click="openFileAccess('DOWNLOAD', selectedPreview.fileId)"
-            >
-              下载文件
-            </el-button>
-          </div>
-        </template>
-        <el-empty v-else description="请选择文件查看预览状态" :image-size="56" />
-      </div>
-    </el-dialog>
 
     <el-dialog v-model="checksumJobDialogVisible" title="checksum 后台任务" width="680px" @closed="stopChecksumJobPolling">
       <div v-loading="checksumJobLoading" class="job-dialog-body">
@@ -1282,7 +785,7 @@ import FileScanIndicator from '@/modules/data-steward/components/FileScanIndicat
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Close, EditPen, Refresh, Star, StarFilled, View } from '@element-plus/icons-vue';
+import { Close, EditPen, Refresh, Star, StarFilled } from '@element-plus/icons-vue';
 
 import {
   createAcceleratedDownloadTicket,
@@ -1299,10 +802,7 @@ import {
   fetchProjectBusinessProfile,
   fetchCatalogFiles,
   fetchFileAsset,
-  fetchFilePreview,
-  fetchPreviewArtifacts,
   fetchFileDownloadStrategy,
-  preparePreviewArtifact,
   createFileAccessTicket,
   retryAssetJob,
   setAssetProjectFavorite,
@@ -1320,7 +820,6 @@ import {
   type CatalogFile,
   type FileAsset,
   type FileAccessTicket,
-  type FilePreview,
   type ProjectContractProfile,
   type ProjectBusinessProfile,
   type ProjectBusinessProfilePayload
@@ -1329,35 +828,11 @@ import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration
 import { projectProgressLabel, projectProgressValue } from '../utils/projectManagementProgress';
 import ProjectContractPanel from '@/modules/data-steward/components/ProjectContractPanel.vue';
 import ProjectFileIngestionStatus from '@/modules/data-steward/components/ProjectFileIngestionStatus.vue';
-import WorkspaceBoundaryStrip from '@/modules/core/components/workspace/WorkspaceBoundaryStrip.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
-import FileOwnershipTreePanel from '@/modules/data-steward/components/FileOwnershipTreePanel.vue';
 import { useAuthStore } from '@/stores/auth';
-import {
-  FilePreviewSessionCache,
-  previewSourceIdentity
-} from '@/modules/core/utils/filePreviewSessionCache';
-import {
-  conversionStatusLabel,
-  previewActionHint,
-  previewActionLabel,
-  previewModeLabel,
-  previewOnlineStateText,
-  previewRiskTagType,
-  previewStatusLabel
-} from '@/modules/data-steward/utils/previewStatus';
 import { launchControlledDownload } from '@/modules/data-steward/utils/fileDownloadLauncher';
-import { fetchInitializationStatus, type InitializationStatus } from '@/modules/master-data/api/masterData';
-import {
-  createFileLightweightJob,
-  fetchGlandarModelFiles,
-  type GlandarModelFile
-} from '@/modules/visualization/api/visualization';
-import { resolveProjectGovernanceMode } from '@/modules/data-steward/utils/projectGovernanceMode';
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
-
-const ACCELERATED_DOWNLOAD_THRESHOLD_BYTES = 50 * 1024 * 1024;
 
 const route = useRoute();
 const router = useRouter();
@@ -1382,35 +857,7 @@ const qualityOverview = ref<AssetQualityOverview | null>(null);
 const scanTasks = ref<AssetScanTask[]>([]);
 const pathMappings = ref<AssetPathMapping[]>([]);
 const disciplineOptions = ref<AssetDiscipline[]>([]);
-const initializationStatus = ref<InitializationStatus | null>(null);
 const recentFiles = ref<CatalogFile[]>([]);
-const fileInspector = ref<CatalogFile | null>(null);
-const fileInspectorOpenSeed = ref(0);
-const fileInspectorPosition = reactive({
-  left: 0,
-  top: 0,
-  originX: 24,
-  originY: 24
-});
-const fileInspectorDimensions = reactive({
-  width: 560,
-  minHeight: 560
-});
-const fileInspectorDrag = reactive({
-  active: false,
-  startX: 0,
-  startY: 0,
-  startLeft: 0,
-  startTop: 0
-});
-const inspectorPreview = ref<FilePreview | null>(null);
-const inspectorPreviewTicket = ref<FileAccessTicket | null>(null);
-const inspectorPreviewObjectUrl = ref('');
-const inspectorPreviewLoading = ref(false);
-const inspectorPreviewError = ref('');
-const inspectorPreviewCache = new FilePreviewSessionCache<FilePreview, FileAccessTicket>(8, objectUrl => {
-  if (objectUrl && typeof URL !== 'undefined') URL.revokeObjectURL(objectUrl);
-});
 const qualityFiles = ref<CatalogFile[]>([]);
 const qualityFilesLoading = ref(false);
 const qualityFilesPage = reactive({
@@ -1418,18 +865,12 @@ const qualityFilesPage = reactive({
   pageSize: 20,
   total: 0
 });
-const glandarModelFiles = ref<GlandarModelFile[]>([]);
-const selectedBimModelFileId = ref<number | null>(null);
-const lightweightSubmittingFileId = ref<number | null>(null);
 const detailDrawerVisible = ref(false);
 const selectedFile = ref<FileAsset | null>(null);
 const metadataDialogVisible = ref(false);
 const metadataSaving = ref(false);
 const batchChecksumCreating = ref(false);
-const previewDialogVisible = ref(false);
-const previewLoading = ref(false);
-const accessActionLoading = ref<'PREVIEW' | 'DOWNLOAD' | null>(null);
-const selectedPreview = ref<FilePreview | null>(null);
+const accessActionLoading = ref<'DOWNLOAD' | null>(null);
 const checksumJobDialogVisible = ref(false);
 const checksumJobLoading = ref(false);
 const checksumJobRetrying = ref(false);
@@ -1439,11 +880,7 @@ const checksumJobsExpanded = ref(false);
 const checksumJobFileMap = ref<Record<number, FileAsset>>({});
 const selectedChecksumJob = ref<AssetJob | null>(null);
 const selectedChecksumJobFile = ref<FileAsset | null>(null);
-const fileBrowserRefreshKey = ref(0);
-const ownershipFocusNodePath = ref('');
 let pageLoadRequestId = 0;
-let previewRequestId = 0;
-let inspectorPreviewRequestId = 0;
 let checksumJobRequestId = 0;
 let checksumJobsRequestId = 0;
 let qualityFilesRequestId = 0;
@@ -1480,7 +917,7 @@ const metadataFileKindOptions = [
   { label: '归档包', value: 'ARCHIVE' },
   { label: '其他', value: 'OTHER' }
 ];
-const assetTabs = new Set(['progress', 'intake', 'settings', 'dashboard', 'overview', 'contract', 'ownership', 'master-data', 'files', 'delivery', 'bim', 'archive', 'scans', 'mappings']);
+const assetTabs = new Set(['progress', 'intake', 'settings', 'dashboard', 'overview', 'contract', 'files', 'scans', 'mappings']);
 type ProjectWorkspaceTab = {
   key: string;
   label: string;
@@ -1490,37 +927,12 @@ type ProjectWorkspaceTab = {
 };
 type WorkspaceMetricTone = 'default' | 'accent' | 'success' | 'warning' | 'danger';
 type WorkspaceMetric = { label: string; value: string; helper: string; tone: WorkspaceMetricTone };
-type FileWorkspaceSubtabKey = 'all' | 'quality';
-type MasterDataWorkspaceSubtabKey = 'tree' | 'onboarding' | 'sections' | 'node-types' | 'standard';
-type BimModelRow = {
-  key: string;
-  fileId: number | null;
-  name: string;
-  version: string;
-  status: string;
-  tag: 'success' | 'warning' | 'info' | 'primary' | 'danger';
-  action: string;
-  supported: boolean;
-  viewerAvailable: boolean;
-  latestJobId: string | null;
-  relativePathHint: string | null;
-  fileName: string;
-  sizeBytes: number;
-  empty?: boolean;
-};
 const projectWorkspaceTabs: ProjectWorkspaceTab[] = [
   { key: 'dashboard', label: '总览与属性', tab: 'dashboard' },
   { key: 'progress', label: '项目进度', tab: 'progress' },
   { key: 'files', label: '文件治理', tab: 'files' },
   { key: 'intake', label: '接入与同步', tab: 'intake' },
   { key: 'settings', label: '成员与设置', tab: 'settings' }
-];
-const masterDataWorkspaceSubtabs: Array<{ key: MasterDataWorkspaceSubtabKey; label: string }> = [
-  { key: 'tree', label: '工程树' },
-  { key: 'onboarding', label: '接入向导' },
-  { key: 'sections', label: '部位树' },
-  { key: 'node-types', label: '节点类型' },
-  { key: 'standard', label: '交付物标准' }
 ];
 const currentUserProject = computed(() =>
   authStore.currentUser?.projects.find((item) => item.id === projectId.value) ?? null
@@ -1587,36 +999,11 @@ const projectPrimaryStatusTag = computed(() => {
   return 'info';
 });
 const workspaceViewKey = computed(() => normalizeWorkspaceTab(activeTab.value));
-const activeWorkspaceTabKey = computed(() => ['master-data', 'archive'].includes(workspaceViewKey.value) ? 'settings' : workspaceViewKey.value === 'contract' ? 'dashboard' : workspaceViewKey.value === 'delivery' ? 'progress' : workspaceViewKey.value);
-const activeFileSubtabKey = computed<FileWorkspaceSubtabKey>(() => 'quality');
-const masterDataReady = computed(() =>
-  Boolean(initializationStatus.value?.ready || initializationStatus.value?.standardStatus?.deliverableStandardReady)
-);
-const masterDataSectionReady = computed(() => initializationStatus.value?.standardStatus?.hasSectionTree === true);
-const masterDataNodeTypesReady = computed(() => initializationStatus.value?.standardStatus?.hasNodeTypes === true
-  && initializationStatus.value.standardStatus.nodeTypesLocked === true);
-const projectGovernanceMode = computed(() =>
-  resolveProjectGovernanceMode(project.value, Number(statistics.value?.fileCount ?? 0))
-);
-const legacyProjectMode = computed(() => projectGovernanceMode.value === 'LEGACY_ASSET_ONLY');
-const masterDataStatusTag = computed(() => {
-  if (legacyProjectMode.value) return 'info';
-  return masterDataReady.value ? 'success' : 'warning';
-});
-const masterDataStatusLabel = computed(() => {
-  if (legacyProjectMode.value) return '历史项目';
-  return masterDataReady.value ? '工程主数据已就绪' : '工程主数据待确认';
-});
+const activeWorkspaceTabKey = computed(() => workspaceViewKey.value === 'contract' ? 'dashboard' : workspaceViewKey.value);
 const visibleProjectWorkspaceTabs = computed(() => projectWorkspaceTabs);
-const projectRootLabel = computed(() => project.value?.name ?? `项目 ${projectId.value}`);
 const detailTitle = computed(() => selectedFile.value ? `${selectedFile.value.fileName} - 文件详情` : '文件详情');
-const currentPreview = computed(() => {
-  if (!selectedFile.value || selectedPreview.value?.fileId !== selectedFile.value.fileId) return null;
-  return selectedPreview.value;
-});
 const catalogInitialQualityIssue = computed(() => queryString(route.query.qualityIssue) ?? 'ALL');
 const activeQualityIssue = computed(() => {
-  if (activeFileSubtabKey.value !== 'quality') return 'ALL';
   const issue = queryString(route.query.qualityIssue);
   if (!issue || issue === 'ALL') return 'ANY_QUALITY_ISSUE';
   return issue;
@@ -1624,67 +1011,6 @@ const activeQualityIssue = computed(() => {
 const activeQualityIssueLabel = computed(() => {
   if (activeQualityIssue.value === 'ANY_QUALITY_ISSUE') return '全部质量异常';
   return qualityFlagLabel(activeQualityIssue.value);
-});
-const fileInspectorKey = computed(() => {
-  if (!fileInspector.value) return 'file-inspector-empty';
-  return `${fileInspector.value.fileId ?? fileInspector.value.fileName}-${fileInspectorOpenSeed.value}`;
-});
-const fileInspectorStyle = computed(() => {
-  return {
-    left: `${fileInspectorPosition.left}px`,
-    top: `${fileInspectorPosition.top}px`,
-    width: `${fileInspectorDimensions.width}px`,
-    minHeight: `${fileInspectorDimensions.minHeight}px`,
-    '--inspector-origin-x': `${fileInspectorPosition.originX}px`,
-    '--inspector-origin-y': `${fileInspectorPosition.originY}px`
-  };
-});
-const inspectorFileExt = computed(() => normalizeFileExt(fileInspector.value?.fileExt || fileInspector.value?.fileName || ''));
-const inspectorPreviewUrl = computed(() => inspectorPreviewTicket.value?.accessUrl ?? '');
-const inspectorPreviewEmbedUrl = computed(() => inspectorPreviewObjectUrl.value || inspectorPreviewUrl.value);
-const inspectorPdfPreviewUrl = computed(() => inspectorPreviewEmbedUrl.value ? `${inspectorPreviewEmbedUrl.value}#toolbar=0&navpanes=0&scrollbar=0&page=1&view=FitH` : '');
-const isInspectorPdfPreview = computed(() => inspectorFileExt.value === 'pdf');
-const isInspectorImagePreview = computed(() => ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(inspectorFileExt.value));
-const inspectorPreviewThumbnailLabel = computed(() => {
-  if (!fileInspector.value?.fileId) return '未登记';
-  if (inspectorPreviewError.value) return '不可预览';
-  if (inspectorFileExt.value) return inspectorFileExt.value.toUpperCase();
-  return fileKindLabel(fileInspector.value?.fileKind);
-});
-const inspectorPreviewThumbnailHint = computed(() => {
-  if (!fileInspector.value?.fileId) return '无缩略图';
-  if (inspectorPreviewError.value) return inspectorPreviewErrorHint.value;
-  if (['dwg', 'dxf'].includes(inspectorFileExt.value)) return '待图纸解析';
-  if (['rvt', 'ifc', 'nwd', 'nwc', 'glb', 'gltf'].includes(inspectorFileExt.value)) return '进入 Viewer';
-  if (['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(inspectorFileExt.value)) return '待转换预览';
-  if (['7z', 'zip', 'rar', 'tar', 'gz'].includes(inspectorFileExt.value)) return '归档包';
-  return '暂无缩略图';
-});
-const inspectorPreviewErrorHint = computed(() => {
-  const message = inspectorPreviewError.value;
-  if (!message) return '';
-  if (message.includes('对象存储') || message.includes('对象副本') || message.includes('文件不存在或不可读取')) {
-    return '对象副本或源文件不可读';
-  }
-  if (message.includes('权限')) return '当前账号无预览权限';
-  return '预览准备失败';
-});
-const inspectorPreviewSummary = computed(() => {
-  if (inspectorPreviewEmbedUrl.value && (isInspectorImagePreview.value || isInspectorPdfPreview.value)) return '已生成受控缩略预览';
-  if (!fileInspector.value?.fileId) return '未登记文件，无法生成缩略预览';
-  if (inspectorPreviewError.value) return inspectorPreviewError.value;
-  if (['dwg', 'dxf'].includes(inspectorFileExt.value)) return 'DWG 解析接入后将在此显示图纸缩略图';
-  if (['rvt', 'ifc', 'nwd', 'nwc', 'glb', 'gltf'].includes(inspectorFileExt.value)) return '模型文件通过 BIM Viewer 查看';
-  if (['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(inspectorFileExt.value)) return 'Office 转换产物接入后将在此显示缩略预览';
-  return '当前格式暂无缩略图';
-});
-const fileInspectorDisplayPath = computed(() => {
-  const file = fileInspector.value;
-  if (!file) return '-';
-  const raw = file.logicalPath || file.ownershipNodePath || '';
-  const safe = safePathText(raw);
-  if (safe && safe !== '-') return safe;
-  return `${file.projectName || file.projectCode || '当前项目'} / ${file.fileName}`;
 });
 const checksumJobTargetLabel = computed(() => {
   const file = selectedChecksumJobFile.value;
@@ -1723,141 +1049,12 @@ const documentFileCount = computed(() => {
     .filter((item) => kinds.has(item.fileKind))
     .reduce((sum, item) => sum + Number(item.fileCount ?? 0), 0);
 });
-const masterDataCompletion = computed(() => {
-  const checks = [
-    masterDataSectionReady.value,
-    masterDataNodeTypesReady.value,
-    Boolean(initializationStatus.value?.standardStatus?.deliverableStandardReady),
-    masterDataReady.value
-  ];
-  const done = checks.filter(Boolean).length;
-  return Math.round((done / checks.length) * 100);
-});
-const workflowStepCards = computed(() => {
-  if (legacyProjectMode.value) {
-    return [
-      {
-        key: 'files',
-        index: '1',
-        title: '文件',
-        status: Number(statistics.value?.fileCount ?? 0) > 0 ? '已登记' : '待登记',
-        done: Number(statistics.value?.fileCount ?? 0) > 0,
-        current: Number(statistics.value?.fileCount ?? 0) === 0,
-        locked: false
-      },
-      {
-        key: 'bim',
-        index: '2',
-        title: 'BIM',
-        status: bimReady.value ? '可查看' : '待轻量化',
-        done: bimReady.value,
-        current: Number(statistics.value?.modelFileCount ?? 0) > 0 && !bimReady.value,
-        locked: Number(statistics.value?.modelFileCount ?? 0) === 0
-      },
-      {
-        key: 'quality',
-        index: '3',
-        title: '治理',
-        status: riskSignalCount.value > 0 ? '待处理' : '稳定',
-        done: riskSignalCount.value === 0,
-        current: riskSignalCount.value > 0,
-        locked: false
-      }
-    ];
-  }
-  return [
-    {
-      key: 'assets',
-      index: '1',
-      title: '资产接入',
-      status: Number(statistics.value?.fileCount ?? 0) > 0 ? '已完成' : '待登记',
-      done: Number(statistics.value?.fileCount ?? 0) > 0,
-      current: Number(statistics.value?.fileCount ?? 0) === 0,
-      locked: false
-    },
-    {
-      key: 'master-data',
-      index: '2',
-      title: '工程主数据',
-      status: masterDataReady.value ? '已就绪' : '进行中',
-      done: masterDataReady.value,
-      current: Number(statistics.value?.fileCount ?? 0) > 0 && !masterDataReady.value,
-      locked: Number(statistics.value?.fileCount ?? 0) === 0
-    },
-    {
-      key: 'delivery',
-      index: '3',
-      title: '交付闭环',
-      status: masterDataReady.value ? '可进入' : '待主数据',
-      done: false,
-      current: masterDataReady.value,
-      locked: !masterDataReady.value
-    },
-    {
-      key: 'bim',
-      index: '4',
-      title: 'BIM 协同',
-      status: bimReady.value ? 'READY' : '待接入',
-      done: bimReady.value,
-      current: false,
-      locked: Number(statistics.value?.modelFileCount ?? 0) === 0
-    },
-    {
-      key: 'archive',
-      index: '5',
-      title: '档案目录',
-      status: '草案',
-      done: false,
-      current: false,
-      locked: !masterDataReady.value
-    }
-  ];
-});
-type WorkflowStepCard = (typeof workflowStepCards)['value'][number];
-
-function workflowStepState(item: WorkflowStepCard) {
-  if (item.current) return 'current';
-  if (item.done) return 'done';
-  if (item.locked) return 'locked';
-  return 'pending';
-}
-
-const activeWorkflowStep = computed(() => (
-  workflowStepCards.value.find((item) => item.current)
-  ?? [...workflowStepCards.value].reverse().find((item) => item.done)
-  ?? workflowStepCards.value[0]
-));
-
 const projectSnapshotTiles = computed(() => [
   { label: '登记文件', value: statistics.value ? formatCount(statistics.value.fileCount) : '待加载', helper: formatBytes(statistics.value?.totalSizeBytes) },
   { label: '已对象化', value: storageInventory.value ? formatCount(storageInventory.value.objectStoredFiles) : '待加载', helper: '按存储核验结果统计' },
   { label: '治理问题', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '进入文件治理查看' },
   { label: '项目成员', value: formatCount(businessSummary.value.membersSummary.memberCount), helper: '仅成员可访问项目' }
 ]);
-
-function openWorkflowStep(item: WorkflowStepCard) {
-  if (item.key === 'assets' || item.key === 'files') {
-    openWorkspaceTab({ key: 'files', label: '文件管理', tab: 'files' });
-    return;
-  }
-  if (item.key === 'quality') {
-    openFileWorkspaceSubtab('quality');
-    return;
-  }
-  if (item.key === 'master-data') {
-    openWorkspaceTab({ key: 'master-data', label: '工程主数据', tab: 'master-data' });
-    return;
-  }
-  if (item.key === 'delivery') {
-    openWorkspaceTab({ key: 'delivery', label: '交付闭环', tab: 'delivery' });
-    return;
-  }
-  if (item.key === 'bim') {
-    openWorkspaceTab({ key: 'bim', label: 'BIM 协同', tab: 'bim' });
-    return;
-  }
-  openWorkspaceTab({ key: 'archive', label: '档案目录', tab: 'archive' });
-}
 
 const overviewActionCards = computed<ProjectWorkspaceTab[]>(() => [
   { key: 'files', label: '文件治理', value: qualityOverview.value ? formatCount(riskSignalCount.value) : '待加载', helper: '查看需要处理的问题', tab: 'files' },
@@ -1878,232 +1075,6 @@ const nextActionHeadline = computed(() => riskSignalCount.value > 0 ? '查看待
 const nextActionHelper = computed(() => '接入、同步和治理在这里管理，日常文件使用请进入项目协同。');
 const nextActionButtonText = computed(() => riskSignalCount.value > 0 ? '查看问题' : '查看接入进度');
 const healthDetailTab = computed<ProjectWorkspaceTab>(() => ({ key: 'files', label: '文件治理', tab: 'files' }));
-const masterDataSteps = computed(() => [
-  {
-    index: '1',
-    title: '确认部位树',
-    status: masterDataSectionReady.value ? '已完成' : '待确认',
-    done: masterDataSectionReady.value,
-    current: !masterDataSectionReady.value
-  },
-  {
-    index: '2',
-    title: '锁定节点类型',
-    status: masterDataNodeTypesReady.value ? '已锁定' : '待确认',
-    done: masterDataNodeTypesReady.value,
-    current: masterDataSectionReady.value && !masterDataNodeTypesReady.value
-  },
-  {
-    index: '3',
-    title: '配置交付物标准',
-    status: initializationStatus.value?.standardStatus?.deliverableStandardReady ? '已配置' : '待配置',
-    done: Boolean(initializationStatus.value?.standardStatus?.deliverableStandardReady),
-    current: masterDataNodeTypesReady.value && !initializationStatus.value?.standardStatus?.deliverableStandardReady
-  },
-  {
-    index: '4',
-    title: '生成规则草案',
-    status: masterDataReady.value ? '可用于交付' : '待生成',
-    done: masterDataReady.value,
-    current: false
-  }
-]);
-const masterDataBlockers = computed<ProjectWorkspaceTab[]>(() => [
-  {
-    key: 'master-data',
-    label: '部位树缺失',
-    value: masterDataSectionReady.value ? '0' : '需确认',
-    helper: '影响文件归属和应交目标',
-    tab: 'master-data'
-  },
-  {
-    key: 'master-data',
-    label: '节点类型待确认',
-    value: masterDataNodeTypesReady.value ? '0' : '需锁定',
-    helper: '影响节点属性和编码规则',
-    tab: 'master-data'
-  },
-  {
-    key: 'master-data',
-    label: '交付标准待配置',
-    value: initializationStatus.value?.standardStatus?.deliverableStandardReady ? '0' : '需配置',
-    helper: '影响文档/图纸缺失项',
-    tab: 'master-data'
-  }
-]);
-const deliveryStateSummary = computed<WorkspaceMetric[]>(() => [
-  { label: '待补交', value: '待核验', helper: '需选择文件', tone: masterDataReady.value ? 'warning' : 'default' },
-  { label: '待审核', value: formatCount(qualityOverview.value?.pendingReviewCount), helper: '人工确认', tone: Number(qualityOverview.value?.pendingReviewCount ?? 0) > 0 ? 'warning' : 'default' },
-  { label: '已整改', value: masterDataReady.value ? formatCount(Math.max(0, recentEvents.value.length)) : '-', helper: '闭环记录', tone: 'success' },
-  { label: '预检查', value: masterDataReady.value ? 'dry-run' : '待主数据', helper: '只读检查', tone: 'accent' }
-]);
-const deliveryRows = computed(() => [
-  { name: '文档交付清单', type: '文档', status: masterDataReady.value ? '可检查' : '待主数据', tag: masterDataReady.value ? 'success' : 'warning', action: '选择文件补交或导出预检查' },
-  { name: '图纸交付清单', type: '图纸', status: masterDataReady.value ? '可检查' : '待主数据', tag: masterDataReady.value ? 'success' : 'warning', action: '检查缺失项和审核状态' },
-  { name: '整改闭环', type: '审核', status: riskSignalCount.value > 0 ? '需关注' : '稳定', tag: riskSignalCount.value > 0 ? 'warning' : 'success', action: '查看驳回和整改记录' },
-  { name: '交付包草案', type: '归档', status: 'dry-run', tag: 'info', action: '只读预检查，不生成文件包' }
-]);
-const deliveryReviewSteps = computed(() => [
-  { label: '提交交付', helper: masterDataReady.value ? '可从文档/图纸交付页提交' : '等待主数据', active: masterDataReady.value },
-  { label: '专业审核', helper: `${formatCount(qualityOverview.value?.pendingReviewCount)} 项待确认`, active: Number(qualityOverview.value?.pendingReviewCount ?? 0) > 0 },
-  { label: '项目复核', helper: '由项目负责人确认', active: false },
-  { label: '归档入库', helper: '交付包草案通过后进入', active: false }
-]);
-const deliveryNextAction = computed(() =>
-  masterDataReady.value ? '查看待补交清单并提交审核' : '请先完成工程主数据确认'
-);
-const glandarReadyModels = computed(() =>
-  glandarModelFiles.value.filter((item) => item.viewerAvailable && Boolean(item.latestJobId))
-);
-const activeGlandarModel = computed(() => glandarReadyModels.value[0] ?? null);
-const activeGlandarFrameUrl = computed(() => {
-  const item = activeGlandarModel.value;
-  if (!item?.latestJobId) return '';
-  const query = new URLSearchParams({
-    projectId: String(projectId.value),
-    jobId: item.latestJobId,
-    fileName: item.fileName,
-    modelFileId: String(item.fileId),
-    embedded: '1',
-    theme: 'light'
-  });
-  return `/visualization/glandar-viewer-embed?${query.toString()}`;
-});
-const catalogModelCount = computed(() => Number(statistics.value?.modelFileCount ?? 0));
-const glandarModelCount = computed(() => glandarModelFiles.value.length);
-const bimReady = computed(() => catalogModelCount.value > 0 || glandarModelCount.value > 0);
-const glandarProcessingCount = computed(() =>
-  glandarModelFiles.value.filter((item) => {
-    const status = `${item.lightweightStatus || item.taskStatus || ''}`.toUpperCase();
-    return ['PENDING', 'RUNNING', 'PROCESSING', 'SUBMITTED'].some((keyword) => status.includes(keyword));
-  }).length
-);
-const glandarFailedCount = computed(() =>
-  glandarModelFiles.value.filter((item) => {
-    const status = `${item.lightweightStatus || item.taskStatus || ''}`.toUpperCase();
-    return Boolean(item.failureReason) || status.includes('FAIL') || status.includes('ERROR');
-  }).length
-);
-const bimViewerStatusText = computed(() => {
-  if (activeGlandarModel.value) return 'Viewer 可用';
-  if (glandarModelCount.value > 0) return '待轻量化';
-  if (catalogModelCount.value > 0) return '模型已登记';
-  return '待接入';
-});
-const bimViewerTagType = computed(() => {
-  if (activeGlandarModel.value) return 'success';
-  if (glandarModelCount.value > 0 || catalogModelCount.value > 0) return 'warning';
-  return 'info';
-});
-const bimViewerHint = computed(() => {
-  const model = activeGlandarModel.value;
-  if (model) return `已接入葛兰岱尔轻量化 Viewer，当前嵌入展示：${model.fileName}。`;
-  if (glandarModelCount.value > 0) return '已读取葛兰岱尔模型清单，但当前没有可打开的轻量化产物；页面不会自动启动转换。';
-  if (catalogModelCount.value > 0) return '资产目录中已有模型文件，但尚未同步到葛兰岱尔轻量化清单；请从可视化模块查看任务状态。';
-  return '当前项目暂未发现模型文件，BIM 协同不会触发模型解析或读取文件正文。';
-});
-const bimEmptyTitle = computed(() =>
-  glandarModelCount.value > 0 ? '暂无可嵌入轻量化 Viewer' : '暂无模型预览内容'
-);
-const bimEmptyDescription = computed(() => {
-  if (glandarModelCount.value > 0) return '已有模型清单，但缺少 viewerAvailable=true 且带 latestJobId 的轻量化结果。';
-  if (catalogModelCount.value > 0) return '模型只在资产目录中登记，还没有可预览的葛兰岱尔轻量化产物。';
-  return '登记模型文件并完成受控轻量化后，这里会显示模型预览。';
-});
-const bimKpiCards = computed<WorkspaceMetric[]>(() => [
-  {
-    label: '模型数量',
-    value: formatCount(Math.max(catalogModelCount.value, glandarModelCount.value)),
-    helper: glandarModelCount.value > 0 ? '来自葛兰岱尔模型清单' : '来自资产目录登记',
-    tone: 'accent'
-  },
-  {
-    label: '可预览模型',
-    value: formatCount(glandarReadyModels.value.length),
-    helper: activeGlandarModel.value ? '已生成 Viewer 入口' : '等待轻量化产物',
-    tone: activeGlandarModel.value ? 'success' : 'default'
-  },
-  {
-    label: '处理中 / 失败',
-    value: `${formatCount(glandarProcessingCount.value)} / ${formatCount(glandarFailedCount.value)}`,
-    helper: '只读同步任务状态，不启动转换',
-    tone: glandarFailedCount.value > 0 ? 'warning' : 'accent'
-  },
-  { label: '问题票据', value: formatCount(riskSignalCount.value), helper: '来自文件治理和协同提醒', tone: riskSignalCount.value > 0 ? 'warning' : 'success' }
-]);
-const bimModelRows = computed<BimModelRow[]>(() => {
-  if (glandarModelFiles.value.length) {
-    return glandarModelFiles.value.slice(0, 6).map((item) => ({
-      key: `glandar-${item.fileId}`,
-      fileId: item.fileId,
-      name: item.fileName,
-      version: `${(item.extension || item.fileKind || 'MODEL').toUpperCase()} · ${formatBytes(item.sizeBytes)}`,
-      status: item.statusLabel || (item.viewerAvailable ? '可预览' : item.supported ? '待轻量化' : '不支持'),
-      tag: item.viewerAvailable ? 'success' : item.supported ? 'warning' : 'info',
-      action: item.actionHint || item.unsupportedReason || item.failureReason || item.relativePathHint || '双击定位到文件管理',
-      supported: item.supported,
-      viewerAvailable: item.viewerAvailable,
-      latestJobId: item.latestJobId,
-      relativePathHint: item.relativePathHint,
-      fileName: item.fileName,
-      sizeBytes: Number(item.sizeBytes ?? 0)
-    }));
-  }
-  const rows = recentFiles.value.filter((item) => item.fileKind === 'MODEL').slice(0, 4);
-  if (rows.length) {
-    return rows.map((item) => ({
-      key: `catalog-${item.fileId ?? item.fileName}`,
-      fileId: item.fileId ?? null,
-      name: item.fileName,
-      version: item.version || fileKindLabel(item.fileKind),
-      status: '目录级登记',
-      tag: 'info',
-      action: '双击定位到文件管理',
-      supported: false,
-      viewerAvailable: false,
-      latestJobId: null,
-      relativePathHint: item.logicalPath ?? null,
-      fileName: item.fileName,
-      sizeBytes: Number(item.sizeBytes ?? 0)
-    }));
-  }
-  return [{
-    key: 'empty',
-    fileId: null,
-    name: '暂无模型文件',
-    version: '等待登记',
-    status: '待接入',
-    tag: 'info',
-    action: '不会触发模型解析',
-    supported: false,
-    viewerAvailable: false,
-    latestJobId: null,
-    relativePathHint: null,
-    fileName: '',
-    sizeBytes: 0,
-    empty: true
-  }];
-});
-const bimTaskRows = computed(() => [
-  {
-    name: 'Glandar Viewer 入口',
-    progress: activeGlandarModel.value?.fileName ?? '等待可用 latestJobId',
-    status: activeGlandarModel.value ? '可打开' : '不可打开',
-    tag: activeGlandarModel.value ? 'success' : 'info'
-  },
-  {
-    name: '轻量化状态同步',
-    progress: `${formatCount(glandarReadyModels.value.length)} 可预览 / ${formatCount(glandarModelCount.value)} 已同步`,
-    status: glandarModelCount.value > 0 ? '已接入' : '无清单',
-    tag: glandarModelCount.value > 0 ? 'success' : 'info'
-  },
-  { name: '协同问题同步', progress: `${formatCount(riskSignalCount.value)} 项提醒`, status: riskSignalCount.value > 0 ? '需关注' : '稳定', tag: riskSignalCount.value > 0 ? 'warning' : 'success' }
-]);
-const archiveSummaryRows = computed(() => [
-  { label: '交付包草案', value: masterDataReady.value ? '可预检查' : '待主数据', helper: '草案只表达目录和清单，不生成真实包。' },
-  { label: '档案目录', value: formatCount(documentFileCount.value), helper: '来自已登记文档、图纸和归档类文件。' },
-  { label: '清单导出', value: 'dry-run', helper: '仅导出清单或预检查结果，不复制 NAS 文件。' }
-]);
 
 watch(
   () => route.params.projectId,
@@ -2116,18 +1087,16 @@ watch(
 );
 
 watch(
-  () => [route.query.qualityIssue, route.query.fileView, route.query.tab, route.query.ownershipNode],
+  () => [route.query.qualityIssue, route.query.tab],
   () => {
     syncWorkspaceRouteState();
   }
 );
 
 watch(
-  () => [projectId.value, activeFileSubtabKey.value, activeQualityIssue.value, qualityFilesPage.page, qualityFilesPage.pageSize],
+  () => [projectId.value, activeQualityIssue.value, qualityFilesPage.page, qualityFilesPage.pageSize],
   () => {
-    if (activeFileSubtabKey.value === 'quality') {
-      void loadQualityFiles();
-    }
+    void loadQualityFiles();
   },
   { immediate: true }
 );
@@ -2135,14 +1104,9 @@ watch(
 onUnmounted(() => {
   pageLoadRequestId += 1;
   qualityFilesRequestId += 1;
-  previewRequestId += 1;
-  inspectorPreviewRequestId += 1;
   checksumJobRequestId += 1;
   checksumJobsRequestId += 1;
   stopChecksumJobPolling();
-  stopFileInspectorDrag();
-  unbindFileInspectorOutsideClose();
-  inspectorPreviewCache.clear();
 });
 
 async function loadPage() {
@@ -2198,7 +1162,6 @@ function syncWorkspaceRouteState() {
   if (nextTab && assetTabs.has(nextTab)) {
     activeTab.value = normalizeWorkspaceTab(nextTab);
   }
-  ownershipFocusNodePath.value = queryString(route.query.ownershipNode) ?? '';
   if (catalogInitialQualityIssue.value && catalogInitialQualityIssue.value !== 'ALL') {
     activeTab.value = 'files';
   }
@@ -2218,35 +1181,31 @@ async function toggleProjectFavorite() {
 
 async function loadSupplementalProjectData(requestId: number, requestProjectId: number) {
   if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
-  const [scansResult, mappingsResult, glandarModelsResult] = await Promise.allSettled([
+  const [scansResult, mappingsResult] = await Promise.allSettled([
     fetchAssetScanTasks(),
-    fetchAssetPathMappings(requestProjectId),
-    fetchGlandarModelFiles(requestProjectId)
+    fetchAssetPathMappings(requestProjectId)
   ]);
   if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   scanTasks.value = scansResult.status === 'fulfilled' ? scansResult.value : [];
   pathMappings.value = mappingsResult.status === 'fulfilled' ? mappingsResult.value : [];
-  glandarModelFiles.value = glandarModelsResult.status === 'fulfilled' ? glandarModelsResult.value : [];
 }
 
 async function loadDeferredProjectData(requestId: number, requestProjectId: number) {
   if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
-  const [qualityResult, disciplinesResult, recentFilesResult, initStatusResult] = await Promise.allSettled([
+  const [qualityResult, disciplinesResult, recentFilesResult] = await Promise.allSettled([
     fetchAssetQualityOverview(requestProjectId),
     fetchAssetDisciplines(requestProjectId),
-    fetchCatalogFiles({ projectId: requestProjectId, page: 1, pageSize: 6 }),
-    fetchInitializationStatus(requestProjectId)
+    fetchCatalogFiles({ projectId: requestProjectId, page: 1, pageSize: 6 })
   ]);
   if (requestId !== pageLoadRequestId || requestProjectId !== projectId.value) return;
   qualityOverview.value = qualityResult.status === 'fulfilled' ? qualityResult.value : null;
   disciplineOptions.value = disciplinesResult.status === 'fulfilled' ? disciplinesResult.value : [];
   recentFiles.value = recentFilesResult.status === 'fulfilled' ? recentFilesResult.value.rows : [];
-  initializationStatus.value = initStatusResult.status === 'fulfilled' ? initStatusResult.value : null;
 }
 
 async function loadQualityFiles() {
   const requestProjectId = projectId.value;
-  if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0 || activeFileSubtabKey.value !== 'quality') return;
+  if (!Number.isSafeInteger(requestProjectId) || requestProjectId <= 0) return;
   const requestId = ++qualityFilesRequestId;
   qualityFilesLoading.value = true;
   try {
@@ -2279,11 +1238,8 @@ function handleQualityPageSizeChange() {
 function resetProjectData() {
   pageLoadRequestId += 1;
   qualityFilesRequestId += 1;
-  previewRequestId += 1;
-  inspectorPreviewRequestId += 1;
   checksumJobRequestId += 1;
   checksumJobsRequestId += 1;
-  inspectorPreviewCache.clear();
   project.value = null;
   businessProfile.value = null;
   businessProfileDialogVisible.value = false;
@@ -2293,320 +1249,37 @@ function resetProjectData() {
   scanTasks.value = [];
   pathMappings.value = [];
   disciplineOptions.value = [];
-  initializationStatus.value = null;
   recentFiles.value = [];
-  fileInspector.value = null;
   qualityFiles.value = [];
   qualityFilesPage.page = 1;
   qualityFilesPage.total = 0;
-  glandarModelFiles.value = [];
   selectedFile.value = null;
-  selectedPreview.value = null;
   selectedChecksumJob.value = null;
   selectedChecksumJobFile.value = null;
   checksumJobs.value = [];
   checksumJobsLoading.value = false;
   checksumJobFileMap.value = {};
   detailDrawerVisible.value = false;
-  previewDialogVisible.value = false;
   checksumJobDialogVisible.value = false;
   stopChecksumJobPolling();
-}
-
-function showFileInspector(file: CatalogFile, origin?: { clientX: number; clientY: number }) {
-  fileInspector.value = file;
-  resetInspectorPreview();
-  positionFileInspector(origin);
-  fileInspectorOpenSeed.value += 1;
-  bindFileInspectorOutsideClose();
-  void loadInspectorPreview(file);
-}
-
-function closeFileInspector() {
-  fileInspector.value = null;
-  resetInspectorPreview();
-  stopFileInspectorDrag();
-  unbindFileInspectorOutsideClose();
-}
-
-function handleFileWorkspacePointerDown(event: PointerEvent) {
-  if (!fileInspector.value) return;
-  const target = event.target as HTMLElement | null;
-  if (!target) return;
-  if (target.closest('.workspace-file-inspector--float') || target.closest('.file-browser')) return;
-  closeFileInspector();
-}
-
-function positionFileInspector(origin?: { clientX: number; clientY: number }) {
-  if (typeof window === 'undefined') return;
-  const margin = 18;
-  const topSafeMargin = 72;
-  const clickX = origin?.clientX ?? Math.round(window.innerWidth * 0.62);
-  const clickY = origin?.clientY ?? Math.round(window.innerHeight * 0.38);
-  const placeRight = clickX + fileInspectorDimensions.width + 24 <= window.innerWidth - margin;
-  const nextLeft = placeRight ? clickX + 18 : clickX - fileInspectorDimensions.width - 18;
-  const nextTop = clickY - 42;
-  fileInspectorPosition.left = clampNumber(nextLeft, margin, Math.max(margin, window.innerWidth - fileInspectorDimensions.width - margin));
-  fileInspectorPosition.top = clampNumber(nextTop, topSafeMargin, maxFileInspectorTop());
-  fileInspectorPosition.originX = clampNumber(clickX - fileInspectorPosition.left, 16, fileInspectorDimensions.width - 16);
-  fileInspectorPosition.originY = clampNumber(clickY - fileInspectorPosition.top, 16, Math.max(32, fileInspectorDimensions.minHeight - 16));
-}
-
-function clampFileInspectorPosition() {
-  if (typeof window === 'undefined') return;
-  const margin = 18;
-  fileInspectorPosition.left = clampNumber(fileInspectorPosition.left, margin, Math.max(margin, window.innerWidth - fileInspectorDimensions.width - margin));
-  fileInspectorPosition.top = clampNumber(fileInspectorPosition.top, 72, maxFileInspectorTop());
-}
-
-function maxFileInspectorTop() {
-  if (typeof window === 'undefined') return 72;
-  const margin = 18;
-  const estimatedHeight = Math.min(fileInspectorDimensions.minHeight, Math.max(360, window.innerHeight - 96));
-  return Math.max(72, window.innerHeight - estimatedHeight - margin);
-}
-
-function startFileInspectorDrag(event: PointerEvent) {
-  const target = event.target as HTMLElement | null;
-  if (target?.closest('button')) return;
-  event.preventDefault();
-  fileInspectorDrag.active = true;
-  fileInspectorDrag.startX = event.clientX;
-  fileInspectorDrag.startY = event.clientY;
-  fileInspectorDrag.startLeft = fileInspectorPosition.left;
-  fileInspectorDrag.startTop = fileInspectorPosition.top;
-  window.addEventListener('pointermove', moveFileInspectorDrag);
-  window.addEventListener('pointerup', stopFileInspectorDrag, { once: true });
-}
-
-function moveFileInspectorDrag(event: PointerEvent) {
-  if (!fileInspectorDrag.active) return;
-  const margin = 18;
-  const nextLeft = fileInspectorDrag.startLeft + event.clientX - fileInspectorDrag.startX;
-  const nextTop = fileInspectorDrag.startTop + event.clientY - fileInspectorDrag.startY;
-  fileInspectorPosition.left = clampNumber(nextLeft, margin, Math.max(margin, window.innerWidth - fileInspectorDimensions.width - margin));
-  fileInspectorPosition.top = clampNumber(nextTop, 72, Math.max(72, window.innerHeight - 180));
-}
-
-function stopFileInspectorDrag() {
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('pointermove', moveFileInspectorDrag);
-    window.removeEventListener('pointerup', stopFileInspectorDrag);
-  }
-  fileInspectorDrag.active = false;
-}
-
-function bindFileInspectorOutsideClose() {
-  if (typeof window === 'undefined') return;
-  window.removeEventListener('pointerdown', handleFileInspectorOutsidePointerDown, true);
-  window.addEventListener('pointerdown', handleFileInspectorOutsidePointerDown, true);
-}
-
-function unbindFileInspectorOutsideClose() {
-  if (typeof window === 'undefined') return;
-  window.removeEventListener('pointerdown', handleFileInspectorOutsidePointerDown, true);
-}
-
-function handleFileInspectorOutsidePointerDown(event: PointerEvent) {
-  if (!fileInspector.value) return;
-  const target = event.target as HTMLElement | null;
-  if (!target) return;
-  if (target.closest('.workspace-file-inspector--float')) return;
-  if (target.closest('.file-browser__entry-table .el-table__row')) return;
-  if (target.closest('.file-browser__context-menu') || target.closest('.el-popper')) return;
-  closeFileInspector();
-}
-
-function resetInspectorPreview() {
-  inspectorPreviewRequestId += 1;
-  inspectorPreview.value = null;
-  inspectorPreviewTicket.value = null;
-  inspectorPreviewObjectUrl.value = '';
-  inspectorPreviewError.value = '';
-  inspectorPreviewLoading.value = false;
-}
-
-async function loadInspectorPreview(file: CatalogFile) {
-  if (!file.fileId) {
-    inspectorPreviewError.value = '未登记文件无法创建预览票据。';
-    return;
-  }
-  const sourceIdentity = previewSourceIdentity(file.fileId, file.checksum, file.sizeBytes, file.updatedAt);
-  const cached = inspectorPreviewCache.get(file.fileId, sourceIdentity);
-  if (cached) {
-    inspectorPreview.value = cached.preview;
-    inspectorPreviewTicket.value = cached.ticket;
-    inspectorPreviewObjectUrl.value = cached.objectUrl;
-    inspectorPreviewError.value = '';
-    inspectorPreviewLoading.value = false;
-    return;
-  }
-  const requestId = ++inspectorPreviewRequestId;
-  inspectorPreviewLoading.value = true;
-  inspectorPreviewError.value = '';
-  inspectorPreviewTicket.value = null;
-  try {
-    const preview = await fetchFilePreview(file.fileId);
-    if (requestId !== inspectorPreviewRequestId) return;
-    inspectorPreview.value = preview;
-    if (canOpenPreview(preview) && isInlinePreviewExt(file.fileExt || file.fileName)) {
-      await ensurePreviewArtifactReady(file.fileId);
-      if (requestId !== inspectorPreviewRequestId) return;
-      const ticket = await createFileAccessTicket(file.fileId, 'PREVIEW');
-      if (requestId !== inspectorPreviewRequestId) return;
-      inspectorPreviewTicket.value = ticket;
-      let objectUrl = '';
-      if (normalizeFileExt(file.fileExt || file.fileName) === 'pdf') {
-        objectUrl = await createInspectorPdfObjectUrl(ticket.accessUrl);
-        if (requestId !== inspectorPreviewRequestId) {
-          URL.revokeObjectURL(objectUrl);
-          return;
-        }
-        inspectorPreviewObjectUrl.value = objectUrl;
-      }
-      const parsedExpiry = Date.parse(ticket.expiresAt);
-      const cacheExpiry = Number.isFinite(parsedExpiry)
-        ? Math.min(parsedExpiry, Date.now() + 5 * 60 * 1000)
-        : Date.now() + 5 * 60 * 1000;
-      inspectorPreviewCache.set(
-        file.fileId,
-        sourceIdentity,
-        preview,
-        ticket,
-        objectUrl,
-        cacheExpiry
-      );
-    }
-  } catch (error) {
-    if (requestId !== inspectorPreviewRequestId) return;
-    inspectorPreviewError.value = error instanceof Error ? error.message : '预览状态加载失败';
-  } finally {
-    if (requestId === inspectorPreviewRequestId) {
-      inspectorPreviewLoading.value = false;
-    }
-  }
-}
-
-async function createInspectorPdfObjectUrl(accessUrl: string) {
-  const response = await fetch(accessUrl, { credentials: 'same-origin' });
-  if (!response.ok) {
-    throw new Error('PDF 缩略预览读取失败');
-  }
-  const blob = await response.blob();
-  return URL.createObjectURL(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }));
-}
-
-async function ensurePreviewArtifactReady(fileId: number) {
-  const artifacts = await fetchPreviewArtifacts(fileId);
-  const reusable = artifacts.some(artifact =>
-    artifact.previewStatus === 'AVAILABLE'
-    && artifact.storageState === 'OBJECT_STORED'
-    && artifact.generationStatus === 'COMPLETED'
-  );
-  if (!reusable) {
-    await preparePreviewArtifact(fileId);
-  }
-}
-
-function normalizeFileExt(value: string) {
-  const name = value.toLowerCase().trim();
-  const rawExt = name.includes('.') ? name.split('.').pop() ?? name : name;
-  return rawExt.replace(/^\./, '');
-}
-
-function isInlinePreviewExt(value: string | null | undefined) {
-  const ext = normalizeFileExt(value || '');
-  return ext === 'pdf' || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext);
-}
-
-function clampNumber(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
 }
 
 async function openFileDetail(row: FileAsset) {
   try {
     selectedFile.value = await fetchFileAsset(row.fileId);
     detailDrawerVisible.value = true;
-    void loadPreview(row.fileId, false);
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '文件详情加载失败');
   }
 }
 
-async function openPreview(row: FileAsset) {
-  selectedFile.value = row;
-  previewDialogVisible.value = true;
-  await loadPreview(row.fileId, true);
-}
-
-async function loadPreview(fileId: number, showError: boolean) {
-  const requestId = ++previewRequestId;
-  if (selectedPreview.value?.fileId !== fileId) {
-    selectedPreview.value = null;
-  }
-  previewLoading.value = true;
+async function downloadSelectedFile(fileId: number) {
+  accessActionLoading.value = 'DOWNLOAD';
   try {
-    const preview = await fetchFilePreview(fileId);
-    if (requestId === previewRequestId) {
-      selectedPreview.value = preview;
-    }
+    const ticket = await createDownloadTicketForFile(fileId);
+    launchControlledDownload(ticket.accessUrl);
+    ElMessage.success(downloadTicketMessage(ticket));
   } catch (error) {
-    if (requestId === previewRequestId && showError) {
-      ElMessage.error(error instanceof Error ? error.message : '预览状态加载失败');
-    }
-  } finally {
-    if (requestId === previewRequestId) {
-      previewLoading.value = false;
-    }
-  }
-}
-
-function canOpenPreview(preview: FilePreview | null) {
-  return Boolean(preview?.previewAvailable && preview.previewAllowed);
-}
-
-async function openFileAccess(action: 'PREVIEW' | 'DOWNLOAD', fileId?: number) {
-  const targetFileId = fileId ?? selectedPreview.value?.fileId ?? currentPreview.value?.fileId ?? selectedFile.value?.fileId;
-  if (!targetFileId) {
-    ElMessage.warning('请先选择文件');
-    return;
-  }
-  let preview = selectedPreview.value?.fileId === targetFileId
-    ? selectedPreview.value
-    : currentPreview.value?.fileId === targetFileId
-      ? currentPreview.value
-      : null;
-  if (!preview) {
-    preview = await fetchFilePreview(targetFileId);
-    selectedPreview.value = preview;
-  }
-  if (action === 'PREVIEW' && !canOpenPreview(preview)) {
-    ElMessage.warning(previewActionHint(preview) || preview.accessPolicyMessage || '当前文件暂不可预览');
-    return;
-  }
-  if (action === 'DOWNLOAD' && !preview.downloadAllowed) {
-    ElMessage.warning(preview.accessPolicyMessage || '当前账号没有下载权限');
-    return;
-  }
-  const popup = action === 'PREVIEW' ? window.open('', '_blank', 'noopener') : null;
-  accessActionLoading.value = action;
-  try {
-    if (action === 'PREVIEW') {
-      await ensurePreviewArtifactReady(targetFileId);
-    }
-    const ticket = action === 'DOWNLOAD'
-      ? await createDownloadTicketForFile(preview.fileId)
-      : await createFileAccessTicket(preview.fileId, action);
-    if (action === 'DOWNLOAD') {
-      launchControlledDownload(ticket.accessUrl);
-    } else if (popup) {
-      popup.location.href = ticket.accessUrl;
-    } else {
-      window.open(ticket.accessUrl, '_blank', 'noopener');
-    }
-    ElMessage.success(action === 'PREVIEW' ? '预览入口已打开' : downloadTicketMessage(ticket));
-  } catch (error) {
-    popup?.close();
     ElMessage.error(normalizeFileAccessError(error));
   } finally {
     accessActionLoading.value = null;
@@ -2627,31 +1300,10 @@ function downloadTicketMessage(ticket: FileAccessTicket) {
     : '下载已开始';
 }
 
-function isBimModelLargeDownloadCandidate(item: BimModelRow) {
-  return Boolean(item.fileId) && Number(item.sizeBytes || 0) >= ACCELERATED_DOWNLOAD_THRESHOLD_BYTES;
-}
-
-async function downloadBimModel(item: BimModelRow) {
-  if (!item.fileId) {
-    ElMessage.warning('该模型尚未登记为平台文件，无法创建下载入口');
-    return;
-  }
-  accessActionLoading.value = 'DOWNLOAD';
-  try {
-    const ticket = await createDownloadTicketForFile(item.fileId);
-    launchControlledDownload(ticket.accessUrl);
-    ElMessage.success(downloadTicketMessage(ticket));
-  } catch (error) {
-    ElMessage.error(normalizeFileAccessError(error));
-  } finally {
-    accessActionLoading.value = null;
-  }
-}
-
 function normalizeFileAccessError(error: unknown) {
   const message = error instanceof Error ? error.message : '文件访问票据创建失败';
   if (message.includes('对象存储副本') || message.includes('对象副本')) {
-    return '对象存储副本暂不可读，请先在文件服务中修复对象副本后再预览。';
+    return '对象存储副本暂不可读，请先在文件服务中修复对象副本。';
   }
   if (message.includes('文件不存在或不可读取')) {
     return '源文件暂不可读取，请确认 NAS 已挂载或对象副本已完成修复。';
@@ -2684,7 +1336,7 @@ async function saveMetadata() {
     selectedFile.value = updated;
     metadataDialogVisible.value = false;
     ElMessage.success('治理结果已保存');
-    refreshFileBrowser();
+    void loadQualityFiles();
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '保存治理结果失败');
   } finally {
@@ -2772,7 +1424,7 @@ async function createBatchChecksumForProject() {
       ElMessage.info('当前项目没有需要补算的 checksum 文件');
     }
     await loadPage();
-    refreshFileBrowser();
+    void loadQualityFiles();
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '批量创建 checksum 任务失败');
   } finally {
@@ -2850,20 +1502,11 @@ async function refreshChecksumTarget(job: AssetJob) {
     selectedFile.value = await fetchFileAsset(job.targetId);
   }
   await loadChecksumJobs(false);
-  refreshFileBrowser();
+  void loadQualityFiles();
 }
 
 function isTerminalJobStatus(status: string) {
   return ['SUCCEEDED', 'FAILED', 'CANCELED'].includes(status);
-}
-
-async function openPreviewById(fileId: number) {
-  try {
-    const file = await fetchFileAsset(fileId);
-    await openPreview(file);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '文件资产加载失败');
-  }
 }
 
 async function openFileDetailById(fileId: number) {
@@ -2890,141 +1533,16 @@ function openRiskCard(risk: { tab: string; qualityIssue?: string }) {
     void router.replace({
       name: String(route.name),
       params: route.params,
-      query: { ...route.query, tab: 'files', fileView: 'quality', qualityIssue: risk.qualityIssue }
+      query: { ...route.query, tab: 'files', qualityIssue: risk.qualityIssue }
     });
   }
 }
 
-function openActiveGlandarViewer() {
-  const item = activeGlandarModel.value;
-  if (!item?.latestJobId) {
-    ElMessage.info('当前项目还没有可打开的葛兰岱尔轻量化模型。');
-    return;
-  }
-  void router.push({
-    name: 'glandar-model-preview',
-    query: {
-      projectId: String(projectId.value),
-      jobId: item.latestJobId,
-      fileName: item.fileName,
-      modelFileId: String(item.fileId),
-      theme: 'light'
-    }
-  });
-}
-
-function selectBimModelRow(item: BimModelRow) {
-  if (item.empty || !item.fileId) return;
-  selectedBimModelFileId.value = item.fileId;
-}
-
-function openBimModelViewer(item: BimModelRow) {
-  if (!item.latestJobId || !item.fileId) {
-    ElMessage.info('这个模型还没有可打开的轻量化 Viewer。');
-    return;
-  }
-  void router.push({
-    name: 'glandar-model-preview',
-    query: {
-      projectId: String(projectId.value),
-      jobId: item.latestJobId,
-      fileName: item.fileName,
-      modelFileId: String(item.fileId),
-      theme: 'light'
-    }
-  });
-}
-
-async function handleBimModelPrimaryAction(item: BimModelRow) {
-  if (item.viewerAvailable) {
-    openBimModelViewer(item);
-    return;
-  }
-  await submitBimModelLightweight(item);
-}
-
-async function submitBimModelLightweight(item: BimModelRow) {
-  if (!item.fileId) {
-    ElMessage.warning('当前模型缺少平台文件 ID，无法提交轻量化。');
-    return;
-  }
-  if (!item.supported) {
-    ElMessage.warning('当前文件格式暂不支持提交葛兰岱尔轻量化。');
-    return;
-  }
-  lightweightSubmittingFileId.value = item.fileId;
-  try {
-    const result = await createFileLightweightJob(projectId.value, item.fileId, false);
-    const done = result.viewerAvailable || String(result.taskStatus || '').toUpperCase().includes('READY');
-    ElMessage.success(done ? '轻量化结果已可预览。' : '已提交葛兰岱尔轻量化任务。');
-    glandarModelFiles.value = await fetchGlandarModelFiles(projectId.value);
-    if (done && result.jobId) {
-      openBimModelViewer({ ...item, latestJobId: result.jobId, viewerAvailable: true });
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '提交轻量化任务失败');
-  } finally {
-    lightweightSubmittingFileId.value = null;
-  }
-}
-
-function openBimModelFileLocation(item: BimModelRow) {
-  if (item.empty || !item.fileId) return;
-  const directoryPath = directoryFromModelPathHint(item);
-  const query: Record<string, string> = {
-    tab: 'files',
-    fileView: 'all',
-    lastFileId: String(item.fileId),
-    lastFileProjectId: String(projectId.value),
-    filePage: '1'
-  };
-  if (directoryPath) {
-    query.fileDir = directoryPath;
-  } else if (item.fileName) {
-    query.fileKeyword = item.fileName;
-  }
-  selectedBimModelFileId.value = item.fileId;
-  void router.push({
-    name: 'data-steward-asset-detail',
-    params: { projectId: projectId.value },
-    query
-  });
-}
-
-function directoryFromModelPathHint(item: BimModelRow) {
-  const raw = item.relativePathHint || '';
-  if (!raw || containsForbiddenPathText(raw) || /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return '';
-  const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!normalized) return '';
-  const parts = normalized.split('/').map((part) => part.trim()).filter(Boolean);
-  if (!parts.length) return '';
-  const fileName = item.fileName.trim().toLowerCase();
-  if (parts[parts.length - 1]?.toLowerCase() === fileName) {
-    parts.pop();
-  }
-  const projectNames = [projectDisplayName.value, projectCodeText.value]
-    .map((value) => String(value || '').trim().toLowerCase())
-    .filter(Boolean);
-  if (projectNames.includes(parts[0]?.toLowerCase() || '')) {
-    parts.shift();
-  }
-  return parts.join('/');
-}
-
 function openWorkspaceTab(item: ProjectWorkspaceTab) {
   const tab = item.tab ?? item.key;
-  if (tab === 'bim') {
-    void openProjectCollaboration();
-    return;
-  }
   if (!isWorkspaceTabAllowed(tab)) {
     openAssetTab('files');
     return;
-  }
-  if (tab === 'delivery' || tab === 'archive') {
-    if (!masterDataReady.value) {
-      ElMessage.warning('请先确认工程主数据；交付页面会继续保留阻塞提示。');
-    }
   }
   openAssetTab(tab);
 }
@@ -3054,65 +1572,6 @@ function openAssetTab(tab: string) {
     params: { projectId: projectId.value },
     query: { ...route.query, tab: nextTab }
   });
-}
-
-function openFileWorkspaceSubtab(key: FileWorkspaceSubtabKey) {
-  const nextQuery: Record<string, string> = { tab: 'files', filePage: '1' };
-  if (key === 'all') {
-    nextQuery.fileView = 'all';
-    nextQuery.qualityIssue = 'ALL';
-  }
-  if (key === 'quality') {
-    nextQuery.fileView = 'quality';
-    nextQuery.qualityIssue = 'ANY_QUALITY_ISSUE';
-  }
-  activeTab.value = 'files';
-  void router.replace({
-    name: 'data-steward-asset-detail',
-    params: { projectId: projectId.value },
-    query: nextQuery
-  });
-}
-
-function openMasterDataWorkspaceSubtab(key: MasterDataWorkspaceSubtabKey) {
-  if (legacyProjectMode.value) {
-    openAssetTab('files');
-    return;
-  }
-  const routeNames: Record<Exclude<MasterDataWorkspaceSubtabKey, 'tree'>, string> = {
-    onboarding: 'project-master-data-initialization',
-    sections: 'project-master-data-sections',
-    'node-types': 'project-master-data-node-types',
-    standard: 'project-master-data-deliverable-standard'
-  };
-  if (key === 'tree') {
-    openAssetTab('master-data');
-    return;
-  }
-  void router.push({
-    name: routeNames[key],
-    params: { projectId: projectId.value }
-  });
-}
-
-function openOwnershipNodeFromFile(nodePath: string) {
-  if (legacyProjectMode.value) {
-    openAssetTab('files');
-    return;
-  }
-  ownershipFocusNodePath.value = nodePath;
-  activeTab.value = 'master-data';
-  const { qualityIssue: _qualityIssue, ...nextQuery } = route.query;
-  void router.replace({
-    name: 'data-steward-asset-detail',
-    params: { projectId: projectId.value },
-    query: { ...nextQuery, tab: 'master-data', ownershipNode: nodePath }
-  });
-}
-
-function handleOwnershipUpdated() {
-  refreshFileBrowser();
-  void loadPage();
 }
 
 function pathMappingHint(row: AssetPathMapping) {
@@ -3203,10 +1662,9 @@ function queryString(value: unknown) {
 }
 
 function normalizeWorkspaceTab(value: string | null | undefined) {
-  if (value === 'ownership' || value === 'master') return 'master-data';
   if (value === 'overview') return 'dashboard';
   if (value === 'scans' || value === 'mappings') return 'files';
-  if (value === 'progress' || value === 'intake' || value === 'settings' || value === 'contract' || value === 'delivery' || value === 'bim' || value === 'archive' || value === 'files' || value === 'master-data') {
+  if (value === 'progress' || value === 'intake' || value === 'settings' || value === 'contract' || value === 'files') {
     return value;
   }
   return 'dashboard';
@@ -3214,8 +1672,7 @@ function normalizeWorkspaceTab(value: string | null | undefined) {
 
 function isWorkspaceTabAllowed(value: string | null | undefined) {
   const nextTab = normalizeWorkspaceTab(value);
-  if (!legacyProjectMode.value) return true;
-  return ['dashboard', 'progress', 'intake', 'settings', 'contract', 'files', 'bim'].includes(nextTab);
+  return ['dashboard', 'progress', 'intake', 'settings', 'contract', 'files'].includes(nextTab);
 }
 
 function ensureAllowedWorkspaceTab(value: string | null | undefined) {
@@ -3240,10 +1697,6 @@ function onboardingStatusLabel(value: string | null | undefined) {
     GOVERNANCE_READY: '交付治理就绪'
   };
   return value ? (labels[value] ?? value) : '接入状态待维护';
-}
-
-function refreshFileBrowser() {
-  fileBrowserRefreshKey.value += 1;
 }
 
 async function handleContractSaved(result: ProjectContractProfile) {

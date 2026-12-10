@@ -1,6 +1,5 @@
 import { defineConfig, loadEnv } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig(({ mode }) => {
@@ -9,12 +8,11 @@ export default defineConfig(({ mode }) => {
   const frontendPort = Number(env.VITE_FRONTEND_PORT || 5173);
 
   return {
-    plugins: [vue(), react()],
+    plugins: [vue()],
     build: {
       rollupOptions: {
         input: {
-          app: fileURLToPath(new URL('./index.html', import.meta.url)),
-          bimViewer: fileURLToPath(new URL('./bim-viewer.html', import.meta.url))
+          app: fileURLToPath(new URL('./index.html', import.meta.url))
         }
       }
     },
@@ -31,10 +29,6 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       proxy: {
         '/api': {
-          target: apiProxyTarget,
-          changeOrigin: true
-        },
-        '/Tools/output/model': {
           target: apiProxyTarget,
           changeOrigin: true
         }

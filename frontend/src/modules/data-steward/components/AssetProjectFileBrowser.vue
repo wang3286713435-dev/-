@@ -361,40 +361,6 @@
               <span v-else class="file-browser__muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="预览产物" width="190">
-            <template #default="{ row }">
-              <div v-if="row.kind === 'FILE'" class="file-browser__artifact-cell">
-                <img
-                  v-if="blenderThumbnailUrl(row)"
-                  class="file-browser__artifact-thumbnail"
-                  :src="blenderThumbnailUrl(row)"
-                  :alt="`${row.file.fileName} 快速预览缩略图`"
-                />
-                <el-tag
-                  v-if="glandarModelStatus(row.file)"
-                  :type="glandarModelTag(row.file)"
-                  size="small"
-                >
-                  {{ glandarModelStatus(row.file)?.statusLabel }}
-                </el-tag>
-                <el-tag :type="previewArtifactTag(row)" size="small">
-                  {{ previewArtifactLabel(row) }}
-                </el-tag>
-                <span>{{ previewArtifactHint(row) }}</span>
-                <el-button
-                  v-if="showPreviewArtifactAction(row)"
-                  link
-                  type="primary"
-                  size="small"
-                  :loading="previewArtifactActionLoading(row)"
-                  @click.stop="handlePreparePreviewArtifact(row)"
-                >
-                  {{ previewArtifactActionLabel(row) }}
-                </el-button>
-              </div>
-              <span v-else class="file-browser__muted">-</span>
-            </template>
-          </el-table-column>
           <el-table-column v-if="diagnosticInfoVisible" label="技术信息 / 诊断" min-width="260">
             <template #default="{ row }">
               <div v-if="row.kind === 'FILE'" class="file-browser__diagnostic-cell">
@@ -500,52 +466,6 @@
       :project-id="props.projectId"
       :file="fileDeliveryShareTarget"
     />
-
-    <el-dialog v-model="modelPreviewDialogVisible" title="模型预览占位" width="560px">
-      <div class="file-browser__model-placeholder">
-        <el-alert
-          title="当前只登记模型目录信息，不做 BIM 轻量化、不读取模型正文、不解析构件参数。"
-          type="info"
-          show-icon
-          :closable="false"
-        />
-        <el-descriptions v-if="modelPreviewEntry?.kind === 'FILE'" :column="1" border size="small">
-          <el-descriptions-item label="文件名">{{ modelPreviewEntry.file.fileName }}</el-descriptions-item>
-          <el-descriptions-item label="文件类型">{{ modelPreviewEntry.file.fileKind }} {{ modelPreviewEntry.file.fileExt || '' }}</el-descriptions-item>
-          <el-descriptions-item label="平台资产ID">{{ modelPreviewEntry.file.assetUuid || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="内部文件ID">{{ modelPreviewEntry.file.fileId }}</el-descriptions-item>
-          <el-descriptions-item label="处理方式">后续接入 BIM 轻量化引擎后再进入真实模型预览。</el-descriptions-item>
-        </el-descriptions>
-      </div>
-    </el-dialog>
-
-    <el-dialog v-model="previewFallbackDialogVisible" title="打开受控预览入口" width="560px">
-      <div class="file-browser__preview-fallback">
-        <el-alert
-          type="warning"
-          show-icon
-          :closable="false"
-          title="浏览器可能拦截了新窗口。平台已创建受控访问票据，未读取文件正文，也未暴露真实 NAS 路径。"
-        />
-        <el-descriptions :column="1" border size="small">
-          <el-descriptions-item label="文件名">{{ previewFallbackFileName }}</el-descriptions-item>
-          <el-descriptions-item label="入口类型">{{ previewFallbackAction === 'PREVIEW' ? '预览' : '下载' }}</el-descriptions-item>
-          <el-descriptions-item label="有效期">
-            {{ previewFallbackTicket ? formatDate(previewFallbackTicket.expiresAt) : '-' }}
-          </el-descriptions-item>
-        </el-descriptions>
-        <a
-          v-if="previewFallbackTicket?.accessUrl"
-          class="file-browser__fallback-link"
-          :href="previewFallbackTicket.accessUrl"
-          target="_blank"
-          rel="noopener"
-          @click="previewFallbackDialogVisible = false"
-        >
-          点击打开受控{{ previewFallbackAction === 'PREVIEW' ? '预览' : '下载' }}入口
-        </a>
-      </div>
-    </el-dialog>
 
     <el-dialog v-model="batchDownloadDialogVisible" title="批量下载入口清单" width="720px">
       <el-alert
@@ -691,7 +611,6 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   copyNasFile,
   decideCurrentFileDownload,
-  createFileAccessTicket,
   createNasDirectory,
   fetchCatalogDirectories,
   fetchCatalogDirectoryChildren,
@@ -702,7 +621,6 @@ import {
   fetchNasQuarantine,
   moveNasDirectory,
   moveNasFile,
-  preparePreviewArtifact,
   quarantineNasDirectory,
   quarantineNasFile,
   renameNasDirectory,
@@ -714,24 +632,17 @@ import {
   type CatalogFile,
   type CatalogFileAction,
   type AssetDiscipline,
-  type FileAccessTicket,
   type FileDownloadStrategy,
   type NasOperationRecord,
   type NasOperationResponse,
   type NasQuarantineRecord,
-  type NasWriteTrialStatus,
-  type PreviewArtifact
+  type NasWriteTrialStatus
 } from '@/modules/data-steward/api/dataSteward';
 import DirectoryTreePanel from '@/modules/data-steward/components/DirectoryTreePanel.vue';
 import FileDeliveryShareDialog, {
   type FileDeliveryShareTarget
 } from '@/modules/data-steward/components/FileDeliveryShareDialog.vue';
 import { buildDirectoryTree } from '@/modules/data-steward/utils/directoryTree';
-import {
-  previewActionHint,
-  previewFromFileName,
-  type PreviewStatusLike
-} from '@/modules/data-steward/utils/previewStatus';
 import { launchControlledDownload } from '@/modules/data-steward/utils/fileDownloadLauncher';
 import {
   BrowserResumableUploadCoordinator,
@@ -740,25 +651,6 @@ import {
   type UploadTask,
   type UploadTaskState
 } from '@/modules/data-steward/utils/resumableUpload';
-import {
-  createPreviewJob,
-  createNativePreviewJob,
-  createFileLightweightJob,
-  fetchNativePreviewJob,
-  fetchPreviewProviderCapabilities,
-  fetchGlandarModelFiles,
-  fetchModelShareStatus,
-  createModelShare,
-  revokeModelShare,
-  issueArtifactViewerTicket,
-  issueLightweightViewerTicket,
-  retryNativePreviewJob,
-  type GlandarModelFile,
-  type LightweightJobCreateResponse,
-  type NativePreviewJob,
-  type PreviewProviderCapability,
-  type ModelShareStatus
-} from '@/modules/visualization/api/visualization';
 import { useAuthStore } from '@/stores/auth';
 
 const props = defineProps<{
@@ -771,7 +663,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  'open-preview': [fileId: number];
   'open-detail': [fileId: number];
   'select-file': [file: CatalogFile, origin: { clientX: number; clientY: number }];
   'blank-click': [];
@@ -823,15 +714,6 @@ const files = ref<CatalogFile[]>([]);
 const nasOperations = ref<NasOperationRecord[]>([]);
 const nasQuarantine = ref<NasQuarantineRecord[]>([]);
 const nasTrialStatus = ref<NasWriteTrialStatus | null>(null);
-const previewArtifacts = ref<Record<number, PreviewArtifact>>({});
-const nativePreviewJobs = ref<Record<number, NativePreviewJob>>({});
-const blenderThumbnailUrls = ref<Record<number, string>>({});
-const previewProviderCapabilities = ref<PreviewProviderCapability[]>([]);
-const glandarModelFiles = ref<GlandarModelFile[]>([]);
-const modelShareStatuses = ref<Record<number, ModelShareStatus>>({});
-const modelShareStatusLoadingIds = ref<Set<number>>(new Set());
-const glandarModelFilesLoaded = ref(false);
-let glandarModelFilesPromise: Promise<void> | null = null;
 const activeDir = ref('');
 const expandedDirs = ref<string[]>([]);
 const lastFileId = ref<number | null>(null);
@@ -852,7 +734,6 @@ const operationsLoading = ref(false);
 const quarantineLoading = ref(false);
 const nasTrialLoading = ref(false);
 const nasTrialLoadFailed = ref(false);
-const previewArtifactLoadingId = ref<number | null>(null);
 const advancedSearchVisible = ref(false);
 const diagnosticInfoVisible = ref(false);
 const treeWidth = ref(DEFAULT_TREE_WIDTH);
@@ -865,15 +746,7 @@ const contextMenu = reactive({
   x: 0,
   y: 0
 });
-const modelPreviewDialogVisible = ref(false);
-const modelPreviewEntry = ref<BrowserEntry | null>(null);
-const previewFallbackDialogVisible = ref(false);
-type AccessTicketLink = Pick<FileAccessTicket, 'accessUrl' | 'expiresAt' | 'fileName'>;
-const previewFallbackTicket = ref<AccessTicketLink | null>(null);
-const previewFallbackFileName = ref('');
-const previewFallbackAction = ref<'PREVIEW' | 'DOWNLOAD'>('PREVIEW');
 const fileAccessOpening = ref(false);
-const glandarOpeningFileId = ref<number | null>(null);
 const batchDownloadDialogVisible = ref(false);
 const batchDownloadLoading = ref(false);
 const batchDownloadRows = ref<BatchDownloadRow[]>([]);
@@ -1088,10 +961,6 @@ const canMoveActiveDirectory = computed(() =>
   && Boolean(activeDir.value)
 );
 const canQuarantineActiveDirectory = computed(() => canAdminNas.value && Boolean(activeDir.value));
-const canManageModelPreview = computed(() => authStore.currentUser?.permissions.includes('DATA_STEWARD_MODEL_MANAGE') === true);
-const blenderPreviewAvailable = computed(() => previewProviderCapabilities.value.some((provider) =>
-  provider.providerId === 'BLENDER' && provider.implementationState === 'AVAILABLE'
-));
 
 const nasWriteActionTip = computed(() => {
   if (nasTrialLoading.value) return '正在读取对象主存逻辑目录状态。';
@@ -1199,12 +1068,6 @@ const browserEntries = computed<BrowserEntry[]>(() => {
   ];
 });
 
-const glandarModelByFileId = computed(() => {
-  const map = new Map<number, GlandarModelFile>();
-  glandarModelFiles.value.forEach((item) => map.set(item.fileId, item));
-  return map;
-});
-
 const selectedEntries = computed(() => {
   const keys = selectedEntryKeys.value;
   return browserEntries.value.filter((entry) => keys.has(entry.key));
@@ -1293,12 +1156,6 @@ watch(
     completedUploadTaskKeys.clear();
     ensureUploadCoordinator();
     initializeBrowserState();
-    glandarModelFiles.value = [];
-    glandarModelFilesLoaded.value = false;
-    glandarModelFilesPromise = null;
-    nativePreviewJobs.value = {};
-    blenderThumbnailUrls.value = {};
-    void loadPreviewProviderCapabilities();
     void loadNasWriteTrialStatus();
     void loadDirectories();
     void loadFiles();
@@ -1733,11 +1590,6 @@ async function showContextMenu(x: number, y: number) {
   contextMenu.x = position.x;
   contextMenu.y = position.y;
   contextMenu.visible = true;
-  const [entry] = selectedEntries.value;
-  if (selectedEntries.value.length === 1 && entry?.kind === 'FILE'
-    && entry.file.fileId != null && previewForFileEntry(entry).previewMode === 'BIM_LIGHTWEIGHT') {
-    void loadModelShareStatus(entry.file.fileId);
-  }
   await nextTick();
   const rect = contextMenuRef.value?.getBoundingClientRect();
   if (!rect) return;
@@ -1984,35 +1836,6 @@ async function loadFiles() {
   }
 }
 
-async function loadGlandarModelFiles() {
-  if (!Number.isFinite(props.projectId)) return;
-  try {
-    glandarModelFiles.value = await fetchGlandarModelFiles(props.projectId);
-  } catch {
-    glandarModelFiles.value = [];
-  } finally {
-    glandarModelFilesLoaded.value = true;
-  }
-}
-
-async function loadPreviewProviderCapabilities() {
-  try {
-    previewProviderCapabilities.value = await fetchPreviewProviderCapabilities();
-  } catch {
-    previewProviderCapabilities.value = [];
-  }
-}
-
-async function ensureGlandarModelFilesLoaded() {
-  if (glandarModelFilesLoaded.value) return;
-  if (!glandarModelFilesPromise) {
-    glandarModelFilesPromise = loadGlandarModelFiles().finally(() => {
-      glandarModelFilesPromise = null;
-    });
-  }
-  await glandarModelFilesPromise;
-}
-
 async function loadDirectoryChildrenForTree(dirPath: string) {
   const requestProjectId = props.projectId;
   const requestId = directoryRequestId;
@@ -2256,40 +2079,19 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
     ];
   }
 
-  const preview = previewForFileEntry(entry);
-  const isModel = preview.previewMode === 'BIM_LIGHTWEIGHT';
-  const modelStatus = isModel ? glandarModelStatus(entry.file) : null;
-  const shareStatus = entry.file.fileId == null ? null : modelShareStatuses.value[entry.file.fileId];
-  const shareStatusLoading = entry.file.fileId != null
-    && modelShareStatusLoadingIds.value.has(entry.file.fileId);
   const unregisteredReason = isRegisteredFile(entry.file) ? '' : '未登记文件需先扫描入库后治理';
-  const previewReason = fileObjectAccessReason(entry.file);
   const downloadReason = fileDownloadAccessReason(entry.file);
   const detailReason = fileActionDisabledReason(entry.file, 'VIEW');
   const renameReason = fileWriteDisabledReason(entry.file, 'RENAME');
   const copyReason = fileWriteDisabledReason(entry.file, 'COPY');
   const moveReason = fileWriteDisabledReason(entry.file, 'MOVE');
   const trashReason = fileWriteDisabledReason(entry.file, 'TRASH');
-  const items: ContextMenuItem[] = [
+  return [
     {
       command: 'open',
-      label: !previewReason && isModel
-        ? modelStatus?.taskStatus === 'READY'
-          ? '打开轻量化模型'
-          : modelStatus?.supported
-            ? '提交 / 查看轻量化'
-            : '模型暂不支持轻量化'
-        : !previewReason
-          ? '打开 / 预览'
-          : !downloadReason
-            ? '下载'
-            : '打开',
-      disabled: Boolean(previewReason && downloadReason),
-      reason: previewReason && downloadReason
-        ? previewReason
-        : (!previewReason && isModel && modelStatus && !modelStatus.supported
-            ? modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化'
-            : undefined)
+      label: !downloadReason ? '下载' : '详情',
+      disabled: Boolean(downloadReason && detailReason),
+      reason: downloadReason && detailReason ? downloadReason : undefined
     },
     { command: 'detail', label: '详情', disabled: Boolean(detailReason), reason: detailReason || undefined },
     { command: 'metadata', label: '治理', disabled: Boolean(detailReason), reason: detailReason || undefined },
@@ -2333,32 +2135,6 @@ function buildContextMenuItems(entries: BrowserEntry[]): ContextMenuItem[] {
       reason: fileHighSpeedShareReason(entry.file) || undefined
     }
   ];
-  if (isModel && entry.file.fileId != null) {
-    const shareReason = shareStatusLoading
-      ? '正在读取分享状态'
-      : !shareStatus
-        ? '分享状态尚未就绪'
-        : !shareStatus.shareAllowed
-          ? '当前项目角色没有分享权限'
-          : !shareStatus.ready
-            ? '模型轻量化完成后可分享'
-            : '';
-    items.push({
-      command: 'share-model',
-      label: '复制分享链接',
-      disabled: Boolean(shareReason),
-      reason: shareReason || undefined,
-      divided: true
-    });
-    if (shareStatus?.active && shareStatus.shareId) {
-      items.push({
-        command: 'revoke-model-share',
-        label: '停止分享',
-        danger: true
-      });
-    }
-  }
-  return items;
 }
 
 async function runContextMenuCommand(item: ContextMenuItem) {
@@ -2373,20 +2149,6 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   if (item.command === 'copy') {
     const [entry] = entries;
     if (entry?.kind === 'FILE') await copyFileAction(entry.file);
-    return;
-  }
-  if (item.command === 'share-model') {
-    const [entry] = entries;
-    if (entry?.kind === 'FILE' && entry.file.fileId != null) {
-      await shareModel(entry.file.fileId);
-    }
-    return;
-  }
-  if (item.command === 'revoke-model-share') {
-    const [entry] = entries;
-    if (entry?.kind === 'FILE' && entry.file.fileId != null) {
-      await stopModelShare(entry.file.fileId);
-    }
     return;
   }
   if (item.command === 'high-speed-share') {
@@ -2411,7 +2173,7 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   }
 
   const [entry] = entries;
-  if (item.command === 'open' || item.command === 'preview') {
+  if (item.command === 'open') {
     await openEntry(entry);
   } else if (item.command === 'detail' && entry.kind === 'FILE' && isRegisteredFile(entry.file) && entry.file.fileId != null) {
     rememberFile(entry.file);
@@ -2422,83 +2184,7 @@ async function runContextMenuCommand(item: ContextMenuItem) {
   } else if (item.command === 'rename') {
     await renameEntry(entry);
   } else if (item.command === 'download' && entry.kind === 'FILE') {
-    await openControlledFileAccess(entry.file, 'DOWNLOAD');
-  }
-}
-
-async function loadModelShareStatus(fileId: number) {
-  if (modelShareStatusLoadingIds.value.has(fileId)) return;
-  modelShareStatusLoadingIds.value = new Set(modelShareStatusLoadingIds.value).add(fileId);
-  try {
-    const status = await fetchModelShareStatus(props.projectId, fileId);
-    modelShareStatuses.value = { ...modelShareStatuses.value, [fileId]: status };
-  } catch {
-    modelShareStatuses.value = { ...modelShareStatuses.value };
-  } finally {
-    const next = new Set(modelShareStatusLoadingIds.value);
-    next.delete(fileId);
-    modelShareStatusLoadingIds.value = next;
-  }
-}
-
-async function shareModel(fileId: number) {
-  const response = await createModelShare(props.projectId, fileId);
-  const copied = await copyShareLink(response.publicUrl);
-  modelShareStatuses.value = {
-    ...modelShareStatuses.value,
-    [fileId]: {
-      ready: true,
-      shareAllowed: true,
-      active: true,
-      shareId: response.shareId,
-      provider: response.provider,
-      expiresAt: response.expiresAt,
-      unavailableCode: null
-    }
-  };
-  if (copied) {
-    ElMessage.success('分享链接已复制到剪切板');
-  } else {
-    await ElMessageBox.prompt('请复制下方分享链接', '分享链接', {
-      inputValue: response.publicUrl,
-      confirmButtonText: '完成',
-      cancelButtonText: '关闭',
-      inputPattern: /^https:\/\//,
-      inputErrorMessage: '分享链接格式无效'
-    }).catch(() => undefined);
-  }
-}
-
-async function stopModelShare(fileId: number) {
-  const current = modelShareStatuses.value[fileId];
-  if (!current?.shareId) return;
-  await ElMessageBox.confirm('停止后，已发送的链接将立即失效。', '停止分享', {
-    confirmButtonText: '停止分享',
-    cancelButtonText: '取消',
-    type: 'warning'
-  });
-  await revokeModelShare(props.projectId, current.shareId);
-  modelShareStatuses.value = {
-    ...modelShareStatuses.value,
-    [fileId]: { ...current, active: false, shareId: null, expiresAt: null }
-  };
-  ElMessage.success('分享已停止');
-}
-
-async function copyShareLink(value: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch {
-    const textarea = document.createElement('textarea');
-    textarea.value = value;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    const copied = document.execCommand('copy');
-    textarea.remove();
-    return copied;
+    await openControlledFileAccess(entry.file);
   }
 }
 
@@ -2507,364 +2193,34 @@ async function openEntry(entry: BrowserEntry) {
     selectDir(entry.path);
     return;
   }
-  await openFileByPreviewStrategy(entry);
+  const downloadReason = fileDownloadAccessReason(entry.file);
+  if (!downloadReason) {
+    await openControlledFileAccess(entry.file);
+    return;
+  }
+  if (entry.file.fileId != null) {
+    rememberFile(entry.file);
+    emit('open-detail', entry.file.fileId);
+    return;
+  }
+  ElMessage.warning(downloadReason);
 }
 
-async function openFileByPreviewStrategy(entry: FileBrowserEntry) {
-  const blockedReason = fileObjectAccessReason(entry.file);
-  if (blockedReason) {
-    const downloadReason = fileDownloadAccessReason(entry.file);
-    if (!downloadReason) {
-      await openControlledFileAccess(entry.file, 'DOWNLOAD');
-      return;
-    }
-    ElMessage.warning(blockedReason || downloadReason);
-    return;
-  }
-  const fileId = entry.file.fileId;
-  if (fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能预览或查看详情。');
-    return;
-  }
-  rememberFile(entry.file);
-  if (isBlenderConvertibleEntry(entry)) {
-    await openBlenderPreview(entry);
-    return;
-  }
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BROWSER_NATIVE' && preview.previewAvailable) {
-    await openControlledFileAccess(entry.file, 'PREVIEW');
-    return;
-  }
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
-    await openGlandarPreviewOrSubmit(entry);
-    return;
-  }
-  if (preview.previewMode === 'OFFICE_CONVERSION' || preview.previewMode === 'CAD_CONVERSION') {
-    emit('open-preview', fileId);
-    ElMessage.info(previewActionHint(preview));
-    return;
-  }
-  emit('open-detail', fileId);
-}
-
-async function openGlandarPreviewOrSubmit(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
-    openModelPreviewPlaceholder(entry);
-    return;
-  }
-  await ensureGlandarModelFilesLoaded();
-  const modelStatus = glandarModelStatus(entry.file);
-  if (!modelStatus) {
-    openModelPreviewPlaceholder(entry);
-    ElMessage.info('当前模型尚未进入葛兰岱尔轻量化清单，暂时保留占位预览。');
-    return;
-  }
-  if (!modelStatus.supported) {
-    openModelPreviewPlaceholder(entry);
-    ElMessage.warning(modelStatus.unsupportedReason || '当前模型格式暂不支持葛兰岱尔轻量化。');
-    return;
-  }
-  if (glandarOpeningFileId.value) return;
-  glandarOpeningFileId.value = entry.file.fileId;
-  try {
-    let jobId = modelStatus.latestJobId;
-    let status = modelStatus.taskStatus;
-    if (!jobId || status === 'NOT_STARTED' || status === 'FAILED') {
-      const created = await createFileLightweightJob(props.projectId, entry.file.fileId, false);
-      jobId = created.jobId;
-      status = created.taskStatus;
-      upsertGlandarModelStatus(entry.file, created);
-    }
-    if (status !== 'READY') {
-      ElMessage.info('葛兰岱尔轻量化任务已提交或正在处理，稍后刷新后即可预览。');
-      await loadGlandarModelFiles();
-      return;
-    }
-    if (!jobId) {
-      ElMessage.warning('轻量化任务缺少编号，暂时无法打开 Viewer。');
-      return;
-    }
-    const ticket = await issueLightweightViewerTicket(props.projectId, jobId);
-    if (!ticket.viewerAvailable || !ticket.ticketIssued) {
-      ElMessage.warning(ticket.blockedReason || 'Viewer 暂不可用，请稍后刷新。');
-      await loadGlandarModelFiles();
-      return;
-    }
-    const routeLocation = router.resolve({
-      name: 'glandar-model-preview',
-      query: {
-        projectId: String(props.projectId),
-        jobId,
-        fileName: entry.file.fileName
-      }
-    });
-    window.open(routeLocation.href, '_blank', 'noopener,noreferrer');
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '葛兰岱尔模型预览打开失败');
-  } finally {
-    glandarOpeningFileId.value = null;
-  }
-}
-
-function glandarModelStatus(file: CatalogFile) {
-  if (!isRegisteredFile(file) || file.fileId == null) return null;
-  return glandarModelByFileId.value.get(file.fileId) ?? null;
-}
-
-function glandarModelTag(file: CatalogFile) {
-  const modelStatus = glandarModelStatus(file);
-  if (modelStatus && !modelStatus.supported) return 'info';
-  const status = modelStatus?.taskStatus;
-  if (status === 'READY') return 'success';
-  if (status === 'FAILED') return 'danger';
-  if (status === 'RUNNING' || status === 'UPLOADED' || status === 'SUBMITTED') return 'warning';
-  return 'info';
-}
-
-function upsertGlandarModelStatus(file: CatalogFile, created: LightweightJobCreateResponse) {
-  if (!isRegisteredFile(file) || file.fileId == null) return;
-  const current = glandarModelByFileId.value.get(file.fileId);
-  const next: GlandarModelFile = {
-    projectId: props.projectId,
-    fileId: file.fileId,
-    assetUuid: file.assetUuid || '',
-    fileName: file.fileName,
-    extension: file.fileExt || created.modelFormat,
-    fileKind: file.fileKind,
-    sizeBytes: file.sizeBytes,
-    versionNo: file.version || 'V1',
-    relativePathHint: '项目模型资产',
-    lightweightStatus: created.taskStatus === 'READY'
-      ? 'READY'
-      : created.taskStatus === 'FAILED'
-        ? 'FAILED'
-        : 'RUNNING',
-    latestJobId: created.jobId,
-    taskStatus: created.taskStatus,
-    progress: created.progressPercent,
-    failureReason: created.blockedReason,
-    viewerAvailable: created.viewerAvailable,
-    supported: true,
-    unsupportedReason: null,
-    statusLabel: created.statusLabel,
-    actionHint: created.actionHint,
-    updatedAt: new Date().toISOString()
-  };
-  if (!current) {
-    glandarModelFiles.value = [...glandarModelFiles.value, next];
-    return;
-  }
-  glandarModelFiles.value = glandarModelFiles.value.map((item) => item.fileId === file.fileId
-    ? {
-        ...item,
-        ...next
-      }
-    : item);
-}
-
-function handlePreparePreviewArtifact(entry: FileBrowserEntry) {
-  const blockedReason = fileObjectAccessReason(entry.file);
-  if (blockedReason) {
-    ElMessage.warning(blockedReason);
-    return;
-  }
-  if (isBlenderConvertibleEntry(entry)) {
-    runAsyncAction(() => openBlenderPreview(entry), '快速预览任务处理失败');
-    return;
-  }
-  if (isNativeGltfEntry(entry)) {
-    runAsyncAction(() => openNativePreview(entry), '原生三维预览准备失败');
-    return;
-  }
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
-    runAsyncAction(() => openGlandarPreviewOrSubmit(entry), 'BIM 轻量化状态处理失败');
-    return;
-  }
-  runAsyncAction(() => preparePreviewArtifactForEntry(entry), '预览产物状态准备失败，平台未读取文件正文');
-}
-
-async function openBlenderPreview(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能生成快速预览。');
-    return;
-  }
-  if (!blenderPreviewAvailable.value) {
-    ElMessage.warning('Blender 快速预览服务尚未配置，平台不会创建假预览。');
-    return;
-  }
-  if (!canManageModelPreview.value) {
-    ElMessage.warning('当前账号没有准备模型预览任务的权限。');
-    return;
-  }
-  if (previewArtifactLoadingId.value != null) return;
-  const fileId = entry.file.fileId;
-  previewArtifactLoadingId.value = fileId;
-  try {
-    const current = nativePreviewJobs.value[fileId];
-    let job: NativePreviewJob;
-    if (!current) {
-      job = await createPreviewJob(props.projectId, fileId, 'BLENDER');
-    } else if (current.status === 'FAILED') {
-      await ElMessageBox.confirm(
-        '将为同一对象版本新增一次 Blender 转换尝试，不会改写源文件。',
-        '重试快速预览',
-        { type: 'warning', confirmButtonText: '确认重试', cancelButtonText: '取消' }
-      );
-      job = await retryNativePreviewJob(props.projectId, current.jobId);
-    } else {
-      job = await fetchNativePreviewJob(props.projectId, current.jobId);
-    }
-    nativePreviewJobs.value = { ...nativePreviewJobs.value, [fileId]: job };
-    await handleBlenderJobResult(entry, job);
-  } catch (error) {
-    if (!isUserCancel(error)) {
-      ElMessage.error(toUserErrorMessage(error, '快速预览处理失败，平台未修改源对象。'));
-    }
-  } finally {
-    previewArtifactLoadingId.value = null;
-  }
-}
-
-async function handleBlenderJobResult(entry: FileBrowserEntry, job: NativePreviewJob) {
-  if (job.status === 'READY' && job.artifact) {
-    await loadBlenderThumbnail(entry.file.fileId!, job);
-    const ticket = await issueArtifactViewerTicket(props.projectId, job.artifact.artifactId);
-    await router.push({
-      name: 'native-model-preview',
-      query: {
-        projectId: String(props.projectId),
-        artifactId: String(job.artifact.artifactId),
-        jobId: String(job.jobId),
-        provider: 'BLENDER',
-        ticket: ticket.ticket,
-        fileName: entry.file.fileName
-      }
-    });
-    return;
-  }
-  if (job.status === 'FAILED') {
-    ElMessage.error(job.lastErrorMessage || '快速预览转换失败，可在当前操作入口人工重试。');
-    return;
-  }
-  ElMessage.info(job.status === 'RUNNING'
-    ? 'Blender 正在隔离转换，可稍后点击“刷新状态”。'
-    : '快速预览已排队，可稍后点击“刷新状态”。');
-}
-
-async function loadBlenderThumbnail(fileId: number, job: NativePreviewJob) {
-  if (!job.thumbnailArtifact || blenderThumbnailUrls.value[fileId]) return;
-  try {
-    const ticket = await issueArtifactViewerTicket(props.projectId, job.thumbnailArtifact.artifactId);
-    blenderThumbnailUrls.value = {
-      ...blenderThumbnailUrls.value,
-      [fileId]: ticket.accessUrl
-    };
-  } catch {
-    // A missing thumbnail falls back to the normal model marker.
-  }
-}
-
-async function openNativePreview(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能准备原生三维预览。');
-    return;
-  }
-  if (previewArtifactLoadingId.value != null) return;
-  let popup = tryOpenBlankPopup();
-  previewArtifactLoadingId.value = entry.file.fileId;
-  try {
-    const job = await createNativePreviewJob(props.projectId, entry.file.fileId);
-    if (job.status !== 'READY' || !job.artifact) {
-      closePopupQuietly(popup);
-      ElMessage.warning(job.lastErrorMessage || '预览尚未准备完成，请稍后重试。');
-      return;
-    }
-    const ticket = await issueArtifactViewerTicket(props.projectId, job.artifact.artifactId);
-    const routeLocation = router.resolve({
-      name: 'native-model-preview',
-      query: {
-        projectId: String(props.projectId),
-        artifactId: String(job.artifact.artifactId),
-        jobId: String(job.jobId),
-        ticket: ticket.ticket,
-        fileName: entry.file.fileName
-      }
-    });
-    if (popup && !popup.closed) {
-      popup.location.href = routeLocation.href;
-    } else {
-      popup = null;
-      window.open(routeLocation.href, '_blank', 'noopener,noreferrer');
-    }
-    ElMessage.success(job.reused ? '已复用当前对象版本的原生三维预览。' : '原生三维预览已准备完成。');
-  } catch (error) {
-    closePopupQuietly(popup);
-    if (!isUserCancel(error)) {
-      ElMessage.error(toUserErrorMessage(error, '原生三维预览准备失败，平台未修改源对象。'));
-    }
-  } finally {
-    previewArtifactLoadingId.value = null;
-  }
-}
-
-async function preparePreviewArtifactForEntry(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) {
-    ElMessage.warning('未登记文件需先扫描入库后才能登记预览产物状态。');
-    return;
-  }
-  if (previewArtifactLoadingId.value != null) return;
-  previewArtifactLoadingId.value = entry.file.fileId;
-  try {
-    const artifact = await preparePreviewArtifact(entry.file.fileId);
-    if (artifact) {
-      previewArtifacts.value = {
-        ...previewArtifacts.value,
-        [entry.file.fileId]: artifact
-      };
-      const message = artifact.message || previewArtifactLabel(entry);
-      if (artifact.previewStatus === 'AVAILABLE' && artifact.storageState === 'OBJECT_STORED') {
-        ElMessage.success(message);
-      } else {
-        ElMessage.info(message);
-      }
-    }
-  } finally {
-    previewArtifactLoadingId.value = null;
-  }
-}
-
-async function openControlledFileAccess(row: CatalogFile, action: 'PREVIEW' | 'DOWNLOAD') {
-  const blockedReason = action === 'DOWNLOAD'
-    ? fileDownloadAccessReason(row)
-    : fileObjectAccessReason(row);
+async function openControlledFileAccess(row: CatalogFile) {
+  const blockedReason = fileDownloadAccessReason(row);
   if (blockedReason || row.fileId == null) {
-    ElMessage.warning(blockedReason || '未登记文件需先扫描入库后才能创建受控访问入口。');
+    ElMessage.warning(blockedReason || '未登记文件需先扫描入库后才能创建下载入口。');
     return;
   }
   if (fileAccessOpening.value) return;
-  let popup = action === 'PREVIEW' ? tryOpenBlankPopup() : null;
   fileAccessOpening.value = true;
   try {
-    const ticket = action === 'DOWNLOAD'
-      ? await createDownloadAccessTicket(row)
-      : await createFileAccessTicket(row.fileId, action);
-    if (action === 'DOWNLOAD') {
-      launchControlledDownload(ticket.accessUrl);
-      ElMessage.success(fileAccessTicketMessage(ticket, action));
-      return;
-    }
-    if (openAccessTicket(ticket, popup)) {
-      ElMessage.success(fileAccessTicketMessage(ticket, action));
-      return;
-    }
-    popup = null;
-    showAccessFallback(ticket, row.fileName, action);
+    const ticket = await createDownloadAccessTicket(row);
+    launchControlledDownload(ticket.accessUrl);
+    ElMessage.success(fileAccessTicketMessage(ticket));
   } catch (error) {
-    closePopupQuietly(popup);
     if (!isUserCancel(error)) {
-      ElMessage.error(toUserErrorMessage(error, '文件访问入口创建失败，请稍后重试；平台未执行任何写操作，也未暴露底层存储地址'));
+      ElMessage.error(toUserErrorMessage(error, '文件下载入口创建失败，请稍后重试；平台未执行任何写操作，也未暴露底层存储地址'));
     }
   } finally {
     fileAccessOpening.value = false;
@@ -2941,237 +2297,19 @@ function isCloudCachedDownload(row: CatalogFile) {
   return Boolean(downloadStrategies.value[row.fileId]?.cloudCacheHit);
 }
 
-function downloadActionLabel(row: CatalogFile) {
+function downloadActionLabel(_row: CatalogFile) {
   return '下载';
 }
 
 function fileAccessTicketMessage(
-  ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string; cloudCacheHit?: boolean },
-  action: 'PREVIEW' | 'DOWNLOAD'
+  ticket: { readSource?: string; fallbackUsed?: boolean; userMessage?: string; cloudCacheHit?: boolean }
 ) {
-  const actionLabel = action === 'PREVIEW'
-    ? '预览入口已打开'
-    : Boolean(ticket.cloudCacheHit)
-      ? '高速下载已开始'
-      : '下载已开始';
+  const actionLabel = Boolean(ticket.cloudCacheHit) ? '高速下载已开始' : '下载已开始';
   const source = (ticket.readSource || '').toUpperCase();
   if (ticket.fallbackUsed) return `${actionLabel}，本次使用 NAS fallback，已记录审计。`;
   if (source === 'OBJECT_STORAGE') return `${actionLabel}，本次从对象存储读取；底层对象地址不会暴露。`;
   if (source === 'LEGACY_NAS') return `${actionLabel}，本次按历史 NAS 受控读取；原始路径不会暴露。`;
   return ticket.userMessage || actionLabel;
-}
-
-function tryOpenBlankPopup() {
-  try {
-    const popup = window.open('about:blank', '_blank');
-    if (popup) {
-      try {
-        popup.opener = null;
-      } catch {
-        // Ignore browsers that do not allow mutating opener on the blank popup.
-      }
-    }
-    return popup;
-  } catch {
-    return null;
-  }
-}
-
-function openAccessTicket(ticket: Pick<AccessTicketLink, 'accessUrl'>, popup: Window | null) {
-  if (popup) {
-    try {
-      popup.location.href = ticket.accessUrl;
-      return true;
-    } catch {
-      closePopupQuietly(popup);
-    }
-  }
-  return tryOpenAccessUrl(ticket.accessUrl);
-}
-
-function tryOpenAccessUrl(accessUrl: string) {
-  try {
-    return Boolean(window.open(accessUrl, '_blank', 'noopener'));
-  } catch {
-    return false;
-  }
-}
-
-function closePopupQuietly(popup: Window | null) {
-  try {
-    popup?.close();
-  } catch {
-    // Ignore browser-specific popup close failures.
-  }
-}
-
-function showAccessFallback(ticket: AccessTicketLink, fileName: string, action: 'PREVIEW' | 'DOWNLOAD') {
-  previewFallbackTicket.value = ticket;
-  previewFallbackFileName.value = ticket.fileName || fileName;
-  previewFallbackAction.value = action;
-  previewFallbackDialogVisible.value = true;
-  ElMessage.warning('浏览器可能拦截了新窗口，请在弹窗中手动打开受控访问入口。');
-}
-
-function openModelPreviewPlaceholder(entry: BrowserEntry) {
-  modelPreviewEntry.value = entry;
-  modelPreviewDialogVisible.value = true;
-}
-
-function previewArtifactForEntry(entry: FileBrowserEntry): PreviewArtifact | null {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) return null;
-  return previewArtifacts.value[entry.file.fileId] ?? null;
-}
-
-function nativePreviewJobForEntry(entry: FileBrowserEntry): NativePreviewJob | null {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) return null;
-  return nativePreviewJobs.value[entry.file.fileId] ?? null;
-}
-
-function blenderThumbnailUrl(entry: FileBrowserEntry) {
-  if (!isBlenderConvertibleEntry(entry) || entry.file.fileId == null) return '';
-  return blenderThumbnailUrls.value[entry.file.fileId] ?? '';
-}
-
-function showPreviewArtifactAction(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file)) return false;
-  if (fileObjectAccessReason(entry.file)) return false;
-  if (isBlenderConvertibleEntry(entry)) {
-    return blenderPreviewAvailable.value && canManageModelPreview.value;
-  }
-  return true;
-}
-
-function previewArtifactTag(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file)) return 'warning';
-  if (isBlenderConvertibleEntry(entry)) {
-    const job = nativePreviewJobForEntry(entry);
-    if (job?.status === 'READY') return 'success';
-    if (job?.status === 'FAILED') return 'danger';
-    if (job?.status === 'QUEUED' || job?.status === 'RUNNING') return 'warning';
-    return 'info';
-  }
-  if (isNativeGltfEntry(entry)) return 'info';
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') return glandarModelTag(entry.file);
-  const artifact = previewArtifactForEntry(entry);
-  if (artifact) {
-    if (artifact.previewStatus === 'AVAILABLE' && artifact.storageState === 'OBJECT_STORED') return 'success';
-    if (artifact.previewStatus === 'NEEDS_CONVERSION' || artifact.storageState === 'PENDING') return 'warning';
-    if (artifact.previewStatus === 'BLOCKED' || artifact.generationStatus === 'FAILED') return 'danger';
-    return 'info';
-  }
-  if (preview.previewStatus === 'AVAILABLE') return 'success';
-  if (preview.previewStatus === 'NEEDS_CONVERSION') return 'warning';
-  if (preview.previewStatus === 'BLOCKED') return 'danger';
-  return 'info';
-}
-
-function previewArtifactLabel(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file)) return '未登记';
-  if (isBlenderConvertibleEntry(entry)) {
-    const job = nativePreviewJobForEntry(entry);
-    if (job?.status === 'READY') return '快速预览可用';
-    if (job?.status === 'FAILED') return '转换失败';
-    if (job?.status === 'RUNNING') return '转换中';
-    if (job?.status === 'QUEUED') return '已排队';
-    return blenderPreviewAvailable.value ? '可生成快速预览' : '服务未配置';
-  }
-  if (isNativeGltfEntry(entry)) return '原生预览';
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
-    const modelStatus = glandarModelStatus(entry.file);
-    if (!modelStatus) return '待轻量化';
-    if (!modelStatus.supported) return '不支持轻量化';
-    if (modelStatus.taskStatus === 'READY' && modelStatus.viewerAvailable) return '可在线预览';
-    if (modelStatus.taskStatus === 'READY') return '已轻量化';
-    if (modelStatus.taskStatus === 'FAILED') return '轻量化失败';
-    if (modelStatus.taskStatus === 'RUNNING' || modelStatus.taskStatus === 'UPLOADED' || modelStatus.taskStatus === 'SUBMITTED') {
-      return '轻量化中';
-    }
-    return '待轻量化';
-  }
-  const artifact = previewArtifactForEntry(entry);
-  if (artifact) {
-    if (artifact.previewStatus === 'AVAILABLE' && artifact.storageState === 'OBJECT_STORED') return '对象化预览';
-    if (artifact.previewStatus === 'NEEDS_CONVERSION') return '需转换';
-    if (artifact.previewStatus === 'UNSUPPORTED') return '暂不支持';
-    if (artifact.previewStatus === 'NOT_STARTED') return '待准备';
-    return artifact.previewStatus || '-';
-  }
-  if (preview.previewMode === 'BROWSER_NATIVE') return '可对象化';
-  if (preview.conversionRequired) return '需转换占位';
-  if (preview.downloadOnly) return '仅原文件';
-  return '暂不支持';
-}
-
-function previewArtifactHint(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file)) return '需扫描入库';
-  if (isBlenderConvertibleEntry(entry)) {
-    const job = nativePreviewJobForEntry(entry);
-    if (job?.status === 'FAILED') return job.lastErrorMessage || '转换失败，可人工重试';
-    if (job?.status === 'READY') return '快速预览 / 低精度，不提供 BIM 构件语义';
-    if (job?.status === 'RUNNING') return '隔离 worker 正在转换，可手动刷新';
-    if (job?.status === 'QUEUED') return '任务已排队，可手动刷新';
-    if (!blenderPreviewAvailable.value) return 'Blender 快速预览服务未配置';
-    if (!canManageModelPreview.value) return '当前账号无模型预览任务权限';
-    return '生成低精度 GLB 与 PNG 缩略图';
-  }
-  if (isNativeGltfEntry(entry)) return '已对象化后可准备 QUICK_3D；不提供构件属性';
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') {
-    const modelStatus = glandarModelStatus(entry.file);
-    if (!modelStatus) return '从模型入口提交或查看轻量化任务';
-    if (!modelStatus.supported) return modelStatus.unsupportedReason || '当前模型格式暂不支持轻量化';
-    if (modelStatus.taskStatus === 'READY' && modelStatus.viewerAvailable) return '已完成轻量化，可打开 Viewer';
-    if (modelStatus.taskStatus === 'FAILED') return modelStatus.failureReason || '轻量化失败，可重试';
-    return modelStatus.actionHint || '轻量化任务提交后可在线预览';
-  }
-  const artifact = previewArtifactForEntry(entry);
-  if (artifact?.message) {
-    return artifact.message;
-  }
-  if (preview.previewMode === 'BROWSER_NATIVE') return '通过受控预览票据打开';
-  if (preview.conversionRequired) return '当前只登记占位';
-  return previewActionHint(preview);
-}
-
-function previewArtifactActionLabel(entry: FileBrowserEntry) {
-  if (isBlenderConvertibleEntry(entry)) {
-    const job = nativePreviewJobForEntry(entry);
-    if (job?.status === 'READY') return '打开预览';
-    if (job?.status === 'FAILED') return '重试';
-    if (job?.status === 'QUEUED' || job?.status === 'RUNNING') return '刷新状态';
-    return '生成快速预览';
-  }
-  if (isNativeGltfEntry(entry)) return '准备 / 打开';
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode !== 'BIM_LIGHTWEIGHT') return '准备状态';
-  const modelStatus = glandarModelStatus(entry.file);
-  if (modelStatus?.taskStatus === 'READY' && modelStatus.viewerAvailable) return '打开预览';
-  if (modelStatus?.taskStatus === 'FAILED') return '重试轻量化';
-  return '提交 / 查看';
-}
-
-function previewArtifactActionLoading(entry: FileBrowserEntry) {
-  if (!isRegisteredFile(entry.file) || entry.file.fileId == null) return false;
-  const preview = previewForFileEntry(entry);
-  if (preview.previewMode === 'BIM_LIGHTWEIGHT') return glandarOpeningFileId.value === entry.file.fileId;
-  return previewArtifactLoadingId.value === entry.file.fileId;
-}
-
-function previewForFileEntry(entry: FileBrowserEntry): PreviewStatusLike {
-  return previewFromFileName(entry.file.fileName, entry.file.fileKind);
-}
-
-function isNativeGltfEntry(entry: FileBrowserEntry) {
-  const extension = (entry.file.fileExt || entry.file.fileName.split('.').pop() || '').toUpperCase();
-  return extension === 'GLB' || extension === 'GLTF';
-}
-
-function isBlenderConvertibleEntry(entry: FileBrowserEntry) {
-  const extension = (entry.file.fileExt || entry.file.fileName.split('.').pop() || '').toUpperCase();
-  return extension === 'OBJ' || extension === 'FBX' || extension === 'STL';
 }
 
 function isRegisteredFile(file: CatalogFile) {
@@ -3188,10 +2326,6 @@ function normalizeStorageState(file: CatalogFile) {
   return provider === 'OBJECT_STORAGE' || provider === 'MINIO' || provider === 'S3_COMPATIBLE'
     ? 'OBJECT_STORED'
     : 'NAS_ONLY';
-}
-
-function fileObjectAccessReason(file: CatalogFile) {
-  return fileActionDisabledReason(file, 'PREVIEW');
 }
 
 function fileDownloadAccessReason(file: CatalogFile) {
@@ -3220,12 +2354,12 @@ function openSelectedFileHighSpeedShare() {
 }
 
 function filePrimaryActionReason(file: CatalogFile) {
-  if (fileAllows(file, 'PREVIEW') || fileAllows(file, 'DOWNLOAD')) return '';
-  return fileObjectAccessReason(file) || fileDownloadAccessReason(file);
+  if (fileAllows(file, 'DOWNLOAD') || fileAllows(file, 'VIEW')) return '';
+  return fileDownloadAccessReason(file) || fileActionDisabledReason(file, 'VIEW');
 }
 
 function filePrimaryActionLabel(file: CatalogFile) {
-  return fileAllows(file, 'PREVIEW') ? '打开' : '下载';
+  return fileAllows(file, 'DOWNLOAD') ? '下载' : '详情';
 }
 
 function storageStateLabel(file: CatalogFile) {
@@ -4225,15 +3359,7 @@ function goParentDir() {
 function handleRowCommand(command: string | number | object, row: CatalogFile) {
   const action = String(command);
   rememberFile(row);
-  if (action === 'preview') {
-    const blockedReason = fileObjectAccessReason(row);
-    if (blockedReason) {
-      ElMessage.warning(blockedReason);
-      return;
-    }
-    if (row.fileId == null) return;
-    emit('open-preview', row.fileId);
-  } else if (action === 'detail') {
+  if (action === 'detail') {
     if (row.fileId == null) return;
     emit('open-detail', row.fileId);
   } else if (action === 'metadata') {

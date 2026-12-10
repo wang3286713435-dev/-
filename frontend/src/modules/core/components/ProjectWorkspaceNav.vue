@@ -14,9 +14,6 @@
         <strong :title="projectName">{{ projectName }}</strong>
         <span v-if="projectCode">{{ projectCode }}</span>
       </div>
-      <el-tag size="small" :type="masterDataReady ? 'success' : 'warning'" effect="plain">
-        {{ masterDataReady ? '主数据已就绪' : '待确认主数据' }}
-      </el-tag>
     </div>
 
     <div class="project-workspace-nav__tabs" role="list">
@@ -26,21 +23,8 @@
         type="button"
         role="listitem"
         :class="{ 'is-active': item.key === activeTabKey }"
-        :disabled="item.key === 'bim' && collaborationLaunching"
+        :disabled="item.key === 'collab' && collaborationLaunching"
         @click="openTab(item)"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-
-    <div v-if="secondaryTabs.length" class="project-workspace-nav__subtabs" role="list" aria-label="项目内二级导航">
-      <button
-        v-for="item in secondaryTabs"
-        :key="item.key"
-        type="button"
-        role="listitem"
-        :class="{ 'is-active': item.key === activeSecondaryTabKey }"
-        @click="openSecondaryTab(item)"
       >
         {{ item.label }}
       </button>
@@ -49,13 +33,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import type { RouteRecordName } from 'vue-router';
 import { useRoute, useRouter } from 'vue-router';
 import { Back } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 
-import { fetchInitializationStatus, type InitializationStatus } from '@/modules/master-data/api/masterData';
 import { issueCollaborationLaunchTicket } from '@/modules/core/api/collaboration';
 import { useAuthStore } from '@/stores/auth';
 
@@ -67,13 +50,6 @@ type WorkspaceTab = {
   query?: Record<string, string | number>;
 };
 
-type SecondaryWorkspaceTab = {
-  key: string;
-  label: string;
-  name: RouteRecordName;
-  tab?: string;
-};
-
 const props = defineProps<{
   projectId: number;
 }>();
@@ -81,24 +57,14 @@ const props = defineProps<{
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
-const initializationStatus = ref<InitializationStatus | null>(null);
 const collaborationLaunching = ref(false);
 
 const tabs: WorkspaceTab[] = [
   { key: 'dashboard', label: '总览与属性', name: 'data-steward-asset-detail', tab: 'dashboard' },
-  { key: 'progress', label: '项目进度', name: 'data-steward-asset-detail', tab: 'progress' },
   { key: 'files', label: '文件治理', name: 'data-steward-asset-detail', tab: 'files' },
   { key: 'intake', label: '接入与同步', name: 'data-steward-asset-detail', tab: 'intake' },
   { key: 'settings', label: '成员与设置', name: 'data-steward-asset-detail', tab: 'settings' },
-  { key: 'bim', label: '项目协同', name: 'bim-collaboration' }
-];
-
-const masterDataSecondaryTabs: SecondaryWorkspaceTab[] = [
-  { key: 'tree', label: '工程树', name: 'data-steward-asset-detail', tab: 'master-data' },
-  { key: 'onboarding', label: '接入向导', name: 'project-master-data-initialization' },
-  { key: 'sections', label: '部位树', name: 'project-master-data-sections' },
-  { key: 'node-types', label: '节点类型', name: 'project-master-data-node-types' },
-  { key: 'standard', label: '交付物标准', name: 'project-master-data-deliverable-standard' }
+  { key: 'collab', label: '进入项目协同' }
 ];
 
 const project = computed(() =>
@@ -106,60 +72,20 @@ const project = computed(() =>
 );
 const projectName = computed(() => project.value?.name ?? `项目 ${props.projectId}`);
 const projectCode = computed(() => project.value?.code ?? '');
-const masterDataReady = computed(() =>
-  Boolean(initializationStatus.value?.ready || initializationStatus.value?.standardStatus?.deliverableStandardReady)
-);
 
 const activeTabKey = computed(() => {
   const routeName = String(route.name ?? '');
   if (routeName === 'data-steward-asset-detail') {
     const current = typeof route.query.tab === 'string' ? route.query.tab : 'dashboard';
-    if (['files', 'progress', 'intake', 'settings'].includes(current)) return current;
-    if (['ownership', 'master-data', 'archive'].includes(current)) return 'settings';
-    if (current === 'delivery') return 'progress';
+    if (['files', 'intake', 'settings'].includes(current)) return current;
+    if (current === 'ownership') return 'settings';
     return 'dashboard';
   }
-  if (routeName === 'bim-collaboration') return 'bim';
-  if (routeName === 'project-work-delivery-package') return 'settings';
-  if (routeName.startsWith('project-work-')) return 'progress';
-  if (routeName.startsWith('project-master-data-')) return 'settings';
   return '';
 });
-
-const secondaryTabs = computed(() => (activeTabKey.value === 'settings' ? masterDataSecondaryTabs : []));
-
-const activeSecondaryTabKey = computed(() => {
-  const routeName = String(route.name ?? '');
-  if (routeName === 'project-master-data-initialization') return 'onboarding';
-  if (routeName === 'project-master-data-sections') return 'sections';
-  if (routeName === 'project-master-data-node-types') return 'node-types';
-  if (routeName === 'project-master-data-deliverable-standard') return 'standard';
-  if (routeName === 'data-steward-asset-detail') {
-    const current = typeof route.query.tab === 'string' ? route.query.tab : 'dashboard';
-    if (current === 'master-data' || current === 'ownership') return 'tree';
-  }
-  return '';
-});
-
-watch(
-  () => props.projectId,
-  () => {
-    void loadInitializationStatus();
-  },
-  { immediate: true }
-);
-
-async function loadInitializationStatus() {
-  if (!Number.isFinite(props.projectId)) return;
-  try {
-    initializationStatus.value = await fetchInitializationStatus(props.projectId);
-  } catch {
-    initializationStatus.value = null;
-  }
-}
 
 function openTab(item: WorkspaceTab) {
-  if (item.name === 'bim-collaboration') {
+  if (item.key === 'collab') {
     void openCollaboration();
     return;
   }
@@ -187,18 +113,6 @@ async function openCollaboration() {
   } finally {
     collaborationLaunching.value = false;
   }
-}
-
-function openSecondaryTab(item: SecondaryWorkspaceTab) {
-  if (item.name === 'data-steward-asset-detail') {
-    router.push({
-      name: item.name,
-      params: { projectId: props.projectId },
-      query: { tab: item.tab ?? 'master-data' }
-    });
-    return;
-  }
-  router.push({ name: item.name, params: { projectId: props.projectId } });
 }
 </script>
 
