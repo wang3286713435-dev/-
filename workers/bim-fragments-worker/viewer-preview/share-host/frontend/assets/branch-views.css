@@ -1,10 +1,10 @@
 #share-branch-dialog {
   box-sizing: border-box;
   width: min(25rem, calc(100vw - 2rem)); padding: 18px;
-  color: #182b40; background: white; border: 1px solid #bdcddd; border-radius: 12px;
-  box-shadow: 0 16px 44px #18324f29; font: 15px/1.4 system-ui, sans-serif;
+  color: #182b40; background: white; border: 1px solid #bdcddd; border-radius: 14px;
+  box-shadow: 0 18px 48px #18324f2e; font: 15px/1.4 system-ui, sans-serif;
 }
-#share-branch-dialog::backdrop { background: #15263760; }
+#share-branch-dialog::backdrop { background: #15263760; backdrop-filter: blur(4px); }
 #share-branch-dialog header, #share-branch-dialog [data-link] { display: flex; align-items: center; gap: 8px; }
 #share-branch-dialog header { justify-content: space-between; }
 #share-branch-dialog h2 { margin: 0; font-size: 1.05rem; }
@@ -16,7 +16,8 @@
 }
 #share-branch-dialog button { flex: 0 0 auto; }
 #share-branch-dialog input { width: 100%; min-width: 0; font-size: 16px; }
-#share-branch-dialog button[data-copy] { color: white; background: #2563a6; }
+#share-branch-dialog button[data-copy] { color: white; background: #2563a6; transition: background-color .15s ease; }
+#share-branch-dialog button[data-copy]:hover { background: #1c4e86; }
 .branch-tree { margin: 8px 0 0 3px; padding: 4px 0 0 8px; border-top: 1px solid #d4dfed; }
 .branch-tree summary { cursor: pointer; padding: 4px 0; color: #36536c; font-weight: 600; }
 .branch-tree p, .retained-views p { margin: 4px 0; }

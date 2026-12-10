@@ -43,15 +43,18 @@ function makeDomStub() {
   return root;
 }
 
-test('renderViewerShell preserves viewer quality selector and sets model-title tooltip for long titles', () => {
+test('renderViewerShell includes subtle brand logo, clean default header, and preserves quality selector + title tooltip', () => {
   const root = makeDomStub();
   const longTitle = '深圳中能高重复频率X射线自由电子激光项目 · 高频束流测试大厅结构与24-25轴多专业叠图测试超长项目名称_20261209_v0.4.0';
   renderViewerShell(root, { sample: true, title: longTitle, showLevelOrbitHint: true });
   assert.match(root.innerHTML, /id="viewer-quality"/);
   assert.match(root.innerHTML, /id="viewer-quality-status"/);
+  assert.match(root.innerHTML, /class="model-brand__logo"/);
+  assert.match(root.innerHTML, /src="data:image\/png;base64,/);
+  assert.match(root.innerHTML, /<p class="model-kicker" hidden><\/p>/);
+  assert.doesNotMatch(root.innerHTML, /独立模型预览|工程模型 · 固定版本|按 IFC 构件类型着色，只调整当前浏览器/);
   assert.equal(root.querySelector('#model-title').textContent, longTitle);
   assert.equal(root.querySelector('#model-title').title, longTitle);
-  assert.equal(root.querySelector('.model-kicker').textContent, '独立模型预览 · 本次转换产物');
 });
 
 test('viewer-toolbar.css protects header account button and view cube under long project names', () => {

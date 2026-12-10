@@ -5,11 +5,12 @@
   font: 15px/1.45 system-ui, sans-serif;
   background: #fff;
   border: 1px solid #c5d0dd;
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 20px;
-  box-shadow: 0 18px 54px #172a4233;
+  box-shadow: 0 20px 56px #172a4238;
+  transition: opacity .18s ease, transform .18s ease;
 }
-#team-account-dialog::backdrop { background: #15263755; }
+#team-account-dialog::backdrop { background: #1526375c; backdrop-filter: blur(4px); }
 #team-account-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 #team-account-dialog h2 { font-size: 1.1rem; margin: 0; }
 #team-account-dialog form { display: grid; gap: 12px; margin-top: 14px; }
@@ -19,8 +20,9 @@
   border: 1px solid #aab9ca; border-radius: 6px;
   color: #182b40; background: #fff; font: inherit;
 }
-#team-account-dialog button { cursor: pointer; }
+#team-account-dialog button { cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
 #team-account-dialog button[type=submit] { color: #fff; background: #16599a; border-color: #16599a; }
+#team-account-dialog button[type=submit]:hover { background: #124a82; }
 #team-account-dialog :focus-visible { outline: 3px solid #477eb1; outline-offset: 2px; }
 #team-account-dialog input { width: 100%; font-size: 16px; }
 #team-account-dialog [role=status]:empty { display: none; }

@@ -26,11 +26,10 @@ function resolveFirst(candidates, label) {
 function resolveDependencies() {
   const deps = resolveFirst([
     join(runtime, 'node_modules'),
-    '/Users/vc/.codex/worktrees/a31f/数字化交付平台/packages/bim-viewer-runtime/node_modules',
   ], 'runtime node_modules');
   const viteNodeModules = resolveFirst([
     join(repoRoot, 'workers/bim-fragments-worker/viewer-preview/node_modules/vite/dist/node/index.js'),
-    '/Users/vc/.codex/worktrees/a31f/数字化交付平台/workers/bim-fragments-worker/viewer-preview/node_modules/vite/dist/node/index.js',
+    join(repoRoot, 'collaboration-frontend/node_modules/vite/dist/node/index.js'),
   ], 'vite');
   return {
     deps,

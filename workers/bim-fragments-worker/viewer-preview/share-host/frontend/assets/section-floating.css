@@ -48,6 +48,9 @@
   background: #e7f0f7;
   font-size: 12px;
   font-weight: 600;
+  transition: background-color .15s ease;
+}
+.viewer-tool-overlay [data-desktop-section] .section-floating-tab:hover { background: #d6e6f5; }
   line-height: 1.2;
   touch-action: none;
 }

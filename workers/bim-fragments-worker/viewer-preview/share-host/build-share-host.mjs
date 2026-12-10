@@ -37,6 +37,8 @@ function parseArgs(argv) {
     codePublicPrefix: null,
     codeDiskDir: null,
     geometryUnitJson: null,
+    reviewEnabled: true,
+    systemOverlay: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -48,6 +50,8 @@ function parseArgs(argv) {
     else if (arg === '--code-public-prefix') opts.codePublicPrefix = argv[++i] ?? '';
     else if (arg === '--code-disk-dir') opts.codeDiskDir = argv[++i] ?? '';
     else if (arg === '--geometry-unit') opts.geometryUnitJson = argv[++i] ?? '';
+    else if (arg === '--no-review') opts.reviewEnabled = false;
+    else if (arg === '--system-overlay') opts.systemOverlay = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (!opts.outDir) throw new Error('--out-dir is required');
@@ -128,6 +132,8 @@ export async function buildShareHost(opts) {
   html = html
     .replaceAll('__VIEWER_MODE__', escapeHtmlAttr(opts.mode))
     .replaceAll('__REVIEW_PROJECT_ID__', escapeHtmlAttr(opts.projectId))
+    .replaceAll('__REVIEW_ENABLED__', opts.reviewEnabled === false ? 'false' : 'true')
+    .replaceAll('__SYSTEM_OVERLAY__', opts.systemOverlay === true ? 'true' : 'false')
     .replaceAll('__GEOMETRY_UNIT_ATTR__', geometryAttr)
     .replaceAll('__CODE_BASE__', escapeHtmlAttr(codeBase))
     .replaceAll('__CORE_CSS__', escapeHtmlAttr(sharedReceipt.entry.stylesheet))

@@ -1,11 +1,13 @@
 import {opacityControlMarkup} from './viewer-opacity-control.mjs';
 /** Fixed shared markup; model/user data is assigned with textContent after mount. */
+import { BRAND_LOGO_DATA_URI } from './viewer-brand-logo.mjs';
+
 export function renderViewerShell(root, { sample = false, title = '模型预览', showLevelOrbitHint = false } = {}) {
   root.innerHTML = `
     <section class="viewer-card" aria-label="BIM 模型预览">
       <header class="model-header">
-        <div class="model-heading"><p class="model-kicker"></p><h1 id="model-title"></h1></div>
-        <div class="viewer-metadata" aria-live="polite"><span><b id="component-count">—</b> 构件</span><span><b id="geometry-size">—</b></span><span id="revision-label">固定版本</span></div>
+        <div class="model-heading"><span class="model-brand" aria-hidden="true"><img class="model-brand__logo" src="${BRAND_LOGO_DATA_URI}" alt="" width="24" height="24" decoding="async" /></span><div class="model-heading__text"><p class="model-kicker" hidden></p><h1 id="model-title"></h1></div></div>
+        <div class="viewer-metadata" aria-live="polite"><span><b id="component-count">—</b> 构件</span><span><b id="geometry-size">—</b></span><span id="revision-label" hidden></span></div>
       </header>
       <div id="viewer-toolbar" class="toolbar viewer-toolbar" role="toolbar" aria-label="模型查看工具">
         <button id="component-tree-toggle" class="viewer-toolbar__button" type="button" aria-label="构件树" title="构件树" aria-controls="component-tree-panel" aria-expanded="false" hidden><span class="viewer-toolbar__icon" data-icon="tree" aria-hidden="true"></span><span class="viewer-toolbar__label">构件树</span></button>
@@ -24,7 +26,7 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
               </header>
               <div class="component-tree-search">
                 <label for="component-tree-search">查找构件</label>
-                <input id="component-tree-search" type="search" placeholder="名称、IFC 类型或来源标识" maxlength="256" autocomplete="off" />
+                <input id="component-tree-search" type="search" placeholder="搜索构件名称、类型或编号" maxlength="256" autocomplete="off" />
               </div>
               <p id="component-tree-status" class="component-panel__status" role="status" aria-live="polite"></p>
               <ul id="component-tree-list" class="component-tree-list" role="tree" aria-label="模型构件"></ul>
@@ -36,8 +38,8 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
 <div class="stage-wrap">
         <canvas id="stage" aria-label="三维模型，单指旋转，双指缩放和平移${showLevelOrbitHint ? '，双指扭转可保持俯仰角左右绕看' : ''}，短按选择构件" tabindex="0"></canvas>
         <div id="loading" class="loading" role="status" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div><strong id="loading-title">正在打开模型</strong>
-          <strong id="progress-phase">正在建立安全会话</strong><span id="progress">正在准备轻量化产物…</span><progress id="progress-bar" max="10000" aria-label="模型加载进度"></progress>
+          <div class="spinner" aria-hidden="true"></div><strong id="loading-title">正在加载模型</strong>
+          <strong id="progress-phase">准备预览环境</strong><span id="progress">正在获取模型资源…</span><progress id="progress-bar" max="10000" aria-label="模型加载进度"></progress>
           <button id="retry" type="button" hidden>重新加载</button>
         </div>
         <aside id="section-menu" class="viewer-toolbar-panel" data-toolbar-panel="sections" role="dialog" aria-modal="false" aria-labelledby="section-menu-title" tabindex="-1" hidden>
@@ -46,7 +48,6 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
             <button id="section-x" type="button">添加 X 截面</button><button id="section-y" type="button">添加 Y 截面</button><button id="section-z" type="button">添加 Z 截面</button>
             <button id="section-box" type="button">添加剖面框</button><button id="section-line" type="button" aria-pressed="false">划线剖面</button>
           </fieldset>
-          <p class="viewer-toolbar-panel__hint">选择截面后，拖动箭头或使用滑块调整位置。</p>
         </aside>
         <aside id="explode-panel" class="viewer-toolbar-panel" data-toolbar-panel="explode" role="dialog" aria-modal="false" aria-labelledby="explode-panel-title" tabindex="-1" hidden>
           <div class="viewer-toolbar-panel__heading"><h2 id="explode-panel-title">构件展开</h2><button id="close-explode" class="viewer-toolbar-panel__close" type="button" aria-label="关闭构件展开">×</button></div>
@@ -64,11 +65,9 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
           <label class="viewer-inertia-setting" for="viewer-inertia"><span>惯性</span><input id="viewer-inertia" type="checkbox" aria-describedby="viewer-inertia-state" /></label>
           <p id="viewer-inertia-state" role="status">关闭：松手立即停止</p>
           <p id="viewer-access-validity" class="viewer-access-validity" role="timer" aria-live="off" hidden></p>
-          <p class="viewer-toolbar-panel__hint">${showLevelOrbitHint ? '双指捏合缩放，一起拖动平移。扭动两指，以画面中心左右绕看，俯仰角保持不变。' : '单指旋转，双指缩放或平移，短按构件查看操作。'}</p>
         </aside>
         <aside id="color-panel" class="color-panel" aria-labelledby="color-panel-title" hidden>
-          <header class="color-panel__header"><div><p class="color-panel__eyebrow">显示设置</p><h2 id="color-panel-title">构件颜色</h2></div><button id="close-colors" type="button" aria-label="关闭构件颜色面板">关闭</button></header>
-          <p class="color-panel__intro">按 IFC 构件类型着色，只调整当前浏览器的显示。</p>
+          <header class="color-panel__header"><h2 id="color-panel-title">构件分类着色</h2><button id="close-colors" type="button" aria-label="关闭构件颜色面板">关闭</button></header>
           <div class="color-settings-scroll">
           <div class="selection-color-row color-row"><input id="selection-color" class="color-input" type="color" value="#FFD400" aria-label="选中构件高亮颜色" /><span><span class="color-row__name">选中高亮</span><span id="selection-color-value" class="color-row__meta">#FFD400</span></span><button id="reset-selection-color" type="button" class="color-row__reset">恢复</button></div>
           ${opacityControlMarkup({id:'selection-opacity',label:'选中高亮不透明度',summary:'选中高亮不透明度'})}
@@ -92,11 +91,10 @@ export function renderViewerShell(root, { sample = false, title = '模型预览'
               </footer>
             </aside>
 </div>
-<footer class="viewer-footer"><div id="status" class="status" role="status" aria-live="polite">正在初始化 Viewer</div><p class="gesture-card">单指旋转 · 双指缩放/平移${showLevelOrbitHint ? '/水平绕看' : ''} · 短按选构件</p></footer>
+<footer class="viewer-footer"><div id="status" class="status" role="status" aria-live="polite">准备就绪</div></footer>
     </section>`;
   root.querySelector('#model-title').textContent = title;
   root.querySelector('#model-title').title = title;
-  root.querySelector('.model-kicker').textContent = sample ? '独立模型预览 · 本次转换产物' : '工程模型 · 固定版本';
 }
 
 export function revealFocusedMobileCanvas({ mobile, componentPanels, canvas }) {

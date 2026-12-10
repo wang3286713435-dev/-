@@ -9,9 +9,11 @@ const coreUrl = new URL(`${codeBase.replace(/\/$/, '')}/viewer-core.mjs`, docume
 const { mountUnifiedViewer } = await import(coreUrl);
 
 const isBranch = /\/b\/[^/]+\/$/.test(location.pathname);
+const reviewEnabled = document.documentElement.dataset.reviewEnabled !== 'false';
+const systemOverlay = document.documentElement.dataset.systemOverlay === 'true';
 let branchTools;
-const review = createShareReview(document, { onRecords: rows => branchTools?.setPage(rows) });
-const context = isBranch ? await review.request('branch-context') : null;
+const review = reviewEnabled ? createShareReview(document, { onRecords: rows => branchTools?.setPage(rows) }) : null;
+const context = review && isBranch ? await review.request('branch-context') : null;
 if (context) {
   document.title = context.name.endsWith('视点') ? context.name : `${context.name}视点`;
 }
@@ -27,7 +29,8 @@ if (!sampleFederation && !geometryUnit && document.documentElement.dataset.geome
 const viewer = mountUnifiedViewer({
   mode: 'sample',
   sampleFederation,
-  review,
+  ...(systemOverlay ? { sampleFederationSystemOverlay: true } : {}),
+  ...(review ? { review } : {}),
   title: document.title.trim() || (sampleFederation ? '多专业模型叠图' : '模型预览'),
   enableLevelOrbit: true,
   accessValidity: readAccessValidityMetadata(document),
@@ -54,12 +57,15 @@ if (panel) {
 
 const viewReset = attachViewReset({ document, viewer, initialSnapshot: context?.initialSnapshot });
 const sectionFloating = attachSectionFloating(document);
-branchTools = attachBranchTools({ document, viewer, review, isBranch });
+branchTools = review ? attachBranchTools({ document, viewer, review, isBranch }) : null;
 
 if (context) {
   await viewer.ready;
   const kicker = document.querySelector('.model-kicker');
-  if (kicker) kicker.textContent = '共享视点';
+  if (kicker && context.name) {
+    kicker.hidden = false;
+    kicker.textContent = `共享视点 · ${context.name}`;
+  }
   if (document.documentElement.dataset.viewerReady === 'true') {
     try {
       await viewer.restoreViewpoint(context.initialSnapshot);
@@ -75,7 +81,7 @@ window.addEventListener('pagehide', event => {
     branchTools?.dispose();
     sectionFloating.dispose();
     viewReset.dispose();
-    review.account.dispose?.();
+    review?.account.dispose?.();
     void viewer.dispose();
   }
 }, { once: true });

@@ -688,7 +688,7 @@ test('mobile details require drag or keyboard and ignore taps while preserving c
  panels.select(data.getComponent('ifc-0'));
  const panel=dom.get('component-details-panel'),content=dom.get('component-details-content'),handle=dom.get('component-details-drag-handle');
  assert.equal(panel.dataset.sheetState,'summary');assert.equal(content.hidden,true);assert.equal(handle.getAttribute('aria-expanded'),'false');
- assert.equal(dom.get('component-details-title').textContent,'Pipe 0');assert.match(dom.get('component-details-summary-meta').textContent,/IFCPIPESEGMENT/);
+ assert.equal(dom.get('component-details-title').textContent,'Pipe 0');assert.match(dom.get('component-details-summary-meta').textContent,/管道/);
  panels.setDetail({stableId:'ifc-0',name:'Pipe 0',groups:[{name:'源属性',items:[{name:'来源',value:'真实属性值'}]}]});
  const cachedNode=content.children[0];handle.click();
  assert.equal(panel.dataset.sheetState,'summary','a touch click cannot toggle the sheet');

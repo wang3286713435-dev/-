@@ -2643,6 +2643,7 @@ function updateFederationMetadata() {
   geometrySize.textContent=`${(actualFragmentBytes/1048576).toFixed(2)} MB`;
   const totalCount=activeViewerRequest?.federation?.members?.length??federationMembers.length;
   const failedCount=activeViewerRequest?.federation?.members?.filter(item=>federationStates.get(item.key)?.status==='failed').length??0;
+  revisionLabel.hidden=false;
   revisionLabel.textContent=failedCount>0?`叠图 · ${federationMembers.length}/${totalCount} 个专业（${failedCount} 个失败）`:`叠图 · ${federationMembers.length} 个专业`;
   document.documentElement.dataset.federationModelCount=String(federationMembers.length);
   document.documentElement.dataset.federationAlignment=federationAlignment?.status??'pending';
@@ -2972,7 +2973,13 @@ async function init() {
   retainedSourceBuffer = buffer;
   geometryUnitBinding=bindGeometryUnitToBytes(geometryUnitConfiguration,buffer);
   geometrySize.textContent = `${(buffer.byteLength / 1024 / 1024).toFixed(2)} MB`;
-  revisionLabel.textContent = isSample ? `样例快照 ${request.snapshotChecksum.slice(0, 10)}` : `版本 ${request.revisionId}`;
+  if (isSample) {
+    revisionLabel.textContent = '';
+    revisionLabel.hidden = true;
+  } else {
+    revisionLabel.hidden = false;
+    revisionLabel.textContent = `版本 ${request.revisionId}`;
+  }
   reportViewerProgress('PARSING_COMPONENTS');
   sourceModelId = `bim-lw-v2-${request.projectId}-${request.modelId}-${request.revisionId}`;
   model = await fragments.load(buffer.slice(0), {

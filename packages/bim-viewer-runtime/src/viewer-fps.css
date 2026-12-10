@@ -4,11 +4,11 @@
   bottom: var(--viewer-fps-bottom, max(6px, env(safe-area-inset-bottom, 0px)));
   z-index: 4;
   max-inline-size: calc(100% - 16px);
-  padding: 3px 7px;
+  padding: 3px 8px;
   border: 1px solid oklch(.85 .025 252);
-  border-radius: 5px;
+  border-radius: 999px;
   color: oklch(.35 .055 252);
-  background: oklch(.975 .009 252 / .95);
+  background: oklch(.975 .009 252 / .94);
   font-size: 11px;
   line-height: 1.4;
   font-weight: 550;
@@ -16,6 +16,12 @@
   white-space: nowrap;
   pointer-events: none;
   user-select: none;
+  transition: opacity .2s ease, visibility .2s ease;
+}
+.viewer-fps[data-state='idle']:not([data-has-speed='true']),
+.viewer-fps[data-state='hidden']:not([data-has-speed='true']) {
+  opacity: 0;
+  visibility: hidden;
 }
 .viewer-footer:has(> .viewer-fps) {
   position: relative;
