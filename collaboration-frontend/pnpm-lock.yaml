@@ -17,6 +17,9 @@ importers:
       '@zhuoyu/bim-viewer-runtime':
         specifier: file:../packages/bim-viewer-runtime
         version: file:../packages/bim-viewer-runtime(@thatopen/fragments@3.4.7(three@0.182.0)(web-ifc@0.0.77))(three@0.182.0)
+      '@zhuoyu/file-manager-ui':
+        specifier: file:../packages/file-manager-ui
+        version: file:../packages/file-manager-ui
       '@zhuoyu/platform-contracts':
         specifier: file:../packages/platform-contracts
         version: file:../packages/platform-contracts
@@ -378,6 +381,10 @@ packages:
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
 
+  '@noble/hashes@2.0.1':
+    resolution: {integrity: sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==}
+    engines: {node: '>= 20.19.0'}
+
   '@rollup/rollup-android-arm-eabi@4.62.2':
     resolution: {integrity: sha512-6o7ZLZK+BeenkZCFNDXqpbjw9bD6nuWonvS/lwQJp7NoVVxm6p3qE7qQ5jGuBjiFsgvqjD8mZAU5oWxTmbOeOg==}
     cpu: [arm]
@@ -595,6 +602,9 @@ packages:
     peerDependencies:
       '@thatopen/fragments': 3.4.7
       three: '>=0.182.0 <0.184.0'
+
+  '@zhuoyu/file-manager-ui@file:../packages/file-manager-ui':
+    resolution: {directory: ../packages/file-manager-ui, type: directory}
 
   '@zhuoyu/platform-contracts@file:../packages/platform-contracts':
     resolution: {directory: ../packages/platform-contracts, type: directory}
@@ -936,6 +946,8 @@ snapshots:
 
   '@noble/hashes@1.8.0': {}
 
+  '@noble/hashes@2.0.1': {}
+
   '@rollup/rollup-android-arm-eabi@4.62.2':
     optional: true
 
@@ -1137,8 +1149,11 @@ snapshots:
 
   '@zhuoyu/bim-viewer-runtime@file:../packages/bim-viewer-runtime(@thatopen/fragments@3.4.7(three@0.182.0)(web-ifc@0.0.77))(three@0.182.0)':
     dependencies:
+      '@noble/hashes': 2.0.1
       '@thatopen/fragments': 3.4.7(three@0.182.0)(web-ifc@0.0.77)
       three: 0.182.0
+
+  '@zhuoyu/file-manager-ui@file:../packages/file-manager-ui': {}
 
   '@zhuoyu/platform-contracts@file:../packages/platform-contracts': {}
 

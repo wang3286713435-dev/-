@@ -37,6 +37,7 @@ export function applyViewerLoadProgress(state, event) {
   const loadedBytes = optionalNonNegativeInteger(event.loadedBytes);
   const completedUnits = optionalNonNegativeInteger(event.completedUnits);
   const totalUnits = optionalPositiveInteger(event.totalUnits);
+  const memberProgress = normalizeMemberProgress(event.memberProgress);
   const progressBasisPoints = resolveProgressBasisPoints({
     phase: event.phase,
     progressBasisPoints: event.progressBasisPoints,
@@ -44,6 +45,7 @@ export function applyViewerLoadProgress(state, event) {
     totalBytes,
     completedUnits,
     totalUnits,
+    memberProgress,
   });
   if (
     nextIndex === currentIndex
@@ -59,6 +61,7 @@ export function applyViewerLoadProgress(state, event) {
     totalBytes,
     completedUnits,
     totalUnits,
+    ...(memberProgress ? { memberProgress } : {}),
     progressUpdatedAt:
       typeof event.progressUpdatedAt === 'string' ? event.progressUpdatedAt : null,
     terminal: event.phase === 'READY' || event.phase === 'FAILED',
@@ -76,7 +79,9 @@ export function presentViewerLoadProgress(state) {
     FAILED: '模型加载失败',
   };
   return Object.freeze({
-    label: labels[state.phase] || '正在准备模型',
+    label: state.memberProgress && state.phase === 'PARSING_COMPONENTS'
+      ? state.memberProgress.activity === 'parsing' ? `正在解析${state.memberProgress.activeName}` : '正在校验专业数据'
+      : state.memberProgress && state.phase === 'DOWNLOADING_GEOMETRY' ? '正在下载专业模型' : labels[state.phase] || '正在准备模型',
     detail: progressDetail(state),
     progressBasisPoints: Number.isSafeInteger(state.progressBasisPoints)
       ? state.progressBasisPoints
@@ -86,6 +91,9 @@ export function presentViewerLoadProgress(state) {
 }
 
 function progressDetail(state) {
+  if(state.memberProgress && state.phase === 'PARSING_COMPONENTS') {
+    return `已载入 ${state.completedUnits ?? 0}/${state.totalUnits ?? '—'} 个专业`;
+  }
   if (
     state.phase === 'DOWNLOADING_GEOMETRY'
     && Number.isSafeInteger(state.loadedBytes)
@@ -93,7 +101,9 @@ function progressDetail(state) {
     const loaded = formatMegabytes(state.loadedBytes);
     if (Number.isSafeInteger(state.totalBytes) && state.totalBytes > 0) {
       const percent = Math.round((state.progressBasisPoints || 0) / 100);
-      return `${loaded} / ${formatMegabytes(state.totalBytes)} · ${percent}%`;
+      const units=state.memberProgress ? ` · 已载入 ${state.completedUnits ?? 0}/${state.totalUnits ?? '—'} 个专业`
+        +(state.memberProgress.activity==='parsing'?` · 解析${state.memberProgress.activeName}`:'') : '';
+      return `${loaded} / ${formatMegabytes(state.totalBytes)} · ${percent}%${units}`;
     }
     return `已读取 ${loaded}`;
   }
@@ -120,10 +130,14 @@ function resolveProgressBasisPoints({
   totalBytes,
   completedUnits,
   totalUnits,
+  memberProgress,
 }) {
   if (phase === 'READY') return 10_000;
   if (Number.isFinite(progressBasisPoints)) {
     return Math.round(Math.min(10_000, Math.max(0, progressBasisPoints)));
+  }
+  if (memberProgress && phase === 'PARSING_COMPONENTS') {
+    return completedUnits !== null && totalUnits !== null ? Math.round(Math.min(1,completedUnits / totalUnits)*10_000) : null;
   }
   if (loadedBytes !== null && totalBytes !== null) {
     return Math.round(Math.min(1, loadedBytes / totalBytes) * 10_000);
@@ -132,6 +146,13 @@ function resolveProgressBasisPoints({
     return Math.round(Math.min(1, completedUnits / totalUnits) * 10_000);
   }
   return null;
+}
+
+function normalizeMemberProgress(value) {
+  if(!value || !['preparing','parsing'].includes(value.activity))return null;
+  const activeName=typeof value.activeName==='string'?value.activeName.trim():'';
+  if(activeName.length>128||/[\u0000-\u001f\u007f]/.test(activeName)||(value.activity==='parsing'&&!activeName))return null;
+  return Object.freeze({activeName,activity:value.activity});
 }
 
 function requireGeneration(value) {

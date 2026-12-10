@@ -7,6 +7,18 @@ import {
   presentViewerLoadProgress,
 } from '../src/viewer-load-progress.mjs';
 
+test('federation distinguishes download bytes from ordered SDK parsing without inventing parse percentages',()=>{
+ const downloading=applyViewerLoadProgress(createViewerLoadProgressState(2),{generation:2,phase:'DOWNLOADING_GEOMETRY',
+  loadedBytes:512,totalBytes:1024,completedUnits:0,totalUnits:5,memberProgress:{activeName:'建筑',activity:'parsing'}});
+ const a=presentViewerLoadProgress(downloading);
+ assert.match(a.detail,/解析建筑/);assert.match(a.detail,/0\/5/);assert.equal(a.progressBasisPoints,5000);
+ const parsing=applyViewerLoadProgress(downloading,{generation:2,phase:'PARSING_COMPONENTS',loadedBytes:1024,totalBytes:1024,
+  completedUnits:1,totalUnits:5,memberProgress:{activeName:'电气',activity:'parsing'}});
+ const b=presentViewerLoadProgress(parsing);assert.equal(b.label,'正在解析电气');assert.match(b.detail,/1\/5/);
+ assert.equal(b.progressBasisPoints,2000,'new phase counts completed sources, not the 100% downloaded bytes');
+ assert.equal(parsing.terminal,false);
+});
+
 test('advances one Viewer load generation without accepting stale or regressive events', () => {
   const initial = createViewerLoadProgressState(7);
   const downloading = applyViewerLoadProgress(initial, {
