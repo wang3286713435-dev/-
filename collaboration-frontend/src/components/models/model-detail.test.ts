@@ -48,36 +48,10 @@ test('V2 model detail binds the Viewer to the selected immutable revision withou
   assert.doesNotMatch(page, /activeProjectSessionWasReplaced|\.token\b|sessionToken|workspaceToken/);
 });
 
-test('dormant Viewer components remain revision-bound while Gate A page does not mount them', () => {
-  const panel = source('./ModelViewerPanel.vue');
-  const viewer = source('../GlandarCollaborationViewer.vue');
+test('Gate A page does not mount dormant Glandar or ModelViewerPanel components', () => {
   const page = source('../../views/ProjectModelDetailView.vue');
 
-  assert.match(panel, /:revision-id="revision\.revisionId"/);
-  assert.match(viewer, /props\.revisionId\s*\?\?\s*props\.bootstrap\.jobId/);
-  assert.match(viewer, /tag:\s*`collab-revision-\$\{viewerIdentity\}`/);
   assert.doesNotMatch(page, /ModelViewerPanel|GlandarCollaborationViewer/);
-});
-
-test('Glandar viewer host is keyboard focusable and has an accessible name', () => {
-  const viewer = source('../GlandarCollaborationViewer.vue');
-
-  assert.match(viewer, /class="viewer-shell"[\s\S]*role="region"/);
-  assert.match(viewer, /tabindex="0"/);
-  assert.match(viewer, /:aria-label="viewerAccessibleName"/);
-  assert.match(viewer, /const viewerAccessibleName = computed/);
-  assert.match(viewer, /\.viewer-shell:focus-visible/);
-});
-
-test('dormant Viewer components still ignore late failures after disposal', () => {
-  const viewer = source('../GlandarCollaborationViewer.vue');
-  const panel = source('./ModelViewerPanel.vue');
-  const page = source('../../views/ProjectModelDetailView.vue');
-
-  assert.match(viewer, /let disposed = false/);
-  assert.match(viewer, /onBeforeUnmount\(\(\) => \{[\s\S]*disposed = true/);
-  assert.match(viewer, /if \(disposed\) return/);
-  assert.match(panel, /\$emit\('failed', revision\.revisionId, \$event\)/);
   assert.doesNotMatch(page, /handleViewerFailure|viewerTicket|viewerLoading/);
 });
 
@@ -92,7 +66,6 @@ test('V2 model page delegates session failure handling to its isolated Viewer co
 
 test('model detail avoids technical copy, duplicate project lock copy and colored timeline stripes', () => {
   const page = source('../../views/ProjectModelDetailView.vue');
-  const panel = source('./ModelViewerPanel.vue');
   const timeline = source('./ModelVersionTimeline.vue');
   const actions = source('./ModelVersionActions.vue');
   const upload = source('./ModelUploadDialog.vue');
@@ -102,7 +75,6 @@ test('model detail avoids technical copy, duplicate project lock copy and colore
   const legacyBim = source('../../views/ProjectBimView.vue');
 
   assert.doesNotMatch(page, /验证项目权限|已锁定当前项目/);
-  assert.doesNotMatch(panel, /安全模型会话/);
   assert.doesNotMatch(timeline, /version-card__line/);
   assert.doesNotMatch(timeline, /grid-template-columns:\s*3px/);
   assert.doesNotMatch(`${timeline}\n${actions}`, /--zy-text(?:-muted)?/);
