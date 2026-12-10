@@ -1,6 +1,13 @@
 <template>
   <section class="mvp-page access-pending-page">
     <div class="access-pending-panel">
+      <div class="access-pending-brand">
+        <ZhuoyuBrandMark class="access-pending__logo" />
+        <div>
+          <span>ZHUOYU · DATA HUB</span>
+          <strong>卓羽智能 · 数据中台</strong>
+        </div>
+      </div>
       <el-result icon="info" title="账号已创建" sub-title="当前还没有可访问项目">
         <template #extra>
           <div class="access-pending-copy">
@@ -17,6 +24,7 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router';
 
+import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
 import { useAuthStore } from '@/stores/auth';
 
 const authStore = useAuthStore();

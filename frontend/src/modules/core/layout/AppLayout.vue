@@ -26,22 +26,21 @@
       @focusout="handleDesktopSidebarFocusOut"
     >
       <div class="app-layout__brand">
-        <span class="app-layout__brand-mark" aria-hidden="true"></span>
-        <div>
+        <ZhuoyuBrandMark class="app-layout__brand-logo" />
+        <div class="app-layout__brand-copy">
           <strong>卓羽智能</strong>
-          <span>ZHUOYU · DATA HUB</span>
+          <span>DATA HUB · 管理中台</span>
         </div>
       </div>
       <SidebarMenu :menus="primaryMenus" @select="handleSidebarMenuSelect" />
       <div class="app-layout__sidebar-foot">
-        <SidebarMenu
-          :menus="supportMenus"
-          class="app-layout__sidebar-support-menu"
-          @select="handleSidebarMenuSelect"
-        />
-        <div class="app-layout__build-info">
-          <strong>BUILD · UX4-A</strong>
-          <span>项目壳层 / SaaS shell</span>
+        <div class="app-layout__collab-card">
+          <SidebarMenu
+            :menus="supportMenus"
+            class="app-layout__sidebar-support-menu"
+            @select="handleSidebarMenuSelect"
+          />
+          <p class="app-layout__collab-caption">协同工作台 · 日常文件、轻量化与甲方分享</p>
         </div>
       </div>
     </aside>
@@ -96,7 +95,7 @@
           <div ref="globalSearchShellRef" class="global-search-shell">
             <button class="app-layout__search-entry" type="button" @click="openGlobalSearch">
               <el-icon><Search /></el-icon>
-              <span>搜索项目、文件、交付事项</span>
+              <span>搜索项目、文件或编码</span>
               <kbd>⌘K</kbd>
             </button>
             <section v-if="globalSearchVisible" class="global-search-panel" aria-label="全局搜索">
@@ -106,7 +105,7 @@
                   ref="globalSearchInputRef"
                   v-model="globalSearchKeyword"
                   type="search"
-                  placeholder="搜索项目、文件、模型、交付事项..."
+                  placeholder="搜索项目名称、编号或文件..."
                   @keydown.enter.prevent="openFirstGlobalSearchResult"
                   @keydown.esc.prevent="closeGlobalSearch"
                 />
@@ -350,10 +349,10 @@
     >
       <aside class="app-layout__mobile-drawer" aria-label="移动端导航菜单" @click.stop>
         <div class="app-layout__brand app-layout__mobile-brand">
-          <span class="app-layout__brand-mark" aria-hidden="true"></span>
-          <div>
+          <ZhuoyuBrandMark class="app-layout__brand-logo" />
+          <div class="app-layout__brand-copy">
             <strong>卓羽智能</strong>
-            <span>ZHUOYU · DATA HUB</span>
+            <span>DATA HUB · 管理中台</span>
           </div>
         </div>
         <div class="app-layout__mobile-context">
@@ -402,6 +401,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { readSessionGeneration } from '@/app/session';
 import ProjectWorkspaceNav from '@/modules/core/components/ProjectWorkspaceNav.vue';
 import SidebarMenu from '@/modules/core/components/SidebarMenu.vue';
+import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
 import { fetchAssetProjects, type AssetProject } from '@/modules/data-steward/api/dataSteward';
 import { useProjectWorkspaceContext } from '@/modules/core/composables/useProjectWorkspaceContext';
 import type { MenuItem } from '@/modules/core/api/types';
@@ -475,39 +475,46 @@ const { assetProjectContext, routeProjectId } = useProjectWorkspaceContext();
 const primaryMenus = computed(() => {
   const admin = (authStore.currentUser?.systemRoleCodes ?? []).includes('SUPER_ADMIN');
   const globalMenus: MenuItem[] = [
-    { key: 'project-management', label: '项目管理', path: '/data-steward/catalog', icon: 'OfficeBuilding' }
+    { key: 'project-management', label: '项目总览', path: '/data-steward/catalog', icon: 'OfficeBuilding' }
   ];
-  if (admin) globalMenus.push({
-    key: 'asset-governance', label: '数据治理', path: '/data-steward/quality', icon: 'DataBoard',
-    children: [
-      { key: 'asset-quality', label: '问题清单', path: '/data-steward/quality', icon: 'Warning' },
-      { key: 'asset-object-storage', label: '对象存储与同步', path: '/data-steward/file-service', icon: 'Box' },
-      { key: 'asset-scans', label: '扫描记录', path: '/data-steward/scans', icon: 'Search' },
-      { key: 'asset-nonstandard', label: '资料规范', path: '/data-steward/nonstandard-directories', icon: 'FolderOpened' }
-    ]
-  });
   if (favoriteProjects.value.length) globalMenus.push({
-    key: 'my-projects', label: '我的项目', path: '/data-steward/catalog', icon: 'OfficeBuilding',
+    key: 'my-projects', label: '收藏项目', path: '/data-steward/catalog', icon: 'FolderOpened',
     children: favoriteProjects.value.slice(0, 8).map(item => ({
       key: `favorite-project-${item.projectId}`, label: item.name,
       path: `/data-steward/assets/${item.projectId}`, icon: 'FolderOpened'
     }))
   });
-  if (admin) globalMenus.push({
-    key: 'admin-center', label: '管理中心', path: '/admin/employees', icon: 'User',
-    children: [
-      { key: 'employees', label: '员工与项目成员', path: '/admin/employees', icon: 'User' },
-      { key: 'storage-diagnostics', label: '存储诊断', path: '/data-steward/storage-diagnostics', icon: 'Connection' },
-      { key: 'single-file-read-repair', label: '文件异常处理', path: '/admin/file-read-repairs', icon: 'Connection' }
-    ]
-  });
+  if (admin) globalMenus.push(
+    {
+      key: 'nas-storage', label: 'NAS 同步与存储', path: '/data-steward/file-service', icon: 'Box',
+      children: [
+        { key: 'asset-object-storage', label: '接入与对象化', path: '/data-steward/file-service', icon: 'Box' },
+        { key: 'asset-scans', label: 'NAS 扫描巡检', path: '/data-steward/scans', icon: 'Search' },
+        { key: 'storage-diagnostics', label: '存储诊断', path: '/data-steward/storage-diagnostics', icon: 'Connection' }
+      ]
+    },
+    {
+      key: 'asset-governance', label: '数据治理与修复', path: '/data-steward/quality', icon: 'DataBoard',
+      children: [
+        { key: 'asset-quality', label: '质量问题清单', path: '/data-steward/quality', icon: 'Warning' },
+        { key: 'asset-nonstandard', label: '资料规范治理', path: '/data-steward/nonstandard-directories', icon: 'FolderOpened' },
+        { key: 'single-file-read-repair', label: '文件读取修复', path: '/admin/file-read-repairs', icon: 'Tickets' }
+      ]
+    },
+    {
+      key: 'admin-center', label: '组织与权限', path: '/admin/employees', icon: 'User',
+      children: [
+        { key: 'employees', label: '员工与项目成员', path: '/admin/employees', icon: 'User' }
+      ]
+    }
+  );
   return globalMenus;
 });
 
 const supportMenus = computed<MenuItem[]>(() => [
   {
     key: 'collab-lobby',
-    label: '进入协同大厅',
+    label: '进入协同工作台',
     path: collaborationOrigin,
     icon: 'Monitor'
   }
@@ -607,15 +614,15 @@ const shellTitle = computed(() => {
     return shellProject.value?.name ?? `项目 ${routeProjectId.value}`;
   }
   const labels: Record<string, string> = {
-    'data-steward-scans': '扫描任务',
-    'data-steward-quality': '数据质量',
+    'data-steward-scans': 'NAS 扫描巡检',
+    'data-steward-quality': '质量问题清单',
     'data-steward-quality-diagnostics': '数据质量诊断',
-    'data-steward-catalog': '项目管理',
-    'data-steward-file-service': '对象存储',
-    'data-steward-storage-diagnostics': '对象存储诊断',
-    'admin-file-read-repairs': '单文件读取修复',
-    'data-steward-nonstandard-directories': '非标准资料治理',
-    'admin-employees': '员工权限管理',
+    'data-steward-catalog': '项目总览',
+    'data-steward-file-service': '接入与对象化',
+    'data-steward-storage-diagnostics': '存储诊断',
+    'admin-file-read-repairs': '文件读取修复',
+    'data-steward-nonstandard-directories': '资料规范治理',
+    'admin-employees': '员工与项目成员',
     'user-profile': '个人中心',
     'access-pending': '等待项目授权'
   };

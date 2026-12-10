@@ -2,9 +2,9 @@
   <section class="object-console">
     <header class="object-console__header">
       <div>
-        <span class="object-console__eyebrow">资产治理</span>
-        <h1>对象存储</h1>
-        <p>查看各项目文件的清点、校验与入库进度。</p>
+        <span class="object-console__eyebrow">NAS 同步与存储</span>
+        <h1>接入与对象化</h1>
+        <p>追踪 NAS 项目导入、MySQL 目录树初始化与对象存储入库进度。</p>
       </div>
       <div class="object-console__header-actions">
         <span v-if="refreshing" class="object-console__refreshing">正在更新</span>
@@ -432,9 +432,9 @@ function errorMessage(error: unknown, fallback: string) {
 <style scoped>
 .object-console {
   display: grid;
-  gap: 16px;
+  gap: 18px;
   min-width: 0;
-  padding: 20px 24px 36px;
+  padding: 4px 0 28px;
 }
 
 .object-console__header,
@@ -468,9 +468,13 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 .object-console__eyebrow {
-  color: #2563eb;
-  font-size: 12px;
+  display: inline-block;
+  margin-bottom: 4px;
+  color: var(--zy-blue-700, #1d4ed8);
+  font-size: 11px;
   font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .object-console__header-actions {
@@ -593,6 +597,7 @@ function errorMessage(error: unknown, fallback: string) {
   margin-top: 6px;
   color: #172033;
   font-size: 24px;
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0;
 }
 
@@ -657,6 +662,7 @@ function errorMessage(error: unknown, fallback: string) {
   width: 52px;
   color: #4d5a70;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 

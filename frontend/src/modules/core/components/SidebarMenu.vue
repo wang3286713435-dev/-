@@ -1,5 +1,10 @@
 <template>
-  <el-menu :default-active="route.path" class="sidebar-menu" @select="handleSelect">
+  <el-menu
+    :default-active="route.path"
+    :default-openeds="defaultOpeneds"
+    class="sidebar-menu"
+    @select="handleSelect"
+  >
     <template v-for="item in menus" :key="item.key">
       <el-sub-menu v-if="item.children?.length" :index="`group:${item.key}`">
         <template #title>
@@ -20,6 +25,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import {
   Box,
   ChatDotRound,
@@ -51,6 +57,12 @@ const emit = defineEmits<{
 }>();
 
 const route = useRoute();
+
+const defaultOpeneds = computed(() =>
+  props.menus
+    .filter((menu) => menu.children?.length && menu.key !== 'my-projects')
+    .map((menu) => `group:${menu.key}`)
+);
 
 const icons = {
   Box,

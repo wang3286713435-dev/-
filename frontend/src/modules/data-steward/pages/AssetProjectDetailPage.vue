@@ -1997,7 +1997,7 @@ function scanProgressValue(task: AssetScanTask) {
   min-width: 0;
 }
 
-/* ---- UX4-A-R1 / Project workbench shell ---- */
+/* ---- Project workbench shell ---- */
 .project-workbench {
   gap: 0;
   background: oklch(0.985 0.006 255);
@@ -2009,12 +2009,11 @@ function scanProgressValue(task: AssetScanTask) {
   gap: 22px;
   align-items: center;
   min-width: 0;
-  padding: 16px 8px 14px;
-  border: 0;
-  border-bottom: 1px solid oklch(0.9 0.018 255);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  padding: 18px 20px;
+  border: 1px solid oklch(0.9 0.02 255);
+  border-radius: 14px;
+  background: var(--zy-surface, #ffffff);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
 }
 
 .project-workbench-identity__cover {
@@ -2095,8 +2094,9 @@ function scanProgressValue(task: AssetScanTask) {
   gap: 26px;
   min-width: 0;
   overflow-x: auto;
-  padding: 0 8px;
-  min-height: 52px;
+  margin-top: 8px;
+  padding: 0 12px;
+  min-height: 48px;
   border-bottom: 1px solid oklch(0.9 0.018 255);
   background: transparent;
 }
@@ -2342,6 +2342,7 @@ function scanProgressValue(task: AssetScanTask) {
 .workspace-progress-summary__facts strong {
   color: var(--zy-ink);
   font-size: 19px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
 }
 

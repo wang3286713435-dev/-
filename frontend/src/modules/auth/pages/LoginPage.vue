@@ -9,9 +9,14 @@
     <ParticleField :count="22" :speed="0.22" :link-distance="160" />
     <section class="login-panel zy-glass">
       <div class="login-brand">
-        <span class="login-brand__eyebrow">ZHUOYU · DATA HUB</span>
-        <h1>卓羽智能</h1>
-        <p>建筑空间的数据底座 · 从 BIM 模型到运营闭环</p>
+        <div class="login-brand__head">
+          <ZhuoyuBrandMark class="login-brand__logo" />
+          <div class="login-brand__identity">
+            <span class="login-brand__eyebrow">ZHUOYU · DATA HUB</span>
+            <h1>卓羽智能</h1>
+          </div>
+        </div>
+        <p>公司级项目总控台 · 统一管理 NAS 接入、数据治理与协同调度</p>
       </div>
 
       <el-alert type="info" :closable="false" show-icon>
@@ -63,6 +68,7 @@ import { ElMessage } from 'element-plus';
 import { useRoute, useRouter } from 'vue-router';
 
 import ParticleField from '@/modules/core/components/ParticleField.vue';
+import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
 import { useSpotlight } from '@/modules/core/composables/useSpotlight';
 import { useAuthStore } from '@/stores/auth';
 

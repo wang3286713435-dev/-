@@ -2,8 +2,8 @@
   <section class="mvp-page project-management-page">
     <header class="project-management-topbar">
       <div>
-        <h1>项目管理</h1>
-        <p>统一查看项目、经营摘要和收藏状态。</p>
+        <h1>项目总览</h1>
+        <p>统筹全公司项目档案、NAS 接入状态、经营摘要与协同入口。</p>
       </div>
       <div class="project-management-search">
         <el-input
@@ -59,7 +59,7 @@
       <article>
         <span>已收藏</span>
         <strong>{{ formatCount(favoriteCount) }}</strong>
-        <em>会出现在左侧“我的项目”</em>
+        <em>已固定至左侧“收藏项目”</em>
       </article>
       <article>
         <span>可见合同总额</span>
@@ -157,6 +157,7 @@
                 <el-button
                   type="primary"
                   text
+                  class="project-card__collab-btn"
                   :loading="collaborationLaunchingProjectId === project.projectId"
                   @click.stop="openCollaboration(project)"
                 >
@@ -1225,13 +1226,20 @@ function formatDateOnly(value: string | null | undefined) {
 
 .project-management-kpis article {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 16px 18px;
   border: 1px solid var(--ux4-border-soft);
+  border-top: 2px solid oklch(0.76 0.085 255);
   border-radius: 12px;
   background: var(--ux4-surface);
   box-shadow: var(--ux4-shadow-card);
+  transition: border-color var(--ux4-motion-fast) var(--ux4-ease), transform var(--ux4-motion-fast) var(--ux4-ease);
+}
+
+.project-management-kpis article:hover {
+  border-top-color: var(--ux4-blue);
+  transform: translateY(-1px);
 }
 
 .project-management-kpis span,
@@ -1248,8 +1256,9 @@ function formatDateOnly(value: string | null | undefined) {
 .project-management-kpis strong {
   min-width: 0;
   color: var(--ux4-text-strong);
-  font-size: 24px;
-  line-height: 1.1;
+  font-size: 26px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1634,8 +1643,8 @@ function formatDateOnly(value: string | null | undefined) {
   inset: 0;
   z-index: -1;
   background:
-    linear-gradient(90deg, rgba(17, 48, 112, 0.78), rgba(17, 48, 112, 0.08)),
-    linear-gradient(180deg, rgba(19, 36, 72, 0.04), rgba(19, 36, 72, 0.35));
+    linear-gradient(90deg, rgba(12, 34, 82, 0.84), rgba(17, 48, 112, 0.2)),
+    linear-gradient(180deg, rgba(15, 29, 60, 0.08), rgba(12, 26, 56, 0.48));
 }
 
 .project-card__cover strong {
@@ -1784,6 +1793,20 @@ function formatDateOnly(value: string | null | undefined) {
   color: var(--ux4-text-strong);
   font-size: 14px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-card__actions {
+  justify-content: flex-end;
+  padding-top: 2px;
+  border-top: 1px dashed var(--ux4-border-soft);
+}
+
+.project-card__collab-btn {
+  border-radius: 999px;
+  background: var(--ux4-blue-soft);
+  padding: 6px 14px;
+  font-weight: 600;
 }
 
 .project-card__progress {
@@ -1800,6 +1823,7 @@ function formatDateOnly(value: string | null | undefined) {
 
 .project-card__progress strong {
   color: var(--ux4-text-strong);
+  font-variant-numeric: tabular-nums;
 }
 
 .project-card__progress div,

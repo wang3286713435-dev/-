@@ -6,7 +6,7 @@
       :aria-busy="loading"
     >
       <header class="public-file-share__brand">
-        <img :src="logoUrl" alt="" aria-hidden="true" />
+        <ZhuoyuBrandMark class="public-file-share__logo" />
         <div>
           <span>卓羽智能</span>
           <strong>文件高速下载</strong>
@@ -104,7 +104,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 
-import logoUrl from '../../../../../collaboration-frontend/public/zhuoyusmart/logo-mark.png';
+import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
 import {
   createPublicFileShareAccessSession,
   createPublicFileShareDownloadSession,
@@ -307,10 +307,9 @@ function formatDate(value: string | null) {
   padding: 22px 24px;
 }
 
-.public-file-share__brand img {
-  height: 42px;
-  object-fit: contain;
-  width: 64px;
+.public-file-share__brand :deep(.public-file-share__logo) {
+  height: 36px;
+  width: 36px;
 }
 
 .public-file-share__brand div {

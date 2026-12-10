@@ -2,8 +2,13 @@
   <div class="login-shell">
     <section class="login-panel register-panel">
       <div class="login-brand">
-        <span class="login-brand__eyebrow">员工试运行入口</span>
-        <h1>账号注册</h1>
+        <div class="login-brand__head">
+          <ZhuoyuBrandMark class="login-brand__logo" />
+          <div class="login-brand__identity">
+            <span class="login-brand__eyebrow">ZHUOYU · 员工试运行入口</span>
+            <h1>账号注册</h1>
+          </div>
+        </div>
         <p>账号创建后可登录平台；如果还没有项目权限，请等待管理员授权。</p>
       </div>
 
@@ -57,6 +62,7 @@ import { reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useRouter } from 'vue-router';
 
+import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
 import { registerEmployee } from '@/modules/auth/api/auth';
 
 const router = useRouter();
