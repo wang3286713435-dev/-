@@ -70,6 +70,20 @@
 - **当前运行版本**：`updates/viewer-ux-v041-2aa36e0b/viewer`（通过 `95-ux-v041.conf` drop-in 仅替换 `--dist`，保留 `--ifc-system-overlay-dir` 与 `--ifc-system-overlay-sha256`；Gateway 保留 `--enable-fcn-system-overlay`）
 - **Nginx 静态片段**：`/etc/nginx/snippets/fcn-20261109-f82a1887ff9b-code-2aa36e0b064404ce350701c3331fab4a3f6acd892e7974a0e9cb1772880ff38b.conf`
 
+### 3.4 高频束流测试大厅叠图（新版 S6 · `beam-hall-overlay-20261211-7ed705b1`）
+
+- **到期时间**：`exp=1798528163`（`2026-12-29 15:09:23 +08:00`，14 天独立有效期）
+- **模型形态**：2 专业自动对齐叠图，共 **41,149** 构件（`17.44 MB`）：
+  - `S`（`高频束流测试大厅｜结构 S`）：新版 `_S(6).ifc`（11,975 构件，2.74 MB，`MAC_NATIVE_PREVIEW`）
+  - `AXIS2425`（`高频束流测试大厅｜24-25轴（建筑+机电）`）：29,174 构件（14.70 MB，源对齐平移 `[278.50622, -9.14887, 48.699]`）
+- **功能配置**：新版 Viewer `v0.4.1-share.1`（`coreTreeSha256: 2aa36e0b064404ce350701c3331fab4a3f6acd892e7974a0e9cb1772880ff38b`）、团队账号（`zhuoyu-01`–`zhuoyu-05` 独立数据库作用域）、共享视点分支与 COS 12 对象加速。
+- **端口与 systemd 单元**：
+  - Origin (`127.0.0.1:15467`)：`zhuoyu-viewer-beam-hall-overlay-20261211-7ed705b1-origin.service`
+  - Gateway (`127.0.0.1:15468`)：`zhuoyu-viewer-beam-hall-overlay-20261211-7ed705b1-gateway.service`
+  - Branch Worker：`zhuoyu-viewer-beam-hall-overlay-20261211-7ed705b1-branch-worker.service`
+  - COS 定时任务：`zhuoyu-viewer-beam-hall-overlay-20261211-7ed705b1-branch-cos-{sync,expiry}.timer`
+- **Nginx 静态片段**：`/etc/nginx/snippets/beam-hall-overlay-20261211-7ed705b1.conf`，静态目录 `/var/www/zhuoyu-viewer-code/beam-hall-overlay-20261211-7ed705b1/2aa36e0b064404ce350701c3331fab4a3f6acd892e7974a0e9cb1772880ff38b/`
+
 ---
 
 ## 4. 标准本地校验与发布流程
