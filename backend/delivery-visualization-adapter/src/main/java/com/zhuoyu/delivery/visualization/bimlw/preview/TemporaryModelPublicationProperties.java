@@ -11,6 +11,7 @@ public class TemporaryModelPublicationProperties {
     private boolean enabled = true;
     private boolean schedulerEnabled = true;
     private boolean requireCosUpload = true;
+    private boolean fallbackToLocalOnCosFailure = true;
     private String expectedViewerBuildId = "viewer-0.4.0-d54dde42b949209d";
     private String viewerBaseUrl = "https://viewer.zhuoyusmart.top";
     private String viewerCheckPath = "/employee-viewer/viewer-0.4.0-d54dde42b949209d/bim-viewer.html";
@@ -41,6 +42,14 @@ public class TemporaryModelPublicationProperties {
 
     public void setRequireCosUpload(boolean requireCosUpload) {
         this.requireCosUpload = requireCosUpload;
+    }
+
+    public boolean isFallbackToLocalOnCosFailure() {
+        return fallbackToLocalOnCosFailure;
+    }
+
+    public void setFallbackToLocalOnCosFailure(boolean fallbackToLocalOnCosFailure) {
+        this.fallbackToLocalOnCosFailure = fallbackToLocalOnCosFailure;
     }
 
     public String getExpectedViewerBuildId() {

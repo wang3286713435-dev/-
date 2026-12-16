@@ -7,6 +7,10 @@ public interface CollaborationModelActivityGateway {
 
     Page list(long recipientUserId, long projectId, int limit);
 
+    default Page listFileQueue(long recipientUserId, long projectId, int limit) {
+        return new Page(Long.toString(projectId), List.of());
+    }
+
     record Item(
         String id,
         String status,

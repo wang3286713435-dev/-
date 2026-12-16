@@ -152,3 +152,9 @@ test('a READY file from a non-pilot project reads its fixed revision and opens a
   assert.equal(navigations.length, 1);
   assert.match(error.value, /文件版本/);
 });
+
+test('file manager does not render a duplicate in-page transfer queue button alongside the top bar queue', () => {
+  const manager = readFileSync(new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url), 'utf8');
+  assert.doesNotMatch(manager, /<ProjectTransferControls\b/);
+  assert.match(manager, /transferScope\?\.directoryBinding/);
+});

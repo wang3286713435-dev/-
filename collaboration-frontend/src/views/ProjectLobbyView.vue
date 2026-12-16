@@ -5,9 +5,12 @@
         <ZhuoyuBrandMark class="brand-mark--small" />
         <span><small>卓羽智能</small><strong>项目协同</strong></span>
       </div>
-      <button v-if="pageState === 'ready'" class="text-button" type="button" :disabled="lobbyBusy" @click="logout">
-        {{ loggingOut ? '正在退出…' : '退出登录' }}
-      </button>
+      <div class="lobby-header__actions">
+        <span v-if="pageState === 'ready' && identityLabel" class="role-badge">当前身份：{{ identityLabel }}</span>
+        <button v-if="pageState === 'ready'" class="text-button" type="button" :disabled="lobbyBusy" @click="logout">
+          {{ loggingOut ? '正在退出…' : '退出登录' }}
+        </button>
+      </div>
     </header>
 
     <main class="lobby-main">
@@ -63,6 +66,10 @@
       />
 
       <section class="lobby-content" aria-live="polite" :aria-busy="pageState === 'loading'">
+        <p v-if="pageState === 'ready' && capabilityWarning" class="inline-state inline-state--bordered lobby-capability-warning" role="status">
+          <span>{{ capabilityWarning }}</span>
+          <button class="secondary-button" type="button" :disabled="lobbyBusy" @click="loadProjects">重新检查权限</button>
+        </p>
         <div v-if="pageState === 'loading'" class="project-list project-list--loading" role="status">
           <article v-for="index in 3" :key="index" class="project-row project-row--skeleton"><span /><span /><span /></article>
           <p class="sr-only">正在读取项目列表…</p>
@@ -163,6 +170,7 @@ const enteringProjectId = ref<number | null>(null);
 const loggingOut = ref(false);
 const workspaceApi = createTemporaryWorkspaceApi();
 const capabilities = ref<TemporaryWorkspaceCapabilities | null>(null);
+const capabilityWarning = ref('');
 const canCreateWorkspace = computed(() => pageState.value === 'ready' && canCreateTemporaryWorkspace(capabilities.value));
 const identityLabel = computed(() => capabilities.value?.identity === 'SUPER_ADMIN' ? '管理员'
   : capabilities.value?.identity === 'EMPLOYEE' ? '员工' : '');
@@ -310,21 +318,28 @@ async function loadProjects() {
   membersTrigger.value = null;
   pageState.value = 'loading';
   capabilities.value = null;
+  capabilityWarning.value = '';
   errorMessage.value = '';
   enterError.value = '';
-  const capabilitiesRequest = workspaceApi.capabilities();
   try {
     const loadedProjects = await listMyCollaborationProjects();
     if (version !== requestVersion) return;
     projects.value = loadedProjects;
-    const capabilityResult = await capabilitiesRequest;
+    let capabilityResult = await workspaceApi.capabilities();
     if (version !== requestVersion) return;
-    if (capabilityResult.ok) capabilities.value = capabilityResult.value;
-    else if (capabilityResult.error.code === 'AUTH_REQUIRED') {
+    if (!capabilityResult.ok && capabilityResult.error.recoverable) {
+      capabilityResult = await workspaceApi.capabilities();
+      if (version !== requestVersion) return;
+    }
+    if (capabilityResult.ok) {
+      capabilities.value = capabilityResult.value;
+    } else if (capabilityResult.error.code === 'AUTH_REQUIRED') {
       clearActiveProjectSession(window.sessionStorage);
       pageState.value = 'login-required';
       errorMessage.value = capabilityResult.error.message;
       return;
+    } else {
+      capabilityWarning.value = '暂时无法确认临时项目创建权限，请点击重新检查。';
     }
     pageState.value = 'ready';
   } catch (error) {
@@ -400,6 +415,22 @@ async function logout() {
 </script>
 
 <style scoped>
+.lobby-header__actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lobby-capability-warning {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
 .creation-recovery {
   margin-bottom: 24px;
 }

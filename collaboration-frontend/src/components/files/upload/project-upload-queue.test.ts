@@ -317,3 +317,43 @@ test('canonical server file names can confirm upload without hiding the original
   await queue.whenIdle();
   assert.deepEqual(queue.items.map(({ name, state }) => [name, state]), [[originalName, 'AVAILABLE']]);
 });
+
+test('reconfirm sets clearExistingRecovery so a blocked upload recovery hint does not deadlock', async () => {
+  let hasRecoveryHint = true;
+  const writes: string[] = [];
+  const port: Partial<UnifiedFileCommandPort> = {
+    async prepareUpload(_scope, request) {
+      const entry = request.entries[0]!;
+      writes.push(entry.originalName);
+      return {
+        sessionId: 'ufs_unblocked', projectId: String(workspace.projectId), state: 'AVAILABLE',
+        expiresAt: '2099-08-16T00:15:00Z',
+        entries: [{
+          entryOrdinal: 1, originalName: entry.originalName, requestedRelativePath: '', contentType: null,
+          state: 'AVAILABLE', sizeBytes: 3, targetDirectoryId: 'ldh_target',
+          chunkSizeBytes: 4, partCount: 1, receivedParts: [], receivedPartNumbers: [], declaredChecksum: null
+        }]
+      };
+    }
+  };
+  const queue = new ProjectUploadQueue({
+    port: port as UnifiedFileCommandPort,
+    validateTarget: async (draft) => {
+      if (draft.clearExistingRecovery) hasRecoveryHint = false;
+      if (hasRecoveryHint) throw new Error('该项目还有可以恢复的上传，请点击「确认目录并继续」忽略旧记录并上传。');
+      return workspace;
+    }
+  });
+  const enqueued = queue.enqueue({
+    ...queueDraft('model.ifc'),
+    modelGrant: { projectId: workspace.projectId, modelUploadFormats: ['IFC'] }
+  });
+  assert.ok(enqueued.ok);
+  await queue.whenIdle();
+  assert.equal(queue.items[0]?.state, 'TARGET_REQUIRES_CONFIRMATION');
+  assert.equal(queue.reconfirm(enqueued.batchId, workspace, 'ldh_target', 4), true);
+  await queue.whenIdle();
+  assert.equal(hasRecoveryHint, false);
+  assert.deepEqual(writes, ['model.ifc']);
+  assert.equal(queue.items[0]?.state, 'AVAILABLE');
+});

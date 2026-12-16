@@ -27,6 +27,7 @@ export type ProjectUploadDraft = {
   modelGrant?: TemporaryModelUploadGrant | null;
   automaticDrop?: boolean;
   canAppendVersions?: boolean;
+  clearExistingRecovery?: boolean;
 };
 
 const UploadDraftSchema = z.object({
@@ -242,7 +243,12 @@ export class ProjectUploadQueue {
       || batch.phase !== 'TARGET_REQUIRES_CONFIRMATION' || batch.draft.targetDirectoryId !== directoryId
       || batch.draft.workspace.projectId !== workspace.projectId || batch.draft.workspace.roleCode !== workspace.roleCode
       || !Number.isSafeInteger(rowVersion) || rowVersion < 0) return false;
-    batch.draft = { ...batch.draft, workspace, expectedTargetRowVersion: rowVersion };
+    batch.draft = {
+      ...batch.draft,
+      workspace,
+      expectedTargetRowVersion: rowVersion,
+      clearExistingRecovery: true
+    };
     batch.phase = 'CHECKING';
     batch.errorMessage = null;
     this.run(() => this.begin(batch));

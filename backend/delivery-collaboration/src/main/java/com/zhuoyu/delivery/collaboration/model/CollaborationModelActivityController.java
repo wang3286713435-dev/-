@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdentityProvider;
+import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class CollaborationModelActivityController {
     public static final String PATH = "/api/collaboration/projects/{projectId}/bim-lw/activity";
     private static final ProjectPermission VIEW = new ProjectPermission("BIM", "VIEW", DataScope.PROJECT);
+    private static final ProjectPermission FILE_VIEW = new ProjectPermission("FILE", "VIEW", DataScope.PROJECT);
     private final BoundWorkspaceIdentityProvider identity;
     private final WorkspaceAccessService access;
     private final CollaborationModelActivityGateway activity;
@@ -44,15 +46,33 @@ public class CollaborationModelActivityController {
         @RequestParam(defaultValue = "20") int limit
     ) {
         long project = parseProject(projectId);
+        int safeLimit = Math.max(1, Math.min(20, limit));
         var user = identity.current().orElseThrow(() ->
             new BusinessException("COLLAB_SESSION_EXPIRED", "请重新进入项目", HttpStatus.UNAUTHORIZED));
-        var scope = access.requireBoundAccess(user.webSessionId(), user.userId(), user.accountAuthVersion(), project, VIEW);
+        WorkspaceAccessContext scope;
+        boolean includeBim = true;
+        try {
+            scope = access.requireBoundAccess(
+                user.webSessionId(), user.userId(), user.accountAuthVersion(), project, VIEW
+            );
+        } catch (BusinessException forbidden) {
+            if (forbidden.getStatus() != HttpStatus.FORBIDDEN) {
+                throw forbidden;
+            }
+            scope = access.requireBoundAccess(
+                user.webSessionId(), user.userId(), user.accountAuthVersion(), project, FILE_VIEW
+            );
+            includeBim = false;
+        }
         if (scope.memberType() != MemberType.INTERNAL || !Objects.equals(scope.projectId(), project)
                 || !Objects.equals(scope.userId(), user.userId())) {
             throw new BusinessException("CORE_AUTH_FORBIDDEN", "当前账号无权查看项目活动", HttpStatus.FORBIDDEN);
         }
+        var page = includeBim
+            ? activity.list(user.userId(), project, safeLimit)
+            : activity.listFileQueue(user.userId(), project, safeLimit);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(ApiResponse.success(activity.list(user.userId(), project, Math.max(1, Math.min(20, limit)))));
+            .body(ApiResponse.success(page));
     }
 
     private static long parseProject(String project) {
