@@ -10,6 +10,7 @@ import com.zhuoyu.delivery.shared.contract.file.UnifiedFileCommandDtos;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.io.InputStream;
 import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +19,7 @@ public class UnifiedFileCommandService {
 
     private final WorkspaceAccessService workspaceAccess;
     private final UnifiedFileCommandGateway gateway;
+    private TemporaryIfcIntranetGuard temporaryIfcIntranetGuard;
 
     public UnifiedFileCommandService(
         WorkspaceAccessService workspaceAccess,
@@ -25,6 +27,11 @@ public class UnifiedFileCommandService {
     ) {
         this.workspaceAccess = workspaceAccess;
         this.gateway = gateway;
+    }
+
+    @Autowired(required = false)
+    public void setTemporaryIfcIntranetGuard(TemporaryIfcIntranetGuard temporaryIfcIntranetGuard) {
+        this.temporaryIfcIntranetGuard = temporaryIfcIntranetGuard;
     }
 
     public UnifiedFileCommandDtos.CommandResult createDirectory(
@@ -177,8 +184,12 @@ public class UnifiedFileCommandService {
         InputStream content
     ) {
         WorkspaceAccessContext context = commandContext(projectId, token, FileAction.UPLOAD);
+        String safeSessionId = requireOpaque(sessionId);
+        if (temporaryIfcIntranetGuard != null) {
+            temporaryIfcIntranetGuard.requireAllowedOnPublicRoute(projectId, safeSessionId, entryOrdinal);
+        }
         return gateway.storeUploadPart(
-            context.userId(), projectId, requireOpaque(sessionId), entryOrdinal, partNumber,
+            context.userId(), projectId, safeSessionId, entryOrdinal, partNumber,
             checksum, contentType, contentLength, Objects.requireNonNull(content)
         );
     }

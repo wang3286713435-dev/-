@@ -114,4 +114,35 @@ class JdbcWebSessionStoreTest {
         assertThat(parameters.getValue().getValue("sessionId")).isEqualTo(sessionId);
         assertThat(parameters.getValue().getValue("refreshTokenHash")).isNull();
     }
+
+    @Test
+    void extendsActiveUnexpiredSessionAndUpdatesActivityTimestamps() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        JdbcWebSessionStore store = new JdbcWebSessionStore(jdbc);
+        Instant now = Instant.parse("2026-07-28T08:00:00Z");
+        Instant extended = now.plusSeconds(7 * 24 * 60 * 60L);
+        when(jdbc.update(anyString(), any(SqlParameterSource.class))).thenReturn(1);
+
+        boolean updated = store.extendIfActive("sid-root", 9L, 7L, extended, now);
+
+        assertThat(updated).isTrue();
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<SqlParameterSource> parameters =
+            ArgumentCaptor.forClass(SqlParameterSource.class);
+        verify(jdbc).update(sql.capture(), parameters.capture());
+        assertThat(sql.getValue())
+            .contains("SET expires_at = CASE WHEN expires_at < :newExpiresAt")
+            .contains("last_seen_at = :now")
+            .contains("updated_at = :now")
+            .contains("status = 'ACTIVE'")
+            .contains("expires_at > :now");
+        assertThat(parameters.getValue().getValue("sessionId")).isEqualTo("sid-root");
+        assertThat(parameters.getValue().getValue("userId")).isEqualTo(9L);
+        assertThat(parameters.getValue().getValue("accountAuthVersion")).isEqualTo(7L);
+        assertThat(parameters.getValue().getValue("newExpiresAt")).isEqualTo(Timestamp.from(extended));
+        assertThat(parameters.getValue().getValue("now")).isEqualTo(Timestamp.from(now));
+
+        when(jdbc.update(anyString(), any(SqlParameterSource.class))).thenReturn(0);
+        assertThat(store.extendIfActive("sid-root", 9L, 7L, extended, now)).isFalse();
+    }
 }

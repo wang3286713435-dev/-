@@ -25,6 +25,8 @@ import com.zhuoyu.delivery.collaboration.membership.repository.ProjectRoleReposi
 import com.zhuoyu.delivery.collaboration.messaging.CollaborationMessagingService;
 import com.zhuoyu.delivery.collaboration.project.application.ProjectSpaceInitializationService;
 import com.zhuoyu.delivery.collaboration.project.repository.ProjectSpaceRepository;
+import com.zhuoyu.delivery.collaboration.session.domain.TokenDigest;
+import com.zhuoyu.delivery.collaboration.session.domain.WorkspaceSession;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcLaunchTicketRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcViewerSessionRepository;
 import com.zhuoyu.delivery.collaboration.session.repository.JdbcWorkspaceSessionRepository;
@@ -1112,6 +1114,36 @@ class CollaborationApplicationServiceTest {
             new CollaborationDtos.ProjectReadyModel(33L, "C塔.ifc")
         );
         assertThat(context.expiresAt()).isEqualTo(NOW.plusSeconds(1800));
+    }
+
+    @Test
+    void contextSlidesAgingBoundWorkspaceAndReturnsExtendedExpiry() {
+        when(boundIdentityProvider.current()).thenReturn(Optional.of(
+            new BoundWorkspaceIdentityProvider.Identity(
+                WEB_SESSION_ID, 7L, ACCOUNT_AUTH_VERSION, NOW.plusSeconds(3600)
+            )
+        ));
+        when(userAccounts.findById(7L)).thenReturn(Optional.of(activeUser()));
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(projectRoles.findEffectivePermissions(503L, 81L)).thenReturn(List.of());
+        workspaceSessions.upsertBound(new WorkspaceSession.New(
+            new TokenDigest(codec.sha256("bound-aging")),
+            WEB_SESSION_ID,
+            7L,
+            ACCOUNT_AUTH_VERSION,
+            "COLLAB",
+            503L,
+            81L,
+            4L,
+            NOW.plusSeconds(600)
+        ));
+
+        var context = service.requireContext(503L, null);
+
+        assertThat(context.expiresAt()).isEqualTo(NOW.plusSeconds(1800));
+        assertThat(workspaceSessions.findActiveBound(
+            WEB_SESSION_ID, 7L, ACCOUNT_AUTH_VERSION, 503L, NOW
+        )).hasValueSatisfying(updated -> assertThat(updated.expiresAt()).isEqualTo(NOW.plusSeconds(1800)));
     }
 
     @Test

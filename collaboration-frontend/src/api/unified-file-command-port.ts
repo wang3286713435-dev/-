@@ -160,7 +160,8 @@ export interface UnifiedFileCommandPort {
     checksum: string,
     contentType: string | null,
     signal?: AbortSignal,
-    onUploadProgress?: (bytesSent: number) => void
+    onUploadProgress?: (bytesSent: number) => void,
+    uploadOptions?: { requireOfficeRoute?: boolean }
   ): Promise<UnifiedFileUploadPart>;
   readUpload(
     workspace: ActiveCollaborationWorkspace,
@@ -429,7 +430,8 @@ export function createUnifiedFileCommandPort(
       checksum,
       contentType,
       signal,
-      onUploadProgress
+      onUploadProgress,
+      uploadOptions
     ) {
       if (options.runOperation) {
         // An authorized workspace renewal does not establish upload ownership.
@@ -458,7 +460,8 @@ export function createUnifiedFileCommandPort(
             ...(contentType ? { 'X-Upload-Content-Type': contentType } : {})
           },
           signal,
-          onUploadProgress
+          onUploadProgress,
+          ...(uploadOptions?.requireOfficeRoute ? { requireOfficeRoute: true } : {})
         }
       );
       if (

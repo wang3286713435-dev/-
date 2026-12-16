@@ -1,0 +1,57 @@
+import type { TemporaryPublicationItem, TemporaryPublicationStage } from '@/api/temporary-publications';
+
+export type SafeViewerOpenResult =
+  | { ok: true; url: string }
+  | { ok: false; message: string };
+
+const STAGE_LABELS: Record<TemporaryPublicationStage, string> = {
+  QUEUED: '排队中',
+  CONVERTING: '本机轻量化中',
+  UPLOADING_COS: '上传 COS 中',
+  VERIFYING_VIEWER: '校验 Viewer 中',
+  PUBLISHED: '已发布（有效）',
+  FAILED: '发布失败',
+  EXPIRED: '已过期'
+};
+
+export function temporaryPublicationStageLabel(stage: TemporaryPublicationStage): string {
+  return STAGE_LABELS[stage];
+}
+
+export function cosRetentionLabel(item: Pick<TemporaryPublicationItem, 'cosReady' | 'cosCleaned'>): string {
+  if (item.cosCleaned) {
+    return 'COS 产物已清理，重新发布将重新生成轻量化包';
+  }
+  if (item.cosReady) {
+    return 'COS 产物宽限期内保留，续期可快速恢复预览';
+  }
+  return 'COS 产物尚未就绪，重新发布将重新生成';
+}
+
+export function resolveSafePublicViewerUrl(rawUrl: string | null | undefined): SafeViewerOpenResult {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) {
+    return { ok: false, message: '公开预览链接尚未生成。' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp = parsed.protocol === 'http:'
+      && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalHttp) {
+      return { ok: false, message: '预览链接协议不受信任，已阻止打开。' };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false, message: '预览链接格式无效，无法打开。' };
+  }
+}
+
+export function qrDownloadFileName(modelName: string, versionLabel: string, ext: 'svg' | 'png'): string {
+  const cleanName = modelName.replace(/\.ifc$/i, '');
+  const base = `${cleanName}-${versionLabel}`
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64) || 'temp-model';
+  return `${base}-qr.${ext}`;
+}

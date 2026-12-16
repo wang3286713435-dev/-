@@ -15,4 +15,7 @@ export interface WorkspaceRenewalCoordinatorOptions {
   isRenewalDue(): boolean;
   renew(): Promise<WorkspaceRenewalResult>;
   onPending(pending: boolean): void;
+  drainTimeoutMs?: number;
+  schedule?: (callback: () => void, delay: number) => unknown;
+  cancel?: (handle: unknown) => void;
 }

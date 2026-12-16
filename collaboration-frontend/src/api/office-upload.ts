@@ -6,6 +6,13 @@ import {
 import { ApiError } from '@/lib/api';
 import { binaryPutWithProgress, collaborationBinaryPut, collaborationRequest, readApiResponse, type CollaborationBinaryPutOptions } from './client';
 
+export const TEMP_IFC_INTRANET_REQUIRED_MESSAGE =
+  '临时项目 IFC 模型当前仅支持公司内网快速通道上传，暂不支持外网上传。';
+
+export type OfficeUploadPutOptions = CollaborationBinaryPutOptions & {
+  requireOfficeRoute?: boolean;
+};
+
 const officeOrigin = 'https://files-lan.zhuoyusmart.top';
 const partPath = /^\/api\/collaboration\/projects\/([1-9]\d*)\/files-v2\/uploads\/([A-Za-z0-9_-]{1,128})\/entries\/([1-9]\d*)\/parts\/([1-9]\d*)$/;
 
@@ -60,8 +67,16 @@ export function createOfficeUploadTransport(
     grants.set(grantPath, entry);
     return entry.value;
   }
-  async function put<T>(path: string, body: Blob, options: CollaborationBinaryPutOptions): Promise<T> {
-    const publicPut = () => collaborationBinaryPut<T>(path, body, options, fetcher);
+  async function put<T>(path: string, body: Blob, options: OfficeUploadPutOptions): Promise<T> {
+    const requireOfficeRoute = options.requireOfficeRoute === true && enabled();
+    const publicPut = () => {
+      if (requireOfficeRoute) {
+        return Promise.reject(
+          new ApiError('TEMP_IFC_INTRANET_REQUIRED', TEMP_IFC_INTRANET_REQUIRED_MESSAGE, '', undefined, 403)
+        );
+      }
+      return collaborationBinaryPut<T>(path, body, options, fetcher);
+    };
     options.signal?.throwIfAborted();
     const target = partPath.exec(path);
     if (!target || !await probe()) return publicPut();

@@ -32,8 +32,10 @@ import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -413,6 +415,93 @@ class BimLwPreviewShareServiceTest {
                     assertThat(item.name()).isEqualTo("Editor");
                     assertThat(item.value()).isEqualTo("-");
                 }));
+    }
+
+    @Test
+    void openResourcePrefersCosMirrorAndFallsBackToMinioWhenCosUnavailable() throws Exception {
+        byte[] cosBytes = "cos-fragments".getBytes(StandardCharsets.UTF_8);
+        byte[] minioBytes = "minio-fragments".getBytes(StandardCharsets.UTF_8);
+        BimLwCosArtifactMirror mirror = mock(BimLwCosArtifactMirror.class);
+        service.setCosArtifactMirror(mirror);
+
+        FixedReadyTarget fixed = target("IFC", ARTIFACT_SET, DIGEST);
+        ShareRecord delivered = share(
+            11L, "bmshare_" + "3".repeat(64), "4".repeat(64), fixed, USER, NOW.plusSeconds(3600)
+        );
+        String sessionToken = "session-token";
+        when(shares.findSession(tokens.digest(sessionToken))).thenReturn(Optional.of(
+            new SessionBinding(21L, "ACTIVE", NOW.plusSeconds(900), delivered)
+        ));
+        var artifact = new BimLwV2ViewerStore.ArtifactRecord(
+            71L, "v1", ViewerArtifactCode.FRAGMENTS_MODEL,
+            "application/octet-stream", (long) cosBytes.length, "5".repeat(64)
+        );
+        when(viewerStore.listArtifacts(ARTIFACT_SET)).thenReturn(List.of(artifact));
+        String handle = tokens.resourceHandle(DIGEST, ViewerArtifactCode.FRAGMENTS_MODEL.name());
+        String cosRef = "collab/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL";
+        when(mirror.resolveCosObjectRef(PROJECT, DIGEST, ViewerArtifactCode.FRAGMENTS_MODEL))
+            .thenReturn(Optional.of(cosRef));
+        when(mirror.openRange(cosRef, "application/octet-stream", (long) cosBytes.length, 0L, (long) cosBytes.length))
+            .thenReturn(Optional.of(new StorageService.StoredRangeResource(
+                new ByteArrayResource(cosBytes), "application/octet-stream", cosBytes.length, 0L, cosBytes.length
+            )));
+
+        var fromCos = service.openResource(sessionToken, handle, null);
+        assertThat(fromCos.resource().resource().getContentAsByteArray()).isEqualTo(cosBytes);
+        verify(storage, never()).openExactStoredObjectRange(anyLong(), anyString(), anyLong(), anyString(), anyLong(), anyLong());
+
+        when(mirror.openRange(cosRef, "application/octet-stream", (long) cosBytes.length, 0L, (long) cosBytes.length))
+            .thenReturn(Optional.empty());
+        when(storage.openExactStoredObjectRange(
+            71L, "application/octet-stream", (long) cosBytes.length, "5".repeat(64), 0L, (long) cosBytes.length
+        )).thenReturn(new StorageService.StoredRangeResource(
+            new ByteArrayResource(minioBytes), "application/octet-stream", minioBytes.length, 0L, minioBytes.length
+        ));
+
+        var fromMinioFallback = service.openResource(sessionToken, handle, null);
+        assertThat(fromMinioFallback.resource().resource().getContentAsByteArray()).isEqualTo(minioBytes);
+
+        // delivery=local explicit bypass skips COS mirror even when COS mirror is available
+        service.openResource(sessionToken, handle, null, false);
+        verify(storage, org.mockito.Mockito.times(2)).openExactStoredObjectRange(
+            71L, "application/octet-stream", (long) cosBytes.length, "5".repeat(64), 0L, (long) cosBytes.length
+        );
+    }
+
+    @Test
+    void resolveCosRedirectSignsHttpsUrlClampedToFiveMinutesAndAuditsRedirect() {
+        BimLwCosArtifactMirror mirror = mock(BimLwCosArtifactMirror.class);
+        service.setCosArtifactMirror(mirror);
+
+        FixedReadyTarget fixed = target("IFC", ARTIFACT_SET, DIGEST);
+        ShareRecord delivered = share(
+            11L, "bmshare_" + "3".repeat(64), "4".repeat(64), fixed, USER, NOW.plusSeconds(3600)
+        );
+        String sessionToken = "session-token";
+        when(shares.findSession(tokens.digest(sessionToken))).thenReturn(Optional.of(
+            new SessionBinding(21L, "ACTIVE", NOW.plusSeconds(900), delivered)
+        ));
+        var artifact = new BimLwV2ViewerStore.ArtifactRecord(
+            71L, "v1", ViewerArtifactCode.FRAGMENTS_MODEL,
+            "application/octet-stream", 1024L, "5".repeat(64)
+        );
+        when(viewerStore.listArtifacts(ARTIFACT_SET)).thenReturn(List.of(artifact));
+        String handle = tokens.resourceHandle(DIGEST, ViewerArtifactCode.FRAGMENTS_MODEL.name());
+        String cosRef = "collab/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL";
+        URI signed = URI.create("https://bucket-123.cos.ap-guangzhou.myqcloud.com/" + cosRef + "?q-sign-time=1;2");
+        when(mirror.resolveCosObjectRef(PROJECT, DIGEST, ViewerArtifactCode.FRAGMENTS_MODEL))
+            .thenReturn(Optional.of(cosRef));
+        when(mirror.signGet(cosRef, Duration.ofMinutes(5))).thenReturn(Optional.of(signed));
+
+        Optional<URI> resolved = service.resolveCosRedirect(sessionToken, handle);
+
+        assertThat(resolved).contains(signed);
+        verify(mirror).signGet(cosRef, Duration.ofMinutes(5));
+        verify(audit).record(
+            PROJECT, "visualization-adapter", "bim_lw.preview.public.resource.redirect",
+            "BIM_PREVIEW_SHARE", delivered.shareHandle(), null,
+            Map.of("artifactCode", "FRAGMENTS_MODEL", "source", "cos")
+        );
     }
 
     private static final class FailAfterInputStream extends FilterInputStream {

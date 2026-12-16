@@ -1,5 +1,6 @@
 package com.zhuoyu.delivery.collaboration.session.application;
 
+import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -13,7 +14,11 @@ public interface BoundWorkspaceIdentityProvider {
     record Identity(
         String webSessionId,
         Long userId,
-        Long accountAuthVersion
+        Long accountAuthVersion,
+        Instant expiresAt
     ) {
+        public Identity(String webSessionId, Long userId, Long accountAuthVersion) {
+            this(webSessionId, userId, accountAuthVersion, null);
+        }
     }
 }

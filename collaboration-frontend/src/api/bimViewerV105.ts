@@ -176,9 +176,9 @@ export function createPublicViewerGateway(
     properties: (componentRef: string) => apiRequest<PreviewComponentProperties>(
       publicBimLwPreviewComponentPropertiesPath(componentRef), {}, fetcher
     ),
-    resourceBytes: (resource: ViewerBinaryResource, signal?: AbortSignal) => readBytes(
+    resourceBytes: (resource: ViewerBinaryResource, signal?: AbortSignal) => readPublicResourceBytes(
       publicBimLwPreviewResourceContentPath(resource.handle), resource.sizeBytes,
-      {}, 'include', fetcher, signal
+      fetcher, signal
     )
   };
 }
@@ -235,6 +235,7 @@ async function readBytes(
     headers,
     credentials,
     cache: 'no-store',
+    redirect: 'error',
     signal
   });
   if ([401, 403, 410].includes(response.status)) {
@@ -250,6 +251,44 @@ async function readBytes(
     throw new Error('模型资源与已签发版本不一致');
   }
   return bytes;
+}
+
+async function readPublicResourceBytes(
+  path: string,
+  expectedBytes: number,
+  fetcher: typeof fetch,
+  signal?: AbortSignal
+): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > 1_073_741_824) {
+    throw new Error('模型资源大小不在安全范围内');
+  }
+  try {
+    const primary = await fetcher(path, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'follow',
+      signal
+    });
+    if (!primary.redirected && [401, 403, 410].includes(primary.status)) {
+      throw new Error('模型查看会话已失效，请重新打开');
+    }
+    if (primary.ok) {
+      const declared = Number(primary.headers.get('content-length'));
+      if (!Number.isFinite(declared) || declared <= expectedBytes) {
+        const bytes = new Uint8Array(await primary.arrayBuffer());
+        if (bytes.byteLength >= 1 && bytes.byteLength <= expectedBytes) {
+          return bytes;
+        }
+      }
+    }
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.message === '模型查看会话已失效，请重新打开')) {
+      throw error;
+    }
+    // COS 307直连出现跨域、网络或流校验异常时，自动回退同源 ?delivery=local 本地流读取
+  }
+  const separator = path.includes('?') ? '&' : '?';
+  return readBytes(`${path}${separator}delivery=local`, expectedBytes, {}, 'same-origin', fetcher, signal);
 }
 
 function withQuery(path: string, query: PageQuery): string {

@@ -161,7 +161,8 @@ class CollaborationHttpBoundWorkspaceIdentityProviderTest {
         return new com.zhuoyu.delivery.collaboration.session.application.BoundWorkspaceIdentityProvider.Identity(
             "sid-browser-a",
             7L,
-            4L
+            4L,
+            Instant.parse("2026-07-28T15:00:00Z")
         );
     }
 }

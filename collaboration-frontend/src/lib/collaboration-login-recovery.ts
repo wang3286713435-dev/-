@@ -4,7 +4,12 @@ import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 const LOGIN_SESSION_CODES = new Set([
   'COLLABORATION_LOBBY_SESSION_INVALID',
   'COLLABORATION_WEB_SESSION_INVALID',
-  'COLLAB_SESSION_EXPIRED'
+  'CORE_AUTH_SESSION_EXPIRED'
+]);
+
+const WORKSPACE_EXPIRED_CODES = new Set([
+  'COLLAB_SESSION_EXPIRED',
+  'COLLABORATION_SESSION_INVALID'
 ]);
 
 /** Only an explicit employee-login session failure permits local login recovery. */
@@ -12,6 +17,23 @@ export function requiresCollaborationLogin(error: unknown): boolean {
   return error instanceof ApiError
     && (error.status === 0 || error.status === 401)
     && LOGIN_SESSION_CODES.has(error.code);
+}
+
+/** Workspace expiry can recover silently via :enter while the lobby session stays alive. */
+export function isRecoverableWorkspaceExpiry(error: unknown): boolean {
+  return error instanceof ApiError
+    && (error.status === 0 || error.status === 401)
+    && WORKSPACE_EXPIRED_CODES.has(error.code);
+}
+
+export function buildCollaborationLoginLocation(
+  currentPath: unknown
+): { name: 'login'; query: { returnTo: string } } {
+  const parsed = parseCollaborationReturnTarget(currentPath);
+  return {
+    name: 'login',
+    query: { returnTo: parsed.ok ? parsed.value.path : '/projects' }
+  };
 }
 
 export type CollaborationReturnTarget = Readonly<{

@@ -32,6 +32,16 @@
           :disabled="controller.busy || controller.checking"
           @click="controller.checkStatus()"
         >{{ controller.checking ? '正在检查…' : '重新检查' }}</button>
+        <template v-if="pageState === 'expired'">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </template>
         <button class="secondary-button" type="button" @click="returnToSource">
           {{ returnLabel }}
         </button>
@@ -117,6 +127,7 @@ import { readFileModelPreviewReturnState } from '@/components/files/file-model-p
 const route = useRoute();
 const router = useRouter();
 const transferScope = useProjectTransfers();
+const workspaceAuthority = transferScope?.authority ?? useProjectWorkspace();
 const {
   projectId,
   validProjectId,
@@ -124,7 +135,12 @@ const {
   workspaceSession,
   context,
   errorMessage
-} = transferScope?.authority ?? useProjectWorkspace();
+} = workspaceAuthority;
+const requiresLogin = workspaceAuthority.requiresLogin ?? computed(() => false);
+const loginLocation = workspaceAuthority.loginLocation ?? computed(() => ({
+  name: 'login',
+  query: { returnTo: `/p/${projectId.value}/files/${fileId.value}/model-preview` }
+}));
 const controller = shallowReactive(new FileModelPreviewController({
   open: (workspace, id, selection) => openFileModelPreview(workspace, id, undefined, selection),
   status: (workspace, id, selection) => readFileModelPreviewStatus(workspace, id, undefined, selection),
@@ -187,7 +203,7 @@ const stateLabel = computed(() => ({
   ?? (isLoading.value ? '正在确认' : '不可用'));
 const stateTitle = computed(() => {
   if (!validProjectId.value || !validFileId.value) return '模型地址无效';
-  if (pageState.value === 'expired') return '项目会话已失效';
+  if (pageState.value === 'expired') return requiresLogin.value ? '登录状态已失效' : '项目会话已失效';
   if (pageState.value === 'error') return '项目加载失败';
   if (!canViewModel.value && pageState.value === 'ready') return '没有模型查看权限';
   if (controller.error) return '模型预览暂时无法访问';
@@ -237,6 +253,17 @@ watch(
   () => controller.error,
   (error) => {
     if (!error || !isWorkspaceSessionInvalid(error)) return;
+    if (typeof workspaceAuthority.recoverWorkspaceSession === 'function') {
+      const needsInitialOpen = !controller.result;
+      void workspaceAuthority.recoverWorkspaceSession(error).then((recovered) => {
+        if (recovered && pageState.value === 'ready' && needsInitialOpen) {
+          void openPreview();
+        } else if (!recovered && pageState.value === 'expired') {
+          controller.dispose();
+        }
+      });
+      return;
+    }
     if (transferScope) {
       void transferScope.authority.renewWorkspace();
       return;

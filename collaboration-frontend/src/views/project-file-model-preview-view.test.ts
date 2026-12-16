@@ -62,7 +62,19 @@ async function mountPreview(options: {
   let renewals = 0;
   const authority = { projectId: vue.ref(503), validProjectId: vue.ref(true), pageState,
     workspaceSession: workspace, context, errorMessage: vue.ref(''),
-    renewWorkspace: async () => { renewals++; return true; } };
+    requiresLogin: vue.ref(false),
+    loginLocation: vue.ref({ name: 'login', query: { returnTo: '/p/503/files/lfh_ifc/model-preview' } }),
+    renewWorkspace: async () => { renewals++; return true; },
+    recoverWorkspaceSession: async () => {
+      if (options.sharedAuthority) {
+        renewals++;
+        return true;
+      }
+      workspace.value = null as never;
+      context.value = null as never;
+      pageState.value = 'expired';
+      return false;
+    } };
   const script = compileScript(parse(source).descriptor, {
     id: 'file-model-preview-behavior', inlineTemplate: true,
     templateOptions: { compilerOptions: { hoistStatic: false } }
@@ -343,6 +355,7 @@ test('a revoked project session expires the mounted view and removes all further
     assert.equal(view.pageState.value, 'expired');
     assert.equal(view.workspace.value, null);
     assert.match(view.text(), /项目会话已失效/);
+    assert.match(view.text(), /重新登录/);
     assert.equal(view.button('重新检查'), undefined);
     assert.deepEqual(view.calls, { open: 1, status: 1, retry: 0 });
   } finally { view.close(); }

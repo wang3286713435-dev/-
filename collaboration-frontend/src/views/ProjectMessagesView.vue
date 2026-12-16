@@ -32,9 +32,18 @@
       </div>
 
       <div v-else-if="pageState === 'expired'" class="inline-state inline-state--bordered" role="alert">
-        <h2>项目会话已失效</h2>
+        <h2>{{ requiresLogin ? '登录状态已失效' : '项目会话已失效' }}</h2>
         <p>{{ localSessionError || errorMessage }}</p>
-        <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </div>
 
       <div v-else-if="pageState === 'forbidden'" class="inline-state inline-state--bordered" role="status">
@@ -297,7 +306,10 @@ const {
   workspaceSession,
   context,
   errorMessage,
-  loadWorkspace
+  requiresLogin,
+  loginLocation,
+  loadWorkspace,
+  recoverWorkspaceSession
 } = workspace;
 const localSessionExpired = ref(false);
 const localSessionError = ref('');
@@ -1293,9 +1305,16 @@ function handleRequestError(
   ) return false;
   if (!isWorkspaceSessionInvalid(error)) return false;
   poller.stop();
-  clearActiveProjectSession(window.sessionStorage);
-  localSessionError.value = friendlyCollaborationError(error);
-  localSessionExpired.value = true;
+  void recoverWorkspaceSession(error).then((recovered) => {
+    if (generation !== viewGeneration || projectId.value !== expectedProjectId) return;
+    if (recovered && pageState.value === 'ready') {
+      poller.start();
+    } else if (workspacePageState.value !== 'expired' && !workspace.renewalError.value) {
+      clearActiveProjectSession(window.sessionStorage);
+      localSessionError.value = friendlyCollaborationError(error);
+      localSessionExpired.value = true;
+    }
+  });
   return true;
 }
 

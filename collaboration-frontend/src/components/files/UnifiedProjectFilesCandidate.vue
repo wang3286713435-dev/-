@@ -57,6 +57,7 @@
     :version-upload-progress="versionUploadController.progress"
     :version-error-message="versionError"
     :model-preview-enabled="modelPreviewEnabled"
+    :temporary-lightweight-enabled="temporaryLightweightEnabled"
     @update:keyword-draft="keywordDraft = $event"
     @update:file-kind="fileKind = $event"
     @update:page-size="run(() => controller.setPageSize($event))"
@@ -76,6 +77,7 @@
     @select-file="selectFile"
     @preview="previewFile"
     @open-model-preview="openModelPreview"
+    @start-temporary-lightweight="openTemporaryLightweightDialog"
     @download="downloadFile"
     @create-directory="openCreateDirectory"
     @upload="openUpload"
@@ -182,6 +184,16 @@
     @cancel="cancelLongTask"
     @download="downloadZipTask"
   />
+  <TemporaryModelLightweightDialog
+    v-if="temporaryLightweightTarget"
+    :file-name="temporaryLightweightTarget.fileName"
+    :version-label="temporaryLightweightTarget.versionLabel"
+    mode="create"
+    :submitting="temporaryLightweightSubmitting"
+    :error-message="temporaryLightweightError"
+    @close="closeTemporaryLightweightDialog"
+    @confirm="submitTemporaryLightweight"
+  />
 </template>
 
 <script setup lang="ts">
@@ -246,6 +258,13 @@ import FileLongTaskDrawer from './FileLongTaskDrawer.vue';
 import FileCommandDialog from './FileCommandDialog.vue';
 import FileTrashDrawer from './FileTrashDrawer.vue';
 import FileUploadDialog from './FileUploadDialog.vue';
+import TemporaryModelLightweightDialog from './TemporaryModelLightweightDialog.vue';
+import {
+  createTemporaryPublication,
+  listTemporaryPublications,
+  type TemporaryPublicationItem
+} from '@/api/temporary-publications';
+import { resolveSafePublicViewerUrl } from '@/components/models/temporary-publications-panel';
 import FileUploadRecoveryPanel from './FileUploadRecoveryPanel.vue';
 import type { RecoveryEntryView, RecoveryFileSelection } from './file-upload-recovery-view';
 import {
@@ -435,6 +454,26 @@ const longTasks = computed(() => {
 const modelUploadFormats = computed(() =>
   temporaryModelUploadPolicy.grantFor(props.workspace)?.modelUploadFormats ?? []
 );
+const isTemporaryWorkspace = computed(() =>
+  temporaryModelUploadPolicy.grantFor(props.workspace) !== null
+);
+const temporaryLightweightEnabled = computed(() =>
+  props.canViewModel && isTemporaryWorkspace.value
+);
+
+const temporaryLightweightTarget = ref<{
+  projectId: number;
+  fileId: string;
+  fileName: string;
+  expectedSourceRevisionId: string;
+  versionLabel: string;
+} | null>(null);
+const temporaryLightweightSubmitting = ref(false);
+const temporaryLightweightError = ref<string | null>(null);
+const temporaryPublications = ref<TemporaryPublicationItem[]>([]);
+let temporaryLightweightGeneration = 0;
+let temporaryPublicationsGeneration = 0;
+let temporaryPublicationsAbort: AbortController | null = null;
 
 watch(
   () => [props.workspace, props.workspace.projectId] as const,
@@ -452,6 +491,14 @@ watch(
     resetUploadRecovery();
     uploadOpen.value = false;
     uploadError.value = null;
+    ++temporaryLightweightGeneration;
+    temporaryLightweightTarget.value = null;
+    temporaryLightweightSubmitting.value = false;
+    temporaryLightweightError.value = null;
+    ++temporaryPublicationsGeneration;
+    temporaryPublicationsAbort?.abort();
+    temporaryPublicationsAbort = null;
+    temporaryPublications.value = [];
     temporaryModelUploadPolicy.reset();
     void loadTemporaryModelUploadPolicy(workspace);
   },
@@ -492,6 +539,7 @@ watch(
 
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('collab:ifc-queue-changed', onTemporaryQueueChanged);
   void initializeAndStartPolling();
 });
 
@@ -499,6 +547,9 @@ onBeforeUnmount(() => {
   active = false;
   ++recoveryGeneration;
   ++uploadGeneration;
+  ++temporaryPublicationsGeneration;
+  temporaryPublicationsAbort?.abort();
+  temporaryPublicationsAbort = null;
   temporaryModelUploadPolicy.dispose();
   searchRevealGeneration += 1;
   searchRevealFileId = null;
@@ -508,6 +559,7 @@ onBeforeUnmount(() => {
   controller.invalidate();
   stopFileChangePolling();
   document.removeEventListener('visibilitychange', handleVisibilityChange);
+  window.removeEventListener('collab:ifc-queue-changed', onTemporaryQueueChanged);
   uploadController.reset();
   versionUploadController.reset();
   resetVersionState();
@@ -757,6 +809,9 @@ function selectFileDetail(file: FileBrowserFile): void {
 }
 
 function openModelPreview(file: FileBrowserFile): void {
+  if (typeof openTemporaryPublishedPreviewIfAvailable === 'function' && openTemporaryPublishedPreviewIfAvailable(file)) {
+    return;
+  }
   const { fileId, revisionId } = file.access.identity;
   if (!modelPreviewEnabled.value || !fileId || file.access.projectId !== String(props.workspace.projectId)) return;
   if (!revisionId?.trim()) {
@@ -764,6 +819,76 @@ function openModelPreview(file: FileBrowserFile): void {
     return;
   }
   emit('openModelPreview', fileId, revisionId, file.bimPreviewReadyRevisionId === revisionId);
+}
+
+function openTemporaryLightweightDialog(file: FileBrowserFile): void {
+  const { fileId, revisionId } = file.access.identity;
+  if (!temporaryLightweightEnabled.value || !fileId || file.access.projectId !== String(props.workspace.projectId)) {
+    return;
+  }
+  if (!revisionId?.trim()) {
+    browserError.value = '暂时无法确认文件版本，请刷新文件列表后重新发起轻量化。';
+    return;
+  }
+  temporaryLightweightError.value = null;
+  temporaryLightweightTarget.value = {
+    projectId: props.workspace.projectId,
+    fileId,
+    fileName: file.name,
+    expectedSourceRevisionId: revisionId,
+    versionLabel: Number.isSafeInteger(file.currentRevisionNumber) ? `v${file.currentRevisionNumber}` : 'v1'
+  };
+}
+
+function closeTemporaryLightweightDialog(): void {
+  if (temporaryLightweightSubmitting.value) return;
+  temporaryLightweightTarget.value = null;
+  temporaryLightweightError.value = null;
+}
+
+async function submitTemporaryLightweight(payload: { expiryDays: number; generateQr: boolean }): Promise<void> {
+  const target = temporaryLightweightTarget.value;
+  if (!target || temporaryLightweightSubmitting.value) return;
+  const workspace = props.workspace;
+  const generation = ++temporaryLightweightGeneration;
+  temporaryLightweightSubmitting.value = true;
+  temporaryLightweightError.value = null;
+  try {
+    const runOp = props.runWorkspaceOperation ?? (<T>(operation: () => Promise<T>) => operation());
+    await runOp(() => createTemporaryPublication(target.projectId, {
+      fileId: target.fileId,
+      expectedSourceRevisionId: target.expectedSourceRevisionId,
+      expiryDays: payload.expiryDays,
+      generateQr: payload.generateQr
+    }));
+    if (!active || generation !== temporaryLightweightGeneration || props.workspace !== workspace || props.workspace.projectId !== target.projectId) {
+      return;
+    }
+    temporaryLightweightTarget.value = null;
+    temporaryLightweightError.value = null;
+    browserError.value = null;
+    downloadStatusMessage.value = `已将「${target.fileName}」加入轻量化队列（链接有效期 ${payload.expiryDays} 天），可在顶栏「队列」查看进度。`;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', {
+        detail: { projectId: target.projectId }
+      }));
+    }
+  } catch (error) {
+    if (!active || generation !== temporaryLightweightGeneration || props.workspace !== workspace || props.workspace.projectId !== target.projectId) {
+      return;
+    }
+    const message = friendlyCollaborationError(error);
+    if (isWorkspaceSessionInvalid(error)) {
+      temporaryLightweightTarget.value = null;
+      emit('sessionInvalid', message);
+      return;
+    }
+    temporaryLightweightError.value = message;
+  } finally {
+    if (generation === temporaryLightweightGeneration) {
+      temporaryLightweightSubmitting.value = false;
+    }
+  }
 }
 
 async function loadThumbnail(
@@ -810,6 +935,62 @@ async function loadThumbnail(
     )) {
       thumbnailLoading.value = false;
     }
+  }
+}
+
+function openTemporaryPublishedPreviewIfAvailable(file: FileBrowserFile): boolean {
+  if (!isTemporaryWorkspace.value) {
+    return false;
+  }
+  const { fileId, revisionId } = file.access.identity;
+  if (!fileId || file.access.projectId !== String(props.workspace.projectId)) {
+    return true;
+  }
+  if (!revisionId?.trim()) {
+    browserError.value = '暂时无法确认文件版本，请刷新文件列表后重试。';
+    return true;
+  }
+  const published = temporaryPublications.value.find(
+    (item) => item.active && item.fileId === fileId && item.revisionId === revisionId && item.viewerUrl
+  );
+  if (published) {
+    const resolved = resolveSafePublicViewerUrl(published.viewerUrl);
+    if (resolved.ok) {
+      browserError.value = null;
+      window.open(resolved.url, '_blank', 'noopener,noreferrer');
+      downloadStatusMessage.value = `已通过 COS 加速通道在新标签页打开「${file.name}」公开预览。`;
+      return true;
+    }
+  }
+  if (temporaryLightweightEnabled.value) {
+    openTemporaryLightweightDialog(file);
+    return true;
+  }
+  return false;
+}
+
+async function refreshTemporaryPublications(workspace: ActiveCollaborationWorkspace): Promise<void> {
+  if (!active || props.workspace !== workspace) return;
+  const generation = ++temporaryPublicationsGeneration;
+  temporaryPublicationsAbort?.abort();
+  const controller = new AbortController();
+  temporaryPublicationsAbort = controller;
+  try {
+    const list = await listTemporaryPublications(workspace.projectId, controller.signal);
+    if (!active || controller.signal.aborted || generation !== temporaryPublicationsGeneration || props.workspace !== workspace) {
+      return;
+    }
+    temporaryPublications.value = [...list.activeItems, ...list.inProgressItems, ...list.expiredItems];
+  } catch {
+    // 临时发布列表读取失败不影响文件列表基础浏览
+  }
+}
+
+function onTemporaryQueueChanged(event: Event): void {
+  const detail = (event as CustomEvent<{ projectId?: number }>).detail;
+  if (!isTemporaryWorkspace.value) return;
+  if (!detail?.projectId || detail.projectId === props.workspace.projectId) {
+    void refreshTemporaryPublications(props.workspace);
   }
 }
 
@@ -1784,7 +1965,13 @@ function closeUpload(): void {
 async function loadTemporaryModelUploadPolicy(workspace: ActiveCollaborationWorkspace): Promise<void> {
   const error = await temporaryModelUploadPolicy.load(workspace);
   if (!active || props.workspace !== workspace) return;
-  if (error?.code === 'AUTH_REQUIRED') emit('sessionInvalid', error.message);
+  if (error?.code === 'AUTH_REQUIRED') {
+    emit('sessionInvalid', error.message);
+    return;
+  }
+  if (temporaryModelUploadPolicy.grantFor(workspace)) {
+    void refreshTemporaryPublications(workspace);
+  }
 }
 
 function startUpload(files: File[]): void {

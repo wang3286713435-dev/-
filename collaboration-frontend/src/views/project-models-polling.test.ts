@@ -70,6 +70,7 @@ function harness(visibilityState = 'visible') {
       dispose() { disposals++; Object.assign(state, inventory(), { projectId: null }); }
     },
     isWorkspaceSessionInvalid: (error: unknown) => error === expired,
+    recoverWorkspaceSession: async () => false,
     clearActiveProjectSession() { clears++; },
     onBeforeUnmount(callback: () => void) { callback(); },
     schedulePoll: undefined as (() => void) | undefined,
@@ -205,6 +206,19 @@ test('the matching workspace explicitly expires and clears state for an invalid-
   assert.equal(h.view.context.value, null);
   assert.equal(h.view.errorMessage.value, '当前项目会话已失效');
   assert.equal(h.timers.size, 0);
+});
+
+test('a recoverable workspace expiry recovered via recoverWorkspaceSession keeps polling without expiring', async () => {
+  const h = harness();
+  h.view.recoverWorkspaceSession = async () => true;
+  let finish!: (applied: boolean) => void;
+  const request = h.view.runInventoryRead!(() => new Promise(resolve => { finish = resolve; }));
+  h.state.error = expired;
+  finish(false);
+  await request;
+  assert.equal(h.clearCount(), 0);
+  assert.equal(h.view.pageState.value, 'ready');
+  assert.equal(h.timers.size, 1);
 });
 
 test('polling neither replaces loaded pages nor restarts when returning to that list', async () => {

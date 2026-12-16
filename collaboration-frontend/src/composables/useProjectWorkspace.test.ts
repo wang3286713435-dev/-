@@ -858,3 +858,131 @@ test('renewed context has its own twenty-second deadline and ignores a late resp
   assert.equal(workspace.pageState.value, 'ready');
   scope.stop();
 });
+
+test('recoverWorkspaceSession silently restores recoverable workspace expiry without dropping ready state', async () => {
+  let enterCalls = 0;
+  let contextCalls = 0;
+  const scope = effectScope();
+  const workspace = scope.run(() => useProjectWorkspace({
+    projectId: ref('503'),
+    storage: createStorage(),
+    enterProject: async () => {
+      enterCalls += 1;
+      return { ...session(503), expiresAt: '2099-07-20T00:30:00Z' };
+    },
+    fetchContext: async () => ({
+      ...context(503),
+      expiresAt: ++contextCalls === 1 ? '2099-07-20T00:00:00Z' : '2099-07-20T00:30:00Z'
+    })
+  }));
+  assert.ok(workspace);
+  await flushWorkspace();
+
+  const recovered = await workspace.recoverWorkspaceSession(
+    new ApiError('COLLAB_SESSION_EXPIRED', '工作区会话已过期', '', undefined, 401)
+  );
+  assert.equal(recovered, true);
+  assert.equal(enterCalls, 1);
+  assert.equal(workspace.pageState.value, 'ready');
+  assert.equal(workspace.requiresLogin.value, false);
+  scope.stop();
+});
+
+test('recoverWorkspaceSession flags requiresLogin for lobby/root invalidity and falls back when :enter rejects login', async () => {
+  let enters = 0;
+  const scopeA = effectScope();
+  const wsA = scopeA.run(() => useProjectWorkspace({
+    projectId: ref('503'),
+    storage: createStorage(),
+    enterProject: async () => { enters += 1; return session(503); },
+    fetchContext: async () => context(503)
+  }))!;
+  await flushWorkspace();
+  assert.equal(await wsA.recoverWorkspaceSession(
+    new ApiError('COLLABORATION_LOBBY_SESSION_INVALID', '登录已失效', '', undefined, 401)
+  ), false);
+  assert.equal(enters, 0);
+  assert.equal(wsA.pageState.value, 'expired');
+  assert.equal(wsA.requiresLogin.value, true);
+  scopeA.stop();
+
+  const scopeB = effectScope();
+  const wsB = scopeB.run(() => useProjectWorkspace({
+    projectId: ref('503'),
+    storage: createStorage(),
+    enterProject: async () => {
+      throw new ApiError('COLLABORATION_LOBBY_SESSION_INVALID', '登录已失效', '', undefined, 401);
+    },
+    fetchContext: async () => context(503)
+  }))!;
+  await flushWorkspace();
+  assert.equal(await wsB.recoverWorkspaceSession(
+    new ApiError('COLLAB_SESSION_EXPIRED', '工作区已过期', '', undefined, 401)
+  ), false);
+  assert.equal(wsB.pageState.value, 'expired');
+  assert.equal(wsB.requiresLogin.value, true);
+  scopeB.stop();
+
+  const scopeC = effectScope();
+  const wsC = scopeC.run(() => useProjectWorkspace({
+    projectId: ref('503'),
+    storage: createStorage(),
+    fetchContext: async () => context(503)
+  }))!;
+  await flushWorkspace();
+  assert.equal(await wsC.recoverWorkspaceSession(
+    new ApiError('COLLAB_SESSION_STALE', '权限变化', '', undefined, 401)
+  ), false);
+  assert.equal(wsC.pageState.value, 'expired');
+  assert.equal(wsC.requiresLogin.value, false);
+  scopeC.stop();
+});
+
+test('post-sleep transient renewal failure recovers automatically on online/visibility events and bounded retry timer', async () => {
+  const start = Date.parse('2026-11-12T06:00:00Z');
+  let time = start;
+  let enterCalls = 0;
+  let contextCalls = 0;
+  const scheduled: Array<{ callback: () => void; delay: number; cancelled: boolean }> = [];
+  const page = new EventTarget();
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const scope = effectScope();
+  const workspace = scope.run(() => useProjectWorkspace({
+    projectId: ref('503'),
+    storage: createStorage(),
+    now: () => time,
+    resumeEvents: { page, document },
+    renewalScheduler: {
+      schedule(callback, delay) {
+        const handle = { callback, delay, cancelled: false };
+        scheduled.push(handle);
+        return handle;
+      },
+      cancel(handle) { (handle as typeof scheduled[number]).cancelled = true; }
+    },
+    enterProject: async () => {
+      enterCalls += 1;
+      if (enterCalls === 1) throw new TypeError('network offline after sleep');
+      return { ...session(503), expiresAt: new Date(start + 60 * 60_000).toISOString() };
+    },
+    fetchContext: async () => ({
+      ...context(503),
+      expiresAt: new Date(start + (++contextCalls === 1 ? 30 : 60) * 60_000).toISOString()
+    })
+  }))!;
+  await flushWorkspace();
+  time = start + 28 * 60_000 + 1_000;
+  assert.equal(await workspace.renewWorkspace(), false);
+  assert.ok(workspace.renewalError.value);
+  assert.equal(workspace.pageState.value, 'ready');
+  const retryTimer = scheduled.find((handle) => handle.delay === 5_000 && !handle.cancelled);
+  assert.ok(retryTimer);
+
+  page.dispatchEvent(new Event('online'));
+  await flushWorkspace();
+  assert.equal(enterCalls, 2);
+  assert.equal(workspace.renewalError.value, null);
+  assert.equal(workspace.pageState.value, 'ready');
+  assert.equal(workspace.workspaceSession.value?.expiresAt, new Date(start + 60 * 60_000).toISOString());
+  scope.stop();
+});

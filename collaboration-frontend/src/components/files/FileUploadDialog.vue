@@ -13,8 +13,8 @@
 
       <div class="file-upload-body">
         <div v-if="supportedModelFormats.length > 0" class="file-upload-model-hint" role="status">
-          <p>本临时项目支持 {{ supportedModelFormats.join('、') }} 模型上传。</p>
-          <p>上传完成不代表已轻量化；请在轻量化模型面板查看状态并提交转换。</p>
+          <p>本临时项目支持 {{ supportedModelFormats.join('、') }} 模型上传；IFC 模型走公司内网快速通道保存到 MinIO，暂不支持外网上传。</p>
+          <p>上传完成不代表已轻量化；保存完成后可在「文件管理」中右键 IFC 模型，点击「模型轻量化」选择期限与 QR 码后自动发布。</p>
           <p v-if="supportedModelFormats.includes('OBJ')">OBJ 仅存档，暂不进行轻量化转换。</p>
         </div>
         <p v-else-if="modelUploadLoading" class="file-upload-model-hint" role="status">

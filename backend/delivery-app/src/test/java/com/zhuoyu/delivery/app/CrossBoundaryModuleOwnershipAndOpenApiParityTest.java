@@ -211,7 +211,7 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
                 .toList();
         }
         assertThat(versions).isNotEmpty();
-        assertThat(versions.getLast()).isEqualTo(123);
+        assertThat(versions.getLast()).isEqualTo(124);
 
         String v123 = Files.readString(
             migrationDir.resolve("V123__collab_activity_and_notification_indexes.sql"),
@@ -225,6 +225,18 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
             .contains("ALGORITHM = INPLACE")
             .contains("LOCK = NONE");
         assertThat(v123.toUpperCase())
+            .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN");
+
+        String v124 = Files.readString(
+            migrationDir.resolve("V124__temporary_model_publish_pipeline.sql"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(v124)
+            .contains("CREATE TABLE visualization_temp_model_publications")
+            .contains("publication_handle")
+            .contains("cos_object_prefix")
+            .contains("verified_viewer_build_id");
+        assertThat(v124.toUpperCase())
             .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN");
     }
 

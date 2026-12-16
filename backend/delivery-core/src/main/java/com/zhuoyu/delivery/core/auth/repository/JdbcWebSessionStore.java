@@ -133,6 +133,36 @@ public class JdbcWebSessionStore implements WebSessionStore {
     }
 
     @Override
+    public boolean extendIfActive(
+        String sessionId,
+        Long userId,
+        Long accountAuthVersion,
+        Instant newExpiresAt,
+        Instant now
+    ) {
+        int updated = jdbcTemplate.update(
+            """
+            UPDATE core_user_web_sessions
+            SET expires_at = CASE WHEN expires_at < :newExpiresAt THEN :newExpiresAt ELSE expires_at END,
+                last_seen_at = :now,
+                updated_at = :now
+            WHERE session_id = :sessionId
+              AND user_id = :userId
+              AND account_auth_version = :accountAuthVersion
+              AND status = 'ACTIVE'
+              AND expires_at > :now
+            """,
+            new MapSqlParameterSource()
+                .addValue("sessionId", sessionId)
+                .addValue("userId", userId)
+                .addValue("accountAuthVersion", accountAuthVersion)
+                .addValue("newExpiresAt", Timestamp.from(newExpiresAt))
+                .addValue("now", Timestamp.from(now))
+        );
+        return updated == 1;
+    }
+
+    @Override
     public boolean rotateRefreshToken(
         String sessionId,
         String expectedRefreshTokenHash,

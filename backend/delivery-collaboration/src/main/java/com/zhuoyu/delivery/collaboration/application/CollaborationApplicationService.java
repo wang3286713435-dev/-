@@ -64,6 +64,7 @@ public class CollaborationApplicationService {
 
     private static final Duration LAUNCH_TTL = Duration.ofSeconds(60);
     private static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
+    private static final Duration WORKSPACE_SLIDE_INTERVAL = Duration.ofMinutes(5);
     private static final Duration VIEWER_TTL = Duration.ofMinutes(10);
     private static final Pattern CONVERSATION_PUBLIC_ID = Pattern.compile("cnv_[0-9a-f]{32}");
     private static final Set<String> PROJECT_CONTEXT_CENTRAL_PERMISSIONS = Set.of(
@@ -819,9 +820,10 @@ public class CollaborationApplicationService {
             return requireWorkspace(requestedProjectId, sessionToken);
         }
         messagingFeatureGate.requireEnabled();
+        WorkspacePrerequisites prerequisites;
         try {
             UserAccount account = requireActiveUser(session.userId());
-            WorkspacePrerequisites prerequisites = archivedWorkspacePrerequisites(
+            prerequisites = archivedWorkspacePrerequisites(
                 account,
                 requestedProjectId,
                 archived.orElseThrow()
@@ -837,16 +839,21 @@ public class CollaborationApplicationService {
                     )) {
                 throw invalidWorkspace();
             }
-            return new ValidatedContext(
-                session,
-                prerequisites.project(),
-                prerequisites.member(),
-                prerequisites.role()
-            );
         } catch (BusinessException exception) {
             staleSessionRevocation.run();
             throw invalidWorkspace();
         }
+        Instant effectiveExpiresAt = slideWorkspaceIfNeeded(
+            session,
+            boundIdentity.map(BoundWorkspaceIdentityProvider.Identity::expiresAt).orElse(null),
+            now
+        );
+        return new ValidatedContext(
+            withExpiresAt(session, effectiveExpiresAt),
+            prerequisites.project(),
+            prerequisites.member(),
+            prerequisites.role()
+        );
     }
 
     private ValidatedContext requireWorkspace(Long requestedProjectId, String sessionToken) {
@@ -877,6 +884,9 @@ public class CollaborationApplicationService {
             }
             staleSessionRevocation = () -> workspaceSessions.revoke(tokenDigest, now);
         }
+        AccessibleProject project;
+        ProjectMembership member;
+        ProjectRole role;
         try {
             UserAccount account = requireActiveUser(session.userId());
             if (session.accountAuthVersion() != null
@@ -885,15 +895,14 @@ public class CollaborationApplicationService {
             }
             requireActiveProjectSpace(session.projectId());
             reconcileLiveInternalMember(account, session.projectId(), session.userId());
-            AccessibleProject project = projectAccess.requireAccessibleProject(session.userId(), session.projectId());
-            ProjectMembership member = membershipGuard.requireActive(session.projectId(), session.userId());
+            project = projectAccess.requireAccessibleProject(session.userId(), session.projectId());
+            member = membershipGuard.requireActive(session.projectId(), session.userId());
             requireExpectedMemberType(account, member);
             if (!Objects.equals(session.memberId(), member.id())
                 || session.memberAuthVersion() != member.authVersion()) {
                 throw invalidWorkspace();
             }
-            ProjectRole role = primaryRole(session.projectId(), member.id());
-            return new ValidatedContext(session, project, member, role);
+            role = primaryRole(session.projectId(), member.id());
         } catch (BusinessException exception) {
             staleSessionRevocation.run();
             if (isStaleSession(exception)) {
@@ -901,6 +910,48 @@ public class CollaborationApplicationService {
             }
             throw invalidWorkspace();
         }
+        Instant effectiveExpiresAt = slideWorkspaceIfNeeded(
+            session,
+            boundIdentity.map(BoundWorkspaceIdentityProvider.Identity::expiresAt).orElse(null),
+            now
+        );
+        return new ValidatedContext(withExpiresAt(session, effectiveExpiresAt), project, member, role);
+    }
+
+    private Instant slideWorkspaceIfNeeded(
+        WorkspaceSession session,
+        Instant rootExpiresAt,
+        Instant now
+    ) {
+        Instant candidate = now.plus(WORKSPACE_TTL);
+        Instant target = rootExpiresAt != null && rootExpiresAt.isBefore(candidate)
+            ? rootExpiresAt
+            : candidate;
+        if (session.expiresAt().isBefore(target.minus(WORKSPACE_SLIDE_INTERVAL))
+            && target.isAfter(session.expiresAt())) {
+            if (!workspaceSessions.extendIfActive(session.id(), target, now)) {
+                throw invalidWorkspace();
+            }
+            return target;
+        }
+        return session.expiresAt();
+    }
+
+    private static WorkspaceSession withExpiresAt(WorkspaceSession session, Instant expiresAt) {
+        if (Objects.equals(session.expiresAt(), expiresAt)) {
+            return session;
+        }
+        return new WorkspaceSession(
+            session.id(),
+            session.webSessionId(),
+            session.userId(),
+            session.accountAuthVersion(),
+            session.audience(),
+            session.projectId(),
+            session.memberId(),
+            session.memberAuthVersion(),
+            expiresAt
+        );
     }
 
     private BusinessException invalidLaunch() {

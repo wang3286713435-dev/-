@@ -38,6 +38,7 @@ import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerRangeExceptio
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerStore;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -65,6 +67,7 @@ public class BimLwPreviewShareService {
     private static final String PROJECT_MANAGE_PERMISSION = "TEAM:MANAGE:PROJECT";
     private static final Duration SESSION_TTL = Duration.ofMinutes(15);
     private static final Duration MAX_SHARE_TTL = Duration.ofDays(30);
+    private static final Duration MAX_COS_REDIRECT_TTL = Duration.ofMinutes(5);
     private static final int MAX_PROPERTY_ITEMS = 5_000;
     private static final Set<ViewerCapability> INTERACTIVE_CAPABILITIES = Set.of(
         ViewerCapability.ROTATE,
@@ -92,6 +95,12 @@ public class BimLwPreviewShareService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String publicBaseUrl;
+    private BimLwCosArtifactMirror cosArtifactMirror;
+
+    @Autowired(required = false)
+    public void setCosArtifactMirror(BimLwCosArtifactMirror cosArtifactMirror) {
+        this.cosArtifactMirror = cosArtifactMirror;
+    }
 
     @Autowired
     public BimLwPreviewShareService(
@@ -380,23 +389,67 @@ public class BimLwPreviewShareService {
     }
 
     @Transactional
+    public Optional<URI> resolveCosRedirect(String sessionToken, String resourceHandle) {
+        SessionAccess access = requireSession(sessionToken);
+        BimLwV2ViewerStore.ArtifactRecord artifact = requirePublicResourceArtifact(access, resourceHandle);
+        if (cosArtifactMirror == null || access.share().expiresAt() == null) {
+            return Optional.empty();
+        }
+        Duration remaining = Duration.between(clock.instant(), access.share().expiresAt());
+        if (remaining.isZero() || remaining.isNegative()) {
+            return Optional.empty();
+        }
+        Duration ttl = remaining.compareTo(MAX_COS_REDIRECT_TTL) > 0
+            ? MAX_COS_REDIRECT_TTL
+            : remaining;
+        Optional<URI> signed = cosArtifactMirror.resolveCosObjectRef(
+            access.target().projectId(), access.target().artifactSetDigest(), artifact.artifactCode()
+        ).flatMap(ref -> cosArtifactMirror.signGet(ref, ttl));
+        signed.ifPresent(uri -> auditRead(access, "bim_lw.preview.public.resource.redirect", Map.of(
+            "artifactCode", artifact.artifactCode().name(),
+            "source", "cos"
+        )));
+        return signed;
+    }
+
+    @Transactional
     public BimLwV2ViewerAccessService.AuthorizedArtifact openResource(
         String sessionToken,
         String resourceHandle,
         String rangeHeader
     ) {
+        return openResource(sessionToken, resourceHandle, rangeHeader, true);
+    }
+
+    @Transactional
+    public BimLwV2ViewerAccessService.AuthorizedArtifact openResource(
+        String sessionToken,
+        String resourceHandle,
+        String rangeHeader,
+        boolean allowCosMirror
+    ) {
         SessionAccess access = requireSession(sessionToken);
-        BimLwV2ViewerStore.ArtifactRecord artifact = viewerStore
-            .listArtifacts(access.target().artifactSetId()).stream()
-            .filter(candidate -> PUBLIC_RESOURCE_CODES.contains(candidate.artifactCode()))
-            .filter(candidate -> tokens.resourceHandle(
-                access.target().artifactSetDigest(), candidate.artifactCode().name()
-            ).equals(resourceHandle))
-            .findFirst().orElseThrow(BimLwPreviewShareService::resourceNotFound);
+        BimLwV2ViewerStore.ArtifactRecord artifact = requirePublicResourceArtifact(access, resourceHandle);
         BimLwV2ViewerRange.Resolved range = rangeHeader == null || rangeHeader.isBlank()
             ? new BimLwV2ViewerRange.Resolved(0, artifact.sizeBytes())
             : BimLwV2ViewerRange.resolve(rangeHeader, artifact.sizeBytes())
                 .orElseThrow(() -> new BimLwV2ViewerRangeException(artifact.sizeBytes()));
+        boolean partial = rangeHeader != null && !rangeHeader.isBlank();
+        if (allowCosMirror) {
+            StorageService.StoredRangeResource cosResource = openCosResource(
+                access.target(), artifact, range
+            );
+            if (cosResource != null) {
+                return ResourceHandoff.complete(cosResource.resource(), () -> {
+                    auditRead(access, "bim_lw.preview.public.resource.read", Map.of(
+                        "artifactCode", artifact.artifactCode().name(),
+                        "partial", partial,
+                        "source", "cos"
+                    ));
+                    return new BimLwV2ViewerAccessService.AuthorizedArtifact(cosResource, partial);
+                });
+            }
+        }
         StorageService.StoredRangeResource resource = storage.openExactStoredObjectRange(
             artifact.storageObjectId(), artifact.contentType(), artifact.sizeBytes(),
             artifact.checksum(), range.offset(), range.length()
@@ -404,10 +457,10 @@ public class BimLwPreviewShareService {
         return ResourceHandoff.complete(resource.resource(), () -> {
             auditRead(access, "bim_lw.preview.public.resource.read", Map.of(
                 "artifactCode", artifact.artifactCode().name(),
-                "partial", rangeHeader != null && !rangeHeader.isBlank()
+                "partial", partial
             ));
             return new BimLwV2ViewerAccessService.AuthorizedArtifact(
-                resource, rangeHeader != null && !rangeHeader.isBlank()
+                resource, partial
             );
         });
     }
@@ -418,13 +471,15 @@ public class BimLwPreviewShareService {
         String resourceHandle
     ) {
         SessionAccess access = requireSession(sessionToken);
-        BimLwV2ViewerStore.ArtifactRecord artifact = viewerStore
-            .listArtifacts(access.target().artifactSetId()).stream()
-            .filter(candidate -> PUBLIC_RESOURCE_CODES.contains(candidate.artifactCode()))
-            .filter(candidate -> tokens.resourceHandle(
-                access.target().artifactSetDigest(), candidate.artifactCode().name()
-            ).equals(resourceHandle))
-            .findFirst().orElseThrow(BimLwPreviewShareService::resourceNotFound);
+        BimLwV2ViewerStore.ArtifactRecord artifact = requirePublicResourceArtifact(access, resourceHandle);
+        BimLwV2ViewerAccessService.ArtifactProbe cosProbe = probeCosResource(access.target(), artifact);
+        if (cosProbe != null) {
+            auditRead(access, "bim_lw.preview.public.resource.probe", Map.of(
+                "artifactCode", artifact.artifactCode().name(),
+                "source", "cos"
+            ));
+            return cosProbe;
+        }
         try {
             StorageService.StoredRangeResource resource = storage.openExactStoredObjectRange(
                 artifact.storageObjectId(), artifact.contentType(), artifact.sizeBytes(),
@@ -441,6 +496,55 @@ public class BimLwPreviewShareService {
             throw exception;
         } catch (Exception exception) {
             throw resourceNotFound();
+        }
+    }
+
+    private BimLwV2ViewerStore.ArtifactRecord requirePublicResourceArtifact(
+        SessionAccess access,
+        String resourceHandle
+    ) {
+        return viewerStore.listArtifacts(access.target().artifactSetId()).stream()
+            .filter(candidate -> PUBLIC_RESOURCE_CODES.contains(candidate.artifactCode()))
+            .filter(candidate -> tokens.resourceHandle(
+                access.target().artifactSetDigest(), candidate.artifactCode().name()
+            ).equals(resourceHandle))
+            .findFirst().orElseThrow(BimLwPreviewShareService::resourceNotFound);
+    }
+
+    private StorageService.StoredRangeResource openCosResource(
+        FixedReadyTarget target,
+        BimLwV2ViewerStore.ArtifactRecord artifact,
+        BimLwV2ViewerRange.Resolved range
+    ) {
+        if (cosArtifactMirror == null) {
+            return null;
+        }
+        try {
+            return cosArtifactMirror.resolveCosObjectRef(
+                target.projectId(), target.artifactSetDigest(), artifact.artifactCode()
+            ).flatMap(ref -> cosArtifactMirror.openRange(
+                ref, artifact.contentType(), artifact.sizeBytes(), range.offset(), range.length()
+            )).orElse(null);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private BimLwV2ViewerAccessService.ArtifactProbe probeCosResource(
+        FixedReadyTarget target,
+        BimLwV2ViewerStore.ArtifactRecord artifact
+    ) {
+        if (cosArtifactMirror == null) {
+            return null;
+        }
+        try {
+            return cosArtifactMirror.resolveCosObjectRef(
+                target.projectId(), target.artifactSetDigest(), artifact.artifactCode()
+            ).flatMap(ref -> cosArtifactMirror.probe(
+                ref, artifact.contentType(), artifact.sizeBytes()
+            )).orElse(null);
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 

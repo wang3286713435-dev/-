@@ -105,6 +105,38 @@ class JdbcLobbySessionRepositoryTest {
     }
 
     @Test
+    void touchesAndExtendsActiveLobbySessionWithoutShrinkingExistingExpiry() {
+        Instant now = Instant.parse("2026-07-13T12:00:00Z");
+        Instant initialExpiry = now.plusSeconds(3600);
+        Instant extendedExpiry = now.plusSeconds(7 * 24 * 60 * 60L);
+        repository.insert(new LobbySession.New(
+            new TokenDigest(TOKEN_DIGEST),
+            7L,
+            "web-session-a",
+            5L,
+            initialExpiry
+        ));
+
+        assertThat(repository.touchAndExtend(new TokenDigest(TOKEN_DIGEST), now, extendedExpiry))
+            .isTrue();
+        assertThat(repository.findActive(new TokenDigest(TOKEN_DIGEST), now))
+            .hasValueSatisfying(session -> {
+                assertThat(session.lastSeenAt()).isEqualTo(now);
+                assertThat(session.expiresAt()).isEqualTo(extendedExpiry);
+            });
+
+        Instant shorterExpiry = now.plusSeconds(600);
+        assertThat(repository.touchAndExtend(new TokenDigest(TOKEN_DIGEST), now, shorterExpiry))
+            .isTrue();
+        assertThat(repository.findActive(new TokenDigest(TOKEN_DIGEST), now))
+            .hasValueSatisfying(session -> assertThat(session.expiresAt()).isEqualTo(extendedExpiry));
+
+        assertThat(repository.revoke(new TokenDigest(TOKEN_DIGEST), now)).isTrue();
+        assertThat(repository.touchAndExtend(new TokenDigest(TOKEN_DIGEST), now, extendedExpiry))
+            .isFalse();
+    }
+
+    @Test
     void rejectsLegacyNullAndWrongAudienceBindingsForFindAndTouch() {
         Instant now = Instant.parse("2026-07-13T12:00:00Z");
         String legacyDigest = "legacy2345678901234567890123456789012345678";

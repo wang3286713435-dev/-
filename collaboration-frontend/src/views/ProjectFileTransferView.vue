@@ -52,8 +52,8 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
   const uploads = shallowReactive(new ProjectUploadQueue({
     port,
     isCurrent,
-    onSessionInvalid() {
-      if (isCurrent()) void authority.renewWorkspace().then((recovered) => {
+    onSessionInvalid(error) {
+      if (isCurrent()) void authority.recoverWorkspaceSession(error).then((recovered) => {
         if (recovered && isCurrent()) revalidatedQueueGeneration.value++;
       });
     },
@@ -116,7 +116,7 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
           workspace, target.fileId, target.requestRevisionId ?? null, idempotencyKey
         )));
       } catch (error) {
-        if (isCurrent() && isWorkspaceSessionInvalid(error)) void authority.renewWorkspace();
+        if (isCurrent() && isWorkspaceSessionInvalid(error)) void authority.recoverWorkspaceSession(error);
         throw error;
       }
     },

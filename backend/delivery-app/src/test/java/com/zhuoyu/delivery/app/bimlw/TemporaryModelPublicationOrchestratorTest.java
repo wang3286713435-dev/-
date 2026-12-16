@@ -1,0 +1,267 @@
+package com.zhuoyu.delivery.app.bimlw;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
+import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
+import com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.ResolvedSource;
+import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver.SourceKind;
+import com.zhuoyu.delivery.integration.collaboration.UnifiedFileOpaqueCodec;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.FileModelPreviewResult;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewAction;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewState;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewShare;
+import com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.ExactSource;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwCosArtifactPublisher;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwCosArtifactPublisher.CosManifestItem;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwCosArtifactPublisher.PublishResult;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwViewerVersionVerifier;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwViewerVersionVerifier.VerificationResult;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationProperties;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationRecord;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationStage;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+class TemporaryModelPublicationOrchestratorTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-16T00:00:00Z");
+    private static final String DIGEST = "a".repeat(64);
+    private static final String BUILD_ID = "viewer-0.4.0-d54dde42b949209d";
+
+    private final TemporaryModelUploadPolicy temporaryProjects = mock(TemporaryModelUploadPolicy.class);
+    private final DataHubBimLwV2FilePreviewSourceResolver sources = mock(DataHubBimLwV2FilePreviewSourceResolver.class);
+    private final BimLwV2FilePreviewApplicationService filePreviewService = mock(BimLwV2FilePreviewApplicationService.class);
+    private final BimLwV2FilePreviewJobReader jobs = mock(BimLwV2FilePreviewJobReader.class);
+    private final BimLwCosArtifactPublisher cosPublisher = mock(BimLwCosArtifactPublisher.class);
+    private final BimLwViewerVersionVerifier viewerVerifier = mock(BimLwViewerVersionVerifier.class);
+    private final BimLwPreviewShareService previewShares = mock(BimLwPreviewShareService.class);
+    private final TemporaryModelPublicationStore store = mock(TemporaryModelPublicationStore.class);
+    private final AuditLogApplicationService audit = mock(AuditLogApplicationService.class);
+    private final UnifiedFileOpaqueCodec fileCodec = new UnifiedFileOpaqueCodec();
+    private TemporaryModelPublicationProperties properties;
+    private TemporaryModelPublicationOrchestrator orchestrator;
+
+    @BeforeEach
+    void setUp() {
+        var ds = new DriverManagerDataSource(
+            "jdbc:h2:mem:temp_orch_" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
+            "sa", ""
+        );
+        var jdbc = new NamedParameterJdbcTemplate(ds);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE data_file_resources (
+                id BIGINT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                asset_uuid VARCHAR(64) NOT NULL,
+                original_name VARCHAR(512) NOT NULL
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE data_file_revisions (
+                id BIGINT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                file_id BIGINT NOT NULL,
+                version_label VARCHAR(128) NOT NULL
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE data_project_storage_workspaces (
+                project_id BIGINT NOT NULL,
+                namespace_key VARCHAR(64) NOT NULL,
+                identity_mode VARCHAR(32) NOT NULL,
+                deleted TINYINT(1) NOT NULL DEFAULT 0
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE visualization_bim_lw_ready_pointers (
+                id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                project_id BIGINT NOT NULL,
+                model_id BIGINT NOT NULL,
+                file_id BIGINT NOT NULL,
+                revision_id BIGINT NOT NULL,
+                desired_profile VARCHAR(32) NOT NULL,
+                readiness_level VARCHAR(32) NOT NULL,
+                current_artifact_set_id BIGINT NOT NULL
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE visualization_bim_lw_artifact_sets (
+                id BIGINT PRIMARY KEY,
+                artifact_set_digest VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                ready_at TIMESTAMP NULL
+            )
+            """);
+        jdbc.getJdbcTemplate().execute(
+            "INSERT INTO data_file_resources VALUES (1001, 505, '11111111-1111-1111-1111-111111111111', 'tower.ifc')"
+        );
+        jdbc.getJdbcTemplate().execute("INSERT INTO data_file_revisions VALUES (2001, 505, 1001, 'v2')");
+        jdbc.getJdbcTemplate().execute("INSERT INTO data_project_storage_workspaces VALUES (505, '"
+            + "a".repeat(32) + "', 'CANONICAL', 0)");
+
+        properties = new TemporaryModelPublicationProperties();
+        properties.setExpectedViewerBuildId(BUILD_ID);
+        orchestrator = new TemporaryModelPublicationOrchestrator(
+            temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
+            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit,
+            Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+        when(temporaryProjects.isTemporary(505L)).thenReturn(true);
+    }
+
+    @Test
+    void submitStartsQueuedJobWhenNoReadyArtifactsExist() {
+        String fileId = fileCodec.fileHandle(java.util.UUID.randomUUID().toString(), FileDirectoryIdentityMode.CANONICAL);
+        String revId = fileCodec.revisionHandle("a".repeat(32), 2001L, FileDirectoryIdentityMode.CANONICAL);
+        ResolvedSource eligible = new ResolvedSource(
+            SourceKind.ELIGIBLE, 505L, fileId, revId, 1001L, 2001L, 5001L, 3001L, 7001L,
+            "1".repeat(64), 1024L, "application/ifc", 74L, null, null, null, null
+        );
+        when(sources.resolve(505L, fileId, true)).thenReturn(eligible);
+        when(store.findLatestForSource(505L, 1001L, 2001L)).thenReturn(Optional.empty());
+        when(filePreviewService.open(81L, 505L, fileId,
+            Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT), revId))
+            .thenReturn(new FileModelPreviewResult(
+                "505", fileId, revId, ModelPreviewState.QUEUED,
+                Set.of(ModelPreviewAction.VIEW_MODEL),
+                "bmm_" + "1".repeat(32), "bmr_" + "1".repeat(32), "bmj_" + "1".repeat(32),
+                2000, null, null, null, null, null, null, null, null,
+                null, null, null
+            ));
+        when(jobs.find(any(ExactSource.class))).thenReturn(Optional.of(
+            new JobSnapshot(11L, 74L, 2001L, "PENDING", null, null, false)
+        ));
+        PublicationRecord inserted = record(PublicationStage.QUEUED, null, null, null, null);
+        when(store.insert(any())).thenReturn(inserted);
+
+        TemporaryPublicationItem item = orchestrator.submit(
+            81L, 505L, new CreateTemporaryPublicationRequest(fileId, revId, 7, true)
+        );
+
+        assertThat(item.stage()).isEqualTo("QUEUED");
+        assertThat(item.modelName()).isEqualTo("tower.ifc");
+        verify(store).insert(any());
+    }
+
+    @Test
+    void advanceSingleUploadsCosAndVerifiesViewerBeforePublishingShare() {
+        PublicationRecord uploading = record(PublicationStage.UPLOADING_COS, 91L, DIGEST, null, null);
+        when(cosPublisher.publish(505L, 91L, DIGEST)).thenReturn(new PublishResult(
+            "collab/v1/temp-bim/505/" + DIGEST,
+            List.of(new CosManifestItem("FRAGMENTS_MODEL", "collab/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL",
+                "application/octet-stream", 100L, "2".repeat(64))),
+            "[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]"
+        ));
+
+        orchestrator.advanceSingle(uploading);
+
+        verify(store).markCosUploaded(
+            eq(uploading.id()), eq(uploading.rowVersion()),
+            eq("collab/v1/temp-bim/505/" + DIGEST),
+            eq("[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]"),
+            eq(NOW), anyString()
+        );
+
+        PublicationRecord verifying = record(
+            PublicationStage.VERIFYING_VIEWER, 91L, DIGEST,
+            "[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]", NOW
+        );
+        when(viewerVerifier.verify()).thenReturn(new VerificationResult(
+            true, BUILD_ID, BUILD_ID, NOW, null, "ok"
+        ));
+        Instant expectedExpiry = NOW.plusSeconds(7 * 86400L);
+        String shareId = "bmshare_" + "1".repeat(64);
+        when(previewShares.createOrReuse(81L, 505L, 74L, 2001L, expectedExpiry)).thenReturn(
+            new PreviewShare(
+                shareId,
+                "https://viewer.zhuoyusmart.top/public/model-preview#tok123",
+                "v2", expectedExpiry, NOW, true
+            )
+        );
+
+        orchestrator.advanceSingle(verifying);
+
+        verify(store).markPublished(
+            eq(verifying.id()), eq(verifying.rowVersion()), eq(shareId),
+            eq(BUILD_ID), eq(BUILD_ID), eq(NOW),
+            eq("https://viewer.zhuoyusmart.top/public/model-preview#tok123"),
+            eq(expectedExpiry), eq(expectedExpiry.plusSeconds(7 * 86400L)),
+            eq(true), eq(7), anyString()
+        );
+    }
+
+    @Test
+    void advanceViewerVerificationMarksFailedWhenViewerBuildMismatches() {
+        PublicationRecord verifying = record(
+            PublicationStage.VERIFYING_VIEWER, 91L, DIGEST,
+            "[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]", NOW
+        );
+        when(viewerVerifier.verify()).thenReturn(new VerificationResult(
+            false, BUILD_ID, "viewer-0.3.0-wrong", NOW,
+            "VIEWER_VERSION_MISMATCH", "Viewer 版本校验未通过"
+        ));
+
+        orchestrator.advanceSingle(verifying);
+
+        verify(store).markFailed(
+            verifying.id(), verifying.rowVersion(),
+            "VIEWER_VERSION_MISMATCH", "Viewer 版本校验未通过"
+        );
+    }
+
+    @Test
+    void expireAndCleanupCosMarksExpiredLinksAndDeletesGraceExpiredCosObjects() {
+        PublicationRecord dueExpiry = record(PublicationStage.PUBLISHED, 91L, DIGEST, "[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]", NOW);
+        PublicationRecord dueCleanup = record(PublicationStage.EXPIRED, 91L, DIGEST, "[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]", NOW);
+        when(store.listPublishedPastExpiry(NOW, 50)).thenReturn(List.of(dueExpiry));
+        when(store.listExpiredReadyForCosCleanup(NOW, 20)).thenReturn(List.of(dueCleanup));
+
+        orchestrator.expireAndCleanupCos();
+
+        verify(store).markExpired(dueExpiry.id(), dueExpiry.rowVersion(), "预览链接已过期");
+        verify(cosPublisher).deletePublishedArtifacts("[{\"artifactCode\":\"FRAGMENTS_MODEL\"}]");
+        verify(store).markCosCleaned(dueCleanup.id(), dueCleanup.rowVersion(), NOW);
+    }
+
+    private static PublicationRecord record(
+        PublicationStage stage,
+        Long artifactSetId,
+        String digest,
+        String manifestJson,
+        Instant cosUploadedAt
+    ) {
+        return new PublicationRecord(
+            1L, "tpub_1", 505L, 1001L, 2001L, 3001L, 74L,
+            "tower.ifc", "v2", 11L, artifactSetId, digest,
+            null, 7, true, stage, "msg", null,
+            cosUploadedAt != null ? "collab/v1/temp-bim/505/" + digest : null,
+            manifestJson, cosUploadedAt, null, null,
+            BUILD_ID, null, null, null, null, 81L, 1L, NOW, NOW
+        );
+    }
+}

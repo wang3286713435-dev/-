@@ -109,3 +109,45 @@ test('Collab launch uses the workspace token only until it receives a dedicated 
     assert.equal(request.init?.credentials, 'include');
   }
 });
+
+test('public viewer resourceBytes uses same-origin + follow redirect and falls back to ?delivery=local on COS network failure', async () => {
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  const calls: Array<{ url: string; credentials?: RequestCredentials; redirect?: RequestRedirect }> = [];
+  const gateway = createPublicViewerGateway(async (url, init) => {
+    const reqUrl = String(url);
+    calls.push({ url: reqUrl, credentials: init?.credentials, redirect: init?.redirect });
+    if (!reqUrl.includes('delivery=local')) {
+      throw new TypeError('COS CORS failure');
+    }
+    return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.byteLength) } });
+  });
+
+  const bytes = await gateway.resourceBytes({ handle: 'res_frag_1', sizeBytes: payload.byteLength });
+  assert.deepEqual(bytes, payload);
+  assert.deepEqual(calls, [
+    {
+      url: '/api/public/bim-lw/model-preview/session/resources/res_frag_1/content',
+      credentials: 'same-origin',
+      redirect: 'follow'
+    },
+    {
+      url: '/api/public/bim-lw/model-preview/session/resources/res_frag_1/content?delivery=local',
+      credentials: 'same-origin',
+      redirect: 'error'
+    }
+  ]);
+});
+
+test('public viewer resourceBytes stops immediately when same-origin session returns 401', async () => {
+  let attempts = 0;
+  const gateway = createPublicViewerGateway(async () => {
+    attempts += 1;
+    return new Response(null, { status: 401 });
+  });
+
+  await assert.rejects(
+    gateway.resourceBytes({ handle: 'res_frag_1', sizeBytes: 4 }),
+    /模型查看会话已失效/
+  );
+  assert.equal(attempts, 1);
+});

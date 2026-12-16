@@ -10,10 +10,30 @@ test('the unified web-session failure needs local login recovery', () => {
   )), true);
 });
 
-test('a missing lobby Cookie uses the explicit expired-session code', () => {
-  assert.equal(recovery.requiresCollaborationLogin(new ApiError(
-    'COLLAB_SESSION_EXPIRED', '会话已过期', '', undefined, 401
+test('a workspace-expired error is recoverable via :enter and does not require login', () => {
+  const err = new ApiError('COLLAB_SESSION_EXPIRED', '会话已过期', '', undefined, 401);
+  assert.equal(recovery.requiresCollaborationLogin(err), false);
+  assert.equal(recovery.isRecoverableWorkspaceExpiry(err), true);
+  assert.equal(recovery.isRecoverableWorkspaceExpiry(new ApiError(
+    'COLLABORATION_SESSION_INVALID', '工作区失效', '', undefined, 401
   )), true);
+});
+
+test('CORE_AUTH_SESSION_EXPIRED triggers local login recovery', () => {
+  assert.equal(recovery.requiresCollaborationLogin(new ApiError(
+    'CORE_AUTH_SESSION_EXPIRED', '登录已失效', '', undefined, 401
+  )), true);
+});
+
+test('buildCollaborationLoginLocation preserves valid returnTo and falls back to /projects', () => {
+  assert.deepEqual(recovery.buildCollaborationLoginLocation('/p/505/files'), {
+    name: 'login',
+    query: { returnTo: '/p/505/files' }
+  });
+  assert.deepEqual(recovery.buildCollaborationLoginLocation('/p/505/files?bad=1'), {
+    name: 'login',
+    query: { returnTo: '/projects' }
+  });
 });
 
 test('a service or permission response must not be reclassified as login failure', () => {
