@@ -493,19 +493,25 @@ function errorMessage(error: unknown, fallback: string) {
 
 .object-console__loading {
   padding: 24px;
-  border: 1px solid #dbe3ef;
-  border-radius: 8px;
-  background: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.74);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .object-console__status-band {
   display: grid;
   grid-template-columns: minmax(260px, 1.3fr) minmax(280px, 1fr);
   gap: 24px;
-  padding: 20px;
-  border: 1px solid #dbe3ef;
-  border-radius: 8px;
-  background: #fff;
+  padding: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .object-console__state {
@@ -575,9 +581,12 @@ function errorMessage(error: unknown, fallback: string) {
 .object-console__runtime {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid #dbe3ef;
-  border-radius: 8px;
-  background: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .object-console__metrics article,
@@ -612,9 +621,12 @@ function errorMessage(error: unknown, fallback: string) {
 .object-console__projects {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #dbe3ef;
-  border-radius: 8px;
-  background: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .object-console__projects > header {

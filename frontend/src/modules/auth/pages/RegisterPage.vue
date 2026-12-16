@@ -1,11 +1,16 @@
 <template>
-  <div class="login-shell">
-    <section class="login-panel register-panel">
-      <div class="login-brand">
+  <div ref="shellRef" class="login-shell">
+    <div class="apple-ambient-bg" aria-hidden="true">
+      <span class="apple-ambient-orb apple-ambient-orb--sky"></span>
+      <span class="apple-ambient-orb apple-ambient-orb--mist"></span>
+      <span class="apple-ambient-orb apple-ambient-orb--pearl"></span>
+    </div>
+    <section ref="panelRef" class="login-panel register-panel zy-glass">
+      <div class="login-brand login-stagger">
         <div class="login-brand__head">
           <ZhuoyuBrandMark class="login-brand__logo" />
           <div class="login-brand__identity">
-            <span class="login-brand__eyebrow">ZHUOYU · 员工试运行入口</span>
+            <span class="login-brand__eyebrow">卓羽数据中台 · 员工入口</span>
             <h1>账号注册</h1>
           </div>
         </div>
@@ -58,15 +63,37 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useRouter } from 'vue-router';
 
 import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
+import {
+  animateAmbientOrbs,
+  animateGlassCardReveal,
+  attachApplePressFeedback
+} from '@/modules/core/motion/appleMotion';
 import { registerEmployee } from '@/modules/auth/api/auth';
 
 const router = useRouter();
 const submitting = ref(false);
+const shellRef = ref<HTMLElement | null>(null);
+const panelRef = ref<HTMLElement | null>(null);
+const motionCleanups: Array<() => void> = [];
+
+onMounted(() => {
+  motionCleanups.push(
+    animateAmbientOrbs(shellRef.value),
+    animateGlassCardReveal(panelRef.value),
+    attachApplePressFeedback(panelRef.value, '.login-form__submit')
+  );
+});
+
+onBeforeUnmount(() => {
+  while (motionCleanups.length) {
+    motionCleanups.pop()?.();
+  }
+});
 
 const form = reactive({
   username: '',

@@ -41,7 +41,8 @@
 
     <ProjectFileIngestionStatus v-if="project && Number.isSafeInteger(projectId) && projectId > 0 && workspaceViewKey !== 'intake'" :project-id="projectId" compact />
 
-    <nav class="project-primary-tabs" aria-label="项目内一级导航">
+    <nav ref="primaryTabsRef" class="project-primary-tabs" aria-label="项目内一级导航">
+      <span ref="tabIndicatorRef" class="project-primary-tabs__pill" aria-hidden="true"></span>
       <button
         v-for="item in visibleProjectWorkspaceTabs"
         :key="item.key"
@@ -782,7 +783,7 @@
 
 <script setup lang="ts">
 import FileScanIndicator from '@/modules/data-steward/components/FileScanIndicator.vue';
-import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Close, EditPen, Refresh, Star, StarFilled } from '@element-plus/icons-vue';
@@ -830,6 +831,7 @@ import ProjectContractPanel from '@/modules/data-steward/components/ProjectContr
 import ProjectFileIngestionStatus from '@/modules/data-steward/components/ProjectFileIngestionStatus.vue';
 import WorkspaceCard from '@/modules/core/components/workspace/WorkspaceCard.vue';
 import WorkspaceMetricCard from '@/modules/core/components/workspace/WorkspaceMetricCard.vue';
+import { syncAppleTabIndicator } from '@/modules/core/motion/appleMotion';
 import { useAuthStore } from '@/stores/auth';
 import { launchControlledDownload } from '@/modules/data-steward/utils/fileDownloadLauncher';
 import projectCoverImage from '@/assets/ux4/project-cover-reference.png';
@@ -1075,6 +1077,37 @@ const nextActionHeadline = computed(() => riskSignalCount.value > 0 ? '查看待
 const nextActionHelper = computed(() => '接入、同步和治理在这里管理，日常文件使用请进入项目协同。');
 const nextActionButtonText = computed(() => riskSignalCount.value > 0 ? '查看问题' : '查看接入进度');
 const healthDetailTab = computed<ProjectWorkspaceTab>(() => ({ key: 'files', label: '文件治理', tab: 'files' }));
+
+const primaryTabsRef = ref<HTMLElement | null>(null);
+const tabIndicatorRef = ref<HTMLElement | null>(null);
+
+function updatePrimaryTabPill(immediate = false) {
+  void nextTick(() => {
+    const container = primaryTabsRef.value;
+    const activeBtn = container?.querySelector<HTMLElement>('button.is-active') ?? null;
+    syncAppleTabIndicator(container, activeBtn, tabIndicatorRef.value, immediate);
+  });
+}
+
+function handleTabResize() {
+  updatePrimaryTabPill(true);
+}
+
+onMounted(() => {
+  updatePrimaryTabPill(true);
+  window.addEventListener('resize', handleTabResize);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleTabResize);
+});
+
+watch(
+  () => [activeWorkspaceTabKey.value, visibleProjectWorkspaceTabs.value.length],
+  () => {
+    updatePrimaryTabPill(false);
+  }
+);
 
 watch(
   () => route.params.projectId,
@@ -1997,10 +2030,10 @@ function scanProgressValue(task: AssetScanTask) {
   min-width: 0;
 }
 
-/* ---- Project workbench shell ---- */
+/* ---- Apple Frosted Glass Project Workbench ---- */
 .project-workbench {
   gap: 0;
-  background: oklch(0.985 0.006 255);
+  background: transparent;
 }
 
 .project-workbench-identity {
@@ -2009,11 +2042,13 @@ function scanProgressValue(task: AssetScanTask) {
   gap: 22px;
   align-items: center;
   min-width: 0;
-  padding: 18px 20px;
-  border: 1px solid oklch(0.9 0.02 255);
-  border-radius: 14px;
-  background: var(--zy-surface, #ffffff);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+  padding: 20px 22px;
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(26px);
+  backdrop-filter: saturate(185%) blur(26px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .project-workbench-identity__cover {
@@ -2089,16 +2124,37 @@ function scanProgressValue(task: AssetScanTask) {
 }
 
 .project-primary-tabs {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 26px;
+  gap: 4px;
   min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
-  margin-top: 8px;
-  padding: 0 12px;
-  min-height: 48px;
-  border-bottom: 1px solid oklch(0.9 0.018 255);
-  background: transparent;
+  margin-top: 14px;
+  padding: 5px;
+  min-height: 46px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.56);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.project-primary-tabs__pill {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 4px 12px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(15, 23, 42, 0.04);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 0;
 }
 
 .project-primary-tabs button,
@@ -2107,7 +2163,7 @@ function scanProgressValue(task: AssetScanTask) {
   appearance: none;
   border: 0;
   background: transparent;
-  color: var(--zy-muted);
+  color: #6e6e73;
   cursor: pointer;
   font-family: inherit;
   font-size: var(--zy-fs-sm);
@@ -2116,19 +2172,22 @@ function scanProgressValue(task: AssetScanTask) {
 }
 
 .project-primary-tabs button {
+  position: relative;
+  z-index: 1;
   flex: 0 0 auto;
-  min-height: 52px;
-  padding: 0;
-  border-bottom: 2px solid transparent;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  transition: color 200ms ease;
 }
 
 .project-primary-tabs button:hover,
 .project-primary-tabs button.is-active {
-  color: var(--zy-blue-700);
+  color: #1d1d1f;
 }
 
 .project-primary-tabs button.is-active {
-  border-bottom-color: var(--zy-blue-600);
+  color: #0071e3;
 }
 
 .project-workbench-body,
@@ -2179,13 +2238,13 @@ function scanProgressValue(task: AssetScanTask) {
   grid-template-columns: minmax(0, 1.4fr) minmax(420px, 0.9fr);
   gap: 14px;
   min-width: 0;
-  padding: 14px;
-  border: 1px solid oklch(0.88 0.024 255);
-  border-radius: 14px;
-  background:
-    radial-gradient(circle at 16% 0%, oklch(0.96 0.045 255 / 0.72), transparent 34%),
-    oklch(0.998 0.003 255);
-  box-shadow: 0 10px 28px rgba(30, 64, 175, 0.045);
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .workspace-progress-summary__main {

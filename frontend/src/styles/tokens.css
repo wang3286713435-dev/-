@@ -5,50 +5,72 @@
  * ============================================================ */
 
 :root {
-  /* ---- 主色 / 蓝白工程基调 ---- */
-  --zy-navy-950: #050b14;
-  --zy-navy-900: #07111f;
-  --zy-navy-800: #0f1f35;
-  --zy-navy-700: #1a2c47;
-  --zy-blue-700: #1d4ed8;
-  --zy-blue-600: #2563eb;
-  --zy-blue-500: #3b82f6;
-  --zy-blue-200: #bfdbfe;
-  --zy-blue-100: #dbeafe;
-  --zy-blue-50:  #eff6ff;
+  /* ---- Apple System 色彩体系 ---- */
+  --zy-navy-950: #111214;
+  --zy-navy-900: #16171a;
+  --zy-navy-800: #1d1d1f;
+  --zy-navy-700: #2c2c2e;
+  --zy-blue-700: #005bb5;
+  --zy-blue-600: #0071e3;
+  --zy-blue-500: #007aff;
+  --zy-blue-200: #b8dcff;
+  --zy-blue-100: #dceeff;
+  --zy-blue-50:  #eef6ff;
 
-  /* ---- 辅色 / 状态点缀，禁大面积铺底 ---- */
-  --zy-cyan-500:  #14b8c8;
-  --zy-cyan-400:  #22d3ee;
-  --zy-green-500: #22c55e;
-  --zy-green-50:  #ecfdf5;
-  --zy-amber-500: #f59e0b;
-  --zy-amber-50:  #fff8eb;
-  --zy-red-500:   #ef4444;
-  --zy-red-50:    #fef2f2;
+  /* ---- 辅色 / Apple 系统语义色 ---- */
+  --zy-cyan-500:  #32ade6;
+  --zy-cyan-400:  #5ac8fa;
+  --zy-green-500: #34c759;
+  --zy-green-50:  #edfaf1;
+  --zy-amber-500: #ff9500;
+  --zy-amber-50:  #fff7eb;
+  --zy-red-500:   #ff3b30;
+  --zy-red-50:    #fff1f0;
 
-  /* ---- 中性 / 文本与背景层级 ---- */
-  --zy-ink:        #0b1220;
-  --zy-text:       #1f2937;
-  --zy-text-soft:  #334155;
-  --zy-muted:      #5f6b7a;
-  --zy-subtle:     #94a3b8;
-  --zy-line:       #dbe5f1;
-  --zy-line-soft:  #edf2f7;
-  --zy-bg:         #f6f9fc;
-  --zy-bg-deep:    #eef3f8;
+  /* ---- 中性 / Apple 文本与表面层级 ---- */
+  --zy-ink:        #1d1d1f;
+  --zy-text:       #1d1d1f;
+  --zy-text-soft:  #424245;
+  --zy-muted:      #6e6e73;
+  --zy-subtle:     #86868b;
+  --zy-line:       rgba(15, 23, 42, 0.09);
+  --zy-line-soft:  rgba(15, 23, 42, 0.055);
+  --zy-bg:         #f5f5f7;
+  --zy-bg-deep:    #ebedf2;
   --zy-surface:    #ffffff;
-  --zy-surface-soft: #fbfdff;
+  --zy-surface-soft: rgba(255, 255, 255, 0.72);
 
-  /* ---- 字体 / 规范 §6.1 推荐 ---- */
+  /* ---- Apple Frosted Glass 材质 Token ---- */
+  --apple-glass-bg:          rgba(255, 255, 255, 0.72);
+  --apple-glass-strong:      rgba(255, 255, 255, 0.84);
+  --apple-glass-subtle:      rgba(255, 255, 255, 0.54);
+  --apple-glass-blur:        saturate(185%) blur(28px);
+  --apple-glass-blur-heavy:  saturate(195%) blur(36px);
+  --apple-glass-border:      1px solid rgba(255, 255, 255, 0.78);
+  --apple-glass-shadow:
+    0 12px 36px rgba(15, 23, 42, 0.065),
+    0 2px 8px rgba(15, 23, 42, 0.03),
+    0 0 0 1px rgba(15, 23, 42, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --apple-glass-shadow-hover:
+    0 20px 48px rgba(15, 23, 42, 0.095),
+    0 4px 14px rgba(0, 113, 227, 0.07),
+    0 0 0 1px rgba(0, 113, 227, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  --apple-radius-card:       18px;
+  --apple-radius-sheet:      24px;
+
+  /* ---- 字体 / Apple SF Pro + 苹方优先 ---- */
   --zy-font-sans:
-    Inter,
-    "Noto Sans SC",
     -apple-system,
     BlinkMacSystemFont,
+    "SF Pro Display",
+    "SF Pro Text",
     "PingFang SC",
+    "Hiragino Sans GB",
+    Inter,
+    "Noto Sans SC",
     "Segoe UI",
-    "Microsoft YaHei",
     sans-serif;
   --zy-font-mono:
     "JetBrains Mono",
@@ -186,7 +208,33 @@
 
 .el-button {
   font-weight: var(--zy-fw-medium);
-  letter-spacing: 0;
+  letter-spacing: -0.005em;
+  border-radius: 11px;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.el-button--primary:not(.is-text):not(.is-link):not(.is-plain) {
+  background: linear-gradient(180deg, #1084ff 0%, #0071e3 100%);
+  border-color: #0071e3;
+  box-shadow:
+    0 4px 14px rgba(0, 113, 227, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.el-button--primary:not(.is-text):not(.is-link):not(.is-plain):hover {
+  background: linear-gradient(180deg, #1d8dff 0%, #0077ed 100%);
+  border-color: #0077ed;
+  box-shadow:
+    0 6px 20px rgba(0, 113, 227, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.el-button.is-circle {
+  border-radius: 999px;
 }
 
 .el-button + .el-button {
@@ -194,34 +242,52 @@
 }
 
 .el-table {
-  --el-table-border-color:    var(--zy-line-soft);
-  --el-table-header-bg-color: #f7fafd;
-  --el-table-row-hover-bg-color: #f4f8fc;
+  --el-table-border-color: var(--zy-line-soft);
+  --el-table-header-bg-color: rgba(245, 245, 247, 0.72);
+  --el-table-row-hover-bg-color: rgba(0, 113, 227, 0.04);
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
   font-size: var(--zy-fs-base);
 }
 
 .el-table th.el-table__cell {
   color: var(--zy-muted);
   font-weight: var(--zy-fw-semi);
-  background: #f7fafd;
+  background: rgba(245, 245, 247, 0.78);
 }
 
 .el-tag {
-  border-radius: var(--zy-radius-sm);
+  border-radius: 999px;
   font-weight: var(--zy-fw-medium);
 }
 
 .el-tag--small {
   height: 22px;
   line-height: 20px;
-  padding: 0 8px;
+  padding: 0 9px;
 }
 
 .el-card {
-  --el-card-border-color:  var(--zy-line);
-  --el-card-border-radius: var(--zy-radius-base);
-  --el-card-padding:       20px;
-  box-shadow: var(--zy-shadow-xs);
+  --el-card-border-color: rgba(255, 255, 255, 0.78);
+  --el-card-border-radius: var(--apple-radius-card);
+  --el-card-padding: 20px;
+  background: var(--apple-glass-bg);
+  -webkit-backdrop-filter: var(--apple-glass-blur);
+  backdrop-filter: var(--apple-glass-blur);
+  box-shadow: var(--apple-glass-shadow);
+}
+
+.el-dialog,
+.el-drawer {
+  background: rgba(255, 255, 255, 0.86) !important;
+  -webkit-backdrop-filter: var(--apple-glass-blur-heavy);
+  backdrop-filter: var(--apple-glass-blur-heavy);
+  border-radius: 20px;
+  box-shadow: 0 28px 70px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+.el-drawer {
+  border-radius: 20px 0 0 20px;
 }
 
 .el-drawer__header {
@@ -245,15 +311,28 @@
 .el-input__wrapper,
 .el-textarea__inner,
 .el-select .el-input__wrapper {
-  box-shadow: 0 0 0 1px var(--zy-line) inset;
-  transition: box-shadow var(--zy-duration-2) var(--zy-ease);
+  border-radius: 12px;
+  background-color: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.1) inset;
+  transition:
+    box-shadow 200ms ease,
+    background-color 200ms ease;
+}
+
+.el-input__wrapper:hover,
+.el-textarea__inner:hover,
+.el-select .el-input__wrapper:hover {
+  background-color: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.18) inset;
 }
 
 .el-input__wrapper.is-focus,
 .el-textarea__inner:focus,
 .el-select .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--zy-blue-500) inset,
-              var(--zy-shadow-focus);
+  background-color: #ffffff;
+  box-shadow:
+    0 0 0 1.5px var(--zy-blue-600) inset,
+    0 0 0 4px rgba(0, 113, 227, 0.14);
 }
 
 .el-menu {
@@ -341,9 +420,9 @@
   --zy-brand-strong:   var(--zy-blue-700);
   --zy-accent:         var(--zy-cyan-500);
 
-  /* 拟态玻璃 / panel tint */
-  --zy-header-bg:      rgba(255, 255, 255, 0.86);
-  --zy-panel-tint:     rgba(255, 255, 255, 0.86);
+  /* Apple Frosted Glass / panel tint */
+  --zy-header-bg:      rgba(255, 255, 255, 0.72);
+  --zy-panel-tint:     rgba(255, 255, 255, 0.74);
   --zy-panel-ink:      var(--zy-ink);
 
   /* hero base */

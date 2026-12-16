@@ -1,33 +1,29 @@
 <template>
   <div ref="shellRef" class="login-shell">
-    <div class="zy-hero-lightfield" aria-hidden="true">
-      <span></span>
-      <span></span>
-      <span></span>
+    <div class="apple-ambient-bg" aria-hidden="true">
+      <span class="apple-ambient-orb apple-ambient-orb--sky"></span>
+      <span class="apple-ambient-orb apple-ambient-orb--mist"></span>
+      <span class="apple-ambient-orb apple-ambient-orb--pearl"></span>
     </div>
-    <div class="zy-spotlight" aria-hidden="true"></div>
-    <ParticleField :count="22" :speed="0.22" :link-distance="160" />
-    <section class="login-panel zy-glass">
-      <div class="login-brand">
+    <section ref="panelRef" class="login-panel zy-glass">
+      <div class="login-brand login-stagger">
         <div class="login-brand__head">
           <ZhuoyuBrandMark class="login-brand__logo" />
           <div class="login-brand__identity">
-            <span class="login-brand__eyebrow">ZHUOYU · DATA HUB</span>
+            <span class="login-brand__eyebrow">卓羽数据中台</span>
             <h1>卓羽智能</h1>
           </div>
         </div>
         <p>公司级项目总控台 · 统一管理 NAS 接入、数据治理与协同调度</p>
       </div>
 
-      <el-alert type="info" :closable="false" show-icon>
-        <template #title>请使用管理员下发的手机号 / 用户名和初始密码登录。</template>
-      </el-alert>
+      <p class="login-notice login-stagger">请使用管理员下发的手机号或用户名登录。</p>
 
       <el-form
         :model="form"
         :rules="rules"
         label-position="top"
-        class="login-form"
+        class="login-form login-stagger"
         @submit.prevent="handleSubmit"
       >
         <el-form-item label="手机号 / 用户名" prop="username">
@@ -54,7 +50,7 @@
         </el-button>
       </el-form>
 
-      <div class="login-helper">
+      <div class="login-helper login-stagger">
         <span>还没有账号？</span>
         <el-button text type="primary" @click="router.push({ name: 'register' })">账号注册</el-button>
       </div>
@@ -63,13 +59,17 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useRoute, useRouter } from 'vue-router';
 
-import ParticleField from '@/modules/core/components/ParticleField.vue';
 import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
-import { useSpotlight } from '@/modules/core/composables/useSpotlight';
+import {
+  animateAmbientOrbs,
+  animateAppleEntrance,
+  animateGlassCardReveal,
+  attachApplePressFeedback
+} from '@/modules/core/motion/appleMotion';
 import { useAuthStore } from '@/stores/auth';
 
 const authStore = useAuthStore();
@@ -77,12 +77,30 @@ const route = useRoute();
 const router = useRouter();
 const submitting = ref(false);
 const shellRef = ref<HTMLElement | null>(null);
-
-useSpotlight(shellRef);
+const panelRef = ref<HTMLElement | null>(null);
+const motionCleanups: Array<() => void> = [];
 
 onMounted(() => {
   if (route.query.fresh === '1' || route.query.fresh === 'true') {
     authStore.reset();
+  }
+  motionCleanups.push(
+    animateAmbientOrbs(shellRef.value),
+    animateGlassCardReveal(panelRef.value),
+    animateAppleEntrance(panelRef.value, '.login-stagger', {
+      stagger: 0.065,
+      y: 12,
+      scale: 0.99,
+      duration: 0.48,
+      delay: 0.1
+    }),
+    attachApplePressFeedback(panelRef.value, '.login-form__submit')
+  );
+});
+
+onBeforeUnmount(() => {
+  while (motionCleanups.length) {
+    motionCleanups.pop()?.();
   }
 });
 
@@ -124,3 +142,15 @@ async function handleSubmit() {
   }
 }
 </script>
+
+<style scoped>
+.login-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(0, 113, 227, 0.065);
+  color: #424245;
+  font-size: 13px;
+  line-height: 1.5;
+}
+</style>

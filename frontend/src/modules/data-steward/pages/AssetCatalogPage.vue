@@ -1,5 +1,5 @@
 <template>
-  <section class="mvp-page project-management-page">
+  <section ref="pageRootRef" class="mvp-page project-management-page">
     <header class="project-management-topbar">
       <div>
         <h1>项目总览</h1>
@@ -550,6 +550,10 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Connection, DataBoard, MoreFilled, Plus, Refresh, Search, Star, StarFilled, Tickets } from '@element-plus/icons-vue';
 import NasProjectInitializationPanel from '@/modules/data-steward/components/NasProjectInitializationPanel.vue';
+import {
+  animateAppleEntrance,
+  attachApplePressFeedback
+} from '@/modules/core/motion/appleMotion';
 import { useAuthStore } from '@/stores/auth';
 import type { NasProjectCreationKind } from '@zhuoyu/platform-contracts';
 
@@ -750,17 +754,57 @@ function openProjectContextTarget(target: 'overview' | 'contract' | 'collaborati
   void openCollaboration(project);
 }
 
+const pageRootRef = ref<HTMLElement | null>(null);
+const motionCleanups: Array<() => void> = [];
+let cleanupCardsMotion: (() => void) | null = null;
+
+function playProjectCardsEntrance() {
+  void nextTick(() => {
+    cleanupCardsMotion?.();
+    cleanupCardsMotion = animateAppleEntrance(pageRootRef.value, '.project-card', {
+      stagger: 0.045,
+      y: 16,
+      scale: 0.985,
+      duration: 0.48
+    });
+  });
+}
+
 onMounted(() => {
   document.addEventListener('pointerdown', closeProjectMenu);
   window.addEventListener('resize', closeProjectMenu);
   window.addEventListener('scroll', closeProjectMenu, true);
+  motionCleanups.push(
+    animateAppleEntrance(pageRootRef.value, '.project-management-kpis article', {
+      stagger: 0.055,
+      y: 14,
+      scale: 0.985,
+      duration: 0.48
+    }),
+    attachApplePressFeedback(
+      pageRootRef.value,
+      '.project-card, .project-management-kpis article'
+    )
+  );
+  playProjectCardsEntrance();
 });
 
 onBeforeUnmount(() => {
+  cleanupCardsMotion?.();
+  while (motionCleanups.length) {
+    motionCleanups.pop()?.();
+  }
   document.removeEventListener('pointerdown', closeProjectMenu);
   window.removeEventListener('resize', closeProjectMenu);
   window.removeEventListener('scroll', closeProjectMenu, true);
 });
+
+watch(
+  () => pagedProjects.value.map((item) => item.projectId).join(','),
+  (signature) => {
+    if (signature) playProjectCardsEntrance();
+  }
+);
 
 watch(() => router.currentRoute.value.fullPath, closeProjectMenu);
 watch(isSuperAdmin, allowed => { if (!allowed) fileManagerOpen.value = false; });
@@ -1182,30 +1226,30 @@ function formatDateOnly(value: string | null | undefined) {
   grid-template-columns: minmax(260px, 1fr) minmax(360px, 560px);
   gap: 18px;
   align-items: end;
-  padding: 20px 22px;
-  border: 1px solid var(--ux4-border-soft);
-  border-radius: 14px;
-  background:
-    radial-gradient(circle at 10% 12%, rgba(37, 99, 235, 0.1), transparent 34%),
-    linear-gradient(135deg, oklch(0.995 0.005 255), oklch(0.975 0.014 250));
-  box-shadow: var(--ux4-shadow-card);
+  padding: 22px 24px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.74);
+  -webkit-backdrop-filter: saturate(185%) blur(26px);
+  backdrop-filter: saturate(185%) blur(26px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .project-management-topbar h1 {
   margin: 0 0 6px;
-  color: var(--ux4-text-strong);
-  font-size: 24px;
-  line-height: 1.25;
-  font-weight: 750;
-  letter-spacing: 0;
+  color: #1d1d1f;
+  font-size: 26px;
+  line-height: 1.22;
+  font-weight: 680;
+  letter-spacing: -0.025em;
 }
 
 .project-management-topbar p {
   max-width: 64ch;
   margin: 0;
-  color: var(--ux4-text-muted);
-  font-size: 13px;
-  line-height: 1.65;
+  color: #6e6e73;
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
 .project-management-search {
@@ -1221,25 +1265,30 @@ function formatDateOnly(value: string | null | undefined) {
 .project-management-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .project-management-kpis article {
   display: grid;
   gap: 6px;
   min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--ux4-border-soft);
-  border-top: 2px solid oklch(0.76 0.085 255);
-  border-radius: 12px;
-  background: var(--ux4-surface);
-  box-shadow: var(--ux4-shadow-card);
-  transition: border-color var(--ux4-motion-fast) var(--ux4-ease), transform var(--ux4-motion-fast) var(--ux4-ease);
+  padding: 18px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.74);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
 }
 
 .project-management-kpis article:hover {
-  border-top-color: var(--ux4-blue);
-  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: var(--apple-glass-shadow-hover);
+  transform: translateY(-2px);
 }
 
 .project-management-kpis span,
@@ -1281,12 +1330,14 @@ function formatDateOnly(value: string | null | undefined) {
 
 .project-management-board {
   display: grid;
-  gap: 14px;
-  padding: 14px;
-  border: 1px solid var(--ux4-border-soft);
-  border-radius: 14px;
-  background: var(--ux4-surface);
-  box-shadow: var(--ux4-shadow-card);
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.64);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
   overflow: hidden;
 }
 
@@ -1568,10 +1619,12 @@ function formatDateOnly(value: string | null | undefined) {
 .project-management-summary article,
 .project-card,
 .project-table-panel {
-  border: 1px solid var(--ux4-border-soft);
-  border-radius: 14px;
-  background: var(--ux4-surface);
-  box-shadow: var(--ux4-shadow-card);
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.82);
+  -webkit-backdrop-filter: saturate(185%) blur(20px);
+  backdrop-filter: saturate(185%) blur(20px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .project-management-summary article {
@@ -1709,10 +1762,12 @@ function formatDateOnly(value: string | null | undefined) {
   z-index: 3000;
   width: 236px;
   padding: 6px;
-  border: 1px solid var(--ux4-border-soft);
-  border-radius: 8px;
-  background: var(--ux4-surface);
-  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.2), 0 4px 12px rgba(15, 23, 42, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.84);
+  -webkit-backdrop-filter: saturate(195%) blur(32px);
+  backdrop-filter: saturate(195%) blur(32px);
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 
 .project-context-menu button {

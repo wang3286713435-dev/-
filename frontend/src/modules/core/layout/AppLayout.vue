@@ -29,7 +29,7 @@
         <ZhuoyuBrandMark class="app-layout__brand-logo" />
         <div class="app-layout__brand-copy">
           <strong>卓羽智能</strong>
-          <span>DATA HUB · 管理中台</span>
+          <span>数据中台 · 管理端</span>
         </div>
       </div>
       <SidebarMenu :menus="primaryMenus" @select="handleSidebarMenuSelect" />
@@ -332,13 +332,13 @@
           </div>
           <el-skeleton :rows="7" animated />
         </section>
-        <template v-else>
+        <div v-else ref="routeViewportRef" class="app-layout__viewport">
           <ProjectWorkspaceNav
             v-if="projectWorkspaceNavProjectId && !assetProjectContext"
             :project-id="projectWorkspaceNavProjectId"
           />
           <RouterView />
-        </template>
+        </div>
       </main>
     </div>
 
@@ -352,7 +352,7 @@
           <ZhuoyuBrandMark class="app-layout__brand-logo" />
           <div class="app-layout__brand-copy">
             <strong>卓羽智能</strong>
-            <span>DATA HUB · 管理中台</span>
+            <span>数据中台 · 管理端</span>
           </div>
         </div>
         <div class="app-layout__mobile-context">
@@ -402,6 +402,10 @@ import { readSessionGeneration } from '@/app/session';
 import ProjectWorkspaceNav from '@/modules/core/components/ProjectWorkspaceNav.vue';
 import SidebarMenu from '@/modules/core/components/SidebarMenu.vue';
 import ZhuoyuBrandMark from '@/modules/core/components/ZhuoyuBrandMark.vue';
+import {
+  animateRouteLift,
+  attachApplePressFeedback
+} from '@/modules/core/motion/appleMotion';
 import { fetchAssetProjects, type AssetProject } from '@/modules/data-steward/api/dataSteward';
 import { useProjectWorkspaceContext } from '@/modules/core/composables/useProjectWorkspaceContext';
 import type { MenuItem } from '@/modules/core/api/types';
@@ -432,6 +436,9 @@ const mobileMenuVisible = ref(false);
 const desktopProjectSidebarOpen = ref(false);
 const desktopSidebarRef = ref<HTMLElement | null>(null);
 const desktopSidebarEdgeRef = ref<HTMLButtonElement | null>(null);
+const routeViewportRef = ref<HTMLElement | null>(null);
+let cleanupRouteMotion: (() => void) | null = null;
+let cleanupSidebarPress: (() => void) | null = null;
 const globalSearchKeyword = ref('');
 const globalSearchLoading = ref(false);
 const globalSearchError = ref('');
@@ -1207,10 +1214,24 @@ function clearSessionBoundUiState() {
 
 watch(globalSearchKeyword, scheduleGlobalSearch);
 
+watch(
+  () => route.path,
+  () => {
+    void nextTick(() => {
+      cleanupRouteMotion?.();
+      cleanupRouteMotion = animateRouteLift(routeViewportRef.value);
+    });
+  }
+);
+
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalSearchShortcut);
   window.addEventListener('mousedown', handleGlobalSearchOutside);
   window.addEventListener('project-favorites-updated', handleProjectFavoritesUpdated);
+  cleanupSidebarPress = attachApplePressFeedback(
+    desktopSidebarRef.value,
+    '.app-layout__collab-card, .el-menu-item'
+  );
   notificationTimer = window.setInterval(() => {
     void loadNotificationUnreadCount();
     void loadMessageUnreadSummary();
@@ -1221,6 +1242,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cleanupRouteMotion?.();
+  cleanupSidebarPress?.();
   if (globalSearchTimer) window.clearTimeout(globalSearchTimer);
   if (notificationTimer) window.clearInterval(notificationTimer);
   if (routePrefetchTimer) window.clearTimeout(routePrefetchTimer);
