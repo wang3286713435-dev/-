@@ -23,9 +23,18 @@
       </div>
 
       <div v-else-if="pageState === 'expired'" class="inline-state inline-state--bordered" role="alert">
-        <h2>项目会话已失效</h2>
+        <h2>{{ requiresLogin ? '登录状态已失效' : '项目会话已失效' }}</h2>
         <p>{{ errorMessage }}</p>
-        <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </div>
 
       <div v-else-if="pageState === 'error'" class="inline-state inline-state--bordered" role="alert">
@@ -45,7 +54,7 @@
       <div v-else-if="businessState === 'error'" class="inline-state inline-state--bordered" role="alert">
         <h2>经营信息加载失败</h2>
         <p>{{ businessError }}</p>
-        <button class="primary-button" type="button" @click="loadBusinessProfile">重新加载</button>
+        <button class="primary-button" type="button" @click="loadBusinessProfile()">重新加载</button>
       </div>
 
       <section
@@ -111,7 +120,10 @@ const {
   workspaceSession,
   context,
   errorMessage,
-  loadWorkspace
+  requiresLogin,
+  loginLocation,
+  loadWorkspace,
+  recoverWorkspaceSession
 } = useProjectWorkspace();
 
 const businessState = ref<BusinessPageState>('idle');
@@ -131,7 +143,7 @@ onBeforeUnmount(() => {
   loadRequestId += 1;
 });
 
-async function loadBusinessProfile(): Promise<void> {
+async function loadBusinessProfile(retriedAfterRecovery = false): Promise<void> {
   const workspace = workspaceSession.value;
   const requestedProjectId = projectId.value;
   const requestId = ++loadRequestId;
@@ -157,16 +169,23 @@ async function loadBusinessProfile(): Promise<void> {
     businessState.value = 'ready';
   } catch (error) {
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error)) return;
+    if (await handleWorkspaceFailure(error, retriedAfterRecovery)) return;
     businessError.value = friendlyCollaborationError(error);
     businessState.value = 'error';
   }
 }
 
-function handleWorkspaceFailure(error: unknown): boolean {
+async function handleWorkspaceFailure(
+  error: unknown,
+  retriedAfterRecovery: boolean
+): Promise<boolean> {
   if (!isWorkspaceSessionInvalid(error)) return false;
-  expireCurrentWorkspace(friendlyCollaborationError(error));
-  return true;
+  const recovered = await recoverWorkspaceSession(error, friendlyCollaborationError(error));
+  if (recovered && !retriedAfterRecovery && pageState.value === 'ready') {
+    await loadBusinessProfile(true);
+    return true;
+  }
+  return pageState.value === 'expired';
 }
 
 function expireCurrentWorkspace(message: string): void {

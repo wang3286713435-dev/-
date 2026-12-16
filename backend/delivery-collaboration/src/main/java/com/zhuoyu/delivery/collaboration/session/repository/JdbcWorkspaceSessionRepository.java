@@ -200,6 +200,20 @@ public class JdbcWorkspaceSessionRepository {
             .addValue("now", Timestamp.from(now)));
     }
 
+    public boolean extendIfActive(Long sessionId, Instant newExpiresAt, Instant now) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_workspace_sessions
+            SET expires_at = CASE WHEN expires_at < :newExpiresAt THEN :newExpiresAt ELSE expires_at END
+            WHERE id = :sessionId
+              AND status = 'ACTIVE'
+              AND expires_at > :now
+            """, new MapSqlParameterSource()
+            .addValue("sessionId", sessionId)
+            .addValue("newExpiresAt", Timestamp.from(newExpiresAt))
+            .addValue("now", Timestamp.from(now)));
+        return updated == 1;
+    }
+
     private static WorkspaceSession map(ResultSet resultSet, int rowNum) throws SQLException {
         return new WorkspaceSession(
             resultSet.getLong("id"),

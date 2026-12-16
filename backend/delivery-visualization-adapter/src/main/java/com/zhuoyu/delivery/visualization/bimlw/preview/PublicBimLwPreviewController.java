@@ -9,12 +9,15 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerRe
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHttpResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CookieValue;
@@ -112,10 +115,24 @@ public class PublicBimLwPreviewController {
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
         String session,
         @PathVariable String resourceHandle,
-        @RequestHeader(name = HttpHeaders.RANGE, required = false) String range
+        @RequestHeader(name = HttpHeaders.RANGE, required = false) String range,
+        @RequestParam(name = "delivery", required = false) String delivery
     ) {
+        boolean localOnly = "local".equalsIgnoreCase(delivery);
+        if (!localOnly && (range == null || range.isBlank())) {
+            Optional<URI> redirect = service.resolveCosRedirect(session, resourceHandle);
+            if (redirect.isPresent()) {
+                return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT)
+                    .location(redirect.get())
+                    .cacheControl(CacheControl.noStore())
+                    .header("Referrer-Policy", "no-referrer")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("X-Robots-Tag", "noindex, nofollow, noarchive")
+                    .build();
+            }
+        }
         return BimLwV2ViewerHttpResponse.content(
-            service.openResource(session, resourceHandle, range)
+            service.openResource(session, resourceHandle, range, !localOnly)
         );
     }
 

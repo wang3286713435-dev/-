@@ -237,6 +237,27 @@ class JdbcWorkspaceSessionRepositoryTest {
         assertThat(repository.findActiveBound(terminalB, 7L, 9L, 503L, now)).isPresent();
     }
 
+    @Test
+    void extendsActiveUnexpiredWorkspaceSessionWithoutShrinking() {
+        Instant now = Instant.parse("2026-07-28T04:00:00Z");
+        String sid = "sid1234567890123456789012345678901234567890";
+        repository.upsertBound(boundSession(TOKEN_DIGEST, sid, 503L, 81L, 4L, now));
+        WorkspaceSession session = repository.findActiveBound(sid, 7L, 9L, 503L, now).orElseThrow();
+        Instant extended = now.plusSeconds(3600);
+
+        assertThat(repository.extendIfActive(session.id(), extended, now)).isTrue();
+        assertThat(repository.findActiveBound(sid, 7L, 9L, 503L, now))
+            .hasValueSatisfying(updated -> assertThat(updated.expiresAt()).isEqualTo(extended));
+
+        assertThat(repository.extendIfActive(session.id(), now.plusSeconds(600), now)).isTrue();
+        assertThat(repository.findActiveBound(sid, 7L, 9L, 503L, now))
+            .hasValueSatisfying(updated -> assertThat(updated.expiresAt()).isEqualTo(extended));
+
+        assertThat(repository.extendIfActive(session.id(), now.plusSeconds(7200), extended)).isFalse();
+        assertThat(repository.revokeById(session.id(), now)).isTrue();
+        assertThat(repository.extendIfActive(session.id(), now.plusSeconds(7200), now)).isFalse();
+    }
+
     private WorkspaceSession.New boundSession(
         String tokenDigest,
         String sid,

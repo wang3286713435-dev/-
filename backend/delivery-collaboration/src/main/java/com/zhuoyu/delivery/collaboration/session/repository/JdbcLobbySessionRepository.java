@@ -92,6 +92,24 @@ public class JdbcLobbySessionRepository {
         return updated == 1;
     }
 
+    public boolean touchAndExtend(TokenDigest tokenDigest, Instant now, Instant newExpiresAt) {
+        int updated = jdbcTemplate.update("""
+            UPDATE collab_lobby_sessions
+            SET last_seen_at = :now,
+                expires_at = CASE WHEN expires_at < :newExpiresAt THEN :newExpiresAt ELSE expires_at END
+            WHERE token_hash = :tokenHash
+              AND status = 'ACTIVE'
+              AND expires_at > :now
+              AND web_session_id IS NOT NULL
+              AND account_auth_version IS NOT NULL
+              AND audience = 'COLLAB'
+            """, new MapSqlParameterSource()
+            .addValue("tokenHash", tokenDigest.value())
+            .addValue("now", Timestamp.from(now))
+            .addValue("newExpiresAt", Timestamp.from(newExpiresAt)));
+        return updated == 1;
+    }
+
     public boolean revoke(TokenDigest tokenDigest, Instant now) {
         int updated = jdbcTemplate.update("""
             UPDATE collab_lobby_sessions

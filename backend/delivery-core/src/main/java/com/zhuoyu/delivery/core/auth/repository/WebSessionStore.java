@@ -17,6 +17,16 @@ public interface WebSessionStore {
         Instant now
     );
 
+    default boolean extendIfActive(
+        String sessionId,
+        Long userId,
+        Long accountAuthVersion,
+        Instant newExpiresAt,
+        Instant now
+    ) {
+        return false;
+    }
+
     boolean rotateRefreshToken(
         String sessionId,
         String expectedRefreshTokenHash,

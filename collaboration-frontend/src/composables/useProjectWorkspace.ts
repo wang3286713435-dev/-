@@ -24,6 +24,11 @@ import {
   subscribeCollaborationAuthEpoch
 } from '@/lib/collaboration-auth-epoch';
 import {
+  buildCollaborationLoginLocation,
+  isRecoverableWorkspaceExpiry,
+  requiresCollaborationLogin
+} from '@/lib/collaboration-login-recovery';
+import {
   projectWorkspaceLifecycleStore,
   type createProjectWorkspaceLifecycleStore
 } from '@/stores/useProjectWorkspaceLifecycleStore';
@@ -90,28 +95,43 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
   const workspaceSession = ref<CollaborationProjectSession | null>(null);
   const context = ref<CollaborationProjectContext | null>(null);
   const errorMessage = ref('');
+  const requiresLogin = ref(false);
   const renewing = ref(false);
   const renewalError = ref<string | null>(null);
+  const loginLocation = computed(() => buildCollaborationLoginLocation(route?.path));
   let loadRequestId = 0;
   let lifecycleGeneration = 0;
   let disposed = false;
   let renewalTimer: unknown;
+  let transientRetryAttempts = 0;
   let boundAuthEpoch = getCollaborationAuthEpoch();
   let operationCoordinator = createOperationCoordinator();
   const requests = new Set<AbortController>();
   const stopAuthEpoch = subscribeCollaborationAuthEpoch(() => {
     loadRequestId += 1;
-    clearAndExpireWorkspace('登录状态已变化，已停止原操作，请重新进入项目。');
+    clearAndExpireWorkspace('登录状态已变化，已停止原操作，请重新进入项目。', true);
   });
+  function isRenewalDue(): boolean {
+    return Date.parse(workspaceSession.value?.expiresAt ?? '') <= now() + 120_000;
+  }
   const resume = () => {
     if (resumeEvents?.document.visibilityState !== 'visible') return;
-    if (pageState.value === 'ready'
-      && Date.parse(workspaceSession.value?.expiresAt ?? '') <= now() + 120_000) {
+    if (pageState.value !== 'ready') return;
+    if (isRenewalDue() || renewalError.value !== null) {
+      transientRetryAttempts = 0;
+      void renewWorkspace();
+    }
+  };
+  const handleOnline = () => {
+    if (pageState.value !== 'ready') return;
+    if (isRenewalDue() || renewalError.value !== null) {
+      transientRetryAttempts = 0;
       void renewWorkspace();
     }
   };
   resumeEvents?.document.addEventListener('visibilitychange', resume);
   resumeEvents?.page.addEventListener('pageshow', resume);
+  resumeEvents?.page.addEventListener('online', handleOnline);
 
   watch(projectId, () => {
     void loadWorkspace();
@@ -121,6 +141,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     cancelRenewalTimer();
     resumeEvents?.document.removeEventListener('visibilitychange', resume);
     resumeEvents?.page.removeEventListener('pageshow', resume);
+    resumeEvents?.page.removeEventListener('online', handleOnline);
     abortRequests();
     stopAuthEpoch();
     operationCoordinator.invalidate();
@@ -135,6 +156,8 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     operationCoordinator = createOperationCoordinator();
     renewing.value = false;
     renewalError.value = null;
+    requiresLogin.value = false;
+    transientRetryAttempts = 0;
     boundAuthEpoch = getCollaborationAuthEpoch();
     const requestedProjectId = projectId.value;
     const requestId = ++loadRequestId;
@@ -156,8 +179,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       try {
         nextContext = await boundedRequest((signal) => fetchContext(requestedProjectId, { signal }));
       } catch (error) {
-        if (!(error instanceof ApiError)
-          || !['COLLAB_SESSION_EXPIRED', 'COLLABORATION_SESSION_INVALID'].includes(error.code)) throw error;
+        if (!isRecoverableWorkspaceExpiry(error)) throw error;
         if (!isCurrentRequest(requestId, requestedProjectId)) return;
         // The workspace can expire while the independent root/lobby session is
         // still valid. Only :enter decides whether this route may be restored.
@@ -191,7 +213,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       if (!isCurrentRequest(requestId, requestedProjectId)) return;
       errorMessage.value = friendlyCollaborationError(error);
       if (isWorkspaceSessionInvalid(error)) {
-        clearAndExpireWorkspace(errorMessage.value);
+        clearAndExpireWorkspace(errorMessage.value, requiresCollaborationLogin(error));
         return;
       }
       pageState.value = 'error';
@@ -234,6 +256,8 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       context.value = nextContext;
       saveProjectSession(storage, current);
       lifecycleStore.publish(lifecycleGeneration, current, nextContext);
+      transientRetryAttempts = 0;
+      renewalError.value = null;
       scheduleRenewal();
       return { ok: true };
     } catch (cause) {
@@ -241,13 +265,17 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       renewalError.value = friendlyCollaborationError(cause);
       if (isWorkspaceSessionInvalid(cause)
         || (cause instanceof ApiError && (cause.status === 401 || cause.status === 403))) {
-        clearAndExpireWorkspace(renewalError.value);
+        clearAndExpireWorkspace(renewalError.value, requiresCollaborationLogin(cause));
         return { ok: false, code: 'AUTHORIZATION_INVALID', cause };
       }
-      return { ok: false, code: cause instanceof ApiError && cause.code === 'COLLAB_WORKSPACE_RENEWAL_INVALID'
+      const code = cause instanceof ApiError && cause.code === 'COLLAB_WORKSPACE_RENEWAL_INVALID'
         ? 'RENEWAL_INVALID'
         : cause instanceof ApiError && cause.code === 'COLLAB_WORKSPACE_RENEWAL_TIMEOUT'
-          ? 'TIMEOUT' : 'REQUEST_FAILED', cause };
+          ? 'TIMEOUT' : 'REQUEST_FAILED';
+      if (code === 'REQUEST_FAILED' || code === 'TIMEOUT') {
+        scheduleTransientRetry(current);
+      }
+      return { ok: false, code, cause };
     }
   }
 
@@ -256,14 +284,17 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       isCurrent: () => !disposed && boundAuthEpoch === getCollaborationAuthEpoch()
         && pageState.value === 'ready' && !!workspaceSession.value
         && workspaceSession.value.projectId === projectId.value,
-      isRenewalDue: () => Date.parse(workspaceSession.value?.expiresAt ?? '') <= now() + 120_000,
+      isRenewalDue,
       renew: revalidateWorkspace,
       onPending: (pending) => {
         if (operationCoordinator === coordinator) {
           renewing.value = pending;
           if (pending) cancelRenewalTimer();
         }
-      }
+      },
+      drainTimeoutMs: 15_000,
+      schedule: scheduler.schedule,
+      cancel: scheduler.cancel
     });
     return coordinator;
   }
@@ -272,12 +303,36 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     return (await operationCoordinator.renew()).ok;
   }
 
+  async function recoverWorkspaceSession(
+    error: unknown,
+    fallbackMessage?: string
+  ): Promise<boolean> {
+    if (!isWorkspaceSessionInvalid(error)) return false;
+    if (requiresCollaborationLogin(error)) {
+      clearAndExpireWorkspace(friendlyCollaborationError(error), true);
+      return false;
+    }
+    if (isRecoverableWorkspaceExpiry(error)) {
+      if (pageState.value === 'ready' && workspaceSession.value) {
+        return renewWorkspace();
+      }
+      await loadWorkspace();
+      return pageState.value === 'ready';
+    }
+    clearAndExpireWorkspace(
+      fallbackMessage || friendlyCollaborationError(error),
+      false
+    );
+    return false;
+  }
+
   function withWorkspaceOperation<T>(operation: () => Promise<T>): Promise<T> {
     return operationCoordinator.run(operation);
   }
 
   function clearAndExpireWorkspace(
-    message: string
+    message: string,
+    needsLogin = false
   ): void {
     cancelRenewalTimer();
     abortRequests();
@@ -286,6 +341,7 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     clearActiveProjectSession(storage);
     workspaceSession.value = null;
     context.value = null;
+    requiresLogin.value = needsLogin;
     errorMessage.value = message;
     pageState.value = 'expired';
   }
@@ -312,6 +368,23 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
       if (delay > 2_147_483_647) scheduleRenewal();
       else void renewWorkspace();
     }, Math.min(delay, 2_147_483_647));
+  }
+
+  function scheduleTransientRetry(current: CollaborationProjectSession): void {
+    cancelRenewalTimer();
+    if (disposed || pageState.value !== 'ready') return;
+    const normalDelay = Date.parse(current.expiresAt) - now() - 120_000;
+    if (Number.isFinite(normalDelay) && normalDelay > 0) {
+      scheduleRenewal();
+      return;
+    }
+    if (transientRetryAttempts >= TRANSIENT_RETRY_DELAYS_MS.length) return;
+    const retryDelay = TRANSIENT_RETRY_DELAYS_MS[transientRetryAttempts]!;
+    transientRetryAttempts += 1;
+    renewalTimer = scheduler.schedule(() => {
+      renewalTimer = undefined;
+      void renewWorkspace();
+    }, retryDelay);
   }
 
   function boundedRequest<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -353,13 +426,18 @@ export function useProjectWorkspace(options: UseProjectWorkspaceOptions = {}) {
     workspaceSession,
     context,
     errorMessage,
+    requiresLogin,
+    loginLocation,
     loadWorkspace,
     renewWorkspace,
+    recoverWorkspaceSession,
     renewing,
     renewalError,
     withWorkspaceOperation
   };
 }
+
+const TRANSIENT_RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 
 const defaultRenewalScheduler: WorkspaceRenewalScheduler = {
   schedule(callback, delay) {

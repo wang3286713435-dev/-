@@ -32,9 +32,18 @@
       </div>
 
       <div v-else-if="pageState === 'expired'" class="inline-state inline-state--bordered" role="alert">
-        <h2>项目会话已失效</h2>
+        <h2>{{ requiresLogin ? '登录状态已失效' : '项目会话已失效' }}</h2>
         <p>{{ errorMessage }}</p>
-        <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </div>
 
       <div v-else-if="pageState === 'forbidden'" class="inline-state inline-state--bordered" role="status">
@@ -135,6 +144,8 @@ const {
   workspaceSession,
   context,
   errorMessage,
+  requiresLogin,
+  loginLocation,
   loadWorkspace: loadTeam
 } = workspace;
 const pageState = computed(() => (

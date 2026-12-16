@@ -45,7 +45,16 @@
             返回模型列表
           </RouterLink>
         </div>
-        <RouterLink v-if="pageState === 'expired'" class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div v-if="pageState === 'expired'" class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </section>
 
       <template v-else-if="model">
@@ -123,7 +132,10 @@ const {
   workspaceSession,
   context,
   errorMessage,
-  loadWorkspace
+  requiresLogin,
+  loginLocation,
+  loadWorkspace,
+  recoverWorkspaceSession
 } = useProjectWorkspace();
 
 const modelId = computed(() => Number(route.params.modelId));
@@ -141,7 +153,7 @@ const selectedRevision = computed(() => revisions.value.find(
 const isLoading = computed(() => pageState.value === 'loading' || modelState.value === 'loading');
 const stateTitle = computed(() => {
   if (isLoading.value) return '正在读取模型版本';
-  if (pageState.value === 'expired') return '项目会话已失效';
+  if (pageState.value === 'expired') return requiresLogin.value ? '登录状态已失效' : '项目会话已失效';
   if (modelState.value === 'forbidden') return '无法查看模型';
   return '模型加载失败';
 });
@@ -164,7 +176,7 @@ onBeforeUnmount(() => {
   loadRequestId += 1;
 });
 
-async function loadModel(): Promise<void> {
+async function loadModel(retriedAfterRecovery = false): Promise<void> {
   const workspace = workspaceSession.value;
   const requestedProjectId = projectId.value;
   const requestedModelId = modelId.value;
@@ -205,7 +217,7 @@ async function loadModel(): Promise<void> {
     modelState.value = 'ready';
   } catch (error) {
     if (requestId !== loadRequestId || projectId.value !== requestedProjectId) return;
-    if (handleWorkspaceFailure(error)) return;
+    if (await handleWorkspaceFailure(error, retriedAfterRecovery)) return;
     modelError.value = friendlyCollaborationError(error);
     modelState.value = 'error';
   }
@@ -215,10 +227,17 @@ function selectRevision(revision: CollaborationModelRevision): void {
   selectedRevisionId.value = revision.revisionId;
 }
 
-function handleWorkspaceFailure(error: unknown): boolean {
+async function handleWorkspaceFailure(
+  error: unknown,
+  retriedAfterRecovery: boolean
+): Promise<boolean> {
   if (!isWorkspaceSessionInvalid(error)) return false;
-  expireCurrentWorkspace(friendlyCollaborationError(error));
-  return true;
+  const recovered = await recoverWorkspaceSession(error, friendlyCollaborationError(error));
+  if (recovered && !retriedAfterRecovery && pageState.value === 'ready') {
+    await loadModel(true);
+    return true;
+  }
+  return pageState.value === 'expired';
 }
 
 function expireCurrentWorkspace(message: string): void {

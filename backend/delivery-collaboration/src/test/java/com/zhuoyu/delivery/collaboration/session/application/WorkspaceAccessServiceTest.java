@@ -526,6 +526,61 @@ class WorkspaceAccessServiceTest {
             .isEqualTo("COLLAB_RESOURCE_NOT_FOUND");
     }
 
+    @Test
+    void agingBoundWorkspaceSlidesAfterAuthorizationAndCapsAtRootExpiry() {
+        WorkspaceSession aging = new WorkspaceSession(
+            101L, "sid-browser-a", 7L, 1L, "COLLAB", PROJECT_ID, 81L, 4L, NOW.plusSeconds(600)
+        );
+        when(boundIdentityProvider.current()).thenReturn(Optional.of(
+            new BoundWorkspaceIdentityProvider.Identity("sid-browser-a", 7L, 1L, NOW.plusSeconds(1200))
+        ));
+        when(webSessions.findActive("sid-browser-a")).thenReturn(Optional.of(new WebSession(
+            "sid-browser-a", 7L, 1L, null, WebSession.ACTIVE, NOW.plusSeconds(1200)
+        )));
+        when(workspaceSessions.findActiveBound("sid-browser-a", 7L, 1L, PROJECT_ID, NOW))
+            .thenReturn(Optional.of(aging));
+        when(membershipGuard.requireActive(PROJECT_ID, 7L)).thenReturn(activeMember(4L));
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, 81L)).thenReturn(List.of(BIM_VIEW));
+        when(workspaceSessions.extendIfActive(101L, NOW.plusSeconds(1200), NOW)).thenReturn(true);
+
+        WorkspaceAccessContext context = service.requireAccess(PROJECT_ID, RAW_TOKEN, BIM_VIEW);
+
+        assertThat(context.expiresAt()).isEqualTo(NOW.plusSeconds(1200));
+        verify(workspaceSessions).extendIfActive(101L, NOW.plusSeconds(1200), NOW);
+    }
+
+    @Test
+    void deniedPermissionDoesNotSlideAndConcurrentRevocationOnSlideFailsClosed() {
+        WorkspaceSession aging = new WorkspaceSession(
+            101L, "sid-browser-a", 7L, 1L, "COLLAB", PROJECT_ID, 81L, 4L, NOW.plusSeconds(600)
+        );
+        when(boundIdentityProvider.current()).thenReturn(Optional.of(
+            new BoundWorkspaceIdentityProvider.Identity("sid-browser-a", 7L, 1L, NOW.plusSeconds(3600))
+        ));
+        when(webSessions.findActive("sid-browser-a")).thenReturn(Optional.of(new WebSession(
+            "sid-browser-a", 7L, 1L, null, WebSession.ACTIVE, NOW.plusSeconds(3600)
+        )));
+        when(workspaceSessions.findActiveBound("sid-browser-a", 7L, 1L, PROJECT_ID, NOW))
+            .thenReturn(Optional.of(aging));
+        when(membershipGuard.requireActive(PROJECT_ID, 7L)).thenReturn(activeMember(4L));
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, 81L)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.requireAccess(PROJECT_ID, RAW_TOKEN, BIM_VIEW))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_ACTION_FORBIDDEN");
+        verify(workspaceSessions, never()).extendIfActive(org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, 81L)).thenReturn(List.of(BIM_VIEW));
+        when(workspaceSessions.extendIfActive(101L, NOW.plusSeconds(1800), NOW)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.requireAccess(PROJECT_ID, RAW_TOKEN, BIM_VIEW))
+            .isInstanceOf(BusinessException.class)
+            .extracting("code")
+            .isEqualTo("COLLAB_SESSION_EXPIRED");
+    }
+
     private void assertSessionError(String expectedCode) {
         assertThatThrownBy(() -> service.requireAccess(PROJECT_ID, RAW_TOKEN, BIM_VIEW))
             .isInstanceOf(BusinessException.class)

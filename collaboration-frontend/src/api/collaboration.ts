@@ -1,5 +1,8 @@
 import { ApiError } from '@/lib/api';
-import { requiresCollaborationLogin } from '@/lib/collaboration-login-recovery';
+import {
+  isRecoverableWorkspaceExpiry,
+  requiresCollaborationLogin
+} from '@/lib/collaboration-login-recovery';
 import { collaborationRequest } from './client';
 import { exchangeLaunchId as exchangeLaunchIdRequest } from './auth';
 import type { CollaborationProjectSession } from '@/lib/session';
@@ -72,6 +75,9 @@ export function friendlyCollaborationError(error: unknown): string {
     }
     if (requiresCollaborationLogin(error)) {
       return '登录状态已失效，请在协同平台重新登录。';
+    }
+    if (isRecoverableWorkspaceExpiry(error)) {
+      return '项目工作区会话已过期，请重新进入项目。';
     }
     if (error.code === 'COLLAB_SESSION_STALE') {
       return '项目成员或权限已变化，请在项目大厅重新进入。';

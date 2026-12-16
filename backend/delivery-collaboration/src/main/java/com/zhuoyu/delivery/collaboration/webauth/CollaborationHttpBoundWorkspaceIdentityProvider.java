@@ -73,7 +73,8 @@ public final class CollaborationHttpBoundWorkspaceIdentityProvider
         Identity identity = new Identity(
             lobbyUser.webSessionId(),
             lobbyUser.userId(),
-            lobbyUser.accountAuthVersion()
+            lobbyUser.accountAuthVersion(),
+            lobbyUser.expiresAt()
         );
         request.setAttribute(CACHE_ATTRIBUTE, identity);
         return Optional.of(identity);

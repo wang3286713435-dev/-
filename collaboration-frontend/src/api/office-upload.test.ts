@@ -96,3 +96,19 @@ test('grant expiry refreshes once, abort sends no more bytes', async () => {
   await assert.rejects(transport.put(path, bytes, { ...options, signal: controller.signal }), {name: 'AbortError'});
   assert.equal(puts, 2);
 });
+
+test('requireOfficeRoute rejects public fallback for temporary IFC uploads outside intranet', async () => {
+  const { requests, transport } = setup(url => url === marker ? new Response(null, { status: 404 }) : ok(part));
+  await assert.rejects(
+    transport.put(path, bytes, { ...options, requireOfficeRoute: true }),
+    { code: 'TEMP_IFC_INTRANET_REQUIRED' }
+  );
+  assert.deepEqual(requests.map(r => r.url), [marker]);
+
+  const disabled = setup(() => ok(part), false);
+  assert.deepEqual(
+    await disabled.transport.put(path, bytes, { ...options, requireOfficeRoute: true }),
+    part
+  );
+  assert.deepEqual(disabled.requests.map(r => r.url), [path]);
+});

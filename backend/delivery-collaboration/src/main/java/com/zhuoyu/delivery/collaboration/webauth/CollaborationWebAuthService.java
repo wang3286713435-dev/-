@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.collaboration.webauth;
 
 import com.zhuoyu.delivery.collaboration.application.CollaborationTokenCodec;
+import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.collaboration.identity.PhoneNumberNormalizer;
 import com.zhuoyu.delivery.collaboration.security.csrf.CsrfNonceService;
 import com.zhuoyu.delivery.collaboration.session.domain.LobbySession;
@@ -14,22 +15,31 @@ import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 @Service
 public class CollaborationWebAuthService {
 
-    static final Duration LOBBY_SESSION_TTL = Duration.ofHours(8);
+    static final Duration LOBBY_SESSION_TTL = Duration.ofDays(7);
+    static final Duration LOBBY_SLIDE_INTERVAL = Duration.ofHours(1);
+    private static final String COOKIE_REFRESHED_ATTRIBUTE =
+        CollaborationWebAuthService.class.getName() + ".cookieRefreshed";
 
     private final UserAccountRepository users;
     private final JdbcLobbySessionRepository sessions;
@@ -39,6 +49,7 @@ public class CollaborationWebAuthService {
     private final PasswordEncoder passwordEncoder;
     private final CollaborationTokenCodec tokenCodec;
     private final PhoneNumberNormalizer phoneNumberNormalizer;
+    private final CollaborationProperties properties;
     private final Clock clock;
     private final String dummyPasswordHash;
 
@@ -53,6 +64,33 @@ public class CollaborationWebAuthService {
         PhoneNumberNormalizer phoneNumberNormalizer,
         Clock clock
     ) {
+        this(
+            users,
+            sessions,
+            workspaceSessions,
+            webSessions,
+            csrfNonces,
+            passwordEncoder,
+            tokenCodec,
+            phoneNumberNormalizer,
+            new CollaborationProperties(),
+            clock
+        );
+    }
+
+    @Autowired
+    public CollaborationWebAuthService(
+        UserAccountRepository users,
+        JdbcLobbySessionRepository sessions,
+        JdbcWorkspaceSessionRepository workspaceSessions,
+        WebSessionStore webSessions,
+        CsrfNonceService csrfNonces,
+        PasswordEncoder passwordEncoder,
+        CollaborationTokenCodec tokenCodec,
+        PhoneNumberNormalizer phoneNumberNormalizer,
+        CollaborationProperties properties,
+        Clock clock
+    ) {
         this.users = users;
         this.sessions = sessions;
         this.workspaceSessions = workspaceSessions;
@@ -61,6 +99,7 @@ public class CollaborationWebAuthService {
         this.passwordEncoder = passwordEncoder;
         this.tokenCodec = tokenCodec;
         this.phoneNumberNormalizer = phoneNumberNormalizer;
+        this.properties = properties;
         this.clock = clock;
         // A missing account still performs one real password-hash comparison.
         // This prevents the fast failure path from revealing account existence.
@@ -137,14 +176,17 @@ public class CollaborationWebAuthService {
         String rawCookie,
         String rawCsrfToken
     ) {
-        CollaborationWebAuthDtos.LobbyUser lobbyUser = requireLobbyUser(rawCookie);
+        ResolvedLobbyUser resolved = requireLobbyUserInternal(rawCookie, true);
         csrfNonces.validateAndTouch(
-            lobbyUser.webSessionId(),
-            lobbyUser.userId(),
-            lobbyUser.accountAuthVersion(),
+            resolved.user().webSessionId(),
+            resolved.user().userId(),
+            resolved.user().accountAuthVersion(),
             rawCsrfToken
         );
-        return lobbyUser;
+        if (resolved.slid()) {
+            refreshLobbyCookieIfPossible(rawCookie);
+        }
+        return resolved.user();
     }
 
     @Transactional(
@@ -152,6 +194,39 @@ public class CollaborationWebAuthService {
         isolation = Isolation.READ_COMMITTED
     )
     public CollaborationWebAuthDtos.LobbyUser requireLobbyUser(String rawCookie) {
+        ResolvedLobbyUser resolved = requireLobbyUserInternal(rawCookie, true);
+        if (resolved.slid()) {
+            refreshLobbyCookieIfPossible(rawCookie);
+        }
+        return resolved.user();
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void logout(String rawCookie, String rawCsrfToken) {
+        if (rawCookie == null || rawCookie.isBlank()) {
+            return;
+        }
+        CollaborationWebAuthDtos.LobbyUser lobbyUser =
+            requireLobbyUserInternal(rawCookie, false).user();
+        csrfNonces.validateAndTouch(
+            lobbyUser.webSessionId(),
+            lobbyUser.userId(),
+            lobbyUser.accountAuthVersion(),
+            rawCsrfToken
+        );
+        Instant now = clock.instant();
+        webSessions.revokeCurrent(
+            lobbyUser.webSessionId(),
+            lobbyUser.userId(),
+            now,
+            "USER_LOGOUT"
+        );
+        sessions.revokeActiveForWebSession(lobbyUser.webSessionId(), now);
+        workspaceSessions.revokeActiveForWebSession(lobbyUser.webSessionId(), now);
+        csrfNonces.revokeBySessionId(lobbyUser.webSessionId());
+    }
+
+    private ResolvedLobbyUser requireLobbyUserInternal(String rawCookie, boolean allowSliding) {
         if (rawCookie == null || rawCookie.isBlank()) {
             throw invalidLobbySession();
         }
@@ -175,46 +250,74 @@ public class CollaborationWebAuthService {
             .filter(candidate -> validCompanyAccount(candidate, session, webSession))
             .orElseThrow(CollaborationWebAuthService::invalidLobbySession);
 
-        // The conditional touch is also the final authorization gate. If a
-        // concurrent logout/revocation won after findActive, it updates zero
-        // rows and this request must not keep using the stale session.
-        if (!sessions.touch(tokenDigest, now)) {
-            throw invalidLobbySession();
-        }
-        Instant expiresAt = session.expiresAt().isBefore(webSession.expiresAt())
+        Instant currentExpiresAt = session.expiresAt().isBefore(webSession.expiresAt())
             ? session.expiresAt()
             : webSession.expiresAt();
-        return new CollaborationWebAuthDtos.LobbyUser(
-            user.id(),
-            user.accountType(),
-            session.webSessionId(),
-            session.accountAuthVersion(),
-            expiresAt
+        Instant targetExpiresAt = now.plus(LOBBY_SESSION_TTL);
+        boolean shouldSlide = allowSliding
+            && currentExpiresAt.isBefore(targetExpiresAt.minus(LOBBY_SLIDE_INTERVAL));
+        Instant effectiveExpiresAt;
+        if (shouldSlide) {
+            if (!webSessions.extendIfActive(
+                session.webSessionId(),
+                session.userId(),
+                session.accountAuthVersion(),
+                targetExpiresAt,
+                now
+            )) {
+                throw invalidLobbySession();
+            }
+            if (!sessions.touchAndExtend(tokenDigest, now, targetExpiresAt)) {
+                throw invalidLobbySession();
+            }
+            effectiveExpiresAt = targetExpiresAt;
+        } else {
+            // The conditional touch is also the final authorization gate. If a
+            // concurrent logout/revocation won after findActive, it updates zero
+            // rows and this request must not keep using the stale session.
+            if (!sessions.touch(tokenDigest, now)) {
+                throw invalidLobbySession();
+            }
+            effectiveExpiresAt = currentExpiresAt;
+        }
+        return new ResolvedLobbyUser(
+            new CollaborationWebAuthDtos.LobbyUser(
+                user.id(),
+                user.accountType(),
+                session.webSessionId(),
+                session.accountAuthVersion(),
+                effectiveExpiresAt
+            ),
+            shouldSlide
         );
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void logout(String rawCookie, String rawCsrfToken) {
-        if (rawCookie == null || rawCookie.isBlank()) {
+    private void refreshLobbyCookieIfPossible(String rawCookie) {
+        if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs)) {
             return;
         }
-        CollaborationWebAuthDtos.LobbyUser lobbyUser = requireLobbyUser(rawCookie);
-        csrfNonces.validateAndTouch(
-            lobbyUser.webSessionId(),
-            lobbyUser.userId(),
-            lobbyUser.accountAuthVersion(),
-            rawCsrfToken
-        );
-        Instant now = clock.instant();
-        webSessions.revokeCurrent(
-            lobbyUser.webSessionId(),
-            lobbyUser.userId(),
-            now,
-            "USER_LOGOUT"
-        );
-        sessions.revokeActiveForWebSession(lobbyUser.webSessionId(), now);
-        workspaceSessions.revokeActiveForWebSession(lobbyUser.webSessionId(), now);
-        csrfNonces.revokeBySessionId(lobbyUser.webSessionId());
+        if (Boolean.TRUE.equals(attrs.getRequest().getAttribute(COOKIE_REFRESHED_ATTRIBUTE))) {
+            return;
+        }
+        HttpServletResponse response = attrs.getResponse();
+        if (response == null || response.isCommitted()) {
+            return;
+        }
+        ResponseCookie cookie = ResponseCookie.from(CollaborationWebAuthController.LOBBY_COOKIE, rawCookie)
+            .httpOnly(true)
+            .secure(properties.isViewerCookieSecure())
+            .sameSite("Lax")
+            .path(CollaborationWebAuthController.COOKIE_PATH)
+            .maxAge(LOBBY_SESSION_TTL)
+            .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+        attrs.getRequest().setAttribute(COOKIE_REFRESHED_ATTRIBUTE, Boolean.TRUE);
+    }
+
+    private record ResolvedLobbyUser(
+        CollaborationWebAuthDtos.LobbyUser user,
+        boolean slid
+    ) {
     }
 
     private boolean matchesSafely(String password, String passwordHash) {

@@ -10,7 +10,7 @@
       <header class="page-heading">
         <h1>轻量化模型</h1>
         <button
-          v-if="overlayWorkspace && overlayReceiver"
+          v-if="overlayWorkspace && overlayReceiver && !isTemporaryWorkspace"
           class="secondary-button"
           type="button"
           :aria-expanded="overlayOpen"
@@ -20,9 +20,18 @@
 
       <div v-if="pageState === 'loading'" class="inline-state" role="status">正在读取项目模型…</div>
       <div v-else-if="pageState === 'expired'" class="inline-state inline-state--bordered" role="alert">
-        <h2>项目会话已失效</h2>
+        <h2>{{ requiresLogin ? '登录状态已失效' : '项目会话已失效' }}</h2>
         <p>{{ errorMessage }}</p>
-        <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </div>
       <div v-else-if="pageState === 'error'" class="inline-state inline-state--bordered" role="alert">
         <h2>项目加载失败</h2>
@@ -42,7 +51,13 @@
         <div role="alert">
           <p v-if="modelQueueNotice?.kind === 'error'">{{ modelQueueNotice.message }}</p>
         </div>
+        <TemporaryProjectPublicationsPanel
+          v-if="isTemporaryWorkspace"
+          :project-id="projectId"
+          @session-invalid="expireWorkspace"
+        />
         <ProjectModelFilesInventory
+          v-else
           :state="inventoryState"
           :error-message="inventoryError"
           :queue-status="modelActivation.rowStatus"
@@ -74,12 +89,15 @@ import { useRouter } from 'vue-router';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { openFileModelPreview } from '@/api/file-model-preview';
 import { readProjectModelFileInventory } from '@/api/project-model-file-inventory';
+import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
 import ProjectModelFilesInventory from '@/components/models/ProjectModelFilesInventory.vue';
+import TemporaryProjectPublicationsPanel from '@/components/models/TemporaryProjectPublicationsPanel.vue';
 import { useProjectOverlayReceiver } from '@/components/models/project-overlay-receiver';
 import { createProjectModelFileActivation } from '@/components/models/project-model-file-activation';
 import { createProjectModelFileInventoryController } from '@/components/models/project-model-file-inventory-controller';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
+import { ApiError } from '@/lib/api';
 import { readReleasedEmployeeViewer } from '@/lib/employee-viewer-release';
 import { hasProjectPermission } from '@/lib/project-roles';
 import { clearActiveProjectSession, isWorkspaceSessionInvalid } from '@/lib/session';
@@ -87,7 +105,19 @@ import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
 const POLL_DELAY_MS = 15_000;
 const router = useRouter();
-const { projectId, validProjectId, pageState, workspaceSession, context, errorMessage, loadWorkspace } = useProjectWorkspace();
+const {
+  projectId,
+  validProjectId,
+  pageState,
+  workspaceSession,
+  context,
+  errorMessage,
+  renewalError,
+  requiresLogin,
+  loginLocation,
+  loadWorkspace,
+  recoverWorkspaceSession
+} = useProjectWorkspace();
 const canViewModels = computed(() => hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW'));
 const inventoryController = createProjectModelFileInventoryController({
   read(input) {
@@ -104,6 +134,27 @@ let viewDisposed = false;
 let inventoryViewGeneration = 0;
 let pollHandle: number | undefined;
 let hasLoadedMore = false;
+
+const temporaryWorkspaceApi = createTemporaryWorkspaceApi();
+const isTemporaryWorkspace = ref(false);
+let temporaryProbeGeneration = 0;
+
+watch(
+  [projectId, pageState],
+  async ([currentProjectId, state]) => {
+    const generation = ++temporaryProbeGeneration;
+    if (!currentProjectId || state !== 'ready') {
+      isTemporaryWorkspace.value = false;
+      return;
+    }
+    const result = await temporaryWorkspaceApi.read(currentProjectId);
+    if (viewDisposed || generation !== temporaryProbeGeneration || projectId.value !== currentProjectId) {
+      return;
+    }
+    isTemporaryWorkspace.value = result.ok && result.value.projectType === 'TEMPORARY';
+  },
+  { immediate: true }
+);
 
 const modelActivation = createProjectModelFileActivation({
   currentScope(action) {
@@ -123,7 +174,7 @@ const modelActivation = createProjectModelFileActivation({
   friendlyError: friendlyCollaborationError,
   expireWorkspace(error) {
     if (!isWorkspaceSessionInvalid(error)) return false;
-    expireWorkspace(friendlyCollaborationError(error));
+    void recoverWorkspaceSession(error, friendlyCollaborationError(error));
     return true;
   }
 });
@@ -166,7 +217,16 @@ function currentInventoryWorkspace(action?: 'activate'): ActiveCollaborationWork
   if (viewDisposed || pageState.value !== 'ready' || !canViewModels.value
     || context.value?.projectId !== projectId.value || session?.projectId !== projectId.value) return null;
   if (Date.parse(session.expiresAt) > Date.now()) return session;
-  if (action === 'activate') expireWorkspace('项目会话已失效，请返回项目大厅重新进入。');
+  if (action === 'activate') {
+    if (typeof recoverWorkspaceSession === 'function') {
+      void recoverWorkspaceSession(
+        new ApiError('COLLAB_SESSION_EXPIRED', '项目工作区会话已过期', '', undefined, 401),
+        '项目会话已失效，请返回项目大厅重新进入。'
+      );
+    } else {
+      expireWorkspace('项目会话已失效，请返回项目大厅重新进入。');
+    }
+  }
   return null;
 }
 
@@ -183,7 +243,17 @@ async function runInventoryRead(read: () => Promise<boolean>): Promise<void> {
     || projectId.value !== requestedProjectId || workspaceSession.value !== workspace) return;
   syncInventory();
   if (isWorkspaceSessionInvalid(inventoryState.error)) {
-    expireWorkspace(inventoryError.value);
+    const recovered = await recoverWorkspaceSession(inventoryState.error, inventoryError.value);
+    if (viewDisposed || generation !== inventoryViewGeneration
+      || projectId.value !== requestedProjectId) return;
+    if (recovered && canReadInventory()) {
+      schedulePoll();
+      return;
+    }
+    if (pageState.value !== 'expired' && pageState.value !== 'ready') return;
+    if (pageState.value !== 'expired' && (typeof renewalError === 'undefined' || !renewalError.value)) {
+      expireWorkspace(inventoryError.value);
+    }
     return;
   }
   schedulePoll();

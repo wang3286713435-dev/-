@@ -41,9 +41,18 @@
       </div>
 
       <div v-else-if="pageState === 'expired'" class="inline-state inline-state--bordered" role="alert">
-        <h2>项目会话已失效</h2>
+        <h2>{{ requiresLogin ? '登录状态已失效' : '项目会话已失效' }}</h2>
         <p>{{ errorMessage }}</p>
-        <RouterLink class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div class="state-actions">
+          <RouterLink
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </div>
 
       <div v-else-if="pageState === 'error'" class="inline-state inline-state--bordered" role="alert">
@@ -118,6 +127,8 @@ const {
   workspaceSession,
   context,
   errorMessage,
+  requiresLogin,
+  loginLocation,
   loadWorkspace,
   renewWorkspace,
   renewing,
@@ -204,15 +215,19 @@ async function openModelPreview(fileId: string, expectedSourceRevisionId: string
     return globalThis.fetch(...args);
   };
   try {
-    currentForRequest();
     // Keep the trusted double-click for a projected READY revision; the new tab checks its own authority.
-    const outcome = isReady ? { kind: 'ready' as const } : await withWorkspaceOperation(() => activateFileBrowserIfc({
-      projectId: String(scopedProject), fileId, revisionId: expectedSourceRevisionId
-    }, {
-      isCurrent: stillCurrent,
-      readStatus: () => readFileModelPreviewStatus(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId }),
-      submit: () => openFileModelPreview(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId })
-    }));
+    const outcome = isReady
+      ? (() => { currentForRequest(); return { kind: 'ready' as const }; })()
+      : await withWorkspaceOperation(() => {
+        currentForRequest();
+        return activateFileBrowserIfc({
+          projectId: String(scopedProject), fileId, revisionId: expectedSourceRevisionId
+        }, {
+          isCurrent: stillCurrent,
+          readStatus: () => readFileModelPreviewStatus(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId }),
+          submit: () => openFileModelPreview(currentForRequest(), fileId, fetchInScope, { expectedSourceRevisionId })
+        });
+      });
     if (!stillCurrent() || outcome.kind === 'stale') return;
     if ((outcome.kind === 'queued' || outcome.kind === 'running') && outcome.submitted) {
       window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', { detail: { projectId: scopedProject } }));

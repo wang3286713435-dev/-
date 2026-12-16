@@ -2,12 +2,19 @@ package com.zhuoyu.delivery.integration.collaboration.modelevents;
 
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityConfiguration;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityGateway;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationRecord;
+import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationStage;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -65,7 +72,14 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
 
     private final NamedParameterJdbcTemplate jdbc;
     private final String cohortKey;
+    private TemporaryModelPublicationStore publicationStore;
 
+    @Autowired(required = false)
+    public void setPublicationStore(TemporaryModelPublicationStore publicationStore) {
+        this.publicationStore = publicationStore;
+    }
+
+    @Autowired
     CollaborationModelActivity(NamedParameterJdbcTemplate jdbc,
             @Value("${delivery.bim-lw.mac-manual-route.cohort-key:}") String cohortKey) {
         this.jdbc = jdbc;
@@ -78,13 +92,68 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
         if (recipient <= 0 || project <= 0) {
             throw new IllegalArgumentException("Positive activity scope required");
         }
-        if (cohortKey == null || !cohortKey.matches("[0-9a-f]{64}")) return new Page(Long.toString(project), List.of());
-        var params = new MapSqlParameterSource("recipient", recipient)
-            .addValue("project", project).addValue("cohort", cohortKey)
-            .addValue("limit", Math.max(1, Math.min(20, limit)));
-        return new Page(Long.toString(project), jdbc.query(LIST, params, (rs, n) -> item(
-            recipient, project, rs.getString("job_key"), rs.getString("status"),
-            rs.getTimestamp("activity_at"), rs.getObject("progress_basis_points", Integer.class))));
+        int safeLimit = Math.max(1, Math.min(20, limit));
+        List<Item> baseItems = List.of();
+        if (cohortKey != null && cohortKey.matches("[0-9a-f]{64}")) {
+            var params = new MapSqlParameterSource("recipient", recipient)
+                .addValue("project", project).addValue("cohort", cohortKey)
+                .addValue("limit", safeLimit);
+            baseItems = jdbc.query(LIST, params, (rs, n) -> item(
+                recipient, project, rs.getString("job_key"), rs.getString("status"),
+                rs.getTimestamp("activity_at"), rs.getObject("progress_basis_points", Integer.class)));
+        }
+        if (publicationStore == null) {
+            return new Page(Long.toString(project), baseItems);
+        }
+        List<Item> pubItems = publicationStore.listByProject(project, safeLimit).stream()
+            .filter(pub -> pub.createdBy() == recipient)
+            .filter(pub -> pub.stage() != PublicationStage.EXPIRED)
+            .map(CollaborationModelActivity::publicationItem)
+            .toList();
+        if (pubItems.isEmpty()) {
+            return new Page(Long.toString(project), baseItems);
+        }
+        List<Item> sortedPubs = new ArrayList<>(pubItems);
+        sortedPubs.sort(Comparator
+            .comparing((Item it) -> "QUEUED".equals(it.status()) || "RUNNING".equals(it.status())).reversed()
+            .thenComparing(Item::updatedAt, Comparator.reverseOrder()));
+        return new Page(Long.toString(project), List.copyOf(sortedPubs.subList(0, Math.min(safeLimit, sortedPubs.size()))));
+    }
+
+    static Item publicationItem(PublicationRecord pub) {
+        String status = switch (pub.stage()) {
+            case QUEUED -> "QUEUED";
+            case CONVERTING, UPLOADING_COS, VERIFYING_VIEWER -> "RUNNING";
+            case PUBLISHED -> "READY";
+            case FAILED -> "FAILED";
+            case EXPIRED -> "CANCELLED";
+        };
+        Integer progress = switch (pub.stage()) {
+            case QUEUED -> null;
+            case CONVERTING -> 35;
+            case UPLOADING_COS -> 70;
+            case VERIFYING_VIEWER -> 90;
+            case PUBLISHED -> 100;
+            case FAILED, EXPIRED -> null;
+        };
+        String stageTitle = switch (pub.stage()) {
+            case QUEUED -> pub.modelName() + "（等待轻量化）";
+            case CONVERTING -> pub.modelName() + "（本机轻量化中）";
+            case UPLOADING_COS -> pub.modelName() + "（上传 COS 中）";
+            case VERIFYING_VIEWER -> pub.modelName() + "（校验 Viewer 版本）";
+            case PUBLISHED -> pub.modelName() + "（已发布可预览）";
+            case FAILED -> pub.modelName() + "（发布失败）";
+            case EXPIRED -> pub.modelName() + "（已过期）";
+        };
+        String updated = Objects.requireNonNullElse(pub.updatedAt(), pub.createdAt()).toString();
+        return new Item(
+            pub.publicationHandle(),
+            status,
+            stageTitle,
+            pub.stageMessage() != null && !pub.stageMessage().isBlank() ? pub.stageMessage() : stageTitle,
+            updated,
+            progress
+        );
     }
 
     static Item item(long recipient, long project, String jobKey, String dbStatus, Timestamp when, Integer basisPoints) {

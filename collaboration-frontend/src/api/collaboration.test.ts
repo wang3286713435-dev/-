@@ -197,6 +197,10 @@ test('an expired lobby session offers login inside Collab instead of sending the
     friendlyCollaborationError(new ApiError('COLLABORATION_LOBBY_SESSION_INVALID', '大厅会话已失效', '', undefined, 401)),
     '登录状态已失效，请在协同平台重新登录。'
   );
+  assert.equal(
+    friendlyCollaborationError(new ApiError('COLLAB_SESSION_EXPIRED', '工作区过期', '', undefined, 401)),
+    '项目工作区会话已过期，请重新进入项目。'
+  );
 });
 
 test('a server outage is not described as an expired login even with a session-looking code', () => {

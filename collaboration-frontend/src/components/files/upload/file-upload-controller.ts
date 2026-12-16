@@ -87,6 +87,7 @@ export class UnifiedFileUploadController {
   private recoveredSession = false;
   private recoveryBindings: Map<number, RecoveryBinding> | null = null;
   private preparedBindings: Map<number, RecoveryBinding> | null = null;
+  private modelGrant: TemporaryModelUploadGrant | null = null;
   private readonly hashBlob: (blob: Blob) => Promise<string>;
   private readonly createIdempotencyKey: () => string;
   private readonly wait: (milliseconds: number) => Promise<void>;
@@ -208,6 +209,7 @@ export class UnifiedFileUploadController {
     this.recoveredSession = false;
     this.recoveryBindings = null;
     this.preparedBindings = null;
+    this.modelGrant = modelGrant ?? null;
     this.abortController = new AbortController();
     this.tasks = files.map((file, index) => ({
       key: `${index}:${file.name}:${file.size}:${file.lastModified}`,
@@ -384,6 +386,7 @@ export class UnifiedFileUploadController {
     this.recoveredSession = false;
     this.recoveryBindings = null;
     this.preparedBindings = null;
+    this.modelGrant = null;
     this.workspace = null;
     this.targetDirectoryId = null;
     this.expectedTargetRowVersion = null;
@@ -521,6 +524,11 @@ export class UnifiedFileUploadController {
       if (!this.isCurrent(generation) || signal?.aborted) return;
       const acknowledgedBeforePart = uploadedBytes;
       let receivingProgress = true;
+      const requireOfficeRoute = Boolean(
+        this.modelGrant
+        && this.modelGrant.projectId === this.workspace?.projectId
+        && modelExtension(task.file) === 'IFC'
+      );
       try {
         await this.port.uploadPart(
           this.workspace!, sessionId, entry.entryOrdinal, partNumber, body, checksum, task.file.type || null, signal,
@@ -528,7 +536,8 @@ export class UnifiedFileUploadController {
             if (!receivingProgress || !this.isCurrent(generation) || signal?.aborted || !Number.isFinite(bytesSentForAttempt)) return;
             const sentBytes = acknowledgedBeforePart + Math.max(0, Math.min(body.size, bytesSentForAttempt));
             this.patchTask(task.key, { sentBytes, progress: percent(sentBytes, task.file.size) });
-          }
+          },
+          ...(requireOfficeRoute ? [{ requireOfficeRoute: true }] : [])
         );
       } finally {
         receivingProgress = false;

@@ -21,6 +21,7 @@ import com.zhuoyu.delivery.core.user.domain.UserAccountType;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
@@ -28,6 +29,9 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class WorkspaceAccessService {
+
+    static final Duration WORKSPACE_TTL = Duration.ofMinutes(30);
+    static final Duration WORKSPACE_SLIDE_INTERVAL = Duration.ofMinutes(5);
 
     private final JdbcWorkspaceSessionRepository workspaceSessions;
     private final WebSessionStore webSessions;
@@ -106,7 +110,9 @@ public class WorkspaceAccessService {
         return validateSession(
             session,
             requiredPermission,
-            () -> workspaceSessions.revokeById(session.id(), now)
+            () -> workspaceSessions.revokeById(session.id(), now),
+            rootSession.expiresAt(),
+            now
         );
     }
 
@@ -166,7 +172,9 @@ public class WorkspaceAccessService {
         }
         return validateProjectReadSession(
             session,
-            () -> workspaceSessions.revoke(tokenDigest, now)
+            () -> workspaceSessions.revoke(tokenDigest, now),
+            null,
+            now
         );
     }
 
@@ -201,7 +209,9 @@ public class WorkspaceAccessService {
         ).orElseThrow(WorkspaceAccessService::sessionExpired);
         return validateProjectReadSession(
             session,
-            () -> workspaceSessions.revokeById(session.id(), now)
+            () -> workspaceSessions.revokeById(session.id(), now),
+            rootSession.expiresAt(),
+            now
         );
     }
 
@@ -210,14 +220,16 @@ public class WorkspaceAccessService {
 
     private WorkspaceProjectReadAccess validateProjectReadSession(
         WorkspaceSession session,
-        Runnable staleSessionRevocation
+        Runnable staleSessionRevocation,
+        Instant rootExpiresAt,
+        Instant now
     ) {
         if (simpleProjectMembership || !archivedProjectReads.isArchivedInternalProjectMember(
             session.projectId(),
             session.userId()
         )) {
             return new WorkspaceProjectReadAccess(
-                validateSession(session, null, staleSessionRevocation),
+                validateSession(session, null, staleSessionRevocation, rootExpiresAt, now),
                 false
             );
         }
@@ -244,6 +256,7 @@ public class WorkspaceAccessService {
             staleSessionRevocation.run();
             throw sessionStale();
         }
+        Instant effectiveExpiresAt = slideWorkspaceIfNeeded(session, rootExpiresAt, now);
         return new WorkspaceProjectReadAccess(
             new WorkspaceAccessContext(
                 session.id(),
@@ -252,7 +265,7 @@ public class WorkspaceAccessService {
                 member.id(),
                 member.memberType(),
                 member.authVersion(),
-                session.expiresAt()
+                effectiveExpiresAt
             ),
             true
         );
@@ -292,7 +305,9 @@ public class WorkspaceAccessService {
         return validateSession(
             session,
             requiredPermission,
-            () -> workspaceSessions.revoke(tokenDigest, now)
+            () -> workspaceSessions.revoke(tokenDigest, now),
+            null,
+            now
         );
     }
 
@@ -317,14 +332,18 @@ public class WorkspaceAccessService {
         return validateSession(
             session,
             requiredPermission,
-            () -> workspaceSessions.revokeById(session.id(), now)
+            () -> workspaceSessions.revokeById(session.id(), now),
+            null,
+            now
         );
     }
 
     private WorkspaceAccessContext validateSession(
         WorkspaceSession session,
         ProjectPermission requiredPermission,
-        Runnable staleSessionRevocation
+        Runnable staleSessionRevocation,
+        Instant rootExpiresAt,
+        Instant now
     ) {
         ProjectMembership member;
         try {
@@ -362,6 +381,7 @@ public class WorkspaceAccessService {
                 );
             }
         }
+        Instant effectiveExpiresAt = slideWorkspaceIfNeeded(session, rootExpiresAt, now);
         return new WorkspaceAccessContext(
             session.id(),
             session.userId(),
@@ -369,8 +389,27 @@ public class WorkspaceAccessService {
             member.id(),
             member.memberType(),
             member.authVersion(),
-            session.expiresAt()
+            effectiveExpiresAt
         );
+    }
+
+    private Instant slideWorkspaceIfNeeded(
+        WorkspaceSession session,
+        Instant rootExpiresAt,
+        Instant now
+    ) {
+        Instant candidate = now.plus(WORKSPACE_TTL);
+        Instant target = rootExpiresAt != null && rootExpiresAt.isBefore(candidate)
+            ? rootExpiresAt
+            : candidate;
+        if (session.expiresAt().isBefore(target.minus(WORKSPACE_SLIDE_INTERVAL))
+            && target.isAfter(session.expiresAt())) {
+            if (!workspaceSessions.extendIfActive(session.id(), target, now)) {
+                throw sessionExpired();
+            }
+            return target;
+        }
+        return session.expiresAt();
     }
 
     public WorkspaceAccessContext requireResourceProject(

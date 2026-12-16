@@ -20,6 +20,7 @@ test('employee deep link issues only the path revision and drops the old launch 
     '@/composables/useProjectWorkspace':{useProjectWorkspace:()=>({workspaceSession:workspace,projectId:project,context:ctx,pageState:vue.ref('ready'),errorMessage:vue.ref('')})},
     '@/api/fixed-model-viewer-launch':{requestFixedModelViewerLaunch},
     '@/lib/project-roles':{hasProjectPermission},
+    '@/lib/session':{isWorkspaceSessionInvalid:()=>false},
     '@/api/collaboration':{friendlyCollaborationError:(error:Error)=>error.message},
     '@/api/models':{createBimLwV2ViewerLaunch:async (_:unknown,modelId:string,revisionId:string)=>{
       calls.push([modelId,revisionId]); if (revisionId==='300') await new Promise<void>(r=>{late=r;});

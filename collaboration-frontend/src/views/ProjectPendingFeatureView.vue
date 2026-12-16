@@ -33,12 +33,22 @@
 
       <section v-else class="workspace-state" role="alert">
         <div class="state-icon" aria-hidden="true">!</div>
-        <h2>{{ pageState === 'expired' ? '项目会话已失效' : '项目权限校验失败' }}</h2>
+        <h2>{{ pageState === 'expired' ? (requiresLogin ? '登录状态已失效' : '项目会话已失效') : '项目权限校验失败' }}</h2>
         <p>{{ errorMessage }}</p>
         <button v-if="pageState === 'error'" type="button" class="primary-button" @click="loadWorkspace">
           重新校验
         </button>
-        <RouterLink v-else class="primary-button" to="/projects">返回项目大厅</RouterLink>
+        <div v-else class="state-actions">
+          <RouterLink
+            v-if="pageState === 'expired'"
+            :class="requiresLogin ? 'primary-button' : 'secondary-button'"
+            :to="loginLocation"
+          >重新登录</RouterLink>
+          <RouterLink
+            :class="pageState === 'expired' && requiresLogin ? 'secondary-button' : 'primary-button'"
+            to="/projects"
+          >返回项目大厅</RouterLink>
+        </div>
       </section>
     </section>
   </WorkspaceShell>
@@ -81,6 +91,8 @@ const {
   workspaceSession,
   context,
   errorMessage,
+  requiresLogin,
+  loginLocation,
   loadWorkspace
 } = useProjectWorkspace();
 </script>

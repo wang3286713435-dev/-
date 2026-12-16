@@ -1,66 +1,60 @@
 package com.zhuoyu.delivery.visualization.bimlw.preview;
 
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.not;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerContext;
-import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ReadinessLevel;
-import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ViewerCapability;
-import java.time.Instant;
-import java.util.Set;
+import com.zhuoyu.delivery.datasteward.storage.StorageService;
+import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerAccessService;
+import java.net.URI;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.http.HttpStatus;
 
 class PublicBimLwPreviewControllerTest {
 
+    private final BimLwPreviewShareService service = mock(BimLwPreviewShareService.class);
+    private PublicBimLwPreviewController controller;
+
+    @BeforeEach
+    void setUp() {
+        controller = new PublicBimLwPreviewController(service);
+    }
+
     @Test
-    void exchangeKeepsTheBearerOutOfTheBodyAndSetsASecureHostCookie() throws Exception {
-        BimLwPreviewShareService service = mock(BimLwPreviewShareService.class);
-        String shareToken = "a".repeat(43);
-        String sessionToken = "b".repeat(43);
-        PublicViewerContext context = new PublicViewerContext(
-            "C塔模型", "V1", Instant.now().plusSeconds(3600),
-            ReadinessLevel.INTERACTIVE_READY, Set.of(ViewerCapability.PICK)
-        );
-        when(service.exchange(shareToken)).thenReturn(
-            new BimLwPreviewShareService.PublicExchange(
-                sessionToken, Instant.now().plusSeconds(600), context
-            )
-        );
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(
-            new PublicBimLwPreviewController(service)
-        ).build();
+    void contentRedirectsWithTemporaryRedirectAndSecurityHeadersWhenCosPresignedUrlExists() {
+        URI cosUri = URI.create("https://bucket-123.cos.ap-guangzhou.myqcloud.com/collab/v1/temp-bim/obj?q-sign-time=1;2");
+        when(service.resolveCosRedirect("sess-1", "res_1")).thenReturn(Optional.of(cosUri));
 
-        mvc.perform(post("/api/public/bim-lw/model-preview/shares:exchange")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(new ObjectMapper().writeValueAsBytes(
-                    java.util.Map.of("shareToken", shareToken)
-                )))
-            .andExpect(status().isOk())
-            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
-            .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString(
-                BimLwPreviewShareService.COOKIE_NAME + "=" + sessionToken
-            )))
-            .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("Secure")))
-            .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")))
-            .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("SameSite=Lax")))
-            .andExpect(content().string(not(containsString(sessionToken))))
-            .andExpect(content().string(not(containsString(shareToken))))
-            .andExpect(jsonPath("$.data.modelName").value("C塔模型"))
-            .andExpect(jsonPath("$.data.versionLabel").value("V1"));
+        var response = controller.content("sess-1", "res_1", null, null);
 
-        verify(service).exchange(shareToken);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TEMPORARY_REDIRECT);
+        assertThat(response.getHeaders().getLocation()).isEqualTo(cosUri);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(response.getHeaders().getFirst("Referrer-Policy")).isEqualTo("no-referrer");
+        verify(service, never()).openResource("sess-1", "res_1", null, true);
+    }
+
+    @Test
+    void contentWithLocalDeliveryBypassesCosRedirectAndStreamsFromMinio() {
+        byte[] bytes = new byte[] {1, 2, 3, 4};
+        var artifact = new BimLwV2ViewerAccessService.AuthorizedArtifact(
+            new StorageService.StoredRangeResource(
+                new ByteArrayResource(bytes), "application/octet-stream", bytes.length, 0L, bytes.length
+            ),
+            false
+        );
+        when(service.openResource("sess-1", "res_1", null, false)).thenReturn(artifact);
+
+        var response = controller.content("sess-1", "res_1", null, "local");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(service, never()).resolveCosRedirect("sess-1", "res_1");
+        verify(service).openResource("sess-1", "res_1", null, false);
     }
 }

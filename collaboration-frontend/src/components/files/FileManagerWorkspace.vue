@@ -141,10 +141,12 @@
             :selection-mode="selectionMode"
             :selected-keys="selectedKeys"
             :model-preview-enabled="modelPreviewEnabled"
+            :temporary-lightweight-enabled="temporaryLightweightEnabled"
             @open-directory="emit('openPageDirectory', $event)"
             @select-file="emit('selectFile', $event)"
             @preview="emit('preview', $event)"
             @open-model-preview="emit('openModelPreview', $event)"
+            @start-temporary-lightweight="emit('startTemporaryLightweight', $event)"
             @download="emit('download', $event)"
             @manage="(resource, action) => emit('manage', resource, action)"
             @toggle-selection="(resource, extendRange) => emit('toggleResourceSelection', resource, extendRange)"
@@ -327,6 +329,7 @@ const props = defineProps<{
   versionUploadProgress: number;
   versionErrorMessage: string | null;
   modelPreviewEnabled: boolean;
+  temporaryLightweightEnabled?: boolean;
 }>();
 
 const drawerOpen = computed(() =>
@@ -528,6 +531,7 @@ const emit = defineEmits<{
   selectFile: [file: FileBrowserFile];
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
+  startTemporaryLightweight: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];
   toggleSelectionMode: [];

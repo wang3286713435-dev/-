@@ -226,6 +226,12 @@
         role="menuitem"
         @click="runContextAction(action)"
       >{{ actionLabel(action) }}</button>
+      <button
+        v-if="canTemporaryLightweight(contextMenu.resource)"
+        type="button"
+        role="menuitem"
+        @click="runTemporaryLightweight"
+      >模型轻量化</button>
     </div>
   </section>
 </template>
@@ -268,6 +274,7 @@ const props = defineProps<{
   selectionMode: boolean;
   selectedKeys: string[];
   modelPreviewEnabled: boolean;
+  temporaryLightweightEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -275,6 +282,7 @@ const emit = defineEmits<{
   selectFile: [file: FileBrowserFile];
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
+  startTemporaryLightweight: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];
   toggleSelection: [
@@ -409,12 +417,15 @@ function openContextMenu(
   if (resource.access.resourceType === 'FILE') {
     emit('selectFile', resource as FileBrowserFile);
   }
-  if (contextActions(resource).length === 0) {
-    closeContextMenu();
-    return;
+  if (!canTemporaryLightweight(resource)) {
+    if (contextActions(resource).length === 0) {
+      closeContextMenu();
+      return;
+    }
   }
   const estimatedWidth = 168;
-  const estimatedHeight = Math.max(44, contextActions(resource).length * 44 + 10);
+  const menuCount = contextActions(resource).length + (canTemporaryLightweight(resource) ? 1 : 0);
+  const estimatedHeight = Math.max(44, menuCount * 44 + 10);
   contextMenu.value = {
     resource,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - estimatedWidth - 8)),
@@ -515,6 +526,19 @@ function runContextAction(action: FileAction): void {
     return;
   }
   emit('manage', resource, action);
+}
+
+function canTemporaryLightweight(resource: BrowserResource): boolean {
+  return props.temporaryLightweightEnabled === true
+    && resource.access.resourceType === 'FILE'
+    && isIfcModelPreviewCandidate(resource as FileBrowserFile);
+}
+
+function runTemporaryLightweight(): void {
+  const resource = contextMenu.value?.resource;
+  closeContextMenu();
+  if (!resource || !canTemporaryLightweight(resource)) return;
+  emit('startTemporaryLightweight', resource as FileBrowserFile);
 }
 
 function actionLabel(action: FileAction): string {
