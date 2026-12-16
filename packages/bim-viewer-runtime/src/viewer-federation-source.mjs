@@ -1,5 +1,4 @@
-import {sha256} from '@noble/hashes/sha2.js';
-import {bytesToHex} from '@noble/hashes/utils.js';
+import {sha256Hex} from './viewer-sha256.mjs';
 import {readSampleRequest, sampleArtifactPath, sampleShardPath} from './viewer-sample-source.mjs';
 import {bindGeometryUnit} from './viewer-geometry-units.mjs';
 import {validateBuildingFrameSet} from './viewer-building-frame.mjs';
@@ -31,7 +30,9 @@ async function boundedJson(response,signal,maxBytes=1_048_576){
  let value;
  try { value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
  catch { fail('叠图数据格式无效'); }
- return {value,checksum:bytesToHex(sha256(bytes)),byteLength:length};
+ const checksum=await sha256Hex(bytes);
+ signal?.throwIfAborted();
+ return {value,checksum,byteLength:length};
 }
 
 async function readOptionalJson(fetchImpl, path, signal, maxBytes) {
@@ -98,7 +99,7 @@ function readCatalog(fetchImpl, signal) {
 
 /** Explicit sample entry only. Every child keeps the same bounded single-model
  * manifest validation and its own fixed resource prefix. No session is granted. */
-export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedActions,enableSystemMembershipOverlay=false}={}){
+export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedActions,enableSystemMembershipOverlay=false,artifactCache=null}={}){
  const {value:catalog,checksum}=await readCatalog(fetchImpl,signal);
  signal?.throwIfAborted();
  if(catalog?.schemaVersion!=='bim-viewer-federation-preview/1'||catalog.publicationState!=='LOCAL_PREVIEW_ONLY'
@@ -140,7 +141,7 @@ export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedAct
    return fetchViewerArtifact(fetchImpl,item.resourcePrefix+path,{...options,credentials:'omit',
     cache:path===sampleArtifactPath('manifest.json')?'no-store':options.cache??'default',signal:combined});
   };
-  const readManifest = (readSignal, baseSidecars) => withViewerReadDeadline(async taskSignal => {
+  const readManifest = (readSignal, baseSidecars, {useCache=true}={}) => withViewerReadDeadline(async taskSignal => {
     const boundFetch = async (path, options) => {
       const response = await fetchArtifact(path, options);
       if (path === sampleArtifactPath('manifest.json') && !response.ok) {
@@ -149,7 +150,11 @@ export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedAct
       }
       return response;
     };
-    const fresh = await readSampleRequest(boundFetch, taskSignal, baseSidecars, {getAllowedActions});
+    const fresh = await readSampleRequest(boundFetch, taskSignal, baseSidecars, {
+      getAllowedActions,
+      cache: useCache ? artifactCache : null,
+      expectedManifestSha256: item.manifestSha256,
+    });
     taskSignal.throwIfAborted();
     if (fresh.baseArtifactManifestSha256 !== item.manifestSha256 || fresh.snapshotChecksum !== item.sourceSha256
       || fresh.fragmentSha256 !== item.geometryUnit.fragmentSha256 || !digest(fresh.componentIndexSha256)
@@ -189,7 +194,7 @@ export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedAct
           const currentSignal = retrySignal && signal ? AbortSignal.any([retrySignal, signal]) : retrySignal ?? signal;
           const latest = await readCatalog(fetchImpl, currentSignal);
           if (latest.checksum !== checksum) fail('叠图版本已变化，需要重新打开');
-          const fresh = await readManifest(currentSignal);
+          const fresh = await readManifest(currentSignal, undefined, {useCache:false});
           if (!fresh.allowedActions.includes('VIEW_COMPONENT_LIST'))
             throw viewerLoadFailure('VIEWER_PERMISSION_DENIED', '该专业没有系统数据查看权限');
           return readMemberSystem(fresh, currentSignal);

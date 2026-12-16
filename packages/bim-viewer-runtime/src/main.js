@@ -104,7 +104,7 @@ import {createViewerNavigationPreference} from './viewer-navigation-preference.m
 import './viewer-navigation-preference.css';
 import { createViewerSectionCaps } from './viewer-section-caps.mjs';
 import { createViewerSectionContours } from './viewer-section-contours.mjs';
-import { bindGeometryUnit, bindGeometryUnitToBytes } from './viewer-geometry-units.mjs';
+import { bindGeometryUnit, bindGeometryUnitToBytesAsync } from './viewer-geometry-units.mjs';
 import { readComponentDimensionBounds, buildComponentDimensionLabels } from './viewer-component-dimensions.mjs';
 import './style.css';
 import './viewer-tool-overlay.css';
@@ -1074,7 +1074,7 @@ const focusController = createComponentFocusController({
     }
   },
 });
-const treeSourceLoader = createViewerTreeSourceLoader({ fetchArtifact: viewerFetch });
+const treeSourceLoader = createViewerTreeSourceLoader({ fetchArtifact: viewerFetch, cache: geometryCacheClient });
 const employeeTreeReadState = employeeTreeDiagnostics === true && !isSample ? createEmployeeTreeDiagnostics(root.dataset) : null;
 const employeePropertyReadState = employeeTreeReadState ? createEmployeePropertyDiagnostics(root.dataset) : null;
 const componentPanels = createComponentPanels({
@@ -1100,13 +1100,14 @@ async function loadComponentSources(request, { retry = false } = {}) {
   const publishDiagnostic = employeeTreeReadState?.begin(request, viewerAbort.signal);
   const sources = await treeSourceLoader.load({ ...request, ...(isSample ? {
     expectedSha256s: { componentIndex: request.componentIndexSha256 ?? null, relations: request.relationsSha256 ?? null },
+    expectedSizes: { componentIndex: request.componentIndexSizeBytes, relations: request.relationsSizeBytes },
   } : {}), diagnoseBodyStream: Boolean(publishDiagnostic) },
   employeeTreeReadState && request.surface === 'collaboration' && !request.federation && !request.modelSources
     ? { request, signal: viewerAbort.signal, retry } : undefined);
   if (sources) publishDiagnostic?.(sources.errors);
   if (!sources || !request.localPreviewProperties) return sources;
   try {
-    const summary = await readSamplePropertySummary(request, { fetchArtifact: viewerFetch, signal: viewerAbort.signal });
+    const summary = await readSamplePropertySummary(request, { fetchArtifact: viewerFetch, signal: viewerAbort.signal, cache: geometryCacheClient });
     if (viewerDisposed) return null;
     return applySampleSummary(sources, summary);
   } catch (error) {
@@ -1515,7 +1516,7 @@ async function viewerRequest() {
   if (isSample) {
     if(!sampleFederation)return readSampleRequest(sampleTransport, viewerAbort.signal, sampleSidecars,{getAllowedActions:sampleAllowedActions});
     const federation=await readSampleFederation(sampleTransport, viewerAbort.signal, {
-      getAllowedActions: sampleAllowedActions, enableSystemMembershipOverlay: sampleFederationSystemOverlay,
+      getAllowedActions: sampleAllowedActions, enableSystemMembershipOverlay: sampleFederationSystemOverlay, artifactCache: geometryCacheClient,
     });
     return {...federation.members[0].request,federation,
       allowedActions:[...new Set(federation.members.flatMap(member=>member.request.allowedActions))]};
@@ -2917,16 +2918,44 @@ async function retryFederationMember(key) {
 async function init() {
   resize();
   document.documentElement.dataset.viewerBootstrapReady = 'true';
-  const request = activeViewerRequest?.federation && isSample ? await viewerRequest() : activeViewerRequest ?? await viewerRequest();
-  assertActive();
-  activeViewerRequest = request;
-  const canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
-  const canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
-  componentPanels.setData(null, { canViewTree, canViewProperties });
-  componentPanels.setLoading('tree', canViewTree);
-  const nextWorkerUrl = await createViewerWorkerUrl({ workerPath, signal:viewerAbort.signal,
-    onCompatibility:result=>{document.documentElement.dataset.viewerWorkerCompatibility=result.status;} });
-  if (viewerDisposed || viewerAbort.signal.aborted) { URL.revokeObjectURL(nextWorkerUrl); assertActive(); }
+  const workerAbort = new AbortController();
+  const workerSignal = AbortSignal.any([viewerAbort.signal, workerAbort.signal]);
+  let createdWorkerUrl = null;
+  const workerPromise = createViewerWorkerUrl({
+    workerPath,
+    signal: workerSignal,
+    onCompatibility: result => { document.documentElement.dataset.viewerWorkerCompatibility = result.status; },
+  }).then(url => {
+    if (viewerDisposed || workerSignal.aborted) {
+      URL.revokeObjectURL(url);
+      return null;
+    }
+    createdWorkerUrl = url;
+    return url;
+  });
+  workerPromise.catch(() => {});
+  let request, nextWorkerUrl;
+  try {
+    request = activeViewerRequest?.federation && isSample ? await viewerRequest() : activeViewerRequest ?? await viewerRequest();
+    assertActive();
+    activeViewerRequest = request;
+    const canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
+    const canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
+    componentPanels.setData(null, { canViewTree, canViewProperties });
+    componentPanels.setLoading('tree', canViewTree);
+    nextWorkerUrl = await workerPromise;
+  } catch (error) {
+    workerAbort.abort(error);
+    if (createdWorkerUrl) {
+      URL.revokeObjectURL(createdWorkerUrl);
+      createdWorkerUrl = null;
+    }
+    throw error;
+  }
+  if (!nextWorkerUrl || viewerDisposed || viewerAbort.signal.aborted) {
+    if (nextWorkerUrl) URL.revokeObjectURL(nextWorkerUrl);
+    assertActive();
+  }
   fragmentsWorkerUrl = nextWorkerUrl;
   fragments = createViewerFragments(FragmentsModels,fragmentsWorkerUrl,{
     getGpuCacheBytesPerWorker:()=>mobileViewport()?32*1024*1024:128*1024*1024,
@@ -2971,7 +3000,8 @@ async function init() {
   }
   actualFragmentBytes = buffer.byteLength;
   retainedSourceBuffer = buffer;
-  geometryUnitBinding=bindGeometryUnitToBytes(geometryUnitConfiguration,buffer);
+  geometryUnitBinding=await bindGeometryUnitToBytesAsync(geometryUnitConfiguration,buffer);
+  assertActive();
   geometrySize.textContent = `${(buffer.byteLength / 1024 / 1024).toFixed(2)} MB`;
   if (isSample) {
     revisionLabel.textContent = '';

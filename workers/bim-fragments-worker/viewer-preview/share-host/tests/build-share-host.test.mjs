@@ -27,13 +27,18 @@ test('buildShareHost builds both single and federation immutable releases with p
     assert.ok(existsSync(join(fedOut, 'viewer/assets/section-floating.mjs')));
     assert.ok(existsSync(join(fedOut, 'viewer/assets/view-reset.mjs')));
     assert.ok(existsSync(join(fedOut, 'code', fedReceipt.coreTreeSha256, 'viewer-core.mjs.gz')));
+    assert.ok(fedReceipt.hostTreeSha256);
+    assert.ok(existsSync(join(fedOut, 'host', fedReceipt.hostTreeSha256, 'model-viewer.mjs.gz')));
     const html = readFileSync(join(fedOut, 'viewer/index.html'), 'utf8');
     assert.match(html, /data-viewer-mode="federation"/);
     assert.match(html, /data-review-project-id="2026120901"/);
     assert.match(html, new RegExp(`/p/test-fed-share/_code/${fedReceipt.coreTreeSha256}/`));
+    assert.match(html, new RegExp(`rel="modulepreload" href="/p/test-fed-share/_code/${fedReceipt.coreTreeSha256}/viewer-core\\.mjs"`));
+    assert.match(html, new RegExp(`/p/test-fed-share/_host/${fedReceipt.hostTreeSha256}/model-viewer\\.mjs`));
     const nginxConf = readFileSync(join(fedOut, 'static-locations.conf'), 'utf8');
     assert.match(nginxConf, /gzip_static on;/);
     assert.match(nginxConf, /immutable/);
+    assert.match(nginxConf, new RegExp(`/p/test-fed-share/_host/${fedReceipt.hostTreeSha256}/model-viewer\\.mjs`));
 
     const singleOut = join(scratch, 'single-out');
     const unitJson = JSON.stringify({ evidence: 'CONVERTER_GEOMETRY_FRAME', fragmentSha256: 'a'.repeat(64), metersPerUnit: 1, symbol: 'm' });

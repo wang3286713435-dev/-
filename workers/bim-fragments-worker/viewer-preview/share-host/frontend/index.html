@@ -10,11 +10,13 @@
 <link rel="icon" href="data:,">
 <title>__TITLE__</title>
 <link rel="stylesheet" href="__CODE_BASE__/__CORE_CSS__">
-<link rel="stylesheet" href="./assets/team-login.css">
-<link rel="stylesheet" href="./assets/beam-mobile-layout.css">
-<link rel="stylesheet" href="./assets/branch-views.css">
-<link rel="stylesheet" href="./assets/section-floating.css">
-<script type="module" src="./assets/model-viewer.mjs"></script>
+<link rel="modulepreload" href="__CODE_BASE__/viewer-core.mjs">
+<link rel="modulepreload" href="__CODE_BASE__/viewer-engine.mjs">
+<link rel="stylesheet" href="__HOST_BASE__/team-login.css">
+<link rel="stylesheet" href="__HOST_BASE__/beam-mobile-layout.css">
+<link rel="stylesheet" href="__HOST_BASE__/branch-views.css">
+<link rel="stylesheet" href="__HOST_BASE__/section-floating.css">
+<script type="module" src="__HOST_BASE__/model-viewer.mjs"></script>
 </head>
 <body><div id="app"></div><dialog id="team-account-dialog" aria-labelledby="team-login-title">
 <header><h2 id="team-login-title">模型团队账号</h2><button type="button" data-close aria-label="关闭账号面板">关闭</button></header>

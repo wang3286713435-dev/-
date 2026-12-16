@@ -35,6 +35,7 @@ function parseArgs(argv) {
     projectId: '2026120901',
     shareId: null,
     codePublicPrefix: null,
+    hostPublicPrefix: null,
     codeDiskDir: null,
     geometryUnitJson: null,
     reviewEnabled: true,
@@ -48,6 +49,7 @@ function parseArgs(argv) {
     else if (arg === '--project-id') opts.projectId = argv[++i] ?? '';
     else if (arg === '--share-id') opts.shareId = argv[++i] ?? '';
     else if (arg === '--code-public-prefix') opts.codePublicPrefix = argv[++i] ?? '';
+    else if (arg === '--host-public-prefix') opts.hostPublicPrefix = argv[++i] ?? '';
     else if (arg === '--code-disk-dir') opts.codeDiskDir = argv[++i] ?? '';
     else if (arg === '--geometry-unit') opts.geometryUnitJson = argv[++i] ?? '';
     else if (arg === '--no-review') opts.reviewEnabled = false;
@@ -121,9 +123,31 @@ export async function buildShareHost(opts) {
   await copyFile(join(codeDir, 'fragments-worker.mjs'), join(viewerDir, 'fragments-worker.mjs'));
 
   const frontendAssetsDir = join(shareHostDir, 'frontend/assets');
-  for (const file of await listFiles(frontendAssetsDir)) {
-    await copyFile(join(frontendAssetsDir, file), join(viewerAssetsDir, file));
+  const frontendAssetFiles = await listFiles(frontendAssetsDir);
+  const hostFilesData = await Promise.all(frontendAssetFiles.map(async (rel) => {
+    const src = join(frontendAssetsDir, rel);
+    await copyFile(src, join(viewerAssetsDir, rel));
+    const raw = await readFile(src);
+    return { rel, raw, gz: gzipSync(raw, { level: 9 }), sha256: sha256(raw) };
+  }));
+  const hostTreeSha = sha256(hostFilesData.map((item) => `${item.rel}\0${item.sha256}\n`).join(''));
+  const hostDir = join(opts.outDir, 'host', hostTreeSha);
+  const hostManifest = [];
+  for (const item of hostFilesData) {
+    const dst = join(hostDir, item.rel);
+    await mkdir(dirname(dst), { recursive: true });
+    await writeFile(dst, item.raw);
+    await writeFile(`${dst}.gz`, item.gz);
+    hostManifest.push({
+      path: item.rel,
+      sizeBytes: item.raw.length,
+      wireBytes: item.gz.length,
+      sha256: item.sha256,
+    });
   }
+  const hostBase = opts.hostPublicPrefix
+    ? `${opts.hostPublicPrefix.replace(/\/$/, '')}/${hostTreeSha}`
+    : (opts.shareId ? `/p/${opts.shareId}/_host/${hostTreeSha}` : './assets');
 
   let html = await readFile(join(shareHostDir, 'frontend/index.html'), 'utf8');
   const geometryAttr = opts.geometryUnitJson
@@ -136,18 +160,23 @@ export async function buildShareHost(opts) {
     .replaceAll('__SYSTEM_OVERLAY__', opts.systemOverlay === true ? 'true' : 'false')
     .replaceAll('__GEOMETRY_UNIT_ATTR__', geometryAttr)
     .replaceAll('__CODE_BASE__', escapeHtmlAttr(codeBase))
+    .replaceAll('__HOST_BASE__', escapeHtmlAttr(hostBase))
     .replaceAll('__CORE_CSS__', escapeHtmlAttr(sharedReceipt.entry.stylesheet))
     .replaceAll('__TITLE__', escapeHtmlText(opts.title));
   await writeFile(join(viewerDir, 'index.html'), html, 'utf8');
 
-  // Generate Nginx static-locations.conf for _code/<treeSha>/
+  // Generate Nginx static-locations.conf for _code/<treeSha>/ and _host/<hostTreeSha>/
   const nginxPublicBase = opts.shareId ? `/p/${opts.shareId}/_code/${treeSha}` : `/_code/${treeSha}`;
   const diskRoot = opts.codeDiskDir
     ? `${opts.codeDiskDir.replace(/\/$/, '')}/${treeSha}`
     : `/var/www/zhuoyu-viewer-code/${opts.shareId || 'share'}/${treeSha}`;
-  const nginxConfLines = codeFiles.map((rel) => [
-    `location = ${nginxPublicBase}/${rel} {`,
-    `  alias ${diskRoot}/${rel};`,
+  const nginxHostBase = opts.shareId ? `/p/${opts.shareId}/_host/${hostTreeSha}` : `/_host/${hostTreeSha}`;
+  const hostDiskRoot = opts.codeDiskDir
+    ? `${opts.codeDiskDir.replace(/\/$/, '')}/host/${hostTreeSha}`
+    : `/var/www/zhuoyu-viewer-code/${opts.shareId || 'share'}/host/${hostTreeSha}`;
+  const locationBlock = (publicUrl, filePath, rel) => [
+    `location = ${publicUrl} {`,
+    `  alias ${filePath};`,
     `  access_log off;`,
     `  types { }`,
     `  default_type ${mimeForNginx(rel)};`,
@@ -156,7 +185,11 @@ export async function buildShareHost(opts) {
     `  add_header Cache-Control "public, max-age=31536000, immutable" always;`,
     `  add_header X-Content-Type-Options nosniff always;`,
     `}`,
-  ].join('\n'));
+  ].join('\n');
+  const nginxConfLines = [
+    ...codeFiles.map((rel) => locationBlock(`${nginxPublicBase}/${rel}`, `${diskRoot}/${rel}`, rel)),
+    ...frontendAssetFiles.map((rel) => locationBlock(`${nginxHostBase}/${rel}`, `${hostDiskRoot}/${rel}`, rel)),
+  ];
   await writeFile(join(opts.outDir, 'static-locations.conf'), `${nginxConfLines.join('\n')}\n`, 'utf8');
 
   // Record all viewer files + code files in share-host-receipt.json
@@ -173,10 +206,13 @@ export async function buildShareHost(opts) {
     shareId: opts.shareId,
     title: opts.title,
     codeBase,
+    hostBase,
     coreBuildId: sharedReceipt.buildId,
     coreTreeSha256: treeSha,
+    hostTreeSha256: hostTreeSha,
     workerSha256: sharedReceipt.workerSha256,
     coreAssets: codeManifest,
+    hostAssets: hostManifest,
     viewerFiles: viewerInventory,
   };
   const receiptPath = join(opts.outDir, 'share-host-receipt.json');
@@ -191,7 +227,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     result: 'BUILT',
     coreBuildId: receipt.coreBuildId,
     coreTreeSha256: receipt.coreTreeSha256,
+    hostTreeSha256: receipt.hostTreeSha256,
     viewerFileCount: receipt.viewerFiles.length,
     coreAssetCount: receipt.coreAssets.length,
+    hostAssetCount: receipt.hostAssets.length,
   }));
 }
