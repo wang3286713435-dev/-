@@ -9,14 +9,19 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -27,7 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 @ConditionalOnProperty(name = CollaborationModelActivityConfiguration.ENABLED, havingValue = "true")
 public class CollaborationModelActivity implements CollaborationModelActivityGateway {
     static final String LIST = """
-        SELECT j.job_key, j.status,
+        SELECT j.id AS job_id, j.job_key, j.status,
                GREATEST(j.updated_at, COALESCE(latest.progress_updated_at, j.updated_at)) AS activity_at,
                CASE WHEN j.status = 'RUNNING' AND latest.active_job_id = j.id
                        THEN latest.progress_basis_points
@@ -70,6 +75,57 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
         LIMIT :limit
         """;
 
+    static final String LIST_FILE_UPLOADS = """
+        SELECT s.id AS session_id,
+               s.status AS session_status,
+               e.entry_ordinal,
+               e.original_name,
+               e.state AS entry_state,
+               e.part_count,
+               e.failure_message,
+               GREATEST(COALESCE(e.updated_at, s.updated_at), s.updated_at) AS activity_at,
+               COALESCE((
+                   SELECT COUNT(*)
+                   FROM data_file_upload_parts p
+                   WHERE p.entry_id = e.id AND p.status = 'STORED'
+               ), 0) AS stored_parts
+        FROM data_file_upload_sessions s
+        JOIN data_file_upload_entries e ON e.session_id = s.id
+        WHERE s.project_id = :project
+          AND s.user_id = :recipient
+          AND (
+              (s.status NOT IN ('CANCELLED', 'EXPIRED')
+               AND e.state IN ('PREPARED', 'WAITING_FOR_CONFLICT', 'UPLOADING', 'RETRYING', 'VERIFYING', 'SCANNING', 'COMMITTING'))
+              OR COALESCE(e.updated_at, s.updated_at) >= :recentCutoff
+          )
+        ORDER BY (
+            s.status NOT IN ('CANCELLED', 'EXPIRED')
+            AND e.state IN ('PREPARED', 'WAITING_FOR_CONFLICT', 'UPLOADING', 'RETRYING', 'VERIFYING', 'SCANNING', 'COMMITTING')
+        ) DESC, activity_at DESC, e.id DESC
+        LIMIT :limit
+        """;
+
+    static final String LIST_FILE_TASKS = """
+        SELECT t.task_uuid,
+               t.task_type,
+               t.action_code,
+               t.target_name,
+               t.state,
+               t.progress_current,
+               t.progress_total,
+               t.failure_message,
+               GREATEST(COALESCE(t.updated_at, t.requested_at), t.requested_at) AS activity_at
+        FROM data_collaboration_file_tasks t
+        WHERE t.project_id = :project
+          AND t.requested_by = :recipient
+          AND (
+              t.state IN ('PENDING', 'RUNNING')
+              OR GREATEST(COALESCE(t.updated_at, t.requested_at), t.requested_at) >= :recentCutoff
+          )
+        ORDER BY (t.state IN ('PENDING', 'RUNNING')) DESC, activity_at DESC, t.id DESC
+        LIMIT :limit
+        """;
+
     private final NamedParameterJdbcTemplate jdbc;
     private final String cohortKey;
     private TemporaryModelPublicationStore publicationStore;
@@ -93,31 +149,256 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
             throw new IllegalArgumentException("Positive activity scope required");
         }
         int safeLimit = Math.max(1, Math.min(20, limit));
-        List<Item> baseItems = List.of();
+        List<Item> combined = new ArrayList<>();
+        Set<Long> coveredJobIds = new HashSet<>();
+
+        if (publicationStore != null) {
+            List<PublicationRecord> publications = publicationStore.listByProject(project, safeLimit);
+            for (PublicationRecord pub : publications) {
+                if (pub.createdBy() != recipient || pub.stage() == PublicationStage.EXPIRED) {
+                    continue;
+                }
+                if (pub.bimLwJobId() != null) {
+                    coveredJobIds.add(pub.bimLwJobId());
+                }
+                combined.add(publicationItem(pub));
+            }
+        }
+
         if (cohortKey != null && cohortKey.matches("[0-9a-f]{64}")) {
             var params = new MapSqlParameterSource("recipient", recipient)
                 .addValue("project", project).addValue("cohort", cohortKey)
                 .addValue("limit", safeLimit);
-            baseItems = jdbc.query(LIST, params, (rs, n) -> item(
-                recipient, project, rs.getString("job_key"), rs.getString("status"),
-                rs.getTimestamp("activity_at"), rs.getObject("progress_basis_points", Integer.class)));
+            List<BimJobRow> jobRows = jdbc.query(LIST, params, (rs, n) -> new BimJobRow(
+                rs.getObject("job_id", Long.class),
+                item(
+                    recipient, project, rs.getString("job_key"), rs.getString("status"),
+                    rs.getTimestamp("activity_at"), rs.getObject("progress_basis_points", Integer.class)
+                )
+            ));
+            for (BimJobRow row : jobRows) {
+                if (row.jobId() != null && coveredJobIds.contains(row.jobId())) {
+                    continue;
+                }
+                combined.add(row.item());
+            }
         }
-        if (publicationStore == null) {
-            return new Page(Long.toString(project), baseItems);
+
+        combined.addAll(queryFileUploadItems(recipient, project, safeLimit));
+        combined.addAll(queryFileTaskItems(recipient, project, safeLimit));
+        return new Page(Long.toString(project), sortAndLimit(combined, safeLimit));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page listFileQueue(long recipient, long project, int limit) {
+        if (recipient <= 0 || project <= 0) {
+            throw new IllegalArgumentException("Positive activity scope required");
         }
-        List<Item> pubItems = publicationStore.listByProject(project, safeLimit).stream()
-            .filter(pub -> pub.createdBy() == recipient)
-            .filter(pub -> pub.stage() != PublicationStage.EXPIRED)
-            .map(CollaborationModelActivity::publicationItem)
-            .toList();
-        if (pubItems.isEmpty()) {
-            return new Page(Long.toString(project), baseItems);
+        int safeLimit = Math.max(1, Math.min(20, limit));
+        List<Item> combined = new ArrayList<>();
+        combined.addAll(queryFileUploadItems(recipient, project, safeLimit));
+        combined.addAll(queryFileTaskItems(recipient, project, safeLimit));
+        return new Page(Long.toString(project), sortAndLimit(combined, safeLimit));
+    }
+
+    private List<Item> queryFileUploadItems(long recipient, long project, int limit) {
+        try {
+            Timestamp cutoff = Timestamp.from(Instant.now().minus(Duration.ofHours(24)));
+            var params = new MapSqlParameterSource("recipient", recipient)
+                .addValue("project", project)
+                .addValue("recentCutoff", cutoff)
+                .addValue("limit", limit);
+            return jdbc.query(LIST_FILE_UPLOADS, params, (rs, n) -> fileUploadItem(
+                rs.getString("session_id"),
+                rs.getString("session_status"),
+                rs.getInt("entry_ordinal"),
+                rs.getString("original_name"),
+                rs.getString("entry_state"),
+                rs.getInt("part_count"),
+                rs.getInt("stored_parts"),
+                rs.getString("failure_message"),
+                rs.getTimestamp("activity_at")
+            ));
+        } catch (DataAccessException ignored) {
+            return List.of();
         }
-        List<Item> sortedPubs = new ArrayList<>(pubItems);
-        sortedPubs.sort(Comparator
-            .comparing((Item it) -> "QUEUED".equals(it.status()) || "RUNNING".equals(it.status())).reversed()
-            .thenComparing(Item::updatedAt, Comparator.reverseOrder()));
-        return new Page(Long.toString(project), List.copyOf(sortedPubs.subList(0, Math.min(safeLimit, sortedPubs.size()))));
+    }
+
+    private List<Item> queryFileTaskItems(long recipient, long project, int limit) {
+        try {
+            Timestamp cutoff = Timestamp.from(Instant.now().minus(Duration.ofHours(24)));
+            var params = new MapSqlParameterSource("recipient", recipient)
+                .addValue("project", project)
+                .addValue("recentCutoff", cutoff)
+                .addValue("limit", limit);
+            return jdbc.query(LIST_FILE_TASKS, params, (rs, n) -> fileTaskItem(
+                rs.getString("task_uuid"),
+                rs.getString("task_type"),
+                rs.getString("action_code"),
+                rs.getString("target_name"),
+                rs.getString("state"),
+                rs.getLong("progress_current"),
+                rs.getLong("progress_total"),
+                rs.getString("failure_message"),
+                rs.getTimestamp("activity_at")
+            ));
+        } catch (DataAccessException ignored) {
+            return List.of();
+        }
+    }
+
+    private static List<Item> sortAndLimit(List<Item> items, int limit) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        List<Item> sorted = new ArrayList<>(items);
+        sorted.sort(Comparator
+            .comparing((Item it) -> isActiveStatus(it.status())).reversed()
+            .thenComparing(it -> parseInstantSafe(it.updatedAt()), Comparator.reverseOrder())
+            .thenComparing(Item::id, Comparator.reverseOrder()));
+        return List.copyOf(sorted.subList(0, Math.min(limit, sorted.size())));
+    }
+
+    private static boolean isActiveStatus(String status) {
+        return "QUEUED".equals(status) || "RUNNING".equals(status);
+    }
+
+    private static Instant parseInstantSafe(String iso) {
+        if (iso == null || iso.isBlank()) {
+            return Instant.EPOCH;
+        }
+        try {
+            return Instant.parse(iso);
+        } catch (RuntimeException ignored) {
+            return Instant.EPOCH;
+        }
+    }
+
+    static Item fileUploadItem(
+        String sessionId,
+        String sessionStatus,
+        int entryOrdinal,
+        String originalName,
+        String entryState,
+        int partCount,
+        int storedParts,
+        String failureMessage,
+        Timestamp activityAt
+    ) {
+        String fileName = truncate(
+            originalName != null && !originalName.isBlank() ? originalName.trim() : "未命名文件",
+            240
+        );
+        String effectiveState = ("CANCELLED".equals(sessionStatus) || "EXPIRED".equals(sessionStatus))
+            && !"AVAILABLE".equals(entryState) && !"SKIPPED".equals(entryState)
+            ? sessionStatus
+            : entryState;
+        String status = switch (effectiveState) {
+            case "PREPARED", "WAITING_FOR_CONFLICT" -> "QUEUED";
+            case "UPLOADING", "RETRYING", "VERIFYING", "SCANNING", "COMMITTING" -> "RUNNING";
+            case "AVAILABLE", "SKIPPED" -> "READY";
+            case "FAILED" -> "FAILED";
+            default -> "CANCELLED";
+        };
+        Integer progress = switch (status) {
+            case "READY" -> 100;
+            case "RUNNING" -> {
+                if ("VERIFYING".equals(effectiveState) || "SCANNING".equals(effectiveState) || "COMMITTING".equals(effectiveState)) {
+                    yield 99;
+                }
+                int ratio = partCount > 0 ? Math.min(98, Math.max(0, (int) ((storedParts * 100L) / partCount))) : 0;
+                yield ratio;
+            }
+            default -> null;
+        };
+        String stageSuffix = switch (effectiveState) {
+            case "PREPARED" -> "等待上传";
+            case "WAITING_FOR_CONFLICT" -> "等待确认同名冲突";
+            case "UPLOADING", "RETRYING" -> "文件上传中";
+            case "VERIFYING", "SCANNING", "COMMITTING" -> "上传校验入库中";
+            case "AVAILABLE" -> "文件已入库";
+            case "SKIPPED" -> "已跳过同名文件";
+            case "FAILED" -> "文件上传失败";
+            case "EXPIRED" -> "上传会话已过期";
+            default -> "文件上传已取消";
+        };
+        String title = truncate(fileName + "（" + stageSuffix + "）", 512);
+        String message = switch (effectiveState) {
+            case "UPLOADING", "RETRYING" -> partCount > 0
+                ? String.format("已接收 %d / %d 个分片", Math.min(storedParts, partCount), partCount)
+                : "正在上传文件分片";
+            case "FAILED" -> truncate(
+                failureMessage != null && !failureMessage.isBlank() ? failureMessage.trim() : "上传未完成，请在文件页重试。",
+                1024
+            );
+            default -> title;
+        };
+        Instant when = activityAt == null ? Instant.EPOCH : activityAt.toInstant();
+        return new Item("fup_" + sessionId + ":" + entryOrdinal, status, title, message, when.toString(), progress);
+    }
+
+    static Item fileTaskItem(
+        String taskUuid,
+        String taskType,
+        String actionCode,
+        String targetName,
+        String state,
+        long progressCurrent,
+        long progressTotal,
+        String failureMessage,
+        Timestamp activityAt
+    ) {
+        String status = switch (state) {
+            case "PENDING" -> "QUEUED";
+            case "RUNNING" -> "RUNNING";
+            case "SUCCEEDED" -> "READY";
+            case "FAILED" -> "FAILED";
+            default -> "CANCELLED";
+        };
+        Integer progress = switch (status) {
+            case "READY" -> 100;
+            case "RUNNING" -> progressTotal > 0
+                ? Math.min(99, Math.max(0, (int) ((progressCurrent * 100L) / progressTotal)))
+                : 0;
+            default -> null;
+        };
+        String taskLabel = switch (taskType == null ? "" : taskType) {
+            case "ZIP" -> "打包下载";
+            case "DIRECTORY_COPY" -> "目录复制";
+            case "BATCH" -> switch (actionCode == null ? "" : actionCode) {
+                case "COPY" -> "批量复制";
+                case "MOVE" -> "批量移动";
+                case "TRASH" -> "批量移入回收站";
+                case "RESTORE" -> "批量还原";
+                default -> "批量文件处理";
+            };
+            default -> "文件后台任务";
+        };
+        String target = targetName != null && !targetName.isBlank() ? "：" + targetName.trim() : "";
+        String stateLabel = switch (status) {
+            case "QUEUED" -> "排队中";
+            case "RUNNING" -> "处理中";
+            case "READY" -> "已完成";
+            case "FAILED" -> "失败";
+            default -> "已取消";
+        };
+        String title = truncate(taskLabel + target + "（" + stateLabel + "）", 512);
+        String message = "FAILED".equals(status) && failureMessage != null && !failureMessage.isBlank()
+            ? truncate(failureMessage.trim(), 1024)
+            : title;
+        Instant when = activityAt == null ? Instant.EPOCH : activityAt.toInstant();
+        return new Item("ftask_" + taskUuid, status, title, message, when.toString(), progress);
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
+    }
+
+    private record BimJobRow(Long jobId, Item item) {
     }
 
     static Item publicationItem(PublicationRecord pub) {

@@ -10,15 +10,19 @@ import * as activity from '../../api/ifc-activity';
 import * as auth from '../../lib/collaboration-auth-epoch';
 import * as roles from '../../lib/project-roles';
 import { projectWorkspaceLifecycleStore as lifecycle } from '../../stores/useProjectWorkspaceLifecycleStore';
+import * as sizes from '../files/file-list';
+import * as transferPresentation from '../files/transfer-ui/transfer-center-presentation';
 import * as feed from './ifc-activity-feed';
 
 // Render the real Vue SFC templates/lifecycle into a small in-memory host. No browser or service.
 class Element extends EventTarget {
   props: Record<string, unknown> = {};
+  readonly style = { display: '' };
   children: Element[] = [];
   parent: Element | null = null;
   constructor(readonly tag: string, public text = '') { super(); vue.markRaw(this); }
   get content(): string { return this.text + this.children.map(n => n.content).join(''); }
+  contains(item: Element): boolean { return this === item || this.children.some(child => child.contains(item)); }
   focus() {}
   nodes(): Element[] { return [this, ...this.children.flatMap(n => n.nodes())]; }
 }
@@ -57,11 +61,19 @@ function sfc(path: string, deps: Record<string, unknown> = {}): vue.Component {
 }
 
 test('mounted project top bar preserves queue progress, both outcomes, and file notices across pages without leaking projects', async (t) => {
+  const icon = { default: { render: () => null } };
   const menus = sfc('../files/FileActivityMenus.vue', {
-    '@/api/file-notifications': notifications, './FileManagerIcon.vue': { default: sfc('../files/FileManagerIcon.vue') }
+    '@/api/file-notifications': notifications, './FileManagerIcon.vue': icon
+  });
+  const center = sfc('../files/transfer-ui/TransferCenter.vue', {
+    '../FileManagerIcon.vue': icon, '../file-list': sizes, './transfer-center-presentation': transferPresentation
   });
   const component = sfc('./WorkspaceIfcActivity.vue', {
-    '@/api/ifc-activity': activity, '@/components/files/FileActivityMenus.vue': { default: menus },
+    '@/api/ifc-activity': activity,
+    '@/components/files/FileActivityMenus.vue': { default: menus },
+    '@/components/files/project-transfer-scope': { useProjectTransfers: () => null },
+    '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
+    '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
     '@/lib/collaboration-auth-epoch': auth, '@/lib/project-roles': roles,
     '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle }, './ifc-activity-feed': feed
   });
@@ -165,4 +177,115 @@ test('mounted project top bar preserves queue progress, both outcomes, and file 
   assert.equal(badge('有新的轻量化结果'), false);
   assert.ok(requests.includes('/api/collaboration/projects/972/bim-lw/activity?limit=20'));
   assert.deepEqual(unexpected, []);
+});
+
+test('unified top-bar queue combines local file transfers with server tasks, deduplicates active upload session, and supports reconfirm', async (t) => {
+  const icon = { default: { render: () => null } };
+  const menus = sfc('../files/FileActivityMenus.vue', {
+    '@/api/file-notifications': notifications, './FileManagerIcon.vue': icon
+  });
+  const center = sfc('../files/transfer-ui/TransferCenter.vue', {
+    '../FileManagerIcon.vue': icon, '../file-list': sizes, './transfer-center-presentation': transferPresentation
+  });
+  const reconfirmCalls: unknown[] = [];
+  const uploadsState = vue.shallowReactive({
+    activeSessionId: 'sess-local-1',
+    items: [
+      {
+        id: 'item-local-1', batchId: 'batch-1', name: 'local-upload.ifc', state: 'TARGET_REQUIRES_CONFIRMATION',
+        progress: 0, errorMessage: '请确认目录并继续', sizeBytes: 1024, relativePath: '',
+        canRetry: false, entryOrdinal: null, targetDirectoryId: 'dir-1'
+      }
+    ]
+  });
+  const workspaceSession = vue.ref({
+    projectId: 844, projectName: '测试项目', roleCode: 'PROJECT_OWNER',
+    roleName: '项目负责人', targetPath: '/p/844/files', expiresAt: '2099-01-01T00:00:00Z'
+  });
+  const transferScope = {
+    authority: { workspaceSession },
+    transfers: vue.shallowRef({
+      uploads: Object.assign(uploadsState, {
+        reconfirm: (...args: unknown[]) => { reconfirmCalls.push(args); return true; },
+        retry: () => {},
+        discard: () => {},
+        resolveConflict: () => {}
+      }),
+      downloads: { rows: [] }
+    }),
+    directoryBinding: vue.shallowRef({ directory: { id: 'dir-1', rowVersion: 7 }, locateDirectory: () => {} })
+  };
+  const component = sfc('./WorkspaceIfcActivity.vue', {
+    '@/api/ifc-activity': activity,
+    '@/components/files/FileActivityMenus.vue': { default: menus },
+    '@/components/files/project-transfer-scope': { useProjectTransfers: () => transferScope },
+    '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
+    '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
+    '@/lib/collaboration-auth-epoch': auth, '@/lib/project-roles': roles,
+    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle }, './ifc-activity-feed': feed
+  });
+
+  const root = new Element('root');
+  const globals = new Map<string, PropertyDescriptor | undefined>();
+  function install(name: string, value: unknown) {
+    globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  const win = Object.assign(new EventTarget(), {
+    setTimeout: () => 1,
+    clearTimeout: () => {}
+  });
+  let app: vue.App<Element> | undefined;
+  let generation = 0;
+  t.after(() => {
+    app?.unmount(); lifecycle.release(generation); auth.advanceCollaborationAuthEpoch();
+    for (const [name, prior] of globals) {
+      if (prior) Object.defineProperty(globalThis, name, prior); else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  install('Node', Element);
+  install('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+  install('window', win);
+  const now = '2026-12-16T10:00:00Z';
+  install('fetch', (async (input: string) => {
+    if (String(input).includes('bim-lw/activity')) {
+      return Response.json({
+        code: 'OK',
+        message: '',
+        data: {
+          projectId: '844',
+          items: [
+            { id: 'fup_sess-local-1:1', status: 'RUNNING', title: 'local-upload.ifc（文件上传中）', message: 'dup', updatedAt: now, progressPercent: 50 },
+            { id: 'tpub_pub1', status: 'QUEUED', title: 'temp.ifc（等待轻量化）', message: '排队中', updatedAt: now, progressPercent: null }
+          ]
+        }
+      });
+    }
+    if (String(input).includes('unread-count')) return Response.json({ code: 'OK', message: '', data: { unreadCount: 0 } });
+    return Response.json({ code: 'OK', message: '', data: { items: [], unreadCount: 0 } });
+  }) as typeof fetch);
+
+  generation = lifecycle.begin();
+  const permissions = ['FILE:VIEW:PROJECT', 'BIM:VIEW:PROJECT'];
+  lifecycle.publish(generation, workspaceSession.value, { ...workspaceSession.value, permissions });
+  app = renderer.createApp(component, { projectId: 844, permissions });
+  app.mount(root);
+  await setImmediate();
+  await vue.nextTick();
+
+  // Badge counts 1 local pending upload + 1 non-duplicate server task = 2
+  assert.ok(root.nodes().some(n => n.props['aria-label'] === '2 个待处理'));
+  const queueButton = root.nodes().find(n => n.tag === 'button' && n.content.startsWith('队列'));
+  assert.ok(queueButton);
+  (queueButton.props.onClick as () => void)();
+  await vue.nextTick();
+
+  assert.match(root.content, /local-upload\.ifc/);
+  assert.match(root.content, /temp\.ifc（等待轻量化）/);
+  assert.doesNotMatch(root.content, /dup/, 'active local session is deduplicated from server active list');
+
+  const reconfirmBtn = root.nodes().find(n => n.tag === 'button' && n.content.trim() === '确认目录并继续');
+  assert.ok(reconfirmBtn);
+  (reconfirmBtn.props.onClick as () => void)();
+  assert.equal(reconfirmCalls.length, 1);
 });

@@ -96,9 +96,7 @@
     @preview-version="previewVersion"
     @download-version="downloadVersion"
     @switch-version="switchVersion"
-  >
-    <template #transfers><ProjectTransferControls activity-menus :directory="transferUploadDirectory" @locate-directory="locateTransferDirectory" /></template>
-  </FileManagerWorkspace>
+  />
 
   <FileCommandDialog
     v-if="commandAction"
@@ -251,7 +249,6 @@ import { isControlledPreviewSupported } from './file-list';
 import { takeFileModelPreviewReturnState } from './file-model-preview-return-state';
 import { UnifiedFileChangePoller } from './file-change-poller';
 import FileManagerWorkspace from './FileManagerWorkspace.vue';
-import ProjectTransferControls from './ProjectTransferControls.vue';
 import { useProjectTransfers } from './project-transfer-scope';
 import { browserDownloadDecision, handoffFileDownload, ProjectDownloadQueue } from './transfer-download';
 import FileLongTaskDrawer from './FileLongTaskDrawer.vue';
@@ -273,6 +270,7 @@ import {
   readUploadRecoveryReceipt,
   clearUploadRecoveryReceipt
 } from './upload/file-upload-recovery';
+import { isExpiredOrCancelledUploadSession } from './upload/project-transfer-receipt';
 import { uploadRecoveryPanelRecord } from '@/lib/upload-recovery-navigation';
 import { UnifiedFileUploadController } from './upload/file-upload-controller';
 import { TemporaryModelUploadPolicy } from './upload/temporary-model-upload-policy';
@@ -436,6 +434,11 @@ const transferUploadDirectory = computed(() => {
   return canUpload.value && access.identity.directoryId && typeof access.rowVersion === 'number'
     ? { id: access.identity.directoryId, rowVersion: access.rowVersion } : null;
 });
+watch(transferUploadDirectory, (directory) => {
+  if (transferScope?.directoryBinding) {
+    transferScope.directoryBinding.value = { directory, locateDirectory: locateTransferDirectory };
+  }
+}, { immediate: true });
 const lastConfirmedUpload = computed(() => scopedTransfers.value?.uploads.notices.filter(notice => notice.available > 0).at(-1)?.id ?? null);
 watch(lastConfirmedUpload, (value) => {
   if (value && !controller.loading) run(() => controller.refreshAll());
@@ -558,6 +561,7 @@ onBeforeUnmount(() => {
   detailRequestGate.invalidate();
   controller.invalidate();
   stopFileChangePolling();
+  if (transferScope?.directoryBinding) transferScope.directoryBinding.value = null;
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('collab:ifc-queue-changed', onTemporaryQueueChanged);
   uploadController.reset();
@@ -1770,8 +1774,15 @@ async function loadOriginalUpload(sessionId: string): Promise<void> {
   try {
     const session = await commandPort.readUpload(workspace, sessionId);
     if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    if (isExpiredOrCancelledUploadSession(session)) {
+      clearRecoveryReceipt(workspace.projectId, sessionId);
+      resetUploadRecovery();
+      await controller.refreshAll();
+      return;
+    }
     const view = uploadRecoveryPanelRecord(session, workspace.projectId, sessionId);
     if (!view.ok) {
+      clearRecoveryReceipt(workspace.projectId, sessionId);
       recoveryError.value = view.message;
       return;
     }
@@ -1787,6 +1798,11 @@ async function loadOriginalUpload(sessionId: string): Promise<void> {
     }
   } catch (error) {
     if (!active || generation !== recoveryGeneration || workspace !== props.workspace) return;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
+      clearRecoveryReceipt(workspace.projectId, sessionId);
+      resetUploadRecovery();
+      return;
+    }
     recoveryError.value = friendlyCollaborationError(error);
     if (isWorkspaceSessionInvalid(error)) emit('sessionInvalid', recoveryError.value);
   } finally {

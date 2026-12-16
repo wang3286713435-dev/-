@@ -9,9 +9,15 @@ export type ProjectTransfers = {
   downloads: ProjectDownloadQueue;
 };
 
+export type ProjectTransferDirectoryBinding = {
+  directory: { id: string; rowVersion: number } | null;
+  locateDirectory: (directoryId: string) => void;
+};
+
 export const projectTransferKey: InjectionKey<{
   authority: ReturnType<typeof useProjectWorkspace>;
   transfers: ShallowRef<ProjectTransfers | null>;
+  directoryBinding?: ShallowRef<ProjectTransferDirectoryBinding | null>;
 }> = Symbol('collab-project-file-transfers');
 
 export function useProjectTransfers() {

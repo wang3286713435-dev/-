@@ -52,6 +52,7 @@ function createLobbyHarness(input: {
   runInNewContext(`${compiled}\nglobalThis.__lobby = {
     loadProjects, enterProject, logout,
     canCreateWorkspace: typeof canCreateWorkspace === 'undefined' ? undefined : canCreateWorkspace,
+    capabilityWarning: typeof capabilityWarning === 'undefined' ? undefined : capabilityWarning,
     identityLabel: typeof identityLabel === 'undefined' ? undefined : identityLabel,
     openTemporaryCreation: typeof openTemporaryCreation === 'undefined' ? undefined : openTemporaryCreation,
     submitTemporaryWorkspace: typeof submitTemporaryWorkspace === 'undefined' ? undefined : submitTemporaryWorkspace,
@@ -63,7 +64,7 @@ function createLobbyHarness(input: {
   };`, context);
   const page = context.__lobby as {
     loadProjects(): Promise<void>; enterProject(id: number): Promise<void>; logout(): Promise<void>;
-    canCreateWorkspace?: { value: boolean }; identityLabel?: { value: string };
+    canCreateWorkspace?: { value: boolean }; capabilityWarning?: { value: string }; identityLabel?: { value: string };
     openTemporaryCreation?: () => void; createState?: { isOpen: boolean; busy: boolean };
     submitTemporaryWorkspace?: (name: string) => Promise<void>;
     membersTarget?: { value: { projectId: number; name: string } | null };
@@ -195,6 +196,31 @@ test('employees, disabled administrator capability and capability failure never 
     assert.equal(harness.page.projects.value.length, 1);
     if (capabilities.ok && capabilities.value.identity === 'SUPER_ADMIN') assert.equal(harness.page.identityLabel?.value, '管理员');
   }
+});
+
+test('lobby capabilities retries once on recoverable failure and exposes a clear warning if still unavailable', async () => {
+  let calls = 0;
+  const recoverable = createLobbyHarness({
+    capabilities: { ok: false, error: { code: 'UNAVAILABLE', message: '暂不可用', recoverable: true } }
+  });
+  recoverable.api.capabilities = async () => {
+    calls += 1;
+    if (calls === 1) return { ok: false, error: { code: 'UNAVAILABLE', message: '暂不可用', recoverable: true } };
+    return { ok: true, value: { identity: 'SUPER_ADMIN', canCreateTemporaryWorkspace: true, modelUploadFormats: ['IFC'] } };
+  };
+  await recoverable.page.loadProjects();
+  assert.equal(calls, 2);
+  assert.equal(recoverable.page.pageState.value, 'ready');
+  assert.equal(recoverable.page.canCreateWorkspace?.value, true);
+  assert.equal(recoverable.page.capabilityWarning?.value, '');
+
+  const failed = createLobbyHarness({
+    capabilities: { ok: false, error: { code: 'UNAVAILABLE', message: '暂不可用', recoverable: true } }
+  });
+  await failed.page.loadProjects();
+  assert.equal(failed.page.pageState.value, 'ready');
+  assert.equal(failed.page.canCreateWorkspace?.value, false);
+  assert.match(failed.page.capabilityWarning?.value ?? '', /暂时无法确认/);
 });
 
 test('lobby creation stays busy through fresh entry before saving public context and navigating', async () => {

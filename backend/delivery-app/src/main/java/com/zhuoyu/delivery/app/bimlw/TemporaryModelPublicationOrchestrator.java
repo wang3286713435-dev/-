@@ -465,12 +465,30 @@ public class TemporaryModelPublicationOrchestrator {
                 "COS 上传完成，正在校验 Viewer 版本…"
             );
         } catch (BusinessException exception) {
+            if (properties.isFallbackToLocalOnCosFailure()) {
+                LOG.warn("TEMP_MODEL_COS_FALLBACK_LOCAL handle={} code={}",
+                    record.publicationHandle(), exception.getCode());
+                store.markCosUploaded(
+                    record.id(), record.rowVersion(), null, null, clock.instant(),
+                    "COS 通道暂不可用，已切换内网高速直连通道，正在校验 Viewer 版本…"
+                );
+                return;
+            }
             store.markFailed(
                 record.id(), record.rowVersion(),
                 exception.getCode() != null ? exception.getCode() : "COS_UPLOAD_FAILED",
                 exception.getMessage()
             );
         } catch (RuntimeException exception) {
+            if (properties.isFallbackToLocalOnCosFailure()) {
+                LOG.warn("TEMP_MODEL_COS_FALLBACK_LOCAL handle={} err={}",
+                    record.publicationHandle(), exception.getClass().getSimpleName());
+                store.markCosUploaded(
+                    record.id(), record.rowVersion(), null, null, clock.instant(),
+                    "COS 通道暂不可用，已切换内网高速直连通道，正在校验 Viewer 版本…"
+                );
+                return;
+            }
             store.markFailed(
                 record.id(), record.rowVersion(),
                 "COS_UPLOAD_FAILED",
@@ -515,7 +533,9 @@ public class TemporaryModelPublicationOrchestrator {
                 cleanupAfter,
                 record.generateQr(),
                 record.expiryDays(),
-                "已完成轻量化、COS 上传与 Viewer 版本校验，可预览"
+                record.hasCosArtifacts()
+                    ? "已完成轻量化、COS 上传与 Viewer 版本校验，可预览"
+                    : "已完成轻量化与内网高速发布校验，可预览"
             );
             audit.record(record.projectId(), AUDIT_MODULE, "temp_publish.published", "TEMP_PUBLICATION",
                 record.publicationHandle(), record.createdBy(),

@@ -248,6 +248,35 @@ class TemporaryModelPublicationOrchestratorTest {
         verify(store).markCosCleaned(dueCleanup.id(), dueCleanup.rowVersion(), NOW);
     }
 
+    @Test
+    void advanceSingleFallsBackToLocalMinioWhenCosFailsAndFallbackEnabled() {
+        PublicationRecord uploading = record(PublicationStage.UPLOADING_COS, 91L, DIGEST, null, null);
+        when(cosPublisher.publish(505L, 91L, DIGEST)).thenThrow(new RuntimeException("cos unreachable"));
+
+        orchestrator.advanceSingle(uploading);
+
+        verify(store).markCosUploaded(
+            eq(uploading.id()), eq(uploading.rowVersion()),
+            eq(null), eq(null), eq(NOW),
+            org.mockito.ArgumentMatchers.contains("内网高速直连通道")
+        );
+    }
+
+    @Test
+    void advanceSingleMarksFailedWhenCosFailsAndFallbackDisabled() {
+        properties.setFallbackToLocalOnCosFailure(false);
+        PublicationRecord uploading = record(PublicationStage.UPLOADING_COS, 91L, DIGEST, null, null);
+        when(cosPublisher.publish(505L, 91L, DIGEST)).thenThrow(new RuntimeException("cos unreachable"));
+
+        orchestrator.advanceSingle(uploading);
+
+        verify(store).markFailed(
+            eq(uploading.id()), eq(uploading.rowVersion()),
+            eq("COS_UPLOAD_FAILED"),
+            org.mockito.ArgumentMatchers.contains("上传 COS 失败")
+        );
+    }
+
     private static PublicationRecord record(
         PublicationStage stage,
         Long artifactSetId,

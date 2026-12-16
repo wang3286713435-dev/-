@@ -26,6 +26,7 @@ class CollaborationModelActivityControllerTest {
     private static final String PATH = "/api/collaboration/projects/842/bim-lw/activity";
     private static final Instant NOW = Instant.parse("2026-11-26T06:00:00Z");
     private static final ProjectPermission BIM = new ProjectPermission("BIM", "VIEW", DataScope.PROJECT);
+    private static final ProjectPermission FILE = new ProjectPermission("FILE", "VIEW", DataScope.PROJECT);
     private final BoundWorkspaceIdentityProvider identity = mock(BoundWorkspaceIdentityProvider.class);
     private final WorkspaceAccessService access = mock(WorkspaceAccessService.class);
     private final CollaborationModelActivityGateway activities = mock(CollaborationModelActivityGateway.class);
@@ -53,5 +54,25 @@ class CollaborationModelActivityControllerTest {
             .andExpect(jsonPath("$.data.items[0].updatedAt").value("2026-11-26T06:00:00Z"))
             .andExpect(jsonPath("$.data.items[0].progressPercent").value(org.hamcrest.Matchers.nullValue()));
         verify(activities).list(81L, 842L, 20);
+    }
+
+    @Test
+    void fileOnlyMemberFallsBackToFileQueueFeed() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new CollaborationModelActivityController(identity, access, activities))
+            .setControllerAdvice(new GlobalExceptionHandler()).build();
+        when(identity.current()).thenReturn(Optional.of(new BoundWorkspaceIdentityProvider.Identity("root", 81L, 2L)));
+        when(access.requireBoundAccess("root", 81L, 2L, 842L, BIM))
+            .thenThrow(new com.zhuoyu.delivery.shared.exception.BusinessException(
+                "CORE_PROJECT_PERMISSION_FORBIDDEN", "Forbidden", org.springframework.http.HttpStatus.FORBIDDEN));
+        when(access.requireBoundAccess("root", 81L, 2L, 842L, FILE))
+            .thenReturn(new WorkspaceAccessContext(9L, 81L, 842L, 11L, MemberType.INTERNAL, 2L, NOW));
+        when(activities.listFileQueue(81L, 842L, 20)).thenReturn(new CollaborationModelActivityGateway.Page("842",
+            List.of(new CollaborationModelActivityGateway.Item("fup_s1:1", "RUNNING", "model.ifc（文件上传中）", "已接收 1 / 2 个分片", NOW.toString(), 50))));
+
+        mvc.perform(get(PATH))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items[0].id").value("fup_s1:1"))
+            .andExpect(jsonPath("$.data.items[0].status").value("RUNNING"));
+        verify(activities).listFileQueue(81L, 842L, 20);
     }
 }

@@ -8,18 +8,20 @@ import { createUnifiedFileBrowserReadPort, issueCollaborationFileDownloadDecisio
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { validateFileBrowserPage } from '@/api/file-manager-read';
 import { normalizeFileBrowserQuery } from '@/components/files/file-browser-state';
-import { projectTransferKey, type ProjectTransfers } from '@/components/files/project-transfer-scope';
+import { projectTransferKey, type ProjectTransferDirectoryBinding, type ProjectTransfers } from '@/components/files/project-transfer-scope';
 import { browserDownloadDecision, handoffFileDownload, ProjectDownloadQueue } from '@/components/files/transfer-download';
 import { ProjectUploadQueue, selectDropVersionTarget } from '@/components/files/upload/project-upload-queue';
 import { clearUploadRecoveryReceipt, createUploadRecoveryReceipt, readUploadRecoveryReceipt, saveUploadRecoveryReceipt } from '@/components/files/upload/file-upload-recovery';
-import { isTerminalUploadReceipt } from '@/components/files/upload/project-transfer-receipt';
+import { isExpiredOrCancelledUploadSession, isTerminalUploadReceipt } from '@/components/files/upload/project-transfer-receipt';
+import { ApiError } from '@/lib/api';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
 import { hasProjectPermission } from '@/lib/project-roles';
 
 const authority = useProjectWorkspace();
 const transfers = shallowRef<ProjectTransfers | null>(null);
+const directoryBinding = shallowRef<ProjectTransferDirectoryBinding | null>(null);
 const revalidatedQueueGeneration = ref(0);
-provide(projectTransferKey, { authority, transfers });
+provide(projectTransferKey, { authority, transfers, directoryBinding });
 
 watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.value : null,
   revalidatedQueueGeneration.value] as const, ([workspace], _, onCleanup) => {
@@ -84,7 +86,33 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
       if (!isCurrent() || draft.workspace !== workspace) return null;
       const storage = recoveryStorage();
       const existingReceipt = storage && readUploadRecoveryReceipt(storage, workspace.projectId);
-      if (existingReceipt) throw new Error('该项目还有可以恢复的上传，请先处理原上传。');
+      if (existingReceipt) {
+        if (draft.clearExistingRecovery === true) {
+          clearUploadRecoveryReceipt(storage, workspace.projectId);
+          if (ownedReceipt === existingReceipt.sessionId) ownedReceipt = null;
+        } else {
+          let staleOrTerminal = false;
+          try {
+            const existingSession = await authority.withWorkspaceOperation(() =>
+              port.readUpload(workspace, existingReceipt.sessionId)
+            );
+            staleOrTerminal = isTerminalUploadReceipt(existingSession, existingReceipt)
+              || isExpiredOrCancelledUploadSession(existingSession);
+          } catch (error) {
+            if (isWorkspaceSessionInvalid(error)) throw error;
+            if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
+              staleOrTerminal = true;
+            }
+          }
+          if (!isCurrent() || draft.workspace !== workspace) return null;
+          if (staleOrTerminal) {
+            clearUploadRecoveryReceipt(storage, workspace.projectId);
+            if (ownedReceipt === existingReceipt.sessionId) ownedReceipt = null;
+          } else {
+            throw new Error('该项目还有可以恢复的上传，请点击「确认目录并继续」忽略旧记录并上传，或先在文件页恢复原上传。');
+          }
+        }
+      }
       const query = normalizeFileBrowserQuery({ projectId: workspace.projectId,
         directoryId: draft.browserDirectoryId === undefined ? draft.targetDirectoryId : draft.browserDirectoryId, pageSize: 25 });
       const page = validateFileBrowserPage(workspace, query,
@@ -143,6 +171,7 @@ function clearTransfers(): void {
   transfers.value?.uploads.dispose();
   transfers.value?.downloads.reset();
   transfers.value = null;
+  directoryBinding.value = null;
 }
 
 function recoveryStorage(): Storage | null {
