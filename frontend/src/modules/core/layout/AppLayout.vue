@@ -492,26 +492,16 @@ const primaryMenus = computed(() => {
     }))
   });
   if (admin) globalMenus.push(
+    { key: 'asset-object-storage', label: '接入与对象化', path: '/data-steward/file-service', icon: 'Box' },
+    { key: 'employees', label: '员工与项目成员', path: '/admin/employees', icon: 'User' },
     {
-      key: 'nas-storage', label: 'NAS 同步与存储', path: '/data-steward/file-service', icon: 'Box',
+      key: 'ops-center', label: '系统运维', path: '/data-steward/scans', icon: 'DataBoard',
       children: [
-        { key: 'asset-object-storage', label: '接入与对象化', path: '/data-steward/file-service', icon: 'Box' },
         { key: 'asset-scans', label: 'NAS 扫描巡检', path: '/data-steward/scans', icon: 'Search' },
-        { key: 'storage-diagnostics', label: '存储诊断', path: '/data-steward/storage-diagnostics', icon: 'Connection' }
-      ]
-    },
-    {
-      key: 'asset-governance', label: '数据治理与修复', path: '/data-steward/quality', icon: 'DataBoard',
-      children: [
+        { key: 'storage-diagnostics', label: '存储诊断', path: '/data-steward/storage-diagnostics', icon: 'Connection' },
         { key: 'asset-quality', label: '质量问题清单', path: '/data-steward/quality', icon: 'Warning' },
         { key: 'asset-nonstandard', label: '资料规范治理', path: '/data-steward/nonstandard-directories', icon: 'FolderOpened' },
         { key: 'single-file-read-repair', label: '文件读取修复', path: '/admin/file-read-repairs', icon: 'Tickets' }
-      ]
-    },
-    {
-      key: 'admin-center', label: '组织与权限', path: '/admin/employees', icon: 'User',
-      children: [
-        { key: 'employees', label: '员工与项目成员', path: '/admin/employees', icon: 'User' }
       ]
     }
   );

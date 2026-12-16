@@ -14,7 +14,6 @@
         </div>
         <div class="project-workbench-identity__status">
           <el-tag :type="projectPrimaryStatusTag" effect="plain">{{ projectPrimaryStatusLabel }}</el-tag>
-          <el-tag type="info" effect="plain">当前项目</el-tag>
         </div>
       </div>
       <div class="project-workbench-identity__actions">
@@ -38,8 +37,6 @@
         <el-button :icon="Refresh" @click="loadPage">刷新</el-button>
       </div>
     </header>
-
-    <ProjectFileIngestionStatus v-if="project && Number.isSafeInteger(projectId) && projectId > 0 && workspaceViewKey !== 'intake'" :project-id="projectId" compact />
 
     <nav ref="primaryTabsRef" class="project-primary-tabs" aria-label="项目内一级导航">
       <span ref="tabIndicatorRef" class="project-primary-tabs__pill" aria-hidden="true"></span>
@@ -85,7 +82,7 @@
           <div class="workspace-main-column">
             <section class="workspace-next-action">
               <div>
-                <span>今日建议 / 下一步行动</span>
+                <span>下一步建议</span>
                 <strong>{{ nextActionHeadline }}</strong>
                 <p v-if="nextActionHelper">{{ nextActionHelper }}</p>
               </div>
@@ -94,25 +91,10 @@
               </el-button>
             </section>
 
-            <div class="workspace-action-grid">
-              <WorkspaceCard
-                v-for="item in overviewActionCards"
-                :key="item.key"
-                interactive
-                density="compact"
-                @click="openWorkspaceTab(item)"
-              >
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <em>{{ item.helper }}</em>
-              </WorkspaceCard>
-            </div>
-
             <section v-loading="businessProfileLoading" class="workspace-panel project-business-panel">
               <div class="workspace-panel__header">
                 <div>
-                  <span>PROJECT PROFILE</span>
-                  <strong>项目属性 / 经营信息</strong>
+                  <strong>项目属性与经营摘要</strong>
                 </div>
                 <el-button v-if="canEditBusinessProfile" type="primary" text @click="openBusinessProfileDialog">编辑属性</el-button>
                 <el-button v-if="canViewBusinessFinancials" text @click="openAssetTab('contract')">合同与回款</el-button>
@@ -171,8 +153,7 @@
             <section class="workspace-panel">
               <div class="workspace-panel__header">
                 <div>
-                  <span>RECENT FILES</span>
-                  <strong>最近文件 / 最近处理记录</strong>
+                  <strong>最近处理记录</strong>
                 </div>
                 <el-button text @click="openAssetTab('files')">进入文件治理</el-button>
               </div>
@@ -988,9 +969,11 @@ const businessSummary = computed(() => {
     membersSummary: members
   };
 });
-const projectStageText = computed(() =>
-  project.value?.projectStage ?? '阶段待维护'
-);
+const projectStageText = computed(() => {
+  const raw = project.value?.projectStage?.trim();
+  if (!raw || raw.toUpperCase() === 'UNKNOWN') return '待设置';
+  return raw;
+});
 const projectPrimaryStatusLabel = computed(() =>
   onboardingStatusLabel(project.value?.onboardingStatus) || project.value?.assetStatus || '状态待维护'
 );
@@ -1726,7 +1709,7 @@ function onboardingStatusLabel(value: string | null | undefined) {
   const labels: Record<string, string> = {
     PATH_MAPPED: '已映射路径',
     ASSETS_REGISTERED: '资产已登记',
-    MASTERDATA_INITIALIZED: '主数据已初始化',
+    MASTERDATA_INITIALIZED: '已建档',
     GOVERNANCE_READY: '交付治理就绪'
   };
   return value ? (labels[value] ?? value) : '接入状态待维护';
@@ -2038,11 +2021,11 @@ function scanProgressValue(task: AssetScanTask) {
 
 .project-workbench-identity {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr) auto;
-  gap: 22px;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  gap: 20px;
   align-items: center;
   min-width: 0;
-  padding: 20px 22px;
+  padding: 18px 22px;
   border: 1px solid rgba(255, 255, 255, 0.84);
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.76);
@@ -2054,12 +2037,12 @@ function scanProgressValue(task: AssetScanTask) {
 .project-workbench-identity__cover {
   position: relative;
   min-width: 0;
-  height: 116px;
+  height: 86px;
   overflow: hidden;
-  border: 1px solid oklch(0.88 0.025 255);
-  border-radius: 10px;
-  background: oklch(0.96 0.016 255);
-  box-shadow: 0 10px 28px rgba(30, 58, 138, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
 }
 
 .project-workbench-identity__cover img {
@@ -2235,13 +2218,14 @@ function scanProgressValue(task: AssetScanTask) {
 
 .workspace-progress-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(420px, 0.9fr);
-  gap: 14px;
+  grid-template-columns: minmax(220px, 0.68fr) minmax(0, 1.32fr);
+  gap: 16px;
+  align-items: stretch;
   min-width: 0;
-  padding: 18px;
+  padding: 18px 20px;
   border: 1px solid rgba(255, 255, 255, 0.84);
   border-radius: 20px;
-  background: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.74);
   -webkit-backdrop-filter: saturate(185%) blur(24px);
   backdrop-filter: saturate(185%) blur(24px);
   box-shadow: var(--apple-glass-shadow);
@@ -2249,8 +2233,14 @@ function scanProgressValue(task: AssetScanTask) {
 
 .workspace-progress-summary__main {
   display: grid;
-  gap: 12px;
+  align-content: center;
+  gap: 10px;
   min-width: 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.035);
 }
 
 .workspace-progress-summary__title,
@@ -2263,7 +2253,7 @@ function scanProgressValue(task: AssetScanTask) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
 }
 
 .workspace-progress-summary__title > div {
@@ -2274,24 +2264,31 @@ function scanProgressValue(task: AssetScanTask) {
 
 .workspace-progress-summary__title span,
 .workspace-progress-summary__facts span {
-  color: var(--zy-muted);
-  font-size: var(--zy-fs-xs);
-  font-weight: var(--zy-fw-bold);
+  color: #6e6e73;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .workspace-progress-summary__title strong {
-  color: var(--zy-ink);
-  font-size: var(--zy-fs-lg);
-  line-height: 1.25;
+  color: #1d1d1f;
+  font-size: 26px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
 .workspace-progress-summary__title em {
-  color: var(--zy-blue-700);
-  font-family: var(--zy-font-mono);
-  font-size: 26px;
+  color: #6e6e73;
+  background: rgba(15, 23, 42, 0.045);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 11px;
   font-style: normal;
-  font-weight: var(--zy-fw-bold);
-  line-height: 1;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .workspace-progress-summary__steps {
@@ -2376,18 +2373,20 @@ function scanProgressValue(task: AssetScanTask) {
 
 .workspace-progress-summary__facts {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .workspace-progress-summary__facts article {
   display: grid;
-  gap: 5px;
+  align-content: center;
+  gap: 6px;
   min-width: 0;
-  padding: 11px 12px;
-  border: 1px solid oklch(0.9 0.02 255);
-  border-radius: 11px;
-  background: oklch(0.996 0.004 255 / 0.88);
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.035);
 }
 
 .workspace-progress-summary__facts strong,
@@ -2399,9 +2398,11 @@ function scanProgressValue(task: AssetScanTask) {
 }
 
 .workspace-progress-summary__facts strong {
-  color: var(--zy-ink);
-  font-size: 19px;
+  color: #1d1d1f;
+  font-size: 22px;
+  font-weight: 680;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
   line-height: 1.15;
 }
 
@@ -2512,8 +2513,9 @@ function scanProgressValue(task: AssetScanTask) {
 .workspace-delivery-layout,
 .workspace-bim-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
   gap: 18px;
+  align-items: start;
   min-width: 0;
 }
 
@@ -2523,10 +2525,12 @@ function scanProgressValue(task: AssetScanTask) {
 .workspace-file-inspector,
 .workspace-completion {
   min-width: 0;
-  border: 1px solid oklch(0.88 0.024 255);
-  border-radius: 12px;
-  background: oklch(0.998 0.003 255);
-  box-shadow: 0 10px 28px rgba(30, 64, 175, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
 }
 
 .workspace-next-action {
@@ -2534,9 +2538,9 @@ function scanProgressValue(task: AssetScanTask) {
   align-items: center;
   justify-content: space-between;
   gap: var(--zy-sp-4);
-  padding: 14px 18px;
-  background: oklch(0.965 0.03 255);
-  border-color: oklch(0.82 0.08 255);
+  padding: 16px 20px;
+  background: rgba(0, 113, 227, 0.065);
+  border: 1px solid rgba(0, 113, 227, 0.16);
 }
 
 .workspace-next-action > div,

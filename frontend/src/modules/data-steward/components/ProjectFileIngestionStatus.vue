@@ -127,7 +127,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.project-file-ingestion-status { min-width: 0; padding: 16px 0; color: var(--el-text-color-primary); }
+.project-file-ingestion-status {
+  min-width: 0;
+  padding: 20px 22px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  background: rgba(255, 255, 255, 0.76);
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
+  box-shadow: var(--apple-glass-shadow);
+  color: var(--el-text-color-primary);
+}
 .project-file-ingestion-status__header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .project-file-ingestion-status__header strong { font-size: 16px; }
 .project-file-ingestion-status p { margin: 8px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; color: var(--el-text-color-secondary); }
