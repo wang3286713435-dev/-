@@ -1,56 +1,50 @@
 import type { CollaborationIconName } from './CollaborationIcon.vue';
 
 export type WorkspaceNavigationItem = {
-  name: 'project-overview' | 'project-team' | 'project-messages' | 'project-files'
-    | 'project-models';
+  name: 'project-files' | 'project-models' | 'project-team' | 'project-messages';
   label: string;
   icon: CollaborationIconName;
-  permission: 'COLLAB:ENTER:PROJECT' | 'TEAM:VIEW:PROJECT' | 'CHAT:VIEW:PROJECT'
-    | 'FILE:VIEW:PROJECT' | 'BIM:VIEW:PROJECT';
+  permission: 'FILE:VIEW:PROJECT' | 'BIM:VIEW:PROJECT' | 'TEAM:VIEW:PROJECT' | 'CHAT:VIEW:PROJECT';
 };
 
 export type WorkspaceNavigationGroup = {
-  id: 'workspace' | 'delivery';
+  id: 'workspace';
   label: string;
   items: readonly WorkspaceNavigationItem[];
 };
 
+const BASE_NAVIGATION_ITEMS: readonly WorkspaceNavigationItem[] = [
+  {
+    name: 'project-files',
+    label: '文件管理',
+    icon: 'folder-open',
+    permission: 'FILE:VIEW:PROJECT'
+  },
+  {
+    name: 'project-models',
+    label: '轻量化模型',
+    icon: 'boxes',
+    permission: 'BIM:VIEW:PROJECT'
+  },
+  {
+    name: 'project-team',
+    label: '成员',
+    icon: 'users-round',
+    permission: 'TEAM:VIEW:PROJECT'
+  },
+  {
+    name: 'project-messages',
+    label: '消息',
+    icon: 'message-square',
+    permission: 'CHAT:VIEW:PROJECT'
+  }
+] as const;
+
 export const WORKSPACE_NAVIGATION_GROUPS: readonly WorkspaceNavigationGroup[] = [
   {
     id: 'workspace',
-    label: '项目工作台',
-    items: [
-      {
-        name: 'project-overview',
-        label: '概览',
-        icon: 'layout-dashboard',
-        permission: 'COLLAB:ENTER:PROJECT'
-      },
-      {
-        name: 'project-team',
-        label: '成员',
-        icon: 'users-round',
-        permission: 'TEAM:VIEW:PROJECT'
-      },
-      {
-        name: 'project-messages',
-        label: '消息',
-        icon: 'message-square',
-        permission: 'CHAT:VIEW:PROJECT'
-      }
-    ]
-  },
-  {
-    id: 'delivery',
-    label: '交付资料',
-    items: [
-      {
-        name: 'project-files',
-        label: '文件管理',
-        icon: 'folder-open',
-        permission: 'FILE:VIEW:PROJECT'
-      }
-    ]
+    label: '项目工作区',
+    items: BASE_NAVIGATION_ITEMS
   }
 ] as const;
 
@@ -59,18 +53,11 @@ export function visibleWorkspaceNavigation(
   bimLwV2ViewerEnabled = false
 ): WorkspaceNavigationGroup[] {
   const granted = new Set(permissions ?? []);
-  return WORKSPACE_NAVIGATION_GROUPS
-    .map((group) => ({
-      ...group,
-      items: [
-        ...group.items,
-        ...(group.id === 'delivery' && bimLwV2ViewerEnabled ? [{
-          name: 'project-models' as const,
-          label: '轻量化模型',
-          icon: 'boxes' as const,
-          permission: 'BIM:VIEW:PROJECT' as const
-        }] : [])
-      ].filter((item) => granted.has(item.permission))
-    }))
-    .filter((group) => group.items.length > 0);
+  const items = BASE_NAVIGATION_ITEMS.filter((item) => {
+    if (item.name === 'project-models' && !bimLwV2ViewerEnabled) return false;
+    return granted.has(item.permission);
+  });
+  return items.length > 0
+    ? [{ id: 'workspace', label: '项目工作区', items }]
+    : [];
 }

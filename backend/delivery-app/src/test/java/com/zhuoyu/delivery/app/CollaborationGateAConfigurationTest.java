@@ -21,39 +21,21 @@ class CollaborationGateAConfigurationTest {
             "legacy-workspace-header-enabled: ${DELIVERY_COLLABORATION_LEGACY_WORKSPACE_HEADER_ENABLED:false}"
         );
         assertThat(yaml).contains(
-            "external-members-enabled: ${DELIVERY_COLLABORATION_EXTERNAL_MEMBERS_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
-            "viewer-enabled: ${DELIVERY_COLLABORATION_VIEWER_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
-            "team-management-enabled: ${DELIVERY_COLLABORATION_TEAM_MANAGEMENT_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
-            "business-writes-enabled: ${DELIVERY_COLLABORATION_BUSINESS_WRITES_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
-            "model-mutations-enabled: ${DELIVERY_COLLABORATION_MODEL_MUTATIONS_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
             "asset-share-enabled: ${DELIVERY_COLLABORATION_ASSET_SHARE_ENABLED:false}"
-        );
-        assertThat(yaml).contains(
-            "    model-upload:\n"
-                + "      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_ENABLED:false}\n"
-        );
-        assertThat(yaml).contains(
-            "    model-upload-cleanup:\n"
-                + "      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_CLEANUP_ENABLED:false}\n"
-        );
-        assertThat(yaml).contains(
-            "    legacy-file-access:\n"
-                + "      enabled: ${DELIVERY_COLLABORATION_LEGACY_FILE_ACCESS_ENABLED:false}\n"
         );
         assertThat(yaml).contains(
             "    activation:\n"
                 + "      worker: ${DELIVERY_BIM_LW_ACTIVATION_WORKER:false}\n"
                 + "      retry: ${DELIVERY_BIM_LW_ACTIVATION_RETRY:false}\n"
         );
+        assertThat(yaml)
+            .doesNotContain("external-members-enabled")
+            .doesNotContain("viewer-enabled")
+            .doesNotContain("team-management-enabled")
+            .doesNotContain("business-writes-enabled")
+            .doesNotContain("model-mutations-enabled")
+            .doesNotContain("model-upload:")
+            .doesNotContain("model-upload-cleanup:")
+            .doesNotContain("legacy-file-access:");
     }
 }

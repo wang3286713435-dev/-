@@ -46,22 +46,3 @@ test('employee deep link issues only the path revision and drops the old launch 
   ctx.value.permissions=['BIM:VIEW:PROJECT']; workspace.value.expiresAt='2000-01-01T00:00:00Z'; await settle();
   assert.equal(calls.length,2); assert.equal(vm.opened.value,null);
 });
-
-test('both employee detail actions render a new-tab link to precisely the selected revision', async () => {
-  const router = createRouter({history:createMemoryHistory(),routes:[{path:'/p/:projectId/models/:modelId/viewer/:revisionId',
-    name:'project-model-shared-viewer',component:{}}]});
-  for (const path of ['./ProjectModelDetailView.vue','../components/models/CollaborationBimLwViewerPanel.vue']) {
-    const template = parse(readFileSync(new URL(path,import.meta.url),'utf8')).descriptor.template!.content;
-    const link = [...template.matchAll(/<RouterLink\b[\s\S]*?<\/RouterLink>/g)]
-      .map(m=>m[0]).find(part=>part.includes("name: 'project-model-shared-viewer'"));
-    assert.ok(link);
-    const selected = {status:'READY',revisionId:301,versionLabel:'V1',share:{publicUrl:'https://ignored.invalid/share'}};
-    const app = vue.createSSRApp({template:link,setup:()=>({projectId:951,modelId:123,selectedRevision:selected,selected,
-      canOpen:true,model:{modelName:'model'},timeline:{modelName:'model'}})});
-    app.use(router);
-    const html = await renderToString(app);
-    assert.match(html,/target="_blank"/);
-    assert.match(html,/rel="noopener noreferrer"/);
-    assert.match(html,/href="\/p\/951\/models\/123\/viewer\/301"/);
-  }
-});

@@ -9,11 +9,39 @@
         class="toolbar-command toolbar-command--primary"
         type="button"
         :disabled="!canUpload || loading"
-        @click="emit('upload')"
+        @click="openFilePicker"
       >
         <FileManagerIcon name="upload" />
         上传文件
       </button>
+      <button
+        class="toolbar-command"
+        type="button"
+        :disabled="!canUpload || loading"
+        @click="openFolderPicker"
+      >
+        <FileManagerIcon name="folder-open" />
+        上传文件夹
+      </button>
+      <input
+        ref="fileInputRef"
+        class="sr-only"
+        type="file"
+        multiple
+        tabindex="-1"
+        aria-hidden="true"
+        @change="onPickedFiles"
+      />
+      <input
+        ref="folderInputRef"
+        class="sr-only"
+        type="file"
+        multiple
+        webkitdirectory
+        tabindex="-1"
+        aria-hidden="true"
+        @change="onPickedFiles"
+      />
       <button
         class="toolbar-command"
         type="button"
@@ -22,15 +50,6 @@
       >
         <FileManagerIcon name="plus" />
         新建文件夹
-      </button>
-      <button
-        class="toolbar-command"
-        type="button"
-        :disabled="loading"
-        @click="emit('openTrash')"
-      >
-        <FileManagerIcon name="trash" />
-        回收站
       </button>
       <button
         class="toolbar-command"
@@ -45,9 +64,10 @@
         class="toolbar-command"
         type="button"
         :disabled="loading"
-        @click="emit('openTasks')"
+        @click="emit('openTrash')"
       >
-        后台任务<span v-if="taskCount">（{{ taskCount }}）</span>
+        <FileManagerIcon name="trash" />
+        回收站
       </button>
     </div>
 
@@ -114,7 +134,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 
 import FileManagerIcon from './FileManagerIcon.vue';
 
@@ -130,7 +150,6 @@ const props = defineProps<{
   canSelect: boolean;
   selectionMode: boolean;
   selectedCount: number;
-  taskCount: number;
 }>();
 
 const emit = defineEmits<{
@@ -141,11 +160,13 @@ const emit = defineEmits<{
   refresh: [];
   openDirectories: [];
   createDirectory: [];
-  upload: [];
+  uploadFiles: [files: File[]];
   openTrash: [];
   toggleSelection: [];
-  openTasks: [];
 }>();
+
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const folderInputRef = ref<HTMLInputElement | null>(null);
 
 const keywordModel = computed({
   get: () => props.keyword,
@@ -159,6 +180,25 @@ const pageSizeModel = computed({
   get: () => props.pageSize,
   set: (value: 25 | 50 | 100) => emit('update:pageSize', value)
 });
+
+function openFilePicker(): void {
+  if (!props.canUpload || props.loading) return;
+  fileInputRef.value?.click();
+}
+
+function openFolderPicker(): void {
+  if (!props.canUpload || props.loading) return;
+  folderInputRef.value?.click();
+}
+
+function onPickedFiles(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const picked = Array.from(input.files ?? []);
+  input.value = '';
+  if (picked.length > 0) {
+    emit('uploadFiles', picked);
+  }
+}
 
 function fileKindLabel(kind: string): string {
   const labels: Record<string, string> = {
@@ -183,9 +223,7 @@ function fileKindLabel(kind: string): string {
   padding: 12px;
 }
 
-.directory-drawer-button {
-  display: none;
-}
+.directory-drawer-button { display: none; }
 
 .toolbar-command-row {
   display: flex;
@@ -204,7 +242,7 @@ function fileKindLabel(kind: string): string {
   display: inline-flex;
   font-weight: 650;
   gap: 7px;
-  min-height: 44px;
+  min-height: 40px;
   padding: 0 13px;
 }
 
@@ -214,10 +252,7 @@ function fileKindLabel(kind: string): string {
   color: white;
 }
 
-.toolbar-command:disabled {
-  cursor: not-allowed;
-  opacity: .5;
-}
+.toolbar-command:disabled { cursor: not-allowed; opacity: .5; }
 
 .file-search-field {
   align-items: center;
@@ -226,7 +261,7 @@ function fileKindLabel(kind: string): string {
   border-radius: 8px;
   color: var(--zy-muted);
   display: flex;
-  min-height: 44px;
+  min-height: 40px;
   padding: 0 11px;
 }
 
@@ -242,7 +277,7 @@ function fileKindLabel(kind: string): string {
   flex: 1;
   min-width: 0;
   outline: 0;
-  padding: 9px 8px;
+  padding: 8px;
 }
 
 .file-search-field__scope {
@@ -252,28 +287,19 @@ function fileKindLabel(kind: string): string {
   flex: none;
   font-size: 11px;
   font-weight: 700;
-  padding: 4px 8px;
+  padding: 3px 8px;
 }
 
-.toolbar-field {
-  display: grid;
-  gap: 5px;
-}
-
+.toolbar-field { display: grid; gap: 5px; }
 .toolbar-field > span,
-.toolbar-result-summary label > span {
-  color: var(--zy-muted);
-  font-size: 11px;
-  font-weight: 650;
-}
-
+.toolbar-result-summary label > span { color: var(--zy-muted); font-size: 11px; font-weight: 650; }
 .toolbar-field select,
 .toolbar-result-summary select {
   background: var(--zy-surface);
   border: 1px solid var(--zy-line-strong);
   border-radius: 8px;
   color: var(--zy-ink);
-  min-height: 44px;
+  min-height: 38px;
   padding: 0 10px;
 }
 
@@ -284,7 +310,7 @@ function fileKindLabel(kind: string): string {
   border-radius: 8px;
   cursor: pointer;
   justify-content: center;
-  min-height: 44px;
+  min-height: 40px;
 }
 
 .toolbar-search-button {
@@ -296,9 +322,7 @@ function fileKindLabel(kind: string): string {
   padding: 0 16px;
 }
 
-.toolbar-search-button:hover:not(:disabled) {
-  background: var(--zy-blue-dark);
-}
+.toolbar-search-button:hover:not(:disabled) { background: var(--zy-blue-dark); }
 
 .toolbar-icon-button,
 .directory-drawer-button {
@@ -307,26 +331,16 @@ function fileKindLabel(kind: string): string {
   color: var(--zy-muted);
 }
 
-.toolbar-icon-button {
-  display: inline-flex;
-  padding: 0;
-  width: 44px;
-}
-
+.toolbar-icon-button { display: inline-flex; padding: 0; width: 40px; }
 .toolbar-icon-button:hover:not(:disabled),
-.directory-drawer-button:hover {
-  background: var(--zy-blue-soft);
-  color: var(--zy-blue-dark);
-}
+.directory-drawer-button:hover { background: var(--zy-blue-soft); color: var(--zy-blue-dark); }
 
 .toolbar-filter-row {
   align-items: end;
   display: grid;
   gap: 10px;
   grid-column: 1 / -1;
-  grid-template-columns:
-    minmax(110px, 1fr)
-    auto;
+  grid-template-columns: minmax(110px, 1fr) auto;
 }
 
 .toolbar-result-summary {
@@ -338,79 +352,25 @@ function fileKindLabel(kind: string): string {
   justify-content: flex-end;
 }
 
-.toolbar-result-summary label {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-}
+.toolbar-result-summary label { align-items: center; display: flex; gap: 6px; }
 
 @media (max-width: 960px) {
-  .file-browser-toolbar {
-    grid-template-columns: auto minmax(0, 1fr) auto 44px;
-  }
-
-  .directory-drawer-button {
-    display: inline-flex;
-    gap: 7px;
-    padding: 0 12px;
-  }
-
-  .file-search-field {
-    grid-column: 2;
-  }
-
-  .toolbar-search-button {
-    grid-column: 3;
-  }
-
-  .toolbar-icon-button {
-    grid-column: 4;
-  }
-
-  .toolbar-filter-row {
-    grid-column: 1 / -1;
-  }
+  .file-browser-toolbar { grid-template-columns: auto minmax(0, 1fr) auto 40px; }
+  .directory-drawer-button { display: inline-flex; gap: 7px; padding: 0 12px; }
+  .file-search-field { grid-column: 2; }
+  .toolbar-search-button { grid-column: 3; }
+  .toolbar-icon-button { grid-column: 4; }
+  .toolbar-filter-row { grid-column: 1 / -1; }
 }
 
 @media (max-width: 640px) {
-  .file-browser-toolbar {
-    align-items: stretch;
-    grid-template-columns: auto minmax(0, 1fr) 44px;
-  }
-
-  .toolbar-command-row {
-    grid-row: 1;
-  }
-
-  .toolbar-search-button {
-    grid-column: 1 / -1;
-    grid-row: 3;
-  }
-
-  .toolbar-icon-button {
-    grid-column: 3;
-    grid-row: 2;
-  }
-
-  .directory-drawer-button {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .file-search-field {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .toolbar-filter-row {
-    grid-column: 1 / -1;
-    grid-row: 4;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .toolbar-result-summary {
-    grid-column: 1 / -1;
-    justify-content: space-between;
-  }
+  .file-browser-toolbar { align-items: stretch; grid-template-columns: auto minmax(0, 1fr) 40px; }
+  .toolbar-command-row { grid-row: 1; }
+  .toolbar-search-button { grid-column: 1 / -1; grid-row: 3; }
+  .toolbar-icon-button { grid-column: 3; grid-row: 2; }
+  .directory-drawer-button { grid-column: 1; grid-row: 2; }
+  .file-search-field { grid-column: 2; grid-row: 2; }
+  .toolbar-filter-row { grid-column: 1 / -1; grid-row: 4; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .toolbar-result-summary { grid-column: 1 / -1; justify-content: space-between; }
 }
 </style>

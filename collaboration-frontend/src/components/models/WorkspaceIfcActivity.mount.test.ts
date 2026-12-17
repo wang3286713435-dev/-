@@ -5,7 +5,6 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as vue from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
-import * as notifications from '../../api/file-notifications';
 import * as activity from '../../api/ifc-activity';
 import * as auth from '../../lib/collaboration-auth-epoch';
 import * as roles from '../../lib/project-roles';
@@ -14,17 +13,16 @@ import * as sizes from '../files/file-list';
 import * as transferPresentation from '../files/transfer-ui/transfer-center-presentation';
 import * as feed from './ifc-activity-feed';
 
-// Render the real Vue SFC templates/lifecycle into a small in-memory host. No browser or service.
 class Element extends EventTarget {
   props: Record<string, unknown> = {};
   readonly style = { display: '' };
   children: Element[] = [];
   parent: Element | null = null;
   constructor(readonly tag: string, public text = '') { super(); vue.markRaw(this); }
-  get content(): string { return this.text + this.children.map(n => n.content).join(''); }
-  contains(item: Element): boolean { return this === item || this.children.some(child => child.contains(item)); }
+  get content(): string { return this.text + this.children.map((n) => n.content).join(''); }
+  contains(item: Element): boolean { return this === item || this.children.some((child) => child.contains(item)); }
   focus() {}
-  nodes(): Element[] { return [this, ...this.children.flatMap(n => n.nodes())]; }
+  nodes(): Element[] { return [this, ...this.children.flatMap((n) => n.nodes())]; }
 }
 
 function detach(node: Element) {
@@ -32,25 +30,33 @@ function detach(node: Element) {
   node.parent = null;
 }
 const renderer = vue.createRenderer<Element, Element>({
-  createElement: tag => new Element(tag), createText: text => new Element('#text', text),
-  createComment: () => new Element('#comment'), setText: (n, v) => { n.text = v; },
+  createElement: (tag) => new Element(tag),
+  createText: (text) => new Element('#text', text),
+  createComment: () => new Element('#comment'),
+  setText: (n, v) => { n.text = v; },
   setElementText: (n, v) => { n.children = []; n.text = v; },
   patchProp: (n, k, _old, v) => { n.props[k] = v; },
   insert(n, parent, anchor) {
-    detach(n); n.parent = parent;
+    detach(n);
+    n.parent = parent;
     parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, n);
   },
-  remove: detach, parentNode: n => n.parent, nextSibling: n => n.parent?.children[n.parent.children.indexOf(n) + 1] ?? null
+  remove: detach,
+  parentNode: (n) => n.parent,
+  nextSibling: (n) => n.parent?.children[n.parent.children.indexOf(n) + 1] ?? null
 });
 
 function sfc(path: string, deps: Record<string, unknown> = {}): vue.Component {
   const { descriptor, errors } = parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
   assert.deepEqual(errors, []);
-  const compiled = compileScript(descriptor, { id: path, inlineTemplate: true,
-    templateOptions: { compilerOptions: { hoistStatic: false } } });
-  const js = ts.transpileModule(compiled.content, { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022
-  } }).outputText;
+  const compiled = compileScript(descriptor, {
+    id: path,
+    inlineTemplate: true,
+    templateOptions: { compilerOptions: { hoistStatic: false } }
+  });
+  const js = ts.transpileModule(compiled.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
   const result = { exports: {} as { default: vue.Component } };
   new Function('require', 'exports', js)((key: string) => {
     if (key === 'vue') return vue;
@@ -60,13 +66,13 @@ function sfc(path: string, deps: Record<string, unknown> = {}): vue.Component {
   return result.exports.default;
 }
 
-test('mounted project top bar preserves queue progress, both outcomes, and file notices across pages without leaking projects', async (t) => {
+test('single top-bar queue tracks active progress and completed outcomes across projects without file-notification polling', async (t) => {
   const icon = { default: { render: () => null } };
-  const menus = sfc('../files/FileActivityMenus.vue', {
-    '@/api/file-notifications': notifications, './FileManagerIcon.vue': icon
-  });
+  const menus = sfc('../files/FileActivityMenus.vue', { './FileManagerIcon.vue': icon });
   const center = sfc('../files/transfer-ui/TransferCenter.vue', {
-    '../FileManagerIcon.vue': icon, '../file-list': sizes, './transfer-center-presentation': transferPresentation
+    '../FileManagerIcon.vue': icon,
+    '../file-list': sizes,
+    './transfer-center-presentation': transferPresentation
   });
   const component = sfc('./WorkspaceIfcActivity.vue', {
     '@/api/ifc-activity': activity,
@@ -74,8 +80,10 @@ test('mounted project top bar preserves queue progress, both outcomes, and file 
     '@/components/files/project-transfer-scope': { useProjectTransfers: () => null },
     '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
     '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
-    '@/lib/collaboration-auth-epoch': auth, '@/lib/project-roles': roles,
-    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle }, './ifc-activity-feed': feed
+    '@/lib/collaboration-auth-epoch': auth,
+    '@/lib/project-roles': roles,
+    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle },
+    './ifc-activity-feed': feed
   });
   const root = new Element('root');
   const timers = new Map<number, () => void>();
@@ -92,14 +100,18 @@ test('mounted project top bar preserves queue progress, both outcomes, and file 
   let app: vue.App<Element> | undefined;
   let generation = 0;
   t.after(() => {
-    app?.unmount(); lifecycle.release(generation); auth.advanceCollaborationAuthEpoch();
+    app?.unmount();
+    lifecycle.release(generation);
+    auth.advanceCollaborationAuthEpoch();
     for (const [name, prior] of globals) {
-      if (prior) Object.defineProperty(globalThis, name, prior); else Reflect.deleteProperty(globalThis, name);
+      if (prior) Object.defineProperty(globalThis, name, prior);
+      else Reflect.deleteProperty(globalThis, name);
     }
   });
   install('Node', Element);
   install('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
   install('window', win);
+
   const when = '2026-12-02T10:00:00Z';
   const row = (id: string, status: activity.IfcActivity['status'], progressPercent: number | null = null) =>
     ({ id, status, title: '模型轻量化', message: '项目转换任务', updatedAt: when, progressPercent });
@@ -110,97 +122,109 @@ test('mounted project top bar preserves queue progress, both outcomes, and file 
     const path = String(input);
     requests.push(path);
     const match = /^\/api\/collaboration\/projects\/(971|972)\/(.+)$/.exec(path);
-    const project = match?.[1], route = match?.[2];
-    const fileNotices = project === '971' ? [{ id: '16', title: '文件入库', message: '图纸入库成功', createdAt: when, readAt: null }] : [];
-    let data: unknown;
-    if (init?.method === 'GET' && route === 'bim-lw/activity?limit=20') data = { projectId: project, items: project === '971' ? items : [] };
-    else if (init?.method === 'GET' && route === 'files-v2/notifications/unread-count') data = { unreadCount: fileNotices.length };
-    else if (init?.method === 'GET' && route === 'files-v2/notifications?limit=20') data = { items: fileNotices, unreadCount: fileNotices.length };
-    else { unexpected.push(path); throw Error('Unexpected request: ' + path); }
-    return Response.json({ code: 'OK', message: '', data });
+    const project = match?.[1];
+    const route = match?.[2];
+    if (init?.method === 'GET' && route === 'bim-lw/activity?limit=20') {
+      return Response.json({ code: 'OK', message: '', data: { projectId: project, items: project === '971' ? items : [] } });
+    }
+    unexpected.push(path);
+    throw Error('Unexpected request: ' + path);
   };
   install('fetch', fetcher);
   const flush = async () => { await setImmediate(); await vue.nextTick(); };
+
   async function mount(projectId: number) {
-    app?.unmount(); generation = lifecycle.begin();
+    app?.unmount();
+    generation = lifecycle.begin();
     const permissions = ['FILE:VIEW:PROJECT', 'BIM:VIEW:PROJECT'];
-    const workspace = { projectId, projectName: '项目', roleCode: 'MEMBER', roleName: '成员',
-      targetPath: '/p/' + projectId, expiresAt: '2099-01-01T00:00:00Z' };
+    const workspace = {
+      projectId,
+      projectName: '项目',
+      roleCode: 'MEMBER',
+      roleName: '成员',
+      targetPath: `/p/${projectId}/files`,
+      expiresAt: '2099-01-01T00:00:00Z'
+    };
     lifecycle.publish(generation, workspace, { ...workspace, permissions });
     app = renderer.createApp(component, { projectId, permissions });
-    app.mount(root); await flush();
+    app.mount(root);
+    await flush();
   }
   function firstNode(find: (n: Element) => boolean) {
     const node = root.nodes().find(find);
-    assert.ok(node, 'expected control exists in the mounted menu');
+    assert.ok(node, 'expected control exists in mounted queue');
     return node;
   }
   async function press(find: (n: Element) => boolean) {
-    const button = firstNode(n => n.tag === 'button' && find(n));
-    (button.props.onClick as () => void)(); await flush();
+    const button = firstNode((n) => n.tag === 'button' && find(n));
+    (button.props.onClick as () => void)();
+    await flush();
   }
-  const badge = (label: string) => root.nodes().some(n => n.props['aria-label'] === label);
+  const badge = (label: string) => root.nodes().some((n) => n.props['aria-label'] === label);
 
   await mount(971);
-  assert.ok(badge('1 个待处理'));
-  await press(n => n.content.startsWith('队列'));
+  assert.ok(badge('1 个进行中'));
+  await press((n) => n.content.startsWith('队列'));
   assert.match(root.content, /等待转换/);
   items = [row('source-a', 'RUNNING', 38)];
   assert.equal(timers.size, 1);
-  [...timers.values()][0]!(); await flush(); // actual handler normally invoked by the next poll
+  [...timers.values()][0]!();
+  await flush();
   assert.match(root.content, /正在转换/);
-  assert.equal(firstNode(n => n.tag === 'progress').props.value, 38);
-
-  app!.unmount(); app = undefined; // job A completes as the employee changes pages
-  items = [row('source-a', 'READY'), row('source-b', 'RUNNING', 12)];
-  await mount(971);
-  assert.ok(badge('有新的轻量化结果'));
-  await press(n => n.content.startsWith('通知'));
-  assert.match(root.content, /转换完成/); assert.match(root.content, /图纸入库成功/);
-  assert.equal(badge('有新的轻量化结果'), false);
-  assert.ok(badge('1 条未读'), 'reading an IFC result must not mark a file notice read');
-  await press(n => n.props['aria-label'] === '关闭通知');
+  assert.equal(firstNode((n) => n.tag === 'progress').props.value, 38);
 
   items = [row('source-a', 'READY'), row('source-b', 'FAILED')];
   win.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', { detail: { projectId: 971 } }));
   await flush();
-  assert.ok(badge('有新的轻量化结果'));
-  await press(n => n.content.startsWith('队列'));
-  assert.match(root.content, /暂无等待或转换中的任务/);
-  await press(n => n.content.startsWith('通知'));
-  assert.match(root.content, /转换完成/); assert.match(root.content, /转换失败/); assert.match(root.content, /图纸入库成功/);
+  await press((n) => n.content.trim().startsWith('最近完成'));
+  assert.match(root.content, /转换完成/);
+  assert.match(root.content, /转换失败/);
 
   await mount(972);
-  await press(n => n.content.startsWith('通知'));
-  assert.match(root.content, /暂无转换结果/);
-  assert.doesNotMatch(root.content, /转换失败|转换完成|图纸入库成功/);
-  assert.equal(badge('有新的轻量化结果'), false);
+  await press((n) => n.content.trim().startsWith('队列'));
+  assert.match(root.content, /暂无进行中的上传、打包或轻量化任务/);
+  await press((n) => n.content.trim().startsWith('最近完成'));
+  assert.match(root.content, /暂无最近完成记录/);
+  assert.doesNotMatch(root.content, /转换失败|转换完成/);
   assert.ok(requests.includes('/api/collaboration/projects/972/bim-lw/activity?limit=20'));
   assert.deepEqual(unexpected, []);
 });
 
-test('unified top-bar queue combines local file transfers with server tasks, deduplicates active upload session, and supports reconfirm', async (t) => {
+test('unified top-bar queue combines local transfers & ZIP tasks with server tasks and deduplicates active session', async (t) => {
   const icon = { default: { render: () => null } };
-  const menus = sfc('../files/FileActivityMenus.vue', {
-    '@/api/file-notifications': notifications, './FileManagerIcon.vue': icon
-  });
+  const menus = sfc('../files/FileActivityMenus.vue', { './FileManagerIcon.vue': icon });
   const center = sfc('../files/transfer-ui/TransferCenter.vue', {
-    '../FileManagerIcon.vue': icon, '../file-list': sizes, './transfer-center-presentation': transferPresentation
+    '../FileManagerIcon.vue': icon,
+    '../file-list': sizes,
+    './transfer-center-presentation': transferPresentation
   });
   const reconfirmCalls: unknown[] = [];
+  const downloadZipCalls: string[] = [];
   const uploadsState = vue.shallowReactive({
     activeSessionId: 'sess-local-1',
     items: [
       {
-        id: 'item-local-1', batchId: 'batch-1', name: 'local-upload.ifc', state: 'TARGET_REQUIRES_CONFIRMATION',
-        progress: 0, errorMessage: '请确认目录并继续', sizeBytes: 1024, relativePath: '',
-        canRetry: false, entryOrdinal: null, targetDirectoryId: 'dir-1'
+        id: 'item-local-1',
+        batchId: 'batch-1',
+        name: 'local-upload.ifc',
+        state: 'TARGET_REQUIRES_CONFIRMATION',
+        progress: 0,
+        errorMessage: '请确认目录并继续',
+        sizeBytes: 1024,
+        relativePath: '',
+        canRetry: false,
+        entryOrdinal: null,
+        targetDirectoryId: 'dir-1'
       }
     ]
   });
   const workspaceSession = vue.ref({
-    projectId: 844, projectName: '测试项目', roleCode: 'PROJECT_OWNER',
-    roleName: '项目负责人', targetPath: '/p/844/files', expiresAt: '2099-01-01T00:00:00Z'
+    projectId: 844,
+    projectName: '测试项目',
+    roleCode: 'PROJECT_OWNER',
+    roleName: '项目负责人',
+    targetPath: '/p/844/files',
+    expiresAt: '2099-01-01T00:00:00Z'
   });
   const transferScope = {
     authority: { workspaceSession },
@@ -211,7 +235,32 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
         discard: () => {},
         resolveConflict: () => {}
       }),
-      downloads: { rows: [] }
+      downloads: { rows: [] },
+      longTasks: {
+        tasks: [{
+          projectId: '844',
+          taskId: 'zip-1',
+          taskType: 'ZIP',
+          state: 'SUCCEEDED',
+          totalItems: 2,
+          completedItems: 2,
+          failedItems: 0,
+          totalBytes: 100,
+          completedBytes: 100,
+          cancellable: false,
+          expiresAt: null,
+          rowVersion: 2,
+          action: null,
+          items: [],
+          failures: []
+        }],
+        busyTaskId: null,
+        errorMessage: null,
+        add: () => {},
+        refresh: async () => {},
+        cancel: async () => {},
+        downloadZip: async (id: string) => { downloadZipCalls.push(id); }
+      }
     }),
     directoryBinding: vue.shallowRef({ directory: { id: 'dir-1', rowVersion: 7 }, locateDirectory: () => {} })
   };
@@ -221,8 +270,10 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
     '@/components/files/project-transfer-scope': { useProjectTransfers: () => transferScope },
     '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
     '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
-    '@/lib/collaboration-auth-epoch': auth, '@/lib/project-roles': roles,
-    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle }, './ifc-activity-feed': feed
+    '@/lib/collaboration-auth-epoch': auth,
+    '@/lib/project-roles': roles,
+    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle },
+    './ifc-activity-feed': feed
   });
 
   const root = new Element('root');
@@ -231,16 +282,16 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
     globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     Object.defineProperty(globalThis, name, { configurable: true, value });
   }
-  const win = Object.assign(new EventTarget(), {
-    setTimeout: () => 1,
-    clearTimeout: () => {}
-  });
+  const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
   let app: vue.App<Element> | undefined;
   let generation = 0;
   t.after(() => {
-    app?.unmount(); lifecycle.release(generation); auth.advanceCollaborationAuthEpoch();
+    app?.unmount();
+    lifecycle.release(generation);
+    auth.advanceCollaborationAuthEpoch();
     for (const [name, prior] of globals) {
-      if (prior) Object.defineProperty(globalThis, name, prior); else Reflect.deleteProperty(globalThis, name);
+      if (prior) Object.defineProperty(globalThis, name, prior);
+      else Reflect.deleteProperty(globalThis, name);
     }
   });
   install('Node', Element);
@@ -261,8 +312,7 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
         }
       });
     }
-    if (String(input).includes('unread-count')) return Response.json({ code: 'OK', message: '', data: { unreadCount: 0 } });
-    return Response.json({ code: 'OK', message: '', data: { items: [], unreadCount: 0 } });
+    throw new Error('Unexpected fetch: ' + input);
   }) as typeof fetch);
 
   generation = lifecycle.begin();
@@ -273,9 +323,8 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
   await setImmediate();
   await vue.nextTick();
 
-  // Badge counts 1 local pending upload + 1 non-duplicate server task = 2
-  assert.ok(root.nodes().some(n => n.props['aria-label'] === '2 个待处理'));
-  const queueButton = root.nodes().find(n => n.tag === 'button' && n.content.startsWith('队列'));
+  assert.ok(root.nodes().some((n) => n.props['aria-label'] === '2 个进行中'));
+  const queueButton = root.nodes().find((n) => n.tag === 'button' && n.content.startsWith('队列'));
   assert.ok(queueButton);
   (queueButton.props.onClick as () => void)();
   await vue.nextTick();
@@ -284,8 +333,17 @@ test('unified top-bar queue combines local file transfers with server tasks, ded
   assert.match(root.content, /temp\.ifc（等待轻量化）/);
   assert.doesNotMatch(root.content, /dup/, 'active local session is deduplicated from server active list');
 
-  const reconfirmBtn = root.nodes().find(n => n.tag === 'button' && n.content.trim() === '确认目录并继续');
+  const reconfirmBtn = root.nodes().find((n) => n.tag === 'button' && n.content.trim() === '确认目录并继续');
   assert.ok(reconfirmBtn);
   (reconfirmBtn.props.onClick as () => void)();
   assert.equal(reconfirmCalls.length, 1);
+
+  const completedTab = root.nodes().find((n) => n.tag === 'button' && n.content.trim().startsWith('最近完成'));
+  assert.ok(completedTab);
+  (completedTab.props.onClick as () => void)();
+  await vue.nextTick();
+  const downloadZipBtn = root.nodes().find((n) => n.tag === 'button' && n.content.trim() === '下载压缩包');
+  assert.ok(downloadZipBtn);
+  (downloadZipBtn.props.onClick as () => void)();
+  assert.deepEqual(downloadZipCalls, ['zip-1']);
 });

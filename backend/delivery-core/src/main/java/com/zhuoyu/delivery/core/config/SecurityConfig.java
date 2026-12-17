@@ -65,7 +65,6 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET,
-                    "/api/collaboration/projects/*/files",
                     "/api/collaboration/projects/*/files-v2/root",
                     "/api/collaboration/projects/*/files-v2/search",
                     "/api/collaboration/projects/*/files-v2/directories/*/entries",
@@ -80,13 +79,8 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/files-v2/files/*/versions",
                     "/api/collaboration/projects/*/files-v2/tasks/*",
                     "/api/collaboration/projects/*/files-v2/zip-content/*",
-                    "/api/collaboration/projects/*/business-profile",
                     "/api/collaboration/projects/*/contract-profile",
-                    "/api/collaboration/projects/*/models",
                     "/api/collaboration/projects/*/model-files",
-                    "/api/collaboration/projects/*/models/*",
-                    "/api/collaboration/projects/*/models/*/versions",
-                    "/api/collaboration/projects/*/model-uploads/*",
                     "/api/collaboration/projects/*/conversations",
                     "/api/collaboration/projects/*/conversations/*/messages",
                     "/api/collaboration/projects/*/mentions/me",
@@ -110,10 +104,6 @@ public class SecurityConfig {
                     "/api/public/file-shares/*"
                 ).permitAll()
                 .requestMatchers(HttpMethod.POST,
-                    "/api/collaboration/projects/*/files/*/preview-tickets",
-                    "/api/collaboration/projects/*/files/*/download-tickets",
-                    "/api/collaboration/projects/*/files/*/versions/*/preview-tickets",
-                    "/api/collaboration/projects/*/files/*/versions/*/download-tickets",
                     "/api/collaboration/projects/*/files-v2/files/*/preview-tickets",
                     "/api/collaboration/projects/*/files-v2/files/*/download-tickets",
                     "/api/collaboration/projects/*/files-v2/files/*/related-files/*/add",
@@ -147,15 +137,6 @@ public class SecurityConfig {
                     "/api/collaboration/projects/*/bim-lw/models/*/revisions/*/preview-shares",
                     "/api/collaboration/projects/*/bim-lw/viewer-launches:exchange",
                     "/api/public/bim-lw/model-preview/shares:exchange",
-                    "/api/collaboration/projects/*/models:prepare-upload",
-                    "/api/collaboration/projects/*/models/*/versions:prepare-upload",
-                    "/api/collaboration/projects/*/models/*/versions/*/notes",
-                    "/api/collaboration/projects/*/models/*/versions/*:retry-processing",
-                    "/api/collaboration/projects/*/models/*/versions/*/viewer-tickets",
-                    "/api/collaboration/projects/*/models/*/versions/*/download-tickets",
-                    "/api/collaboration/projects/*/models/*:archive",
-                    "/api/collaboration/projects/*/models/*:restore",
-                    "/api/collaboration/projects/*/model-uploads/*:finalize",
                     "/api/public/model-shares/*:exchange",
                     "/api/public/model-share-sessions/*:refresh",
                     "/api/public/file-shares/*/access-sessions",
@@ -172,20 +153,16 @@ public class SecurityConfig {
                     "/api/mobile/v1/projects/*/bim-lw/viewer-session/artifacts/*/content"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PUT,
-                    "/api/collaboration/projects/*/business-profile",
-                    "/api/collaboration/projects/*/model-uploads/*/content",
                     "/api/collaboration/projects/*/conversations/*/read-position",
                     "/api/collaboration/projects/*/files-v2/uploads/*/entries/*/parts/*"
                 ).permitAll()
                 .requestMatchers(HttpMethod.PATCH,
                     "/api/collaboration/projects/*/bim-lw/preview-shares/*/expiry",
-                    "/api/collaboration/projects/*/models/*/engineering-node",
                     "/api/collaboration/projects/*/files-v2/directories/*/name",
                     "/api/collaboration/projects/*/files-v2/files/*/name"
                 ).permitAll()
                 .requestMatchers(HttpMethod.DELETE,
-                    "/api/collaboration/projects/*/bim-lw/preview-shares/*",
-                    "/api/collaboration/projects/*/model-uploads/*"
+                    "/api/collaboration/projects/*/bim-lw/preview-shares/*"
                 ).permitAll()
                 .requestMatchers(
                     "/api/core/auth/login",
@@ -200,29 +177,15 @@ public class SecurityConfig {
                     "/api/collaboration/auth/password-login",
                     "/api/collaboration/auth/csrf:bootstrap",
                     "/api/collaboration/auth/logout",
-                    "/api/collaboration/auth/web-invitations/preview",
-                    "/api/collaboration/auth/web-invitations/activate",
-                    "/api/collaboration/auth/wechat/code-exchange",
-                    "/api/collaboration/auth/wecom/start",
-                    "/api/collaboration/auth/wecom/callback",
                     "/api/collaboration/me/projects",
                     "/api/collaboration/me/workspace-capabilities",
                     "/api/collaboration/temporary-workspaces",
                     "/api/collaboration/temporary-workspaces/**",
                     "/api/collaboration/projects/*:enter",
                     "/api/collaboration/projects/*/context",
-                    "/api/collaboration/projects/*/engineering-tree",
-                    "/api/collaboration/projects/*/invitations",
                     "/api/collaboration/projects/*/members",
-                    "/api/collaboration/projects/*/members/**",
                     "/api/collaboration/projects/*/roles",
-                    "/api/collaboration/projects/*/roles/**",
                     "/api/collaboration/projects/*/units",
-                    "/api/collaboration/projects/*/units/**",
-                    "/api/collaboration/projects/*/web-invitations",
-                    "/api/collaboration/projects/*/web-invitations/**",
-                    "/api/collaboration/projects/*/viewer-sessions",
-                    "/api/collaboration/viewer-assets/**",
                     "/actuator/health",
                     "/swagger-ui.html",
                     "/swagger-ui/**",

@@ -7,11 +7,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.assetaccess.application.AssetAccessService;
-import com.zhuoyu.delivery.collaboration.assetaccess.domain.AssetAccessSession;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.core.io.ByteArrayResource;
@@ -24,24 +22,6 @@ class AssetContentControllerTest {
     void assetRouteIsNotConditionallyHiddenByComponentScanOrder() {
         assertThat(AssetAccessService.class.getAnnotation(ConditionalOnBean.class)).isNull();
         assertThat(AssetContentController.class.getAnnotation(ConditionalOnBean.class)).isNull();
-    }
-
-    @Test
-    void explicitlyEnabledCurrentPreviewTicketUsesWorkspaceHeaderAndFrozenResponseContract() {
-        AssetAccessService service = mock(AssetAccessService.class);
-        AssetContentController controller = new AssetContentController(service, true);
-        var issued = new AssetAccessService.IssuedTicket(
-            "opaque", Instant.parse("2026-07-22T01:05:00Z")
-        );
-        when(service.issueCurrent(503L, 88L, AssetAccessSession.Action.PREVIEW, "workspace"))
-            .thenReturn(issued);
-
-        var response = controller.createCurrentPreviewTicket(503L, 88L, "workspace");
-
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().data()).isEqualTo(issued);
-        assertThat(response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        verify(service).issueCurrent(503L, 88L, AssetAccessSession.Action.PREVIEW, "workspace");
     }
 
     @Test

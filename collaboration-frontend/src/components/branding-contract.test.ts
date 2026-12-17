@@ -5,10 +5,7 @@ import test from 'node:test';
 
 const brandedViews = [
   '../views/LoginView.vue',
-  '../views/ActivateView.vue',
   '../views/LaunchView.vue',
-  '../views/WeComEntryView.vue',
-  '../views/WeComErrorView.vue',
   '../views/ProjectLobbyView.vue',
   './WorkspaceShell.vue'
 ] as const;

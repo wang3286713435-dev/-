@@ -1,23 +1,16 @@
 package com.zhuoyu.delivery.collaboration.assetaccess.controller;
 
 import com.zhuoyu.delivery.collaboration.assetaccess.application.AssetAccessService;
-import com.zhuoyu.delivery.collaboration.assetaccess.domain.AssetAccessSession;
 import com.zhuoyu.delivery.collaboration.config.CollaborationProperties;
-import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
 import com.zhuoyu.delivery.collaboration.security.CollaborationAssetShareFeatureGate;
-import com.zhuoyu.delivery.collaboration.security.CollaborationLegacyFileAccessFeatureGate;
-import com.zhuoyu.delivery.shared.api.ApiResponse;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
-import io.swagger.v3.oas.annotations.Operation;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -25,7 +18,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,111 +25,21 @@ import org.springframework.web.bind.annotation.RestController;
 public class AssetContentController {
 
     private final AssetAccessService service;
-    private final CollaborationLegacyFileAccessFeatureGate legacyTicketGate;
     private final CollaborationAssetShareFeatureGate contentAccessGate;
 
     @Autowired
     public AssetContentController(
         AssetAccessService service,
-        @Value("${delivery.collaboration.legacy-file-access.enabled:false}") boolean enabled,
         CollaborationProperties properties
     ) {
         this.service = service;
-        this.legacyTicketGate = new CollaborationLegacyFileAccessFeatureGate(enabled);
         this.contentAccessGate = new CollaborationAssetShareFeatureGate(
-            enabled || properties.isAssetShareEnabled()
+            properties.isAssetShareEnabled()
         );
     }
 
     public AssetContentController(AssetAccessService service) {
-        this(service, false, new CollaborationProperties());
-    }
-
-    public AssetContentController(AssetAccessService service, boolean enabled) {
-        this(service, enabled, new CollaborationProperties());
-    }
-
-    public AssetContentController(
-        AssetAccessService service,
-        CollaborationProperties properties
-    ) {
-        this(service, false, properties);
-    }
-
-    /**
-     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/preview-tickets}
-     * or {@code /nas-preview} instead.
-     */
-    @Deprecated
-    @Operation(deprecated = true)
-    @PostMapping("/api/collaboration/projects/{projectId}/files/{fileId}/preview-tickets")
-    public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createCurrentPreviewTicket(
-        @PathVariable Long projectId,
-        @PathVariable Long fileId,
-        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
-    ) {
-        legacyTicketGate.requireEnabled();
-        return ticketResponse(service.issueCurrent(
-            projectId, fileId, AssetAccessSession.Action.PREVIEW, workspaceToken
-        ));
-    }
-
-    /**
-     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/download-tickets}
-     * or {@code /nas-download} instead.
-     */
-    @Deprecated
-    @Operation(deprecated = true)
-    @PostMapping("/api/collaboration/projects/{projectId}/files/{fileId}/download-tickets")
-    public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createCurrentDownloadTicket(
-        @PathVariable Long projectId,
-        @PathVariable Long fileId,
-        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
-    ) {
-        legacyTicketGate.requireEnabled();
-        return ticketResponse(service.issueCurrent(
-            projectId, fileId, AssetAccessSession.Action.DOWNLOAD, workspaceToken
-        ));
-    }
-
-    /**
-     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/preview-tickets} instead.
-     */
-    @Deprecated
-    @Operation(deprecated = true)
-    @PostMapping(
-        "/api/collaboration/projects/{projectId}/files/{fileId}/versions/{revisionId}/preview-tickets"
-    )
-    public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createRevisionPreviewTicket(
-        @PathVariable Long projectId,
-        @PathVariable Long fileId,
-        @PathVariable Long revisionId,
-        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
-    ) {
-        legacyTicketGate.requireEnabled();
-        return ticketResponse(service.issueRevision(
-            projectId, fileId, revisionId, AssetAccessSession.Action.PREVIEW, workspaceToken
-        ));
-    }
-
-    /**
-     * LEGACY_V1_DEPRECATED: Use {@code /api/collaboration/projects/{projectId}/files-v2/files/{fileId}/revisions/{revisionId}/download-tickets} instead.
-     */
-    @Deprecated
-    @Operation(deprecated = true)
-    @PostMapping(
-        "/api/collaboration/projects/{projectId}/files/{fileId}/versions/{revisionId}/download-tickets"
-    )
-    public ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> createRevisionDownloadTicket(
-        @PathVariable Long projectId,
-        @PathVariable Long fileId,
-        @PathVariable Long revisionId,
-        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String workspaceToken
-    ) {
-        legacyTicketGate.requireEnabled();
-        return ticketResponse(service.issueRevision(
-            projectId, fileId, revisionId, AssetAccessSession.Action.DOWNLOAD, workspaceToken
-        ));
+        this(service, new CollaborationProperties());
     }
 
     @GetMapping("/api/collaboration/asset-content/{handle}")
@@ -174,15 +76,6 @@ public class AssetContentController {
             .contentType(MediaType.parseMediaType(content.contentType()))
             .contentLength(range.length())
             .body(rangeResource(content.resource(), range));
-    }
-
-    private static ResponseEntity<ApiResponse<AssetAccessService.IssuedTicket>> ticketResponse(
-        AssetAccessService.IssuedTicket ticket
-    ) {
-        return ResponseEntity.ok()
-            .cacheControl(CacheControl.noStore())
-            .header("X-Content-Type-Options", "nosniff")
-            .body(ApiResponse.success(ticket));
     }
 
     private static HttpHeaders contentHeaders(AssetAccessService.AuthorizedContent content) {

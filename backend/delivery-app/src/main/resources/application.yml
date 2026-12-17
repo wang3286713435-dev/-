@@ -50,18 +50,7 @@ delivery:
       enabled: ${DELIVERY_ASSET_JOB_WORKER_ENABLED:true}
   collaboration:
     legacy-workspace-header-enabled: ${DELIVERY_COLLABORATION_LEGACY_WORKSPACE_HEADER_ENABLED:false}
-    viewer-enabled: ${DELIVERY_COLLABORATION_VIEWER_ENABLED:false}
-    external-members-enabled: ${DELIVERY_COLLABORATION_EXTERNAL_MEMBERS_ENABLED:false}
-    team-management-enabled: ${DELIVERY_COLLABORATION_TEAM_MANAGEMENT_ENABLED:false}
-    business-writes-enabled: ${DELIVERY_COLLABORATION_BUSINESS_WRITES_ENABLED:false}
-    model-mutations-enabled: ${DELIVERY_COLLABORATION_MODEL_MUTATIONS_ENABLED:false}
     asset-share-enabled: ${DELIVERY_COLLABORATION_ASSET_SHARE_ENABLED:false}
-    model-upload:
-      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_ENABLED:false}
-    model-upload-cleanup:
-      enabled: ${DELIVERY_COLLABORATION_MODEL_UPLOAD_CLEANUP_ENABLED:false}
-    legacy-file-access:
-      enabled: ${DELIVERY_COLLABORATION_LEGACY_FILE_ACCESS_ENABLED:false}
   bim-lw:
     viewer:
       enabled: ${DELIVERY_BIM_LW_VIEWER_ENABLED:false}

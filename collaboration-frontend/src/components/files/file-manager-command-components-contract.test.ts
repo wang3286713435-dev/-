@@ -6,14 +6,16 @@ function source(name: string): string {
   return readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 }
 
-test('toolbar exposes create, upload and recycle-bin commands as permission-driven controls', () => {
+test('toolbar exposes direct file/folder upload, create directory and recycle-bin controls without duplicate task button', () => {
   const content = source('FileBrowserToolbar.vue');
   assert.match(content, /canCreateDirectory/);
   assert.match(content, /canUpload/);
+  assert.match(content, /type="file"/);
+  assert.match(content, /webkitdirectory/);
+  assert.match(content, /emit\('uploadFiles'/);
   assert.match(content, /@click="emit\('createDirectory'\)"/);
-  assert.match(content, /@click="emit\('upload'\)"/);
   assert.match(content, /@click="emit\('openTrash'\)"/);
-  assert.match(content, /min-height:\s*44px/);
+  assert.doesNotMatch(content, /后台任务|openTasks/);
 });
 
 test('rows and detail expose only server-authorized file-management actions', () => {
@@ -37,16 +39,9 @@ test('command dialog supports accessible naming and lazy target directory select
   assert.match(content, /min-height:\s*44px/);
 });
 
-test('upload dialog exposes files, folders, progress, pause, resume and explicit conflict decisions', () => {
-  const content = source('FileUploadDialog.vue');
-  assert.match(content, /type="file"/);
-  assert.match(content, /webkitdirectory/);
-  assert.match(content, /@drop\.prevent="dropFiles"/);
-  assert.match(content, /event\.dataTransfer\?\.files/);
-  assert.match(content, /task\.progress/);
-  assert.match(content, /emit\('pause'\)/);
-  assert.match(content, /emit\('resume'\)/);
-  assert.match(content, /emit\('retry'\)/);
+test('transfer queue supports conflict resolution and retry directly inside the top bar queue', () => {
+  const content = source('transfer-ui/TransferCenter.vue');
+  assert.match(content, /emit\('retryUpload'/);
   assert.match(content, /OVERWRITE/);
   assert.match(content, /SKIP/);
   assert.match(content, /min-height:\s*44px/);

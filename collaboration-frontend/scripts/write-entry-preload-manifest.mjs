@@ -13,7 +13,7 @@ function visit(key) {
   for (const imported of manifest[key].imports ?? []) visit(imported);
 }
 visit(app[0]);
-visit('src/views/ProjectOverviewView.vue');
+visit('src/views/ProjectLobbyView.vue');
 
 const paths = new Set();
 for (const key of keys) {

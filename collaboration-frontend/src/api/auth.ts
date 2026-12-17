@@ -5,11 +5,8 @@ import type {
   ActiveCollaborationWorkspace,
   CollaborationLaunchExchangeSession,
   CollaborationLoginSession,
-  PasswordLoginRequest,
-  WebInvitationActivationRequest,
-  WebInvitationActivationResult,
-  WebInvitationPreview,
-  CollaborationLoginSessionWire
+  CollaborationLoginSessionWire,
+  PasswordLoginRequest
 } from '@/types/collaboration';
 import { collaborationRequest } from './client';
 
@@ -56,28 +53,6 @@ export function passwordLogin(
       expiresAt: response.expiresAt
     };
   });
-}
-
-export function previewWebInvitation(
-  activationId: string,
-  fetcher: typeof fetch = globalThis.fetch
-): Promise<WebInvitationPreview> {
-  return collaborationRequest(
-    '/api/collaboration/auth/web-invitations/preview',
-    { method: 'POST', body: { activationId } },
-    fetcher
-  );
-}
-
-export function activateWebInvitation(
-  request: WebInvitationActivationRequest,
-  fetcher: typeof fetch = globalThis.fetch
-): Promise<WebInvitationActivationResult> {
-  return collaborationRequest(
-    '/api/collaboration/auth/web-invitations/activate',
-    { method: 'POST', body: request },
-    fetcher
-  );
 }
 
 export async function logoutCollaboration(

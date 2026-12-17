@@ -12,9 +12,18 @@
         <div>
           <p class="eyebrow">当前项目</p>
           <h1>项目通讯录</h1>
-          <p>当前项目内的员工</p>
+          <p>查看项目成员、单位和角色；可直接向内部成员发起私信。</p>
         </div>
         <div class="page-heading__actions">
+          <button
+            v-if="canManageTemporaryMembers"
+            class="primary-button"
+            type="button"
+            :aria-expanded="tempMembersOpen"
+            @click="tempMembersOpen = !tempMembersOpen"
+          >
+            {{ tempMembersOpen ? '收起临时成员管理' : '管理临时成员' }}
+          </button>
           <button
             class="secondary-button"
             type="button"
@@ -25,6 +34,16 @@
           </button>
         </div>
       </header>
+
+      <TemporaryWorkspaceMembersPanel
+        v-if="canManageTemporaryMembers && tempMembersOpen && context"
+        :key="`temp-members-${projectId}`"
+        :project-id="projectId"
+        :workspace-name="context.projectName"
+        :can-manage="true"
+        @auth-required="handleTempMembersAuthRequired"
+        @close="tempMembersOpen = false; panelRevision += 1"
+      />
 
       <div v-if="pageState === 'loading'" class="team-skeleton" role="status" aria-live="polite">
         <span v-for="index in 4" :key="index" />
@@ -51,9 +70,9 @@
         <p>当前角色不包含项目团队目录权限。</p>
         <RouterLink
           class="primary-button"
-          :to="{ name: 'project-overview', params: { projectId } }"
+          :to="{ name: 'project-files', params: { projectId } }"
         >
-          返回项目概览
+          返回项目文件
         </RouterLink>
       </div>
 
@@ -64,14 +83,13 @@
       </div>
 
       <div v-else-if="pageState === 'ready' && workspaceSession && context" class="team-workspace__content">
-        <TeamTabs v-model="activeTab" :show-invitations="false" />
+        <TeamTabs v-model="activeTab" />
 
         <div class="team-workspace__panels">
           <TeamMembersPanel
             v-show="activeTab === 'members'"
             :key="`members-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="false"
             :direct-action-state="directActionState"
             @start-direct="handleStartDirectConversation"
             @request-error="handlePanelError"
@@ -80,14 +98,12 @@
             v-show="activeTab === 'units'"
             :key="`units-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="false"
             @request-error="handlePanelError"
           />
           <TeamRolesPanel
             v-show="activeTab === 'roles'"
             :key="`roles-${panelRevision}`"
             :workspace="workspaceSession"
-            :can-manage="false"
             @request-error="handlePanelError"
           />
         </div>
@@ -109,11 +125,13 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { startDirectConversation } from '@/api/messages';
+import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import TeamMembersPanel from '@/components/team/TeamMembersPanel.vue';
 import TeamRolesPanel from '@/components/team/TeamRolesPanel.vue';
-import TeamTabs from '@/components/team/TeamTabs.vue';
+import TeamTabs, { type TeamTabId } from '@/components/team/TeamTabs.vue';
 import TeamUnitsPanel from '@/components/team/TeamUnitsPanel.vue';
+import TemporaryWorkspaceMembersPanel from '@/components/workspaces/TemporaryWorkspaceMembersPanel.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import {
   createMemberDirectConversationController,
@@ -125,18 +143,20 @@ import {
   clearActiveProjectSession,
   isWorkspaceSessionInvalid
 } from '@/lib/session';
+import { canCreateTemporaryWorkspace } from '@/lib/temporary-workspace-create-controller';
 import {
   directConversationHandoffStore,
   type DirectConversationHandoffVersion
 } from '@/stores/direct-conversation-handoff';
 import type { CollaborationProjectMember } from '@/types/collaboration';
 
-type TeamTabId = 'members' | 'units' | 'roles';
-
 const activeTab = ref<TeamTabId>('members');
 const panelRevision = ref(0);
+const tempMembersOpen = ref(false);
+const canManageTemporaryMembers = ref(false);
 const router = useRouter();
 const workspace = useProjectWorkspace();
+const temporaryWorkspaceApi = createTemporaryWorkspaceApi();
 const {
   projectId,
   validProjectId,
@@ -148,12 +168,14 @@ const {
   loginLocation,
   loadWorkspace: loadTeam
 } = workspace;
+
 const pageState = computed(() => (
   workspacePageState.value === 'ready'
   && !hasProjectPermission(context.value?.permissions, 'TEAM', 'VIEW')
     ? 'forbidden'
     : workspacePageState.value
 ));
+
 const directActionState = ref<DirectConversationControllerState>({
   busyTarget: null,
   errorTarget: null,
@@ -161,6 +183,8 @@ const directActionState = ref<DirectConversationControllerState>({
   retryable: false
 });
 let pendingHandoffVersion: DirectConversationHandoffVersion | null = null;
+let tempProbeGeneration = 0;
+
 const directController = createMemberDirectConversationController({
   startRequest: (activeWorkspace, directTarget, signal) =>
     startDirectConversation(
@@ -209,11 +233,28 @@ const directController = createMemberDirectConversationController({
 });
 
 watch(
-  () => [workspacePageState.value, context.value?.projectId, context.value?.expiresAt],
-  ([state]) => {
+  () => [workspacePageState.value, context.value?.projectId, context.value?.expiresAt] as const,
+  async ([state, currentProjectId]) => {
     if (state === 'ready') panelRevision.value += 1;
-  }
+    tempMembersOpen.value = false;
+    const gen = ++tempProbeGeneration;
+    if (state !== 'ready' || !currentProjectId) {
+      canManageTemporaryMembers.value = false;
+      return;
+    }
+    const [capResult, wsResult] = await Promise.all([
+      temporaryWorkspaceApi.capabilities(),
+      temporaryWorkspaceApi.read(currentProjectId)
+    ]);
+    if (gen !== tempProbeGeneration || projectId.value !== currentProjectId) return;
+    canManageTemporaryMembers.value = capResult.ok
+      && canCreateTemporaryWorkspace(capResult.value)
+      && wsResult.ok
+      && wsResult.value.projectType === 'TEMPORARY';
+  },
+  { immediate: true }
 );
+
 watch(
   () => workspaceSession.value,
   (nextSession, previousSession) => {
@@ -223,16 +264,16 @@ watch(
   },
   { flush: 'sync' }
 );
+
 onUnmounted(() => {
+  tempProbeGeneration += 1;
   directController.invalidate();
   if (pendingHandoffVersion === null) {
     directConversationHandoffStore.clear();
   }
 });
 
-function clearPreparedHandoff(
-  version: DirectConversationHandoffVersion
-): void {
+function clearPreparedHandoff(version: DirectConversationHandoffVersion): void {
   directConversationHandoffStore.clear(version);
   if (pendingHandoffVersion === version) {
     pendingHandoffVersion = null;
@@ -248,9 +289,7 @@ function clearPendingHandoff(): void {
   clearPreparedHandoff(version);
 }
 
-function handleStartDirectConversation(
-  member: CollaborationProjectMember
-): void {
+function handleStartDirectConversation(member: CollaborationProjectMember): void {
   const action = memberDirectoryAction(member);
   if (
     !workspaceSession.value
@@ -268,5 +307,11 @@ function handlePanelError(error: unknown): void {
   if (isWorkspaceSessionInvalid(error)) {
     void loadTeam();
   }
+}
+
+function handleTempMembersAuthRequired(): void {
+  tempMembersOpen.value = false;
+  clearActiveProjectSession(window.sessionStorage);
+  void router.replace('/projects');
 }
 </script>

@@ -90,19 +90,18 @@ test('file browser toolbar fixes search to the whole project and keeps controlle
   assert.match(source, /aria-label="打开文件目录"/);
   assert.match(source, /class="toolbar-filter-row"/);
   assert.match(source, /grid-template-columns:\s*minmax\(0,\s*1fr\) auto 44px/);
-  assert.match(source, /min-height:\s*44px/);
   assert.doesNotMatch(source, /grid-template-columns:\s*minmax\(220px/);
 });
 
 test('project file manager always sends non-empty searches to project scope', () => {
   const source = readFileSync(
-    new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url),
+    new URL('./composables/useFileBrowserState.ts', import.meta.url),
     'utf8'
   );
 
   assert.match(
     source,
-    /controller\.search\(\s*keywordDraft\.value,\s*'PROJECT',\s*fileKind\.value\s*\)/
+    /controller\.search\(keywordDraft\.value,\s*'PROJECT',\s*fileKind\.value\)/
   );
   assert.doesNotMatch(source, /ref<FileSearchScope>/);
   assert.match(
@@ -143,7 +142,6 @@ test('file browser list keeps unavailable files visible and exposes only authori
   assert.match(source, /emit\(['"]download['"]/);
   assert.match(source, /line-clamp:\s*2/);
   assert.match(source, /@media\s*\(max-width:\s*760px\)/);
-  assert.match(source, /min-height:\s*44px/);
   assert.doesNotMatch(source, /gap:\s*10px;\s*padding:\s*10px/);
   assert.doesNotMatch(source, /\.file-browser-row\s*\{[^}]*border-radius:\s*10px/s);
   assert.doesNotMatch(source, /storageUri|objectKey|bucket|checksum|NAS[\\/\\\\]/i);
@@ -164,36 +162,34 @@ test('project search rows explain the authoritative match and full project locat
   assert.doesNotMatch(source, /storageUri|objectKey|bucket|checksum|NAS[\/\\]/i);
 });
 
-test('desktop list uses single-select, double-open, and one permission-filtered context menu', () => {
-  const source = readFileSync(
-    new URL('./FileBrowserList.vue', import.meta.url),
-    'utf8'
+test('desktop list uses single-select highlight, double-open, and one permission-filtered context menu', () => {
+  const source = readFileSync(new URL('./FileBrowserList.vue', import.meta.url), 'utf8');
+  const menu = readFileSync(new URL('./FileContextMenu.vue', import.meta.url), 'utf8');
+  const highlightSource = source.slice(
+    source.indexOf('function highlightResource('),
+    source.indexOf('function activateResource(')
   );
   const contextMenuSource = source.slice(
     source.indexOf('function openContextMenu('),
-    source.indexOf('function openContextMenuFromKeyboard')
+    source.indexOf('function openTriggerContextMenu(')
   );
 
+  assert.match(source, /@click="highlightResource\(directory, \$event\)"/);
+  assert.match(source, /@click="highlightResource\(file, \$event\)"/);
+  assert.doesNotMatch(highlightSource, /emit\('selectFile'/, 'single click must only highlight row, never auto-open detail');
   assert.match(source, /@dblclick="activateResource\(directory\)"/);
   assert.match(source, /@dblclick="activateResource\(file\)"/);
   assert.match(source, /@contextmenu\.prevent="openContextMenu\(directory, \$event\)"/);
   assert.match(source, /@contextmenu\.prevent="openContextMenu\(file, \$event\)"/);
   assert.match(source, /event\.key === 'ContextMenu'/);
   assert.match(source, /event\.shiftKey && event\.key === 'F10'/);
-  assert.match(source, /class="file-browser-context-menu"/);
-  assert.match(source, /@keydown="handleContextMenuKeydown"/);
-  assert.match(source, /\['ArrowDown', 'ArrowUp', 'Home', 'End'\]\.includes\(event\.key\)/);
-  assert.match(source, /@click\.self="closeContextMenu"/);
-  assert.match(contextMenuSource, /emit\('selectFile', resource as FileBrowserFile\)/);
-  assert.match(
-    contextMenuSource,
-    /if \(contextActions\(resource\)\.length === 0\)\s*\{[\s\S]*closeContextMenu\(\);[\s\S]*return;/
-  );
-  assert.ok(
-    contextMenuSource.indexOf("emit('selectFile'")
-      < contextMenuSource.indexOf('contextActions(resource).length === 0')
-  );
-  assert.doesNotMatch(source, />更多<\/button>/);
+  assert.match(source, /<FileContextMenu/);
+  assert.match(menu, /class="file-context-menu"/);
+  assert.match(menu, /@keydown="handleKeydown"/);
+  assert.match(menu, /\['ArrowDown', 'ArrowUp', 'Home', 'End'\]\.includes\(event\.key\)/);
+  assert.doesNotMatch(contextMenuSource, /emit\('selectFile'/);
+  assert.match(source, /id: 'details', kind: 'DETAILS', label: '详情'/);
+  assert.match(source, /item\.kind === 'DETAILS'[\s\S]*emit\('selectFile'/);
 });
 
 test('IFC model activation has one explicit event for double click and Enter', () => {

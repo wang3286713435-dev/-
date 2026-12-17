@@ -75,17 +75,17 @@ test('NAS_READ_ONLY never unlocks object-stored actions, batch selection, or man
 });
 
 test('NAS_READ_ONLY UI components wire dedicated /nas-preview & /nas-download routes and lock versions', () => {
-  const candidate = readFileSync(new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url), 'utf8');
+  const detailComposable = readFileSync(new URL('./composables/useFileDetailAndPreview.ts', import.meta.url), 'utf8');
   const list = readFileSync(new URL('./FileBrowserList.vue', import.meta.url), 'utf8');
   const detail = readFileSync(new URL('./FileDetailPanel.vue', import.meta.url), 'utf8');
 
   // Preview & download for NAS_READ_ONLY must branch to currentNasFilePreviewPath / currentNasFileDownloadPath
   // instead of objectified preview-tickets / download-decisions.
-  assert.match(candidate, /fileBrowserAvailability\(file\)\s*===\s*'NAS_READ_ONLY'[\s\S]*?currentNasFilePreviewPath/);
-  assert.match(candidate, /fileBrowserAvailability\(file\)\s*===\s*'NAS_READ_ONLY'[\s\S]*?currentNasFileDownloadPath/);
+  assert.match(detailComposable, /fileBrowserAvailability\(file\)\s*===\s*'NAS_READ_ONLY'[\s\S]*?currentNasFilePreviewPath/);
+  assert.match(detailComposable, /fileBrowserAvailability\(file\)\s*===\s*'NAS_READ_ONLY'[\s\S]*?currentNasFileDownloadPath/);
 
   // Status copy and read-only action buttons in list and detail panel.
-  assert.match(list, /NAS 只读（未对象化）/);
+  assert.match(list, /NAS 只读/);
   assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('PREVIEW'\)/);
   assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('DOWNLOAD'\)/);
   assert.match(detail, /NAS 只读（未对象化）/);

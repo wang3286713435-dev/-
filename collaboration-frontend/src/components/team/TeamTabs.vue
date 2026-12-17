@@ -1,7 +1,7 @@
 <template>
-  <div class="team-tabs" role="tablist" aria-label="团队管理栏目">
+  <div class="team-tabs" role="tablist" aria-label="项目通讯录栏目">
     <button
-      v-for="tab in visibleTabs"
+      v-for="tab in tabs"
       :id="`team-tab-${tab.id}`"
       :key="tab.id"
       class="team-tabs__tab"
@@ -20,16 +20,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue';
+export type TeamTabId = 'members' | 'units' | 'roles';
 
-type TeamTabId = 'members' | 'units' | 'roles' | 'invitations';
-
-const props = withDefaults(defineProps<{
+defineProps<{
   modelValue: TeamTabId;
-  showInvitations?: boolean;
-}>(), {
-  showInvitations: true
-});
+}>();
 
 const emit = defineEmits<{
   'update:modelValue': [value: TeamTabId];
@@ -38,22 +33,8 @@ const emit = defineEmits<{
 const tabs: ReadonlyArray<{ id: TeamTabId; label: string }> = [
   { id: 'members', label: '成员' },
   { id: 'units', label: '项目单位' },
-  { id: 'roles', label: '角色' },
-  { id: 'invitations', label: '外部邀请' }
+  { id: 'roles', label: '角色' }
 ];
-const visibleTabs = computed(() => props.showInvitations
-  ? tabs
-  : tabs.filter((tab) => tab.id !== 'invitations'));
-
-watch(
-  () => props.showInvitations,
-  (showInvitations) => {
-    if (!showInvitations && props.modelValue === 'invitations') {
-      activate('members');
-    }
-  },
-  { immediate: true }
-);
 
 function activate(tabId: TeamTabId): void {
   emit('update:modelValue', tabId);
@@ -77,7 +58,7 @@ function handleKeydown(event: KeyboardEvent): void {
 
   event.preventDefault();
   const nextButton = buttons[nextIndex];
-  const nextTab = visibleTabs.value[nextIndex];
+  const nextTab = tabs[nextIndex];
   nextButton?.focus();
   if (nextTab) activate(nextTab.id);
 }

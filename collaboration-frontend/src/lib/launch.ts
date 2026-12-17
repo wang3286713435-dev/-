@@ -14,12 +14,15 @@ export function consumeLaunchIdFromHash(
 }
 
 export function normalizeProjectTargetPath(targetPath: string, projectId: number): string {
-  const fallback = `/p/${projectId}/bim`;
+  const fallback = `/p/${projectId}/files`;
   if (!targetPath.startsWith('/') || targetPath.startsWith('//')) return fallback;
   try {
     const target = new URL(targetPath, 'https://collab.invalid');
     const projectPrefix = `/p/${projectId}/`;
     if (target.origin !== 'https://collab.invalid' || !target.pathname.startsWith(projectPrefix)) {
+      return fallback;
+    }
+    if (target.pathname === `/p/${projectId}/overview` || target.pathname === `/p/${projectId}/bim`) {
       return fallback;
     }
     return `${target.pathname}${target.search}`;

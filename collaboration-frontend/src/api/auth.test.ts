@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  activateWebInvitation,
   bootstrapCollaborationCsrf,
   exchangeLaunchId,
   logoutCollaboration,
-  passwordLogin,
-  previewWebInvitation
+  passwordLogin
 } from './auth';
 import {
   clearCollaborationCsrf,
@@ -184,81 +182,6 @@ test('CSRF bootstrap rejects a malformed successful payload without installing i
     (error: unknown) => error instanceof ApiError && error.code === 'COLLAB_RESPONSE_INVALID'
   );
   assert.equal(getCollaborationCsrf(Date.parse('2026-07-28T00:00:00Z')), null);
-});
-
-test('web invitation preview sends the activation id only in the JSON body', async () => {
-  const activationId = 'J'.repeat(43);
-  let capturedInput: RequestInfo | URL | undefined;
-  let capturedInit: RequestInit | undefined;
-  const fetcher: typeof fetch = async (input, init) => {
-    capturedInput = input;
-    capturedInit = init;
-    return new Response(JSON.stringify({
-      code: 'OK',
-      message: 'success',
-      data: {
-        projectId: 503,
-        projectName: 'C 塔项目',
-        inviteeName: '外部参建方',
-        phoneMasked: '138****8000',
-        roleName: '受邀外部方',
-        expiresAt: '2026-07-14T00:00:00Z'
-      },
-      traceId: 'trace-preview',
-      timestamp: '2026-07-13T00:00:00Z'
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-
-  clearCollaborationCsrf();
-  setCollaborationCsrf({ csrfToken: 'csrf-preview-a', expiresAt: '2099-07-28T00:10:00Z' });
-  await previewWebInvitation(activationId, fetcher);
-
-  assert.equal(capturedInput, '/api/collaboration/auth/web-invitations/preview');
-  assert.deepEqual(JSON.parse(String(capturedInit?.body)), { activationId });
-  assert.equal(new Headers(capturedInit?.headers).get('X-CSRF-Token'), 'csrf-preview-a');
-  assert.equal(String(capturedInput).includes(activationId), false);
-  clearCollaborationCsrf();
-});
-
-test('web invitation activation sends the supplied identity fields only to the fixed endpoint', async () => {
-  const activationId = 'K'.repeat(43);
-  let capturedInput: RequestInfo | URL | undefined;
-  let capturedInit: RequestInit | undefined;
-  const fetcher: typeof fetch = async (input, init) => {
-    capturedInput = input;
-    capturedInit = init;
-    return new Response(JSON.stringify({
-      code: 'OK',
-      message: 'success',
-      data: {
-        userId: 9,
-        projectId: 503,
-        projectName: 'C 塔项目',
-        accountType: 'COLLAB_EXTERNAL'
-      },
-      traceId: 'trace-activate',
-      timestamp: '2026-07-13T00:00:00Z'
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-
-  clearCollaborationCsrf();
-  setCollaborationCsrf({ csrfToken: 'csrf-activate-a', expiresAt: '2099-07-28T00:10:00Z' });
-  await activateWebInvitation({
-    activationId,
-    phoneNumber: '13800138000',
-    displayName: '外部参建方',
-    password: 'strong-password'
-  }, fetcher);
-
-  assert.equal(capturedInput, '/api/collaboration/auth/web-invitations/activate');
-  assert.deepEqual(JSON.parse(String(capturedInit?.body)), {
-    activationId,
-    phoneNumber: '13800138000',
-    displayName: '外部参建方',
-    password: 'strong-password'
-  });
-  assert.equal(new Headers(capturedInit?.headers).get('X-CSRF-Token'), 'csrf-activate-a');
-  clearCollaborationCsrf();
 });
 
 test('collaboration logout sends CSRF with the Cookie then clears module memory', async () => {

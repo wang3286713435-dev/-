@@ -40,8 +40,8 @@
       </div>
       <div v-else-if="!canViewModels" class="inline-state inline-state--bordered" role="status">
         <h2>没有查看该项目模型的权限</h2>
-        <RouterLink class="secondary-button" :to="{ name: 'project-overview', params: { projectId } }">
-          返回项目概览
+        <RouterLink class="secondary-button" :to="{ name: 'project-files', params: { projectId } }">
+          返回项目文件
         </RouterLink>
       </div>
       <template v-else-if="pageState === 'ready'">
