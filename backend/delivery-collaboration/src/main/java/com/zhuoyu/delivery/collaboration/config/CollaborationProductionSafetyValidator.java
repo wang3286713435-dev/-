@@ -34,34 +34,6 @@ public final class CollaborationProductionSafetyValidator {
                 "delivery.collaboration.legacy-workspace-header-enabled must be false in production"
             );
         }
-        if (guarded && properties.isExternalMembersEnabled()) {
-            throw new IllegalStateException(
-                "delivery.collaboration.external-members-enabled must be false in production"
-            );
-        }
-        if (guarded && properties.isTeamManagementEnabled()) {
-            throw new IllegalStateException(
-                "delivery.collaboration.team-management-enabled must be false in production"
-            );
-        }
-        if (guarded && properties.isBusinessWritesEnabled()) {
-            throw new IllegalStateException(
-                "delivery.collaboration.business-writes-enabled must be false in production"
-            );
-        }
-        if (guarded && properties.isViewerEnabled()) {
-            throw new IllegalStateException(
-                "delivery.collaboration.viewer-enabled must be false in production"
-            );
-        }
-        if (guarded && properties.isModelMutationsEnabled()) {
-            throw new IllegalStateException(
-                "delivery.collaboration.model-mutations-enabled must be false in production"
-            );
-        }
-        rejectEnabledProperty(guarded, "delivery.collaboration.model-upload.enabled");
-        rejectEnabledProperty(guarded, "delivery.collaboration.model-upload-cleanup.enabled");
-        rejectEnabledProperty(guarded, "delivery.collaboration.legacy-file-access.enabled");
         rejectEnabledProperty(guarded, "bim-lw.worker.enabled");
         rejectEnabledProperty(guarded, "bim-lw.retry.enabled");
         rejectEnabledProperty(guarded, "delivery.bim-lw.worker.enabled");

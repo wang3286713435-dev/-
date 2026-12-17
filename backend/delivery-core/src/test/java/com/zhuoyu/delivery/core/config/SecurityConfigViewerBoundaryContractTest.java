@@ -35,11 +35,13 @@ class SecurityConfigViewerBoundaryContractTest {
         ));
 
         assertThat(source)
-            .contains("\"/api/collaboration/projects/*/models\"")
-            .contains("\"/api/collaboration/projects/*/models:prepare-upload\"")
-            .contains("\"/api/collaboration/projects/*/models/*/versions/*/viewer-tickets\"")
-            .contains("\"/api/collaboration/projects/*/model-uploads/*/content\"")
-            .contains("\"/api/collaboration/projects/*/model-uploads/*:finalize\"")
+            .contains("\"/api/collaboration/projects/*/model-files\"")
+            .contains("\"/api/collaboration/projects/*/bim-lw/ready-models\"")
+            .contains("\"/api/collaboration/projects/*/bim-lw/models/*/versions\"")
+            .doesNotContain("\"/api/collaboration/projects/*/models\"")
+            .doesNotContain("\"/api/collaboration/projects/*/models:prepare-upload\"")
+            .doesNotContain("\"/api/collaboration/projects/*/model-uploads/*/content\"")
+            .doesNotContain("\"/api/collaboration/projects/*/model-uploads/*:finalize\"")
             .doesNotContain("\"/api/collaboration/**\"");
     }
 
