@@ -67,7 +67,6 @@
           :can-select="canSelect"
           :selection-mode="selectionMode"
           :selected-count="selectedKeys.length"
-          :task-count="taskCount"
           @update:keyword="emit('update:keywordDraft', $event)"
           @update:file-kind="emit('update:fileKind', $event)"
           @update:page-size="emit('update:pageSize', $event)"
@@ -75,10 +74,9 @@
           @refresh="emit('refresh')"
           @open-directories="emit('openDirectoryDrawer')"
           @create-directory="emit('createDirectory')"
-          @upload="emit('upload')"
+          @upload-files="emit('uploadFiles', $event)"
           @open-trash="emit('openTrash')"
           @toggle-selection="emit('toggleSelectionMode')"
-          @open-tasks="emit('openTasks')"
         />
 
         <FileSelectionToolbar
@@ -321,7 +319,6 @@ const props = defineProps<{
   selectedKeys: string[];
   selectionActions: FileBatchAction[];
   batchBusy: boolean;
-  taskCount: number;
   versionPage: UnifiedFileFileVersionPage | null;
   versionLoading: boolean;
   versionBusy: boolean;
@@ -380,7 +377,7 @@ function dropWorkspaceFiles(event: DragEvent): void {
   }
   const items = Array.from(event.dataTransfer?.items ?? []).filter(item => item.kind === 'file');
   if (items.some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
-    emit('dropRejected', '请拖入文件。上传整个文件夹请使用「上传文件」按钮。');
+    emit('dropRejected', '请拖入文件；如需上传整个文件夹请点击「上传文件夹」。');
     return;
   }
   const files = items.length ? items.flatMap((item) => {
@@ -514,7 +511,7 @@ const emit = defineEmits<{
   refresh: [];
   openDirectoryDrawer: [];
   createDirectory: [];
-  upload: [];
+  uploadFiles: [files: File[]];
   dropFiles: [files: File[]];
   dropRejected: [message: string];
   openTrash: [];
@@ -542,7 +539,6 @@ const emit = defineEmits<{
   selectPage: [];
   clearSelection: [];
   batch: [action: FileBatchAction];
-  openTasks: [];
   uploadVersion: [file: File];
   previewVersion: [version: UnifiedFileFileVersion];
   downloadVersion: [version: UnifiedFileFileVersion];

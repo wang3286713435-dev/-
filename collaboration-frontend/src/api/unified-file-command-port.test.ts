@@ -8,7 +8,6 @@ import {
 import { setCollaborationCsrf } from '@/lib/session';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import { ProjectWorkspaceRenewalCoordinator } from '@/lib/project-workspace-renewal';
-import { uploadRecoveryPanelRecord } from '@/lib/upload-recovery-navigation';
 
 const workspace = {
   projectId: 503,
@@ -301,9 +300,6 @@ test('legacy null root upload paths are adapted without changing owner, target o
   assert.equal(session.entries[0]?.targetDirectoryId, entry.targetDirectoryId);
   assert.deepEqual(session.entries[0]?.receivedParts, entry.receivedParts);
   assert.equal(session.entries[0]?.declaredChecksum, entry.declaredChecksum);
-  const view = uploadRecoveryPanelRecord(session, 503, 'ufs_legacy_root');
-  assert.equal(view.ok, true);
-  if (view.ok) assert.equal(view.entries[0]?.verifiable, true);
 });
 
 test('trash and restore remain scoped to the active project and opaque trash handle', async () => {

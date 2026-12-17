@@ -2,26 +2,37 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, provide, ref, shallowReactive, shallowRef, watch } from 'vue';
+import type { UnifiedFileFileTask } from '@zhuoyu/platform-contracts';
+
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { createUnifiedFileCommandPort } from '@/api/unified-file-command-port';
-import { createUnifiedFileBrowserReadPort, issueCollaborationFileDownloadDecision, readUnifiedFileDetail } from '@/api/unified-file-browser-read-port';
+import {
+  createUnifiedFileBrowserReadPort,
+  issueCollaborationFileDownloadDecision,
+  readUnifiedFileDetail
+} from '@/api/unified-file-browser-read-port';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { validateFileBrowserPage } from '@/api/file-manager-read';
 import { normalizeFileBrowserQuery } from '@/components/files/file-browser-state';
-import { projectTransferKey, type ProjectTransferDirectoryBinding, type ProjectTransfers } from '@/components/files/project-transfer-scope';
+import { FileLongTaskController } from '@/components/files/file-long-task-controller';
+import {
+  projectTransferKey,
+  type ProjectLongTaskQueue,
+  type ProjectTransferDirectoryBinding,
+  type ProjectTransfers
+} from '@/components/files/project-transfer-scope';
 import { browserDownloadDecision, handoffFileDownload, ProjectDownloadQueue } from '@/components/files/transfer-download';
 import { ProjectUploadQueue, selectDropVersionTarget } from '@/components/files/upload/project-upload-queue';
-import { clearUploadRecoveryReceipt, createUploadRecoveryReceipt, readUploadRecoveryReceipt, saveUploadRecoveryReceipt } from '@/components/files/upload/file-upload-recovery';
-import { isExpiredOrCancelledUploadSession, isTerminalUploadReceipt } from '@/components/files/upload/project-transfer-receipt';
-import { ApiError } from '@/lib/api';
-import { isWorkspaceSessionInvalid } from '@/lib/session';
 import { hasProjectPermission } from '@/lib/project-roles';
+import { isWorkspaceSessionInvalid } from '@/lib/session';
 
 const authority = useProjectWorkspace();
 const transfers = shallowRef<ProjectTransfers | null>(null);
 const directoryBinding = shallowRef<ProjectTransferDirectoryBinding | null>(null);
 const revalidatedQueueGeneration = ref(0);
 provide(projectTransferKey, { authority, transfers, directoryBinding });
+
+let taskPollTimer: number | null = null;
 
 watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.value : null,
   revalidatedQueueGeneration.value] as const, ([workspace], _, onCleanup) => {
@@ -31,43 +42,32 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
     && authority.projectId.value === workspace.projectId && authority.workspaceSession.value === workspace;
   const port = createUnifiedFileCommandPort(undefined, { runOperation: authority.withWorkspaceOperation });
   const readPort = createUnifiedFileBrowserReadPort();
-  let ownedReceipt: string | null = null;
-  let releasedBatchCheck: Promise<void> | null = null;
   const canAppendDropVersions = () => isCurrent() && authority.context.value?.projectId === workspace.projectId
     && hasProjectPermission(authority.context.value?.permissions, 'FILE', 'UPLOAD_VERSION');
-  const releaseOwnedReceipt = (sessionId: string | null, requiresTerminalRead: boolean) => {
-    const storage = recoveryStorage();
-    if (!isCurrent() || !storage || !sessionId || sessionId !== ownedReceipt) return;
-    const receipt = readUploadRecoveryReceipt(storage, workspace.projectId);
-    if (!receipt || receipt.sessionId !== sessionId) return;
-    const clear = () => {
-      if (isCurrent() && ownedReceipt === sessionId && readUploadRecoveryReceipt(storage, workspace.projectId)?.sessionId === sessionId) {
-        clearUploadRecoveryReceipt(storage, workspace.projectId);
-        ownedReceipt = null;
-      }
-    };
-    if (!requiresTerminalRead) clear();
-    else return releasedBatchCheck = port.readUpload(workspace, sessionId).then((session) => {
-      if (isTerminalUploadReceipt(session, receipt)) clear();
-    }).catch(() => { /* Uncertain outcomes retain the original session. */ });
-  };
+
   const uploads = shallowReactive(new ProjectUploadQueue({
     port,
     isCurrent,
     onSessionInvalid(error) {
-      if (isCurrent()) void authority.recoverWorkspaceSession(error).then((recovered) => {
-        if (recovered && isCurrent()) revalidatedQueueGeneration.value++;
-      });
+      if (isCurrent()) {
+        void authority.recoverWorkspaceSession(error).then((recovered) => {
+          if (recovered && isCurrent()) revalidatedQueueGeneration.value++;
+        });
+      }
     },
-    onBatchReleased: result => { void releaseOwnedReceipt(result.sessionId, result.failed > 0); },
-    onDropSessionReleased: (sessionId, state) => releaseOwnedReceipt(sessionId, state === 'FAILED'),
-    canAppendDropVersions: scope => scope === workspace && canAppendDropVersions(),
+    canAppendDropVersions: (scope) => scope === workspace && canAppendDropVersions(),
     async findDropVersion(scope, draft, file) {
       if (scope !== workspace || !isCurrent()) throw new Error('项目会话已变化，文件未发送。');
-      const query = normalizeFileBrowserQuery({ projectId: workspace.projectId,
+      const query = normalizeFileBrowserQuery({
+        projectId: workspace.projectId,
         directoryId: draft.browserDirectoryId === undefined ? draft.targetDirectoryId : draft.browserDirectoryId,
-        page: 1, pageSize: 50, keyword: file.name, searchScope: 'CURRENT', fileKind: '' });
-      if (query.keyword !== file.name) return null; // A non-exact search must take the non-overwriting generic path.
+        page: 1,
+        pageSize: 50,
+        keyword: file.name,
+        searchScope: 'CURRENT',
+        fileKind: ''
+      });
+      if (query.keyword !== file.name) return null;
       const page = await authority.withWorkspaceOperation(async () => {
         if (!isCurrent()) throw new Error('项目会话已变化，文件未发送。');
         return validateFileBrowserPage(workspace, query, await readPort.readPage(workspace, query));
@@ -82,61 +82,25 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
       });
     },
     async validateTarget(draft) {
-      await releasedBatchCheck;
       if (!isCurrent() || draft.workspace !== workspace) return null;
-      const storage = recoveryStorage();
-      const existingReceipt = storage && readUploadRecoveryReceipt(storage, workspace.projectId);
-      if (existingReceipt) {
-        if (draft.clearExistingRecovery === true) {
-          clearUploadRecoveryReceipt(storage, workspace.projectId);
-          if (ownedReceipt === existingReceipt.sessionId) ownedReceipt = null;
-        } else {
-          let staleOrTerminal = false;
-          try {
-            const existingSession = await authority.withWorkspaceOperation(() =>
-              port.readUpload(workspace, existingReceipt.sessionId)
-            );
-            staleOrTerminal = isTerminalUploadReceipt(existingSession, existingReceipt)
-              || isExpiredOrCancelledUploadSession(existingSession);
-          } catch (error) {
-            if (isWorkspaceSessionInvalid(error)) throw error;
-            if (error instanceof ApiError && (error.status === 404 || error.status === 410)) {
-              staleOrTerminal = true;
-            }
-          }
-          if (!isCurrent() || draft.workspace !== workspace) return null;
-          if (staleOrTerminal) {
-            clearUploadRecoveryReceipt(storage, workspace.projectId);
-            if (ownedReceipt === existingReceipt.sessionId) ownedReceipt = null;
-          } else {
-            throw new Error('该项目还有可以恢复的上传，请点击「确认目录并继续」忽略旧记录并上传，或先在文件页恢复原上传。');
-          }
-        }
-      }
-      const query = normalizeFileBrowserQuery({ projectId: workspace.projectId,
-        directoryId: draft.browserDirectoryId === undefined ? draft.targetDirectoryId : draft.browserDirectoryId, pageSize: 25 });
-      const page = validateFileBrowserPage(workspace, query,
-        await authority.withWorkspaceOperation(() => readPort.readPage(workspace, query)));
+      const query = normalizeFileBrowserQuery({
+        projectId: workspace.projectId,
+        directoryId: draft.browserDirectoryId === undefined ? draft.targetDirectoryId : draft.browserDirectoryId,
+        pageSize: 25
+      });
+      const page = validateFileBrowserPage(
+        workspace,
+        query,
+        await authority.withWorkspaceOperation(() => readPort.readPage(workspace, query))
+      );
       const access = page.currentDirectoryAccess;
       return isCurrent() && access.identity.directoryId === draft.targetDirectoryId
         && access.rowVersion === draft.expectedTargetRowVersion && access.allowedActions.includes('UPLOAD')
-        ? workspace : null;
+        ? workspace
+        : null;
     }
   }));
-  const stopReceiptWatch = watch(() => uploads.activeSessionId, (sessionId) => {
-    if (!sessionId) return;
-    void port.readUpload(workspace, sessionId).then((session) => {
-      if (!isCurrent() || uploads.activeSessionId !== sessionId) return;
-      const receipt = createUploadRecoveryReceipt(session);
-      const storage = recoveryStorage();
-      if (!storage || !receipt || receipt.sessionId !== sessionId || receipt.projectId !== workspace.projectId) return;
-      const existing = readUploadRecoveryReceipt(storage, workspace.projectId);
-      if ((!existing || existing.sessionId === sessionId) && saveUploadRecoveryReceipt(storage, receipt)) {
-        ownedReceipt = sessionId;
-      }
-    }).catch(() => { /* The active file stays associated with its original session. */ });
-  });
-  onCleanup(stopReceiptWatch);
+
   const downloads = shallowReactive(new ProjectDownloadQueue({
     async issue(target, idempotencyKey) {
       try {
@@ -152,7 +116,108 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
     isCurrent,
     errorText: friendlyCollaborationError
   }));
-  transfers.value = { uploads, downloads };
+
+  const longTaskController = new FileLongTaskController(workspace, port);
+  const longTaskState = shallowReactive<{
+    tasks: UnifiedFileFileTask[];
+    busyTaskId: string | null;
+    errorMessage: string | null;
+  }>({
+    tasks: [],
+    busyTaskId: null,
+    errorMessage: null
+  });
+
+  function syncLongTasks(): void {
+    longTaskState.tasks = longTaskController.tasks;
+  }
+
+  function stopLongTaskPolling(): void {
+    if (taskPollTimer !== null) {
+      window.clearInterval(taskPollTimer);
+      taskPollTimer = null;
+    }
+  }
+
+  function startLongTaskPolling(): void {
+    if (taskPollTimer !== null) return;
+    taskPollTimer = window.setInterval(() => {
+      if (!isCurrent()) {
+        stopLongTaskPolling();
+        return;
+      }
+      const activeTasks = longTaskController.tasks.filter((task) => longTaskController.shouldPoll(task.taskId));
+      if (!activeTasks.length) {
+        stopLongTaskPolling();
+        return;
+      }
+      for (const task of activeTasks) {
+        void refreshLongTask(task.taskId, true);
+      }
+    }, 2500);
+  }
+
+  async function refreshLongTask(taskId: string, silent = false): Promise<void> {
+    if (!isCurrent() || (longTaskState.busyTaskId && !silent)) return;
+    if (!silent) longTaskState.busyTaskId = taskId;
+    longTaskState.errorMessage = null;
+    try {
+      if (await longTaskController.refresh(taskId)) {
+        syncLongTasks();
+      }
+    } catch (error) {
+      if (!silent) longTaskState.errorMessage = friendlyCollaborationError(error);
+    } finally {
+      if (!silent && longTaskState.busyTaskId === taskId) longTaskState.busyTaskId = null;
+    }
+  }
+
+  const longTasks: ProjectLongTaskQueue = {
+    get tasks() { return longTaskState.tasks; },
+    get busyTaskId() { return longTaskState.busyTaskId; },
+    get errorMessage() { return longTaskState.errorMessage; },
+    add(task: UnifiedFileFileTask) {
+      if (!isCurrent() || !longTaskController.add(task)) return;
+      syncLongTasks();
+      startLongTaskPolling();
+      window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', {
+        detail: { projectId: workspace.projectId }
+      }));
+    },
+    refresh: (taskId: string) => refreshLongTask(taskId, false),
+    async cancel(taskId: string) {
+      if (!isCurrent() || longTaskState.busyTaskId) return;
+      longTaskState.busyTaskId = taskId;
+      longTaskState.errorMessage = null;
+      try {
+        if (await longTaskController.cancel(taskId)) syncLongTasks();
+      } catch (error) {
+        longTaskState.errorMessage = friendlyCollaborationError(error);
+      } finally {
+        if (longTaskState.busyTaskId === taskId) longTaskState.busyTaskId = null;
+      }
+    },
+    async downloadZip(taskId: string) {
+      if (!isCurrent() || longTaskState.busyTaskId) return;
+      longTaskState.busyTaskId = taskId;
+      longTaskState.errorMessage = null;
+      try {
+        const ticket = await longTaskController.createZipDownloadTicket(taskId);
+        handoffFileDownload(ticket.contentPath);
+      } catch (error) {
+        longTaskState.errorMessage = friendlyCollaborationError(error);
+      } finally {
+        if (longTaskState.busyTaskId === taskId) longTaskState.busyTaskId = null;
+      }
+    }
+  };
+
+  onCleanup(() => {
+    stopLongTaskPolling();
+    longTaskController.clear();
+  });
+
+  transfers.value = { uploads, downloads, longTasks };
 }, { immediate: true, flush: 'sync' });
 
 onMounted(() => window.addEventListener('beforeunload', warnBeforeUnloading));
@@ -168,14 +233,13 @@ function warnBeforeUnloading(event: BeforeUnloadEvent): void {
 }
 
 function clearTransfers(): void {
+  if (taskPollTimer !== null) {
+    window.clearInterval(taskPollTimer);
+    taskPollTimer = null;
+  }
   transfers.value?.uploads.dispose();
   transfers.value?.downloads.reset();
   transfers.value = null;
   directoryBinding.value = null;
 }
-
-function recoveryStorage(): Storage | null {
-  try { return window.sessionStorage; } catch { return null; }
-}
-
 </script>

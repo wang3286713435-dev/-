@@ -131,7 +131,7 @@ test('inventory keeps paging, filtered empty, initial error and retry states', a
 });
 
 test('the connected project model pages and inventory compile as Vue templates', () => {
-  for (const relative of ['./ProjectModelFilesInventory.vue', './BimLwProjectDashboard.vue', '../../views/ProjectModelsView.vue']) {
+  for (const relative of ['./ProjectModelFilesInventory.vue', '../../views/ProjectModelsView.vue']) {
     const source = readFileSync(new URL(relative, import.meta.url), 'utf8');
     const result = parse(source);
     assert.deepEqual(result.errors, []);

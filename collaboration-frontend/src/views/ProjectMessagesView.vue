@@ -51,9 +51,9 @@
         <p>{{ localActionForbidden ? '你的项目消息权限已被收回。' : '当前角色不包含项目消息查看权限。' }}</p>
         <RouterLink
           class="primary-button"
-          :to="{ name: 'project-overview', params: { projectId } }"
+          :to="{ name: 'project-files', params: { projectId } }"
         >
-          返回项目概览
+          返回项目文件
         </RouterLink>
       </div>
 

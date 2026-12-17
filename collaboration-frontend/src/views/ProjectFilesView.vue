@@ -68,8 +68,8 @@
       >
         <h2>项目文件不可访问</h2>
         <p>当前角色没有查看项目文件的权限。</p>
-        <RouterLink class="primary-button" :to="{ name: 'project-overview', params: { projectId } }">
-          返回项目概览
+        <RouterLink class="primary-button" to="/projects">
+          返回项目大厅
         </RouterLink>
       </div>
 
@@ -79,7 +79,6 @@
         :can-view-model="hasProjectPermission(context?.permissions, 'BIM', 'VIEW')"
         :can-append-versions="canAppendVersions"
         :run-workspace-operation="withWorkspaceOperation"
-        :resume-upload-session-id="resumeUploadSessionId"
         :original-file-target="originalFileTarget"
         :transfer-directory-id="transferDirectoryId"
         @session-invalid="expireCurrentWorkspace($event)"
@@ -118,7 +117,6 @@ import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
-import { parseUploadRecoverySessionId } from '@/lib/upload-recovery-navigation';
 
 const {
   projectId,
@@ -137,7 +135,6 @@ const {
 } = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const router = useRouter();
 const route = useRoute();
-const resumeUploadSessionId = computed(() => parseUploadRecoverySessionId(route.query.resumeUpload));
 const transferDirectoryId = computed(() => typeof route.query.transferDirectory === 'string' ? route.query.transferDirectory : null);
 
 const originalFileTarget = computed(() => {

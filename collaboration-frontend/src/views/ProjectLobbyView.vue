@@ -95,47 +95,80 @@
           <button class="secondary-button" type="button" :disabled="lobbyBusy || createState.isOpen" @click="loadProjects">重新检查</button>
         </div>
 
-        <ul v-else class="project-list" aria-label="已授权项目">
-          <li v-for="project in projects" :key="project.projectId">
-            <article class="project-row">
-              <div class="project-row__identity">
-                <span class="project-monogram" aria-hidden="true">{{ project.projectName.slice(0, 1) }}</span>
-                <div>
-                  <p v-if="project.projectCode">{{ project.projectCode }}</p>
-                  <div class="project-row__name">
-                    <h2>{{ project.projectName }}</h2>
-                    <span v-if="project.projectType === 'TEMPORARY'" class="role-badge">临时</span>
+        <template v-else>
+          <div class="lobby-filter-bar" role="search" aria-label="筛选项目">
+            <label class="lobby-search-field">
+              <span class="sr-only">搜索项目</span>
+              <input
+                v-model="searchQuery"
+                type="search"
+                autocomplete="off"
+                placeholder="搜索项目名称或编码…"
+              />
+            </label>
+            <div class="lobby-type-filters" role="group" aria-label="按项目类型筛选">
+              <button
+                v-for="tab in projectTypeTabs"
+                :key="tab.value"
+                type="button"
+                class="lobby-type-pill"
+                :class="{ 'is-active': projectTypeFilter === tab.value }"
+                :aria-pressed="projectTypeFilter === tab.value"
+                @click="projectTypeFilter = tab.value"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="filteredProjects.length === 0" class="inline-state inline-state--bordered">
+            <h2>未找到匹配项目</h2>
+            <p>请调整搜索关键词或切换项目类型筛选。</p>
+            <button class="secondary-button" type="button" @click="resetLobbyFilters">清除筛选</button>
+          </div>
+
+          <ul v-else class="project-list" aria-label="已授权项目">
+            <li v-for="project in filteredProjects" :key="project.projectId">
+              <article class="project-row">
+                <div class="project-row__identity">
+                  <span class="project-monogram" aria-hidden="true">{{ project.projectName.slice(0, 1) }}</span>
+                  <div>
+                    <p v-if="project.projectCode">{{ project.projectCode }}</p>
+                    <div class="project-row__name">
+                      <h2>{{ project.projectName }}</h2>
+                      <span v-if="project.projectType === 'TEMPORARY'" class="role-badge">临时</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div class="project-row__roles">
-                <span v-if="identityLabel">{{ identityLabel }}</span>
-                <span v-else>已授权项目</span>
-              </div>
-              <div class="project-row__actions">
-                <button
-                  v-if="canCreateWorkspace && project.projectType === 'TEMPORARY'"
-                  class="secondary-button"
-                  type="button"
-                  :disabled="lobbyBusy"
-                  :aria-label="`管理成员：${project.projectName}`"
-                  :aria-expanded="membersTarget?.projectId === project.projectId"
-                  aria-controls="temporary-workspace-members-panel"
-                  @click="openMembers(project, $event)"
-                >成员</button>
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="lobbyBusy"
-                  :aria-label="`进入项目：${project.projectName}`"
-                  @click="enterProject(project.projectId)"
-                >
-                  {{ enteringProjectId === project.projectId ? '正在进入…' : '进入项目' }}
-                </button>
-              </div>
-            </article>
-          </li>
-        </ul>
+                <div class="project-row__roles">
+                  <span v-if="identityLabel">{{ identityLabel }}</span>
+                  <span v-else>已授权项目</span>
+                </div>
+                <div class="project-row__actions">
+                  <button
+                    v-if="canCreateWorkspace && project.projectType === 'TEMPORARY'"
+                    class="secondary-button"
+                    type="button"
+                    :disabled="lobbyBusy"
+                    :aria-label="`管理成员：${project.projectName}`"
+                    :aria-expanded="membersTarget?.projectId === project.projectId"
+                    aria-controls="temporary-workspace-members-panel"
+                    @click="openMembers(project, $event)"
+                  >成员</button>
+                  <button
+                    class="primary-button"
+                    type="button"
+                    :disabled="lobbyBusy"
+                    :aria-label="`进入项目：${project.projectName}`"
+                    @click="enterProject(project.projectId)"
+                  >
+                    {{ enteringProjectId === project.projectId ? '正在进入…' : '进入项目' }}
+                  </button>
+                </div>
+              </article>
+            </li>
+          </ul>
+        </template>
 
         <p v-if="enterError" class="form-message form-message--error lobby-enter-error" role="alert">{{ enterError }}</p>
       </section>
@@ -164,6 +197,31 @@ import type { TemporaryWorkspaceCapabilities } from '@zhuoyu/platform-contracts'
 const router = useRouter();
 const pageState = ref<'loading' | 'ready' | 'error' | 'login-required'>('loading');
 const projects = ref<CollaborationProjectSummary[]>([]);
+const searchQuery = ref('');
+const projectTypeFilter = ref<'ALL' | 'STANDARD' | 'TEMPORARY'>('ALL');
+const projectTypeTabs: ReadonlyArray<{ value: 'ALL' | 'STANDARD' | 'TEMPORARY'; label: string }> = [
+  { value: 'ALL', label: '全部' },
+  { value: 'STANDARD', label: '正式项目' },
+  { value: 'TEMPORARY', label: '临时项目' }
+];
+const filteredProjects = computed(() => {
+  const keyword = searchQuery.value.trim().toLocaleLowerCase();
+  return projects.value.filter((project) => {
+    const isTemporary = project.projectType === 'TEMPORARY';
+    if (projectTypeFilter.value === 'TEMPORARY' && !isTemporary) return false;
+    if (projectTypeFilter.value === 'STANDARD' && isTemporary) return false;
+    if (!keyword) return true;
+    return [project.projectName, project.projectCode ?? '']
+      .join(' ')
+      .toLocaleLowerCase()
+      .includes(keyword);
+  });
+});
+
+function resetLobbyFilters(): void {
+  searchQuery.value = '';
+  projectTypeFilter.value = 'ALL';
+}
 const errorMessage = ref('');
 const enterError = ref('');
 const enteringProjectId = ref<number | null>(null);
@@ -447,5 +505,54 @@ async function logout() {
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
+}
+
+.lobby-filter-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.lobby-search-field {
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+
+.lobby-search-field input {
+  background: var(--zy-surface);
+  border: 1px solid var(--zy-line-strong);
+  border-radius: 8px;
+  color: var(--zy-ink);
+  font: inherit;
+  min-height: 40px;
+  padding: 6px 12px;
+  width: 100%;
+}
+
+.lobby-type-filters {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.lobby-type-pill {
+  background: var(--zy-surface);
+  border: 1px solid var(--zy-line-strong);
+  border-radius: 999px;
+  color: var(--zy-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 36px;
+  padding: 0 14px;
+}
+
+.lobby-type-pill.is-active {
+  background: var(--zy-blue-soft);
+  border-color: var(--zy-blue);
+  color: var(--zy-blue-dark);
 }
 </style>

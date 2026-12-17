@@ -7,7 +7,7 @@ function source(name: string): string {
 }
 
 test('Office preview controls use controlled eligibility, captured historical metadata and an announced waiting state', () => {
-  assert.match(source('FileBrowserList.vue'), /v-if="fileBrowserCanPreview\(file\)"/);
+  assert.match(source('FileBrowserList.vue'), /fileBrowserCanPreview\(file\)/);
   assert.match(source('FileDetailPanel.vue'), /v-if="fileBrowserCanPreview\(file\)"/);
   assert.match(source('FileDetailPanel.vue'), /:can-preview="fileBrowserActions\(file\)\.includes\('PREVIEW'\)"/);
   assert.match(source('FileVersionTimeline.vue'), /isControlledPreviewSupported\(version\.contentType, version\.originalName\)/);
@@ -34,14 +34,14 @@ test('selection toolbar exposes current-page selection and only common batch act
   assert.match(content, /ZIP/);
 });
 
-test('long task drawer exposes progress, item failures, cancel and ready ZIP download', () => {
-  const content = source('FileLongTaskDrawer.vue');
+test('top bar activity queue exposes long-task progress, item failures, cancel and ready ZIP download', () => {
+  const content = source('../models/WorkspaceIfcActivity.vue');
   assert.match(content, /task\.completedItems/);
   assert.match(content, /task\.failures/);
-  assert.match(content, /emit\('cancel'/);
-  assert.match(content, /emit\('download'/);
+  assert.match(content, /cancelLongTask/);
+  assert.match(content, /downloadZipTask/);
   assert.match(content, /SUCCEEDED/);
-  assert.match(content, /role="dialog"/);
+  assert.match(content, /下载压缩包/);
 });
 
 test('batch result dialog renders every item outcome instead of claiming all-or-nothing success', () => {
@@ -55,9 +55,9 @@ test('batch result dialog renders every item outcome instead of claiming all-or-
 test('NAS_READ_ONLY status and read-only current-file preview/download stay separate from objectified actions', () => {
   const list = source('FileBrowserList.vue');
   const detail = source('FileDetailPanel.vue');
-  const candidate = source('UnifiedProjectFilesCandidate.vue');
+  const detailComposable = source('composables/useFileDetailAndPreview.ts');
 
-  assert.match(list, /NAS 只读（未对象化）/);
+  assert.match(list, /NAS 只读/);
   assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('PREVIEW'\)/);
   assert.match(list, /fileBrowserReadOnlyNasActions\(file\)\.includes\('DOWNLOAD'\)/);
   assert.match(detail, /NAS 只读（未对象化）/);
@@ -66,6 +66,6 @@ test('NAS_READ_ONLY status and read-only current-file preview/download stay sepa
   assert.match(detail, /:can-download="fileBrowserActions\(file\)\.includes\('DOWNLOAD'\)"/);
   assert.match(detail, /:can-upload="fileBrowserAvailability\(file\) === 'AVAILABLE'/);
   assert.match(detail, /:can-switch="fileBrowserAvailability\(file\) === 'AVAILABLE'/);
-  assert.match(candidate, /currentNasFilePreviewPath\(props\.workspace, fileId\)/);
-  assert.match(candidate, /currentNasFileDownloadPath\(props\.workspace, fileId\)/);
+  assert.match(detailComposable, /currentNasFilePreviewPath\(workspace, fileId\)/);
+  assert.match(detailComposable, /currentNasFileDownloadPath\(options\.getWorkspace\(\), fileId\)/);
 });

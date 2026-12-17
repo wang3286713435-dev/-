@@ -3,7 +3,6 @@
     v-if="activityMenus && transfers && workspace"
     :workspace="workspace"
     :queue-count="queueCount"
-    :show-notices="false"
     queue-title="文件传输队列"
   >
     <template #queue><TransferCenter embedded v-bind="queueRows" v-on="queueActions" /></template>

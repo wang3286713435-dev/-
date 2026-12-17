@@ -32,41 +32,53 @@ test('unified directory browser keeps metadata and uses one download decision', 
     new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url),
     'utf8'
   );
+  const browser = readFileSync(
+    new URL('./composables/useFileBrowserState.ts', import.meta.url),
+    'utf8'
+  );
+  const detail = readFileSync(
+    new URL('./composables/useFileDetailAndPreview.ts', import.meta.url),
+    'utf8'
+  );
+  const commands = readFileSync(
+    new URL('./composables/useFileCommandsAndTrash.ts', import.meta.url),
+    'utf8'
+  );
   const adapter = readFileSync(
     new URL('../../api/unified-file-browser-read-port.ts', import.meta.url),
     'utf8'
   );
+  const combined = [candidate, browser, detail, commands].join('\n');
 
   assert.doesNotMatch(view, /VITE_COLLAB_UNIFIED_FILE_MANAGER/);
   assert.match(view, /UnifiedProjectFilesCandidate/);
-  assert.match(candidate, /createUnifiedFileBrowserReadPort\(\)/);
+  assert.match(browser, /createUnifiedFileBrowserReadPort\(\)/);
   assert.match(candidate, /createUnifiedFileCommandPort\(undefined,\s*\{\s*runOperation: props\.runWorkspaceOperation/s);
-  assert.match(candidate, /readUnifiedFileDetail/);
-  assert.match(candidate, /issueUnifiedFileThumbnailTicket/);
-  assert.match(candidate, /thumbnailSrc/);
-  assert.match(candidate, /const thumbnail = file\.thumbnail/);
-  assert.match(candidate, /UnifiedFileUploadController/);
-  assert.match(candidate, /UnifiedFileChangePoller/);
-  assert.match(candidate, /commandPort\.readChanges\(workspace, cursor, 100\)/);
-  assert.match(candidate, /document\.visibilityState !== 'hidden'/);
+  assert.match(detail, /readUnifiedFileDetail/);
+  assert.match(detail, /issueUnifiedFileThumbnailTicket/);
+  assert.match(detail, /thumbnailSrc/);
+  assert.match(detail, /const thumbnail = file\.thumbnail/);
+  assert.match(browser, /UnifiedFileChangePoller/);
+  assert.match(browser, /options\.commandPort\.readChanges\(workspace, cursor, 100\)/);
+  assert.match(browser, /document\.visibilityState !== 'hidden'/);
   assert.match(candidate, /FileCommandDialog/);
   assert.match(candidate, /FileTrashDrawer/);
-  assert.match(candidate, /resetCommandState\(\)/);
-  assert.match(candidate, /fileBrowserActions\(resource as FileBrowserFile\)\.includes\(action\)/);
-  assert.match(candidate, /access\.projectId !== String\(props\.workspace\.projectId\)/);
-  assert.match(candidate, /access\.resourceType !== 'DIRECTORY'/);
-  assert.match(candidate, /isCommandCurrent\(generation, projectId\)[\s\S]*?loadTrash\(true\)/);
-  assert.match(candidate, /function resetTrashState\(\)/);
-  assert.doesNotMatch(candidate, /keepDeliveredContentActions/);
-  assert.match(candidate, /issueCollaborationFileDownloadDecision/);
-  assert.match(candidate, /browserDownloadDecision/);
-  assert.doesNotMatch(candidate, /issueCollaborationFileDeliveryDownloadSession/);
-  assert.match(candidate, /@download="downloadFile"/);
-  assert.match(candidate, /downloads\.value\.request/);
+  assert.match(commands, /resetCommandState\(\)/);
+  assert.match(commands, /fileBrowserActions\(resource as FileBrowserFile\)\.includes\(action\)/);
+  assert.match(commands, /access\.projectId !== String\(options\.getWorkspace\(\)\.projectId\)/);
+  assert.match(commands, /access\.resourceType !== 'DIRECTORY'/);
+  assert.match(commands, /isCommandCurrent\(generation, projectId\)[\s\S]*?loadTrash\(true\)/);
+  assert.match(commands, /function resetTrashState\(\)/);
+  assert.doesNotMatch(combined, /keepDeliveredContentActions/);
+  assert.match(detail, /issueCollaborationFileDownloadDecision/);
+  assert.match(detail, /browserDownloadDecision/);
+  assert.doesNotMatch(combined, /issueCollaborationFileDeliveryDownloadSession/);
+  assert.match(candidate, /@download="detail\.downloadFile"/);
+  assert.match(detail, /downloads\.value\.request/);
   const coordinator = readFileSync(new URL('./transfer-download.ts', import.meta.url), 'utf8');
   assert.match(coordinator, /this\.keys\.get\(id\) \?\?/);
   assert.match(coordinator, /CACHE_READY/);
-  assert.doesNotMatch(candidate, /workspace\.token|sessionToken|workspaceToken/);
+  assert.doesNotMatch(combined, /workspace\.token|sessionToken|workspaceToken/);
   assert.match(adapter, /files-v2\/root/);
   assert.match(adapter, /files-v2\/search/);
   assert.match(adapter, /files-v2\/directories/);
@@ -91,18 +103,15 @@ test('workspace rejection requests server revalidation before discarding the fil
   assert.doesNotMatch(handler, /workspaceSession\.value\s*=\s*null|context\.value\s*=\s*null|clearActiveProjectSession\(/);
 });
 
-test('the file page can recover an owned upload without opening a new prepare dialog', () => {
+test('the file page routes all uploads directly to the unified top-bar queue without legacy recovery deadlocks', () => {
   const view = readFileSync(new URL('../../views/ProjectFilesView.vue', import.meta.url), 'utf8');
   const manager = readFileSync(new URL('./UnifiedProjectFilesCandidate.vue', import.meta.url), 'utf8');
-  assert.match(view, /parseUploadRecoverySessionId\(route\.query\.resumeUpload\)/);
-  assert.match(view, /:resume-upload-session-id="resumeUploadSessionId"/);
-  assert.match(manager, /FileUploadRecoveryPanel/);
-  assert.match(manager, /readUploadRecoveryReceipt/);
-  assert.match(manager, /uploadController\.recoverExisting\(/);
-  assert.match(manager, /saveUploadRecoveryReceipt/);
-  const handler = manager.slice(manager.indexOf('async function continueOriginalUpload'), manager.indexOf('function openUpload'));
-  assert.doesNotMatch(handler, /\.prepareUpload\(|openUpload\(/);
-  assert.match(handler, /uploadOpen\.value = true/);
+  const transfer = readFileSync(new URL('../../views/ProjectFileTransferView.vue', import.meta.url), 'utf8');
+  for (const content of [view, manager, transfer]) {
+    assert.doesNotMatch(content, /FileUploadRecoveryPanel|FileUploadDialog|readUploadRecoveryReceipt|parseUploadRecoverySessionId/);
+  }
+  assert.match(manager, /scopedTransfers\.value\?\.uploads\.enqueue\(/);
+  assert.match(manager, /collab:open-activity-queue/);
 });
 
 test('a READY file from a non-pilot project reads its fixed revision and opens a separate read-only preview', async () => {
@@ -134,11 +143,11 @@ test('a READY file from a non-pilot project reads its fixed revision and opens a
   });
   let completed: Promise<void> | undefined;
   const error = { value: '' };
-  const openFile = runHandler(manager, '\nasync function loadThumbnail', {
-    props: { workspace: { projectId: project } }, modelPreviewEnabled: { value: true }, browserError: error,
-    window: { sessionStorage: {}, scrollY: 0 },
-    controller: { query: {}, page: { location: { directoryId: null, breadcrumbs: [] } } },
-    saveFileModelPreviewReturnState: () => assert.fail('the original list stays open; do not leave a stale return location'),
+  const openFile = runHandler(manager, '\nfunction enqueueFiles', {
+    props: { workspace: { projectId: project } },
+    modelPreviewEnabled: { value: true },
+    browser: { browserError: error },
+    tempLightweight: { openPublishedPreviewIfAvailable: () => false },
     emit: (_event: string, ...selection: string[]) => { completed = navigate(...selection); },
   });
   const file = { name: 'draft.ifc', access: { projectId: String(project), identity: { fileId: 'lfh_file', revisionId: 'lrh_exact' } } };

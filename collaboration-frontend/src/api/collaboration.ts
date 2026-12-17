@@ -6,17 +6,11 @@ import {
 import { collaborationRequest } from './client';
 import { exchangeLaunchId as exchangeLaunchIdRequest } from './auth';
 import type { CollaborationProjectSession } from '@/lib/session';
-import type {
-  CollaborationProjectContext,
-  ProjectInvitationResult,
-  ViewerSessionBootstrap
-} from '@/types/collaboration';
+import type { CollaborationProjectContext } from '@/types/collaboration';
 
 export type {
   CollaborationProjectContext,
-  ProjectInvitationResult,
-  ProjectReadyModel,
-  ViewerSessionBootstrap
+  ProjectReadyModel
 } from '@/types/collaboration';
 
 export async function exchangeLaunchId(launchId: string): Promise<CollaborationProjectSession> {
@@ -37,32 +31,6 @@ export function fetchProjectContext(
   return collaborationRequest(
     `/api/collaboration/projects/${projectId}/context`
   );
-}
-
-export function createViewerSession(
-  projectId: number,
-  jobId: number
-): Promise<ViewerSessionBootstrap> {
-  return collaborationRequest(`/api/collaboration/projects/${projectId}/viewer-sessions`, {
-    method: 'POST',
-    body: { jobId }
-  });
-}
-
-export function createProjectInvitation(
-  projectId: number,
-  jobId: number,
-  phone: string
-): Promise<ProjectInvitationResult> {
-  return collaborationRequest(`/api/collaboration/projects/${projectId}/invitations`, {
-    method: 'POST',
-    body: {
-      phoneNumber: phone,
-      provider: 'WECHAT_MINIPROGRAM',
-      target: 'BIM',
-      jobId
-    }
-  });
 }
 
 export function friendlyCollaborationError(error: unknown): string {

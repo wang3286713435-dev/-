@@ -4,10 +4,11 @@ import test from 'node:test';
 
 const files = readFileSync(new URL('../UnifiedProjectFilesCandidate.vue', import.meta.url), 'utf8');
 
-test('desktop files dropped on the workspace reach the existing transfer queue without the picker', () => {
-  const handler = /function openDroppedFiles[\s\S]+?\n}/.exec(files)?.[0] ?? '';
-  assert.match(handler, /scopedTransfers\.value\?\.uploads\.enqueue/);
-  assert.match(handler, /automaticDrop: true/);
-  assert.doesNotMatch(handler, /stageUpload|uploadOpen\.value\s*=\s*true/);
-  assert.match(files, /@upload="openUpload"/);
+test('both toolbar file picking and desktop drag-drop feed directly into the single transfer queue', () => {
+  assert.match(files, /@upload-files="enqueuePickedFiles"/);
+  assert.match(files, /@drop-files="enqueueDroppedFiles"/);
+  assert.match(files, /scopedTransfers\.value\?\.uploads\.enqueue/);
+  assert.match(files, /function enqueuePickedFiles[\s\S]*enqueueFiles\(files, false\)/);
+  assert.match(files, /function enqueueDroppedFiles[\s\S]*enqueueFiles\(files, true\)/);
+  assert.doesNotMatch(files, /FileUploadDialog|FileUploadRecoveryPanel|uploadOpen/);
 });

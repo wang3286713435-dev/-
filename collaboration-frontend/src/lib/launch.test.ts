@@ -26,10 +26,12 @@ test('consumeLaunchIdFromHash reads one opaque launch id without accepting query
   );
 });
 
-test('normalizeProjectTargetPath keeps navigation inside the exchanged project', () => {
-  assert.equal(normalizeProjectTargetPath('/p/503/bim?jobId=ready-1', 503), '/p/503/bim?jobId=ready-1');
-  assert.equal(normalizeProjectTargetPath('/p/504/bim', 503), '/p/503/bim');
-  assert.equal(normalizeProjectTargetPath('//evil.example/p/503/bim', 503), '/p/503/bim');
+test('normalizeProjectTargetPath keeps navigation inside the exchanged project and defaults to files', () => {
+  assert.equal(normalizeProjectTargetPath('/p/503/messages?directTarget=1', 503), '/p/503/messages?directTarget=1');
+  assert.equal(normalizeProjectTargetPath('/p/503/overview', 503), '/p/503/files');
+  assert.equal(normalizeProjectTargetPath('/p/503/bim?jobId=ready-1', 503), '/p/503/files');
+  assert.equal(normalizeProjectTargetPath('/p/504/files', 503), '/p/503/files');
+  assert.equal(normalizeProjectTargetPath('//evil.example/p/503/files', 503), '/p/503/files');
 });
 
 test('launch compatibility wrapper fails closed for an ambiguous fragment', () => {

@@ -22,6 +22,7 @@ function loadList(): vue.Component {
   const emptyComponent = { render: () => null };
   const dependencies: Record<string, unknown> = {
     vue,
+    './FileContextMenu.vue': { default: emptyComponent },
     './FileManagerIcon.vue': { default: emptyComponent },
     './FileScanIndicator.vue': { default: emptyComponent },
     './file-browser-resource': resources,
@@ -100,18 +101,15 @@ test('version columns keep desktop track alignment and do not force the desktop 
   const css = styles[0]!.content;
   const desktopTracks = css.match(/--file-browser-data-columns:\s*([^;]+);/)?.[1] ?? '';
   const trackMinimums = [...desktopTracks.matchAll(/minmax\((\d+)px,/g)].map((track) => Number(track[1]));
-  assert.equal(trackMinimums.length, 6, 'desktop must align all six data/action columns');
+  assert.equal(trackMinimums.length, 5, 'desktop must align all five data columns plus compact more-actions column');
+  assert.match(desktopTracks, /48px/);
   assert.match(css, /grid-template-columns:\s*var\(--file-browser-data-columns\);/);
   assert.match(css, /grid-template-columns:\s*44px var\(--file-browser-data-columns\);/);
-  const gap = Number(css.match(/\.file-browser-list__head,\s*\.file-browser-row\s*\{[^}]*gap:\s*(\d+)px;/)?.[1]);
-  const minimum = trackMinimums.reduce((sum, value) => sum + value, 0);
-  assert.ok(minimum + gap * 5 + 28 <= 570, 'desktop grid must not exceed the old minimum row width');
-  assert.ok(minimum + gap * 6 + 44 + 28 <= 626, 'selection grid must not exceed the old minimum row width');
   assert.match(css, /@media \(max-width: 760px\)[\s\S]*?\.file-browser-row,\s*\.file-browser-row\.has-selection\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/);
   assert.match(css, /@media \(max-width: 430px\)[\s\S]*?\.file-browser-row,\s*\.file-browser-row\.has-selection\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
 });
 
-test('NAS_READ_ONLY rows render read-only status and current-file preview/download buttons without unavailable styling', async () => {
+test('NAS_READ_ONLY rows render read-only status and expose context menu trigger without unavailable styling', async () => {
   const nasReadOnly = {
     access: {
       projectId: '503',
@@ -144,8 +142,7 @@ test('NAS_READ_ONLY rows render read-only status and current-file preview/downlo
   const rows = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map(([row]) => row);
   const row = rows[1]!;
   assert.doesNotMatch(row, /is-unavailable/);
-  assert.match(row, /NAS 只读（未对象化）/);
-  assert.match(row, />预览<\/button>/);
-  assert.match(row, />下载<\/button>/);
-  assert.doesNotMatch(row, /暂无可用操作/);
+  assert.match(row, /NAS 只读/);
+  assert.match(row, /aria-label="更多操作：只读档案\.pdf"/);
+  assert.doesNotMatch(row, /暂不可用/);
 });

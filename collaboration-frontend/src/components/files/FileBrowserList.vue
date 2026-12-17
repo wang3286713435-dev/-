@@ -2,7 +2,7 @@
   <section
     class="file-browser-list"
     aria-labelledby="file-browser-list-title"
-    @click.self="closeContextMenu"
+    @click.self="closeContextMenu(false)"
   >
     <h2 id="file-browser-list-title" class="sr-only">当前文件和目录</h2>
 
@@ -13,10 +13,10 @@
       <span>类型</span>
       <span>大小</span>
       <span>状态</span>
-      <span>操作</span>
+      <span class="file-browser-list__head-actions">更多</span>
     </div>
 
-    <ul class="file-browser-list__items" @click.self="closeContextMenu">
+    <ul class="file-browser-list__items" @click.self="closeContextMenu(false)">
       <li
         v-for="directory in directories"
         :key="directory.access.identity.directoryId ?? directory.name"
@@ -27,9 +27,11 @@
           'is-selected': activeResourceKey === resourceKey(directory)
             || selectedKey === `directory:${directory.access.identity.directoryId}`
         }"
+        @click="highlightResource(directory, $event)"
+        @dblclick="activateResource(directory)"
         @contextmenu.prevent="openContextMenu(directory, $event)"
       >
-        <label v-if="selectionMode" class="file-browser-select">
+        <label v-if="selectionMode" class="file-browser-select" @click.stop>
           <span class="sr-only">选择目录 {{ directory.name }}</span>
           <input
             type="checkbox"
@@ -40,9 +42,7 @@
         <button
           class="file-browser-name"
           type="button"
-          :aria-label="`打开目录 ${directory.name}`"
-          @click="openResource(directory, $event)"
-          @dblclick="activateResource(directory)"
+          :aria-label="`目录 ${directory.name}`"
           @keydown="handleResourceKeydown(directory, $event)"
         >
           <span class="file-browser-kind-icon file-browser-kind-icon--folder">
@@ -52,7 +52,7 @@
             <strong>{{ directory.name }}</strong>
             <small>
               {{ directory.fileCount === null
-                ? '按需打开'
+                ? '双击进入目录'
                 : `${directory.fileCount} 个文件` }}
             </small>
           </span>
@@ -69,16 +69,17 @@
             : formatFileSize(directory.totalSizeBytes) }}
         </span>
         <span class="file-browser-fact" data-label="状态">可浏览</span>
-        <div class="file-row-actions">
-          <button class="file-row-action file-row-action--desktop" type="button" @click="emit('openDirectory', directory)">
-            打开
-          </button>
+        <div class="file-row-actions" @click.stop @dblclick.stop>
           <button
-            v-if="contextActions(directory).length"
-            class="file-row-action file-row-action--mobile"
+            v-if="buildMenuItems(directory).length"
+            class="file-row-more"
             type="button"
-            @click="openTouchContextMenu(directory, $event)"
-          >操作</button>
+            :aria-label="`更多操作：${directory.name}`"
+            aria-haspopup="menu"
+            @click="openTriggerContextMenu(directory, $event)"
+          >
+            <FileManagerIcon name="more" />
+          </button>
         </div>
       </li>
 
@@ -93,9 +94,11 @@
             || selectedKey === `file:${file.access.identity.fileId}`,
           'is-unavailable': fileBrowserAvailability(file) === 'UNAVAILABLE'
         }"
+        @click="highlightResource(file, $event)"
+        @dblclick="activateResource(file)"
         @contextmenu.prevent="openContextMenu(file, $event)"
       >
-        <label v-if="selectionMode" class="file-browser-select">
+        <label v-if="selectionMode" class="file-browser-select" @click.stop>
           <span class="sr-only">选择文件 {{ file.name }}</span>
           <input
             type="checkbox"
@@ -107,9 +110,7 @@
           <button
             class="file-browser-name"
             type="button"
-            :aria-label="`查看文件详情 ${file.name}`"
-            @click="openResource(file, $event)"
-            @dblclick="activateResource(file)"
+            :aria-label="`文件 ${file.name}`"
             @keydown="handleResourceKeydown(file, $event)"
           >
             <span class="file-browser-kind-icon">
@@ -145,115 +146,50 @@
         <span class="file-browser-fact" data-label="状态">
           {{ fileStatusLabel(file) }}
         </span>
-        <div class="file-row-actions">
+        <div class="file-row-actions" @click.stop @dblclick.stop>
           <button
-            v-if="fileBrowserCanPreview(file)"
-            class="file-row-action"
+            v-if="buildMenuItems(file).length"
+            class="file-row-more"
             type="button"
-            :disabled="Boolean(actionKey)"
-            @click.stop="emit('preview', file)"
+            :aria-label="`更多操作：${file.name}`"
+            aria-haspopup="menu"
+            @click="openTriggerContextMenu(file, $event)"
           >
-            {{ actionKey === `preview:${file.access.identity.fileId}`
-              ? '打开中…'
-              : '预览' }}
+            <FileManagerIcon name="more" />
           </button>
-          <button
-            v-if="hasAction(file, 'DOWNLOAD')"
-            class="file-row-action"
-            type="button"
-            :disabled="downloadPreparing?.(file)"
-            @click.stop="emit('download', file)"
-          >
-            {{ downloadPreparing?.(file)
-              ? '准备中…'
-              : '下载' }}
-          </button>
-          <button
-            v-if="fileBrowserReadOnlyNasActions(file).includes('PREVIEW')"
-            class="file-row-action"
-            type="button"
-            :disabled="Boolean(actionKey)"
-            @click.stop="emit('preview', file)"
-          >
-            {{ actionKey === `preview:${file.access.identity.fileId}`
-              ? '打开中…'
-              : '预览' }}
-          </button>
-          <button
-            v-if="fileBrowserReadOnlyNasActions(file).includes('DOWNLOAD')"
-            class="file-row-action"
-            type="button"
-            :disabled="downloadPreparing?.(file)"
-            @click.stop="emit('download', file)"
-          >
-            {{ downloadPreparing?.(file)
-              ? '准备中…'
-              : '下载' }}
-          </button>
-          <button
-            v-if="contextActions(file).length"
-            class="file-row-action file-row-action--mobile"
-            type="button"
-            @click="openTouchContextMenu(file, $event)"
-          >操作</button>
           <span
-            v-if="fileBrowserAvailability(file) === 'UNAVAILABLE'
-              || (fileBrowserAvailability(file) === 'NAS_READ_ONLY' && fileBrowserReadOnlyNasActions(file).length === 0)"
+            v-else-if="fileBrowserAvailability(file) === 'UNAVAILABLE'"
             class="file-row-unavailable"
           >
-            暂无可用操作
+            暂不可用
           </span>
         </div>
       </li>
     </ul>
 
-    <div
+    <FileContextMenu
       v-if="contextMenu"
-      ref="contextMenuRef"
-      class="file-browser-context-menu"
-      role="menu"
-      aria-label="文件操作"
-      :style="contextMenuStyle"
-      @click.stop
-      @pointerdown.stop
-      @contextmenu.prevent
-      @keydown="handleContextMenuKeydown"
-    >
-      <button
-        v-for="action in contextActions(contextMenu.resource)"
-        :key="action"
-        type="button"
-        role="menuitem"
-        @click="runContextAction(action)"
-      >{{ actionLabel(action) }}</button>
-      <button
-        v-if="canTemporaryLightweight(contextMenu.resource)"
-        type="button"
-        role="menuitem"
-        @click="runTemporaryLightweight"
-      >模型轻量化</button>
-    </div>
+      :items="contextMenu.items"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :auto-focus="contextMenu.focusMenu"
+      @select="executeMenuItem"
+      @close="closeContextMenu"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-import FileScanIndicator from './FileScanIndicator.vue';
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  watch,
-  type CSSProperties
-} from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FileAction } from '@zhuoyu/platform-contracts';
 
+import FileContextMenu, { type FileContextMenuItem } from './FileContextMenu.vue';
 import FileManagerIcon from './FileManagerIcon.vue';
+import FileScanIndicator from './FileScanIndicator.vue';
 import {
-  fileBrowserCanPreview,
   fileBrowserActions,
   fileBrowserAvailability,
+  fileBrowserCanPreview,
   fileBrowserContextActions,
   fileBrowserReadOnlyNasActions
 } from './file-browser-resource';
@@ -293,84 +229,63 @@ const emit = defineEmits<{
 
 type BrowserResource = FileBrowserDirectory | FileBrowserFile;
 
-function fileVersionLabel(file: FileBrowserFile): string {
-  const label = typeof file.versionLabel === 'string' ? file.versionLabel.trim() : '';
-  if (label) return label;
-  const revision = file.currentRevisionNumber;
-  return typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0
-    ? `第 ${revision} 版`
-    : '未提供';
-}
-
 interface FileContextMenuState {
   resource: BrowserResource;
+  items: FileContextMenuItem[];
   x: number;
   y: number;
+  focusMenu: boolean;
 }
 
 const activeResourceKey = ref<string | null>(null);
 const contextMenu = ref<FileContextMenuState | null>(null);
-const contextMenuRef = ref<HTMLElement | null>(null);
 let contextMenuOpener: HTMLElement | null = null;
-const contextMenuStyle = computed<CSSProperties>(() => ({
-  left: `${contextMenu.value?.x ?? 0}px`,
-  top: `${contextMenu.value?.y ?? 0}px`
-}));
 
 onMounted(() => {
-  document.addEventListener('pointerdown', closeContextMenu);
+  document.addEventListener('pointerdown', handleDocumentPointerdown);
   document.addEventListener('keydown', handleDocumentKeydown);
-  window.addEventListener('resize', closeContextMenu);
-  window.addEventListener('scroll', closeContextMenu, true);
+  window.addEventListener('resize', handleViewportChange);
+  window.addEventListener('scroll', handleViewportChange, true);
 });
 
 onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', closeContextMenu);
+  document.removeEventListener('pointerdown', handleDocumentPointerdown);
   document.removeEventListener('keydown', handleDocumentKeydown);
-  window.removeEventListener('resize', closeContextMenu);
-  window.removeEventListener('scroll', closeContextMenu, true);
+  window.removeEventListener('resize', handleViewportChange);
+  window.removeEventListener('scroll', handleViewportChange, true);
 });
 
 watch(
   () => [props.directories, props.files],
-  () => closeContextMenu()
+  () => closeContextMenu(false)
 );
 
-function hasAction(file: FileBrowserFile, action: FileAction): boolean {
-  return fileBrowserActions(file).includes(action);
+function handleDocumentPointerdown(): void {
+  closeContextMenu(false);
 }
 
-function contextActions(resource: BrowserResource): FileAction[] {
-  const allowed = resource.access.resourceType === 'FILE'
-    ? fileBrowserContextActions(resource as FileBrowserFile)
-    : resource.access.allowedActions;
-  return allowed.filter((action) =>
-    action === 'PREVIEW'
-    || action === 'DOWNLOAD'
-    || action === 'RENAME'
-    || action === 'MOVE'
-    || action === 'COPY'
-    || action === 'TRASH'
-  );
+function handleViewportChange(): void {
+  closeContextMenu(false);
 }
 
-function openResource(
-  resource: FileBrowserDirectory | FileBrowserFile,
-  event: MouseEvent
-): void {
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeContextMenu(true);
+}
+
+/** Single click highlights the row without popping up distracting panels. */
+function highlightResource(resource: BrowserResource, event: MouseEvent): void {
+  closeContextMenu(false);
   if (props.selectionMode && (event.ctrlKey || event.metaKey || event.shiftKey)) {
     emit('toggleSelection', resource, event.shiftKey);
     return;
   }
   activeResourceKey.value = resourceKey(resource);
-  if (resource.access.resourceType === 'FILE') {
-    emit('selectFile', resource as FileBrowserFile);
-  }
 }
 
+/** Double click enters folders or previews files/models directly. */
 function activateResource(resource: BrowserResource): void {
   activeResourceKey.value = resourceKey(resource);
-  closeContextMenu();
+  closeContextMenu(false);
   if (resource.access.resourceType === 'DIRECTORY') {
     emit('openDirectory', resource as FileBrowserDirectory);
     return;
@@ -380,31 +295,78 @@ function activateResource(resource: BrowserResource): void {
     emit('openModelPreview', file);
     return;
   }
-  if (fileBrowserCanPreview(file) || fileBrowserReadOnlyNasActions(file).includes('PREVIEW')) {
+  if (canPreviewFile(file)) {
     emit('preview', file);
     return;
   }
   emit('selectFile', file);
 }
 
-function toggleSelection(
-  resource: FileBrowserDirectory | FileBrowserFile,
-  event: MouseEvent
-): void {
-  emit('toggleSelection', resource, event.shiftKey);
+function canPreviewFile(file: FileBrowserFile): boolean {
+  return fileBrowserCanPreview(file)
+    || fileBrowserReadOnlyNasActions(file).includes('PREVIEW');
 }
 
-function isBatchSelected(resource: FileBrowserDirectory | FileBrowserFile): boolean {
-  const key = resource.access.resourceType === 'FILE'
-    ? `file:${resource.access.identity.fileId}`
-    : `directory:${resource.access.identity.directoryId}`;
-  return props.selectedKeys.includes(key);
+function canDownloadFile(file: FileBrowserFile): boolean {
+  return fileBrowserActions(file).includes('DOWNLOAD')
+    || fileBrowserReadOnlyNasActions(file).includes('DOWNLOAD');
 }
 
-function resourceKey(resource: FileBrowserDirectory | FileBrowserFile): string {
-  return resource.access.identity.fileId
-    ?? resource.access.identity.directoryId
-    ?? resource.name;
+function canTemporaryLightweight(resource: BrowserResource): boolean {
+  return props.temporaryLightweightEnabled === true
+    && resource.access.resourceType === 'FILE'
+    && isIfcModelPreviewCandidate(resource as FileBrowserFile);
+}
+
+function buildMenuItems(resource: BrowserResource): FileContextMenuItem[] {
+  const items: FileContextMenuItem[] = [];
+  if (resource.access.resourceType === 'DIRECTORY') {
+    items.push({ id: 'open', kind: 'OPEN', label: '打开' });
+    for (const action of managementActions(resource)) {
+      items.push({
+        id: `manage:${action}`,
+        kind: 'MANAGE',
+        action,
+        label: actionLabel(action),
+        danger: action === 'TRASH'
+      });
+    }
+    return items;
+  }
+
+  const file = resource as FileBrowserFile;
+  if ((props.modelPreviewEnabled && isIfcModelPreviewCandidate(file)) || canPreviewFile(file)) {
+    items.push({ id: 'preview', kind: 'PREVIEW', label: '预览' });
+  }
+  if (canDownloadFile(file)) {
+    items.push({ id: 'download', kind: 'DOWNLOAD', label: '下载' });
+  }
+  items.push({ id: 'details', kind: 'DETAILS', label: '详情' });
+  if (canTemporaryLightweight(file)) {
+    items.push({ id: 'temporary-lightweight', kind: 'TEMPORARY_LIGHTWEIGHT', label: '模型轻量化' });
+  }
+  for (const action of managementActions(file)) {
+    items.push({
+      id: `manage:${action}`,
+      kind: 'MANAGE',
+      action,
+      label: actionLabel(action),
+      danger: action === 'TRASH'
+    });
+  }
+  return items;
+}
+
+function managementActions(resource: BrowserResource): FileAction[] {
+  const allowed = resource.access.resourceType === 'FILE'
+    ? fileBrowserContextActions(resource as FileBrowserFile)
+    : resource.access.allowedActions;
+  return allowed.filter((action) =>
+    action === 'RENAME'
+    || action === 'MOVE'
+    || action === 'COPY'
+    || action === 'TRASH'
+  );
 }
 
 function openContextMenu(
@@ -414,47 +376,76 @@ function openContextMenu(
   opener?: HTMLElement
 ): void {
   activeResourceKey.value = resourceKey(resource);
-  if (resource.access.resourceType === 'FILE') {
-    emit('selectFile', resource as FileBrowserFile);
+  const items = buildMenuItems(resource);
+  if (items.length === 0) {
+    closeContextMenu(false);
+    return;
   }
-  if (!canTemporaryLightweight(resource)) {
-    if (contextActions(resource).length === 0) {
-      closeContextMenu();
-      return;
-    }
-  }
-  const estimatedWidth = 168;
-  const menuCount = contextActions(resource).length + (canTemporaryLightweight(resource) ? 1 : 0);
-  const estimatedHeight = Math.max(44, menuCount * 44 + 10);
+  const estimatedWidth = 180;
+  const estimatedHeight = Math.max(44, items.length * 40 + 12);
   contextMenu.value = {
     resource,
+    items,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - estimatedWidth - 8)),
-    y: Math.max(8, Math.min(event.clientY, window.innerHeight - estimatedHeight - 8))
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - estimatedHeight - 8)),
+    focusMenu
   };
   contextMenuOpener = opener
     ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
-  if (focusMenu) {
-    void nextTick(() => menuItems()[0]?.focus());
-  }
 }
 
-function openTouchContextMenu(resource: BrowserResource, event: MouseEvent): void {
-  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+function openTriggerContextMenu(resource: BrowserResource, event: MouseEvent): void {
+  const trigger = event.currentTarget as HTMLElement;
+  const bounds = trigger.getBoundingClientRect();
   openContextMenu(
     resource,
     new MouseEvent('contextmenu', {
-      clientX: bounds.right,
-      clientY: bounds.bottom
+      clientX: bounds.right - 180,
+      clientY: bounds.bottom + 4
     }),
-    false,
-    event.currentTarget as HTMLElement
+    true,
+    trigger
   );
 }
 
-function closeContextMenu(restoreFocus: boolean | Event = false): void {
+function closeContextMenu(restoreFocus = false): void {
   contextMenu.value = null;
-  if (restoreFocus === true) contextMenuOpener?.focus();
+  if (restoreFocus) contextMenuOpener?.focus();
   contextMenuOpener = null;
+}
+
+function executeMenuItem(item: FileContextMenuItem): void {
+  const resource = contextMenu.value?.resource;
+  closeContextMenu(false);
+  if (!resource) return;
+  if (item.kind === 'OPEN' && resource.access.resourceType === 'DIRECTORY') {
+    emit('openDirectory', resource as FileBrowserDirectory);
+    return;
+  }
+  if (item.kind === 'PREVIEW' && resource.access.resourceType === 'FILE') {
+    const file = resource as FileBrowserFile;
+    if (props.modelPreviewEnabled && isIfcModelPreviewCandidate(file)) {
+      emit('openModelPreview', file);
+    } else {
+      emit('preview', file);
+    }
+    return;
+  }
+  if (item.kind === 'DOWNLOAD' && resource.access.resourceType === 'FILE') {
+    emit('download', resource as FileBrowserFile);
+    return;
+  }
+  if (item.kind === 'DETAILS' && resource.access.resourceType === 'FILE') {
+    emit('selectFile', resource as FileBrowserFile);
+    return;
+  }
+  if (item.kind === 'TEMPORARY_LIGHTWEIGHT' && resource.access.resourceType === 'FILE') {
+    emit('startTemporaryLightweight', resource as FileBrowserFile);
+    return;
+  }
+  if (item.kind === 'MANAGE') {
+    emit('manage', resource, item.action);
+  }
 }
 
 function handleResourceKeydown(resource: BrowserResource, event: KeyboardEvent): void {
@@ -465,7 +456,8 @@ function handleResourceKeydown(resource: BrowserResource, event: KeyboardEvent):
   }
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     event.preventDefault();
-    const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const el = event.currentTarget as HTMLElement;
+    const bounds = el.getBoundingClientRect();
     openContextMenu(
       resource,
       new MouseEvent('contextmenu', {
@@ -473,78 +465,39 @@ function handleResourceKeydown(resource: BrowserResource, event: KeyboardEvent):
         clientY: bounds.bottom
       }),
       true,
-      event.currentTarget as HTMLElement
+      el
     );
   }
 }
 
-function handleDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') closeContextMenu(true);
+function toggleSelection(resource: BrowserResource, event: MouseEvent): void {
+  emit('toggleSelection', resource, event.shiftKey);
 }
 
-function handleContextMenuKeydown(event: KeyboardEvent): void {
-  const items = menuItems();
-  const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    closeContextMenu(true);
-    return;
-  }
-  if (event.key === 'Tab') {
-    closeContextMenu();
-    return;
-  }
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const targetIndex = event.key === 'Home'
-    ? 0
-    : event.key === 'End'
-      ? items.length - 1
-      : event.key === 'ArrowDown'
-        ? (currentIndex + 1 + items.length) % items.length
-        : (currentIndex - 1 + items.length) % items.length;
-  items[targetIndex]?.focus();
+function isBatchSelected(resource: BrowserResource): boolean {
+  const key = resource.access.resourceType === 'FILE'
+    ? `file:${resource.access.identity.fileId}`
+    : `directory:${resource.access.identity.directoryId}`;
+  return props.selectedKeys.includes(key);
 }
 
-function menuItems(): HTMLButtonElement[] {
-  return Array.from(
-    contextMenuRef.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-      ?? []
-  );
+function resourceKey(resource: BrowserResource): string {
+  return resource.access.identity.fileId
+    ?? resource.access.identity.directoryId
+    ?? resource.name;
 }
 
-function runContextAction(action: FileAction): void {
-  const resource = contextMenu.value?.resource;
-  closeContextMenu();
-  if (!resource) return;
-  if (action === 'PREVIEW' && resource.access.resourceType === 'FILE') {
-    emit('preview', resource as FileBrowserFile);
-    return;
-  }
-  if (action === 'DOWNLOAD' && resource.access.resourceType === 'FILE') {
-    emit('download', resource as FileBrowserFile);
-    return;
-  }
-  emit('manage', resource, action);
-}
-
-function canTemporaryLightweight(resource: BrowserResource): boolean {
-  return props.temporaryLightweightEnabled === true
-    && resource.access.resourceType === 'FILE'
-    && isIfcModelPreviewCandidate(resource as FileBrowserFile);
-}
-
-function runTemporaryLightweight(): void {
-  const resource = contextMenu.value?.resource;
-  closeContextMenu();
-  if (!resource || !canTemporaryLightweight(resource)) return;
-  emit('startTemporaryLightweight', resource as FileBrowserFile);
+function fileVersionLabel(file: FileBrowserFile): string {
+  const label = typeof file.versionLabel === 'string' ? file.versionLabel.trim() : '';
+  if (label) return label;
+  const revision = file.currentRevisionNumber;
+  return typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0
+    ? `第 ${revision} 版`
+    : '未提供';
 }
 
 function actionLabel(action: FileAction): string {
   return ({
-    PREVIEW: '预览',
-    DOWNLOAD: '下载',
     RENAME: '重命名',
     MOVE: '移动',
     COPY: '复制',
@@ -554,11 +507,9 @@ function actionLabel(action: FileAction): string {
 
 function fileStatusLabel(file: FileBrowserFile): string {
   if (file.access.lifecycleState !== 'ACTIVE') return '文件暂不可用';
-  if (file.access.storageState === 'NAS_READ_ONLY') return 'NAS 只读（未对象化）';
+  if (file.access.storageState === 'NAS_READ_ONLY') return 'NAS 只读';
   if (file.access.storageState === 'NAS_ONLY') return '未对象化';
-  if (file.access.storageState === 'OBJECT_REPAIR_REQUIRED') {
-    return '文件暂不可用';
-  }
+  if (file.access.storageState === 'OBJECT_REPAIR_REQUIRED') return '文件暂不可用';
   return '可访问';
 }
 
@@ -591,12 +542,12 @@ function searchMatchLabel(file: FileBrowserFile): string {
 <style scoped>
 .file-browser-list {
   --file-browser-data-columns:
-    minmax(146px, 1.5fr)
-    minmax(44px, 0.32fr)
-    minmax(54px, 0.45fr)
-    minmax(64px, 0.42fr)
-    minmax(80px, 0.55fr)
-    minmax(104px, auto);
+    minmax(180px, 2fr)
+    minmax(56px, 0.38fr)
+    minmax(60px, 0.42fr)
+    minmax(72px, 0.45fr)
+    minmax(84px, 0.52fr)
+    48px;
   min-width: 0;
 }
 
@@ -622,6 +573,10 @@ function searchMatchLabel(file: FileBrowserFile): string {
   padding: 9px 14px;
 }
 
+.file-browser-list__head-actions {
+  text-align: right;
+}
+
 .file-browser-list__items {
   list-style: none;
   margin: 0;
@@ -630,34 +585,23 @@ function searchMatchLabel(file: FileBrowserFile): string {
 
 .file-browser-row {
   border-bottom: 1px solid var(--zy-line);
+  cursor: default;
   min-width: 0;
-  padding: 8px 14px;
+  padding: 6px 14px;
+  user-select: none;
 }
 
-.file-browser-row:hover,
-.file-browser-row.is-selected {
+.file-browser-row:hover {
   background: #f7faff;
+}
+
+.file-browser-row.is-selected {
+  background: #eef5ff;
+  box-shadow: inset 2px 0 0 var(--zy-blue);
 }
 
 .file-browser-row.is-batch-selected {
   background: var(--zy-blue-soft);
-}
-
-.file-browser-select {
-  align-items: center;
-  display: inline-flex;
-  justify-content: center;
-  min-height: 44px;
-}
-
-.file-browser-select input {
-  accent-color: var(--zy-blue);
-  height: 18px;
-  width: 18px;
-}
-
-.file-browser-row.is-selected {
-  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.28);
 }
 
 .file-browser-row.is-unavailable {
@@ -665,9 +609,17 @@ function searchMatchLabel(file: FileBrowserFile): string {
   color: var(--zy-muted);
 }
 
-.file-browser-row.is-unavailable .file-browser-name,
-.file-browser-row.is-unavailable .file-browser-kind-icon {
-  color: #8793a3;
+.file-browser-select {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+  min-height: 40px;
+}
+
+.file-browser-select input {
+  accent-color: var(--zy-blue);
+  height: 18px;
+  width: 18px;
 }
 
 .file-browser-name-cell {
@@ -684,10 +636,17 @@ function searchMatchLabel(file: FileBrowserFile): string {
   cursor: pointer;
   display: flex;
   gap: 11px;
-  min-height: 44px;
+  min-height: 42px;
   min-width: 0;
   padding: 4px 0;
   text-align: left;
+  width: 100%;
+}
+
+.file-browser-name:focus-visible {
+  outline: 2px solid var(--zy-blue);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 .file-browser-kind-icon {
@@ -732,153 +691,69 @@ function searchMatchLabel(file: FileBrowserFile): string {
   white-space: nowrap;
 }
 
-.file-browser-search-location {
-  color: #526377;
-}
-
-.file-browser-search-match {
-  color: var(--zy-blue-dark);
-  font-weight: 650;
-}
-
-.file-browser-fact {
-  color: var(--zy-muted);
-  font-size: 12px;
-  min-width: 0;
-}
-
-.file-browser-fact--version {
-  overflow-wrap: anywhere;
-}
-
-.file-browser-version-caption {
-  display: none;
-}
+.file-browser-search-location { color: #526377; }
+.file-browser-search-match { color: var(--zy-blue-dark); font-weight: 650; }
+.file-browser-fact { color: var(--zy-muted); font-size: 12px; min-width: 0; }
+.file-browser-fact--version { overflow-wrap: anywhere; }
+.file-browser-version-caption { display: none; }
 
 .file-row-actions {
   align-items: center;
   display: flex;
-  gap: 6px;
   justify-content: flex-end;
-  min-width: 0;
 }
 
-.file-browser-context-menu {
-  background: white;
-  border: 1px solid var(--zy-line);
-  border-radius: 9px;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, .16);
-  display: grid;
-  min-width: 160px;
-  padding: 5px;
-  position: fixed;
-  z-index: 80;
-}
-
-.file-browser-context-menu button {
-  background: white;
-  border: 0;
-  border-radius: 6px;
-  min-height: 40px;
-  padding: 0 10px;
-  text-align: left;
-}
-
-.file-browser-context-menu button:hover,
-.file-browser-context-menu button:focus-visible {
-  background: var(--zy-blue-soft);
-}
-
-.file-row-action {
-  background: var(--zy-surface);
-  border: 1px solid var(--zy-line-strong);
+.file-row-more {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
   border-radius: 8px;
-  color: var(--zy-blue-dark);
+  color: var(--zy-muted);
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 650;
-  min-height: 44px;
-  padding: 7px 11px;
+  display: inline-flex;
+  height: 36px;
+  justify-content: center;
+  opacity: 0.45;
+  padding: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  width: 36px;
 }
 
-.file-row-action:hover:not(:disabled) {
+.file-browser-row:hover .file-row-more,
+.file-browser-row.is-selected .file-row-more,
+.file-row-more:focus-visible {
+  opacity: 1;
+}
+
+.file-row-more:hover,
+.file-row-more:focus-visible {
   background: var(--zy-blue-soft);
-}
-
-.file-row-action--mobile {
-  display: none;
+  border-color: var(--zy-line-strong);
+  color: var(--zy-blue-dark);
 }
 
 .file-row-unavailable {
   color: var(--zy-muted);
-  font-size: 12px;
-  text-align: right;
+  font-size: 11px;
 }
 
 @media (max-width: 760px) {
-  .file-browser-list__head {
-    display: none;
-  }
-
-  .file-browser-list__items {
-    background: var(--zy-surface);
-    display: block;
-    padding: 0;
-  }
-
+  .file-browser-list__head { display: none; }
   .file-browser-row,
   .file-browser-row.has-selection {
     background: var(--zy-surface);
-    border-bottom: 1px solid var(--zy-line);
     gap: 8px;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     padding: 12px 14px;
   }
-
   .file-browser-name,
-  .file-browser-name-cell,
-  .file-row-actions,
-  .file-row-action {
-    grid-column: 1 / -1;
-  }
-
-  .file-browser-fact:not(.file-browser-fact--version)::before {
-    content: attr(data-label);
-  }
-
+  .file-browser-name-cell { grid-column: 1 / -1; }
+  .file-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+  .file-row-more { opacity: 1; border-color: var(--zy-line); min-height: 40px; min-width: 40px; }
+  .file-browser-fact:not(.file-browser-fact--version)::before { content: attr(data-label); }
   .file-browser-fact:not(.file-browser-fact--version)::before,
   .file-browser-version-caption {
-    color: var(--zy-muted);
-    display: block;
-    font-size: 10px;
-    font-weight: 650;
-    margin-bottom: 3px;
-  }
-
-  .file-row-actions {
-    border-top: 1px solid var(--zy-line);
-    justify-content: stretch;
-    padding-top: 10px;
-  }
-
-  .file-row-action {
-    flex: 1;
-  }
-
-  .file-row-action--desktop {
-    display: none;
-  }
-
-  .file-row-action--mobile {
-    display: inline-flex;
-    justify-content: center;
-  }
-
-  .file-row-unavailable {
-    flex: 1;
-    min-height: 44px;
-    padding-top: 12px;
-    text-align: left;
+    color: var(--zy-muted); display: block; font-size: 10px; font-weight: 650; margin-bottom: 3px;
   }
 }
 
