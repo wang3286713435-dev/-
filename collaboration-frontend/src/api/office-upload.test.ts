@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createOfficeUploadTransport } from './office-upload';
+import { createOfficeUploadTransport, isLocalIntranetOrigin } from './office-upload';
 
 const office = 'https://files-lan.zhuoyusmart.top';
 const marker = office + '/.well-known/datahub-upload-route';
@@ -111,4 +111,30 @@ test('requireOfficeRoute rejects public fallback for temporary IFC uploads outsi
     part
   );
   assert.deepEqual(disabled.requests.map(r => r.url), [path]);
+});
+
+test('local/intranet origins detect LAN hosts and route office uploads to same-origin without public probe', async () => {
+  assert.equal(isLocalIntranetOrigin('http://127.0.0.1:15174'), true);
+  assert.equal(isLocalIntranetOrigin('http://localhost:15174'), true);
+  assert.equal(isLocalIntranetOrigin('http://192.168.1.22:15174'), true);
+  assert.equal(isLocalIntranetOrigin('http://10.0.0.5:8080'), true);
+  assert.equal(isLocalIntranetOrigin('http://172.16.5.2:8080'), true);
+  assert.equal(isLocalIntranetOrigin('https://collab.zhuoyusmart.top'), false);
+  assert.equal(isLocalIntranetOrigin(undefined), false);
+
+  const requests: { url: string; init: RequestInit }[] = [];
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    const url = String(input);
+    requests.push({ url, init });
+    if (url.endsWith('/office-grants')) return grant();
+    assert.equal(url, '/api/office-upload/v1/projects/7/uploads/upload_test1/entries/1/parts/1');
+    return ok(part);
+  };
+  const transport = createOfficeUploadTransport(fetcher, () => false, () => true);
+  assert.deepEqual(
+    await transport.put(path, bytes, { ...options, requireOfficeRoute: true }),
+    part
+  );
+  assert.equal(requests.some(r => r.url.includes('files-lan.zhuoyusmart.top')), false);
+  assert.equal(requests.length, 2);
 });

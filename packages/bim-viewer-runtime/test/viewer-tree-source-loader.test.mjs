@@ -323,3 +323,42 @@ test('explicit cancel or dispose immediately settles obsolete loads as null and 
     assert.equal(requests, 2);
   }
 });
+
+test('tree source loader caches SHA-verified component-index and relations JSONs across loads', async () => {
+  const { createVerifiedGeometryCache } = await import('../src/viewer-geometry-cache.mjs');
+  const rows = new Map();
+  const store = {
+    async get(k) { return rows.get(k); },
+    async put(v) { rows.set(v.key, v); },
+    async delete(k) { rows.delete(k); },
+    async list() { return [...rows.values()]; },
+    close() {},
+  };
+  const cache = createVerifiedGeometryCache({ store, now: () => 1000, expiresAt: 10_000 });
+  const indexRaw = JSON.stringify({ schemaVersion: 'bim-lw-component-index/1', components: [{ localId: 1 }] });
+  const relationsRaw = JSON.stringify({ schemaVersion: 'bim-lw-relations/1', spatialTree: [] });
+  const sha = (v) => createHash('sha256').update(v).digest('hex');
+  let requests = 0;
+  const loader = createViewerTreeSourceLoader({
+    cache,
+    fetchArtifact: async (url) => {
+      requests++;
+      return new Response(url === '/component' ? indexRaw : relationsRaw);
+    },
+  });
+  const req = {
+    componentIndex: '/component',
+    relations: '/relations',
+    expectedSha256s: { componentIndex: sha(indexRaw), relations: sha(relationsRaw) },
+    expectedSizes: { componentIndex: Buffer.byteLength(indexRaw), relations: Buffer.byteLength(relationsRaw) },
+  };
+  const first = await loader.load(req);
+  assert.deepEqual(first.errors, []);
+  assert.equal(requests, 2);
+  const second = await loader.load(req);
+  assert.deepEqual(second, first);
+  assert.equal(requests, 2);
+  assert.equal(cache.getState().hits, 2);
+  loader.dispose();
+  cache.dispose();
+});

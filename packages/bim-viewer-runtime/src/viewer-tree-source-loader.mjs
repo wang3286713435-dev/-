@@ -1,15 +1,29 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { sha256Hex } from './viewer-sha256.mjs';
 
 const failure = (code) => Object.assign(new Error(code), { treeSourceCode: code });
 const bodyStreamInterrupted = failure('BODY_STREAM_INTERRUPTED');
 const cancelStream = (stream) => { try { Promise.resolve(stream?.cancel?.()).catch(() => {}); } catch { /* Already closed. */ } };
 const employeeRelationsMaxTimeoutMs = 45_000;
 
-async function readJson(fetchArtifact, url, signal, maxBytes, expectedSha256, diagnoseBodyStream) {
+async function readJson(fetchArtifact, url, signal, maxBytes, expectedSha256, diagnoseBodyStream, cache, expectedBytes) {
   if (typeof url !== 'string' || !url.trim()) throw failure('UNAVAILABLE');
   if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string'
     || !/^[a-f0-9]{64}$/.test(expectedSha256))) throw failure('CHECKSUM_INVALID');
+  const cacheable = Boolean(cache && !diagnoseBodyStream && typeof expectedSha256 === 'string');
+  const cacheDescriptor = cacheable ? {
+    sha256: expectedSha256,
+    ...(Number.isSafeInteger(expectedBytes) && expectedBytes > 0 && expectedBytes <= maxBytes ? { sizeBytes: expectedBytes } : {}),
+    authorized: true,
+  } : null;
+  if (cacheDescriptor) {
+    const cached = await cache.get(cacheDescriptor, { signal });
+    if (signal.aborted) throw failure('ABORTED');
+    if (cached) {
+      if (cached.byteLength > maxBytes) throw failure('BUDGET_EXCEEDED');
+      try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(cached)); }
+      catch { /* Fall through to network if cached JSON is invalid. */ }
+    }
+  }
   const response = await fetchArtifact(url, { signal });
   if (signal.aborted) { cancelStream(response.body); throw failure('ABORTED'); }
   if (!response.ok) {
@@ -27,7 +41,6 @@ async function readJson(fetchArtifact, url, signal, maxBytes, expectedSha256, di
   }
   if (!response.body?.getReader) throw failure('STREAM_UNAVAILABLE');
   const reader = response.body.getReader();
-  const hasher = expectedSha256 === undefined ? null : sha256.create();
   const onAbort = () => cancelStream(reader);
   signal.addEventListener('abort', onAbort, { once: true });
   const chunks = [];
@@ -46,7 +59,6 @@ async function readJson(fetchArtifact, url, signal, maxBytes, expectedSha256, di
       if (done) break;
       if (!(value instanceof Uint8Array)) throw failure('STREAM_INVALID');
       if (length + value.byteLength > maxBytes) throw failure('BUDGET_EXCEEDED');
-      hasher?.update(value);
       chunks.push(value); length += value.byteLength;
     }
   } catch (error) {
@@ -56,16 +68,26 @@ async function readJson(fetchArtifact, url, signal, maxBytes, expectedSha256, di
     signal.removeEventListener('abort', onAbort);
     try { reader.releaseLock?.(); } catch { /* Pending aborted read owns its lock. */ }
   }
-  if (hasher && bytesToHex(hasher.digest()) !== expectedSha256) throw failure('CHECKSUM_MISMATCH');
   const bytes = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  if (expectedSha256 !== undefined) {
+    const actualSha = await sha256Hex(bytes);
+    if (signal.aborted) throw failure('ABORTED');
+    if (actualSha !== expectedSha256) throw failure('CHECKSUM_MISMATCH');
+  }
+  let parsed;
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { throw failure('PARSE_FAILED'); }
+  if (cacheDescriptor && !signal.aborted) {
+    await cache.put(cacheDescriptor, bytes.buffer, { signal });
+    if (signal.aborted) throw failure('ABORTED');
+  }
+  return parsed;
 }
 
 /** Only reads existing controlled artifact URLs; does not authorize a session. */
-export function createViewerTreeSourceLoader({ fetchArtifact,
+export function createViewerTreeSourceLoader({ fetchArtifact, cache = null,
   timeoutMs = 15_000, maxComponentIndexBytes = 16 * 1024 * 1024, maxRelationsBytes = 32 * 1024 * 1024 }) {
   if (typeof fetchArtifact !== 'function' || !Number.isFinite(timeoutMs) || timeoutMs <= 0
     || ![maxComponentIndexBytes, maxRelationsBytes].every((value) => Number.isSafeInteger(value) && value > 0)) {
@@ -87,7 +109,7 @@ export function createViewerTreeSourceLoader({ fetchArtifact,
     context.resolveCancellation(null);
   };
   return {
-    async load({ componentIndex, relations, expectedSha256s, diagnoseBodyStream = false }, employee) {
+    async load({ componentIndex, relations, expectedSha256s, expectedSizes, diagnoseBodyStream = false }, employee) {
       const request = employee?.request, signal = employee?.signal;
       const binding = () => request && signal && !signal.aborted && diagnoseBodyStream
         && request.surface === 'collaboration' && !request.federation && !request.modelSources
@@ -109,13 +131,13 @@ export function createViewerTreeSourceLoader({ fetchArtifact,
       const errors = [];
       const employeeRead = diagnoseBodyStream === true;
       const relationsTimeoutMs = employeeRead ? Math.min(timeoutMs * 3, employeeRelationsMaxTimeoutMs) : timeoutMs;
-      const read = async (url, label, maxBytes, expectedSha256, readTimeoutMs = timeoutMs) => {
+      const read = async (url, label, maxBytes, expectedSha256, readTimeoutMs = timeoutMs, expectedBytes) => {
         const controller = new AbortController();
         context.controllers.add(controller);
         let timer, timedOut = false;
         try {
           return await Promise.race([
-            readJson(fetchArtifact, url, controller.signal, maxBytes, expectedSha256, employeeRead),
+            readJson(fetchArtifact, url, controller.signal, maxBytes, expectedSha256, employeeRead, cache, expectedBytes),
             new Promise((_, reject) => {
               timer = setTimeout(() => { timedOut = true; controller.abort(); reject(failure('TIMEOUT')); }, readTimeoutMs);
               context.timers.add(timer);
@@ -131,9 +153,9 @@ export function createViewerTreeSourceLoader({ fetchArtifact,
       };
       const result = Promise.all([
         retained?.index ?? read(componentIndex, 'COMPONENT_INDEX', maxComponentIndexBytes,
-          expectedSha256s === undefined ? undefined : expectedSha256s?.componentIndex ?? null),
+          expectedSha256s === undefined ? undefined : expectedSha256s?.componentIndex ?? null, timeoutMs, expectedSizes?.componentIndex),
         retained?.relation ?? read(relations, 'RELATIONS', maxRelationsBytes,
-          expectedSha256s === undefined ? undefined : expectedSha256s?.relations ?? null, relationsTimeoutMs),
+          expectedSha256s === undefined ? undefined : expectedSha256s?.relations ?? null, relationsTimeoutMs, expectedSizes?.relations),
       ]).then(([index, relation]) => {
         if (context.cancelled || disposed || active !== context || (key && key !== binding())) return null;
         // A failed authorization/version check on either slot invalidates this pair.

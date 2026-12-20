@@ -2,6 +2,7 @@ import {prepareViewerWorkerBlob} from './viewer-sdk-worker-compat.mjs';
 import {withViewerReadDeadline} from './viewer-read-deadline.mjs';
 
 const WORKER_READ_TIMEOUT_MS = 30_000;
+const IMMUTABLE_CODE_PATH = /\/_code\/[a-f0-9]{64}\//;
 
 export async function createViewerWorkerUrl({
   workerPath,
@@ -19,7 +20,7 @@ export async function createViewerWorkerUrl({
 
   const prepared = await withViewerReadDeadline(async (workerSignal) => {
     const response = await fetchImpl(workerPath, {
-      cache: 'no-store',
+      cache: IMMUTABLE_CODE_PATH.test(workerPath) ? 'default' : 'no-store',
       credentials: 'omit',
       signal: workerSignal,
     });

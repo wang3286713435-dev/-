@@ -44,7 +44,8 @@ class CollaborationTemporaryPublicationControllerTest {
         when(access.requireAccess(505L, "ws-tok", BIM_VIEW)).thenReturn(
             new WorkspaceAccessContext(1L, 81L, 505L, 9L, MemberType.INTERNAL, 1L, EXPIRES)
         );
-        var listResp = new TemporaryPublicationListResponse("505", "viewer-0.4.0", List.of(), List.of(), List.of());
+        var listResp = new TemporaryPublicationListResponse("505", "viewer-0.4.0", List.of(), List.of(), List.of(),
+            true, "本机轻量化引擎运行中");
         when(gateway.list(81L, 505L)).thenReturn(listResp);
         var item = sampleItem("PUBLISHED");
         var createReq = new CreateTemporaryPublicationRequest("cfh_1", "crh_1", 7, true);
@@ -53,7 +54,10 @@ class CollaborationTemporaryPublicationControllerTest {
         when(gateway.extend(81L, 505L, "tpub_1", renewReq)).thenReturn(item);
         when(gateway.republish(81L, 505L, "tpub_1", renewReq)).thenReturn(item);
 
-        assertThat(controller.list(505L, "ws-tok").getBody().data()).isSameAs(listResp);
+        var actualList = controller.list(505L, "ws-tok").getBody().data();
+        assertThat(actualList).isSameAs(listResp);
+        assertThat(actualList.workerAvailable()).isTrue();
+        assertThat(actualList.workerStatusMessage()).isEqualTo("本机轻量化引擎运行中");
         assertThat(controller.create(505L, "ws-tok", createReq).getBody().data()).isSameAs(item);
         assertThat(controller.extend(505L, "tpub_1", "ws-tok", renewReq).getBody().data()).isSameAs(item);
         assertThat(controller.republish(505L, "tpub_1", "ws-tok", renewReq).getBody().data()).isSameAs(item);

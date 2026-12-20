@@ -12,9 +12,11 @@ public class TemporaryModelPublicationProperties {
     private boolean schedulerEnabled = true;
     private boolean requireCosUpload = true;
     private boolean fallbackToLocalOnCosFailure = true;
-    private String expectedViewerBuildId = "viewer-0.4.0-d54dde42b949209d";
+    private String cosCredentialsFile;
+    private String cosPrefix = "viewer-preview";
+    private String expectedViewerBuildId = "viewer-0.4.0-20ac7aea8c8d9dcc";
     private String viewerBaseUrl = "https://viewer.zhuoyusmart.top";
-    private String viewerCheckPath = "/employee-viewer/viewer-0.4.0-d54dde42b949209d/bim-viewer.html";
+    private String viewerCheckPath = "/employee-viewer/viewer-0.4.0-20ac7aea8c8d9dcc/bim-viewer.html";
     private String viewerCheckUrl;
     private Duration viewerCheckTimeout = Duration.ofSeconds(10);
     private Duration cosGracePeriod = Duration.ofDays(7);
@@ -50,6 +52,28 @@ public class TemporaryModelPublicationProperties {
 
     public void setFallbackToLocalOnCosFailure(boolean fallbackToLocalOnCosFailure) {
         this.fallbackToLocalOnCosFailure = fallbackToLocalOnCosFailure;
+    }
+
+    public String getCosCredentialsFile() {
+        return cosCredentialsFile;
+    }
+
+    public void setCosCredentialsFile(String cosCredentialsFile) {
+        this.cosCredentialsFile = cosCredentialsFile == null || cosCredentialsFile.isBlank()
+            ? null
+            : cosCredentialsFile.trim();
+    }
+
+    public String getCosPrefix() {
+        return cosPrefix;
+    }
+
+    public void setCosPrefix(String cosPrefix) {
+        if (cosPrefix == null || cosPrefix.isBlank()) {
+            this.cosPrefix = "viewer-preview";
+            return;
+        }
+        this.cosPrefix = cosPrefix.trim();
     }
 
     public String getExpectedViewerBuildId() {

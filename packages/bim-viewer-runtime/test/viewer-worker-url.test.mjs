@@ -33,6 +33,36 @@ test('creates a blob-backed worker URL without forwarding credentials', async ()
   assert(signal instanceof AbortSignal);
 });
 
+test('reuses HTTP cache for immutable content-addressed _code worker URLs without forwarding credentials', async () => {
+  const workerBlob = new Blob(['export const ready = true;'], {
+    type: 'text/javascript',
+  });
+  const calls = [];
+  const treeSha = 'a'.repeat(64);
+  const workerUrl = await createViewerWorkerUrl({
+    workerPath: `/p/test-share/_code/${treeSha}/fragments-worker.mjs`,
+    fetchImpl: async (...args) => {
+      calls.push(args);
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => workerBlob,
+      };
+    },
+    createObjectUrl: (blob) => {
+      assert.equal(blob, workerBlob);
+      return 'blob:null/immutable-worker';
+    },
+  });
+
+  assert.equal(workerUrl, 'blob:null/immutable-worker');
+  assert.equal(calls.length, 1);
+  const [pathname, { signal, ...policy }] = calls[0];
+  assert.equal(pathname, `/p/test-share/_code/${treeSha}/fragments-worker.mjs`);
+  assert.deepEqual(policy, { cache: 'default', credentials: 'omit' });
+  assert(signal instanceof AbortSignal);
+});
+
 test('rejects failed and empty worker responses', async () => {
   await assert.rejects(
     createViewerWorkerUrl({

@@ -51,6 +51,19 @@ class BimLwCosArtifactPublisherTest {
     }
 
     @Test
+    void fallsBackToSharedGatewayWhenDedicatedCredentialsFileIsMissing() {
+        TemporaryModelPublicationProperties pubProps = new TemporaryModelPublicationProperties();
+        pubProps.setCosCredentialsFile("/nonexistent/path/standard-cos-cache.properties");
+        pubProps.setCosPrefix("viewer-preview");
+        try (BimLwCosArtifactPublisher fallback = new BimLwCosArtifactPublisher(
+            cloud, properties, viewerStore, storage, publications, new ObjectMapper(), pubProps
+        )) {
+            assertThat(fallback.objectPrefix(PROJECT, DIGEST))
+                .isEqualTo("collab-prod/v1/temp-bim/505/" + DIGEST);
+        }
+    }
+
+    @Test
     void publishUploadsFragmentsAndThumbnailsUsingMultipartAndSkipsNonVisualArtifacts() {
         byte[] fragBytes = "frag-payload".getBytes();
         byte[] thumbBytes = new byte[] {1, 2, 3, 4};

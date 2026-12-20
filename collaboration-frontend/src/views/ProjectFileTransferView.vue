@@ -212,12 +212,23 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
     }
   };
 
+  async function cancelUploadSession(sessionId: string): Promise<void> {
+    if (!workspace || !isCurrent()) return;
+    const currentWorkspace = workspace;
+    await authority.withWorkspaceOperation(() => port.changeUploadState(currentWorkspace, sessionId, 'cancel'));
+    if (isCurrent() && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', {
+        detail: { projectId: currentWorkspace.projectId }
+      }));
+    }
+  }
+
   onCleanup(() => {
     stopLongTaskPolling();
     longTaskController.clear();
   });
 
-  transfers.value = { uploads, downloads, longTasks };
+  transfers.value = { uploads, downloads, longTasks, cancelUploadSession };
 }, { immediate: true, flush: 'sync' });
 
 onMounted(() => window.addEventListener('beforeunload', warnBeforeUnloading));

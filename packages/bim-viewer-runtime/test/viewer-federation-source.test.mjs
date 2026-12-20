@@ -419,3 +419,28 @@ test('disposing a federation aborts optional streams immediately', async () => {
     assert.equal(cancelled, true);
   }
 });
+
+test('federation manifest cache verifies against fresh no-store catalog digest and skips repeat manifest downloads', async () => {
+  const { createVerifiedGeometryCache } = await import('../src/viewer-geometry-cache.mjs');
+  const rows = new Map();
+  const store = {
+    async get(k) { return rows.get(k); },
+    async put(v) { rows.set(v.key, v); },
+    async delete(k) { rows.delete(k); },
+    async list() { return [...rows.values()]; },
+    close() {},
+  };
+  const cache = createVerifiedGeometryCache({ store, now: () => 1000, expiresAt: 10_000 });
+  const f = fixture(['A', 'S']);
+  const first = await readSampleFederation(f.fetch, undefined, { artifactCache: cache });
+  assert.equal(first.members.length, 2);
+  assert.equal(f.requests.filter((r) => r.path.endsWith('/assets/manifest.json')).length, 2);
+
+  f.requests.length = 0;
+  const second = await readSampleFederation(f.fetch, undefined, { artifactCache: cache });
+  assert.equal(second.members.length, 2);
+  assert.deepEqual(f.requests.map((r) => r.path), ['/assets/federation.json']);
+  assert.equal(f.requests[0].options.cache, 'no-store');
+  assert.equal(cache.getState().hits, 2);
+  cache.dispose();
+});

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhuoyu.delivery.datasteward.filedelivery.CloudCacheGateway;
 import com.zhuoyu.delivery.datasteward.filedelivery.FileDeliveryProperties;
+import com.zhuoyu.delivery.datasteward.filedelivery.TencentCosCacheGatewayFactory;
 import com.zhuoyu.delivery.datasteward.storage.StorageService;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ViewerArtifactCode;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -12,6 +13,7 @@ import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerStore;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,12 +22,17 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
-public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror {
+public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCloseable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(BimLwCosArtifactPublisher.class);
 
     private static final Set<ViewerArtifactCode> PUBLISHABLE_CODES = Set.of(
         ViewerArtifactCode.FRAGMENTS_MODEL,
@@ -39,6 +46,8 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror {
     private static final Duration MAX_SIGNED_URL_TTL = Duration.ofMinutes(5);
 
     private final CloudCacheGateway cloud;
+    private final boolean dedicatedCloud;
+    private final String prefixOverride;
     private final FileDeliveryProperties fileDeliveryProperties;
     private final BimLwV2ViewerStore viewerStore;
     private final StorageService storage;
@@ -53,12 +62,58 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror {
         TemporaryModelPublicationStore publications,
         ObjectMapper objectMapper
     ) {
-        this.cloud = Objects.requireNonNull(cloud, "cloud");
+        this(cloud, fileDeliveryProperties, viewerStore, storage, publications, objectMapper, null);
+    }
+
+    @Autowired
+    public BimLwCosArtifactPublisher(
+        CloudCacheGateway cloud,
+        FileDeliveryProperties fileDeliveryProperties,
+        BimLwV2ViewerStore viewerStore,
+        StorageService storage,
+        TemporaryModelPublicationStore publications,
+        ObjectMapper objectMapper,
+        TemporaryModelPublicationProperties publicationProperties
+    ) {
+        CloudCacheGateway resolvedCloud = Objects.requireNonNull(cloud, "cloud");
+        boolean usingDedicated = false;
+        String resolvedPrefix = null;
+        if (publicationProperties != null
+            && publicationProperties.getCosCredentialsFile() != null
+            && !publicationProperties.getCosCredentialsFile().isBlank()) {
+            String credentialsFile = publicationProperties.getCosCredentialsFile().trim();
+            String prefix = publicationProperties.getCosPrefix();
+            try {
+                resolvedCloud = TencentCosCacheGatewayFactory.createFromCredentialsFile(
+                    Path.of(credentialsFile), prefix
+                );
+                usingDedicated = true;
+                resolvedPrefix = prefix;
+                LOG.info("BIM_LW_COS_DEDICATED_BUCKET_ACTIVE prefix={}", normalizePrefix(prefix));
+            } catch (IOException | RuntimeException ex) {
+                LOG.warn("BIM_LW_COS_DEDICATED_BUCKET_FALLBACK: failed to load dedicated COS credentials file ({}); falling back to shared FileDelivery COS gateway",
+                    ex.getClass().getSimpleName());
+            }
+        }
+        this.cloud = resolvedCloud;
+        this.dedicatedCloud = usingDedicated;
+        this.prefixOverride = resolvedPrefix;
         this.fileDeliveryProperties = Objects.requireNonNull(fileDeliveryProperties, "fileDeliveryProperties");
         this.viewerStore = Objects.requireNonNull(viewerStore, "viewerStore");
         this.storage = Objects.requireNonNull(storage, "storage");
         this.publications = Objects.requireNonNull(publications, "publications");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
+    }
+
+    @Override
+    public void close() {
+        if (dedicatedCloud && cloud instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception ignored) {
+                // Ignore shutdown close error.
+            }
+        }
     }
 
     public PublishResult publish(long projectId, long artifactSetId, String artifactSetDigest) {
@@ -269,9 +324,14 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror {
     }
 
     String objectPrefix(long projectId, String artifactSetDigest) {
-        String configured = fileDeliveryProperties.getCos() == null
-            ? "datahub-file-delivery"
-            : fileDeliveryProperties.getCos().getPrefix();
+        String configured;
+        if (prefixOverride != null && !prefixOverride.isBlank()) {
+            configured = prefixOverride;
+        } else {
+            configured = fileDeliveryProperties.getCos() == null
+                ? "datahub-file-delivery"
+                : fileDeliveryProperties.getCos().getPrefix();
+        }
         String normalized = normalizePrefix(configured);
         return normalized + "/v1/temp-bim/" + projectId + "/" + artifactSetDigest.toLowerCase(Locale.ROOT);
     }

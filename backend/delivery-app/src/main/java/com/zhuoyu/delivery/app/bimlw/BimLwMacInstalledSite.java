@@ -44,6 +44,9 @@ final class BimLwMacInstalledSite {
     private final NamedParameterJdbcTemplate jdbc;
     private final BimLwMacHostAuthority.Identity identity;
     private final List<FilePin> pins;
+    private final boolean autoBindRuntimeSocket;
+    private final Object socketLock = new Object();
+    private final Path configuredSocketPath;
     private final BimLwMacHostAuthority host;
     private final MacIfcTerminalEvidence terminal;
     private final BimLwV2DesiredTarget target;
@@ -52,11 +55,19 @@ final class BimLwMacInstalledSite {
     private final long uid;
     private final BimLwMacExecutionOwnership.ControlPin control;
     private final MacIfcWorkerRuntime.Budget budget;
+    private volatile FilePin socketPin;
+    private volatile String liveSocketIdentity;
     private volatile BimLwMacHostAuthority.Observation observation;
 
     static BimLwMacInstalledSite load(Path propertiesPath, String expectedSha256, NamedParameterJdbcTemplate jdbc, Clock clock) {
+        return load(propertiesPath, expectedSha256, jdbc, clock, false);
+    }
+
+    static BimLwMacInstalledSite load(Path propertiesPath, String expectedSha256, NamedParameterJdbcTemplate jdbc, Clock clock,
+                                      boolean autoBindRuntimeSocket) {
         try {
-            return new BimLwMacInstalledSite(propertiesPath, expectedSha256, jdbc, clock, runningJar(), bootSession());
+            return new BimLwMacInstalledSite(propertiesPath, expectedSha256, jdbc, clock, runningJar(), bootSession(),
+                autoBindRuntimeSocket);
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot load the installed Mac converter", e);
         }
@@ -64,8 +75,14 @@ final class BimLwMacInstalledSite {
 
     BimLwMacInstalledSite(Path file, String expectedSha, NamedParameterJdbcTemplate jdbc, Clock clock,
                           Path jar, String bootSession) throws IOException {
+        this(file, expectedSha, jdbc, clock, jar, bootSession, false);
+    }
+
+    BimLwMacInstalledSite(Path file, String expectedSha, NamedParameterJdbcTemplate jdbc, Clock clock,
+                          Path jar, String bootSession, boolean autoBindRuntimeSocket) throws IOException {
         this.clock = Objects.requireNonNull(clock);
         this.jdbc = Objects.requireNonNull(jdbc);
+        this.autoBindRuntimeSocket = autoBindRuntimeSocket;
         List<FilePin> files = new ArrayList<>();
         var configPin = FilePin.regular(file);
         if (configPin.stamp.size > 64 * 1024 || configPin.stamp.uid != new UnixSystem().getUid()
@@ -81,9 +98,22 @@ final class BimLwMacInstalledSite {
         if (uid <= 0 || uid != new UnixSystem().getUid()) throw new IOException("Mac worker account differs");
         attempts = s.path("attempts-root");
         slot = s.path("slot-root");
-        control = new BimLwMacExecutionOwnership.ControlPin(s.number("root-device"), s.number("root-inode"),
-            s.number("lock-device"), s.number("lock-inode"));
-        if (!slot.resolve("executor.lock").equals(s.path("slot-lock"))) throw new IOException("Mac slot lock differs");
+        Path slotLockPath = s.path("slot-lock");
+        if (!slot.resolve("executor.lock").equals(slotLockPath)) throw new IOException("Mac slot lock differs");
+        if (autoBindRuntimeSocket) {
+            Stamp slotStamp = Stamp.read(slot);
+            Stamp lockStamp = Stamp.read(slotLockPath);
+            long expectedRootInode = s.number("root-inode");
+            long expectedLockInode = s.number("lock-inode");
+            if (slotStamp.ino != expectedRootInode || slotStamp.uid != uid || (slotStamp.mode & 0170077) != 0040000
+                || lockStamp.ino != expectedLockInode || lockStamp.uid != uid || (lockStamp.mode & 0170077) != 0100000) {
+                throw new IOException("Mac slot root or lock identity differs");
+            }
+            control = new BimLwMacExecutionOwnership.ControlPin(slotStamp.dev, slotStamp.ino, lockStamp.dev, lockStamp.ino);
+        } else {
+            control = new BimLwMacExecutionOwnership.ControlPin(s.number("root-device"), s.number("root-inode"),
+                s.number("lock-device"), s.number("lock-inode"));
+        }
         node = s.path("node");
         docker = s.path("docker");
         stage = s.path("stage");
@@ -97,17 +127,39 @@ final class BimLwMacInstalledSite {
         pinBinary(stage, stageSha, files);
         pinBinary(verifier, s.value("verifier-sha256"), files);
         String jarSha = pinBinary(jar, null, files);
-        socket = s.path("socket");
         daemonId = s.value("daemon-id");
-        socketIdentity = s.value("socket-identity");
-        var socketPin = new FilePin(socket, Stamp.read(socket));
-        if ((socketPin.stamp.mode & 0170000) != 0140000) throw new IOException("Mac engine socket is unavailable");
-        var st = socketPin.stamp;
-        String socketFields = "MAC_DOCKER_SOCKET_V1\n" + String.join("|", Long.toString(st.dev), Long.toString(st.ino),
-            Long.toString(st.uid), Long.toString(st.gid), Integer.toString(st.mode),
-            Long.toString(st.ctime.to(TimeUnit.NANOSECONDS))) + "\n";
-        requireDigest(socketIdentity, sha256().digest(socketFields.getBytes(StandardCharsets.US_ASCII)));
-        files.add(socketPin);
+        if (autoBindRuntimeSocket) {
+            Path configured = Path.of(s.value("socket"));
+            if (!configured.isAbsolute() || !configured.equals(configured.normalize())) {
+                throw new IOException("Noncanonical Mac worker socket path");
+            }
+            configuredSocketPath = configured;
+            socket = configured;
+            socketIdentity = null;
+            try {
+                SocketBinding binding = bindLiveSocket(configuredSocketPath);
+                socketPin = binding.pin();
+                liveSocketIdentity = binding.identity();
+            } catch (IOException waiting) {
+                socketPin = null;
+                liveSocketIdentity = null;
+                LOG.warn("BIM_LW_MAC_DOCKER_SOCKET_WAITING: Docker Desktop socket not ready at startup; embedded worker will auto-bind once available");
+            }
+        } else {
+            socket = s.path("socket");
+            configuredSocketPath = socket;
+            socketIdentity = s.value("socket-identity");
+            var initialSocketPin = new FilePin(socket, Stamp.read(socket));
+            if ((initialSocketPin.stamp.mode & 0170000) != 0140000) throw new IOException("Mac engine socket is unavailable");
+            var st = initialSocketPin.stamp;
+            String socketFields = "MAC_DOCKER_SOCKET_V1\n" + String.join("|", Long.toString(st.dev), Long.toString(st.ino),
+                Long.toString(st.uid), Long.toString(st.gid), Integer.toString(st.mode),
+                Long.toString(st.ctime.to(TimeUnit.NANOSECONDS))) + "\n";
+            requireDigest(socketIdentity, sha256().digest(socketFields.getBytes(StandardCharsets.US_ASCII)));
+            socketPin = initialSocketPin;
+            liveSocketIdentity = socketIdentity;
+            files.add(initialSocketPin);
+        }
         pins = List.copyOf(files);
         budget = new MacIfcWorkerRuntime.Budget(s.number("max-source-bytes"), Math.toIntExact(s.number("memory-mib")),
             Math.toIntExact(s.number("cpu-count")), Duration.ofSeconds(s.number("stage-timeout-seconds")));
@@ -132,6 +184,16 @@ final class BimLwMacInstalledSite {
             && Duration.between(current.observedAt(), now).compareTo(MAX_SAMPLE_AGE) <= 0;
     }
 
+    boolean admitted() {
+        if (!available()) return false;
+        try {
+            host.requireAdmission();
+            return true;
+        } catch (RuntimeException notReady) {
+            return false;
+        }
+    }
+
     BimLwMacSingleClaimCoordinator.Slots slots(PlatformTransactionManager tx) {
         return new BimLwMacProjectSlots(slot, uid, control, host,
             new JdbcBimLwMacSlotRecovery(jdbc, tx, attempts, terminal::requireTerminalAndClean));
@@ -143,7 +205,15 @@ final class BimLwMacInstalledSite {
             try {
                 verifyHost();
             } catch (UncheckedIOException changed) {
-                healthy = false;
+                if (autoBindRuntimeSocket && staticPinsIntact() && tryRebindLiveSocket()) {
+                    try {
+                        verifyHost();
+                    } catch (UncheckedIOException stillBroken) {
+                        healthy = false;
+                    }
+                } else {
+                    healthy = false;
+                }
             }
         }
         var prior = observation;
@@ -171,8 +241,14 @@ final class BimLwMacInstalledSite {
             var scope = BimLwV2ContainerExecutionScope.forPersistentAttempt(claim.attemptId(), claim.leaseEpoch(),
                 claim.fencingToken(), attempt.leaseOwner(), model);
             var authority = runtimeAuthority(scope, guard);
-            var site = new MacIfcWorkerRuntime.Site(node, stage, identity.runnerSha256(), docker, socket,
-                socketIdentity, daemonId, identity.backendPid(), root, budget);
+            String currentSocketIdentity = autoBindRuntimeSocket ? this.liveSocketIdentity : this.socketIdentity;
+            FilePin currentSocketPin = this.socketPin;
+            Path currentSocketPath = (autoBindRuntimeSocket && currentSocketPin != null) ? currentSocketPin.path() : this.socket;
+            if (currentSocketIdentity == null) {
+                throw new IllegalStateException("Mac engine socket is unavailable");
+            }
+            var site = new MacIfcWorkerRuntime.Site(node, stage, identity.runnerSha256(), docker, currentSocketPath,
+                currentSocketIdentity, daemonId, identity.backendPid(), root, budget);
             try {
                 contexts.assertStillOwned(claim);
                 // The intent must exist before the standard service downloads the source or starts a child process.
@@ -212,11 +288,61 @@ final class BimLwMacInstalledSite {
     private BimLwMacHostAuthority.Identity verifyHost() {
         try {
             for (FilePin pin : pins) pin.verify();
+            if (autoBindRuntimeSocket) {
+                FilePin current = this.socketPin;
+                if (current == null) {
+                    throw new IOException("Mac engine socket is not bound");
+                }
+                current.verify();
+            }
             return identity;
         } catch (IOException changed) {
             throw new UncheckedIOException("Installed Mac host files changed", changed);
         }
     }
+
+    private boolean staticPinsIntact() {
+        try {
+            for (FilePin pin : pins) pin.verify();
+            return true;
+        } catch (IOException changed) {
+            return false;
+        }
+    }
+
+    private boolean tryRebindLiveSocket() {
+        synchronized (socketLock) {
+            boolean wasUnbound = (this.socketPin == null);
+            try {
+                SocketBinding rebound = bindLiveSocket(configuredSocketPath);
+                this.socketPin = rebound.pin();
+                this.liveSocketIdentity = rebound.identity();
+                if (wasUnbound) {
+                    LOG.warn("BIM_LW_MAC_DOCKER_SOCKET_BOUND: embedded worker bound to Docker Desktop socket");
+                } else {
+                    LOG.warn("BIM_LW_MAC_DOCKER_SOCKET_REBOUND: Docker Desktop socket rotated; embedded worker re-bound automatically");
+                }
+                return true;
+            } catch (IOException unavailable) {
+                return false;
+            }
+        }
+    }
+
+    private SocketBinding bindLiveSocket(Path socketPath) throws IOException {
+        Path realSocket = canonical(socketPath);
+        Stamp st = Stamp.read(realSocket);
+        if ((st.mode & 0170000) != 0140000 || st.uid != uid) {
+            throw new IOException("Mac engine socket is unavailable or ownership differs");
+        }
+        String socketFields = "MAC_DOCKER_SOCKET_V1\n" + String.join("|", Long.toString(st.dev), Long.toString(st.ino),
+            Long.toString(st.uid), Long.toString(st.gid), Integer.toString(st.mode),
+            Long.toString(st.ctime.to(TimeUnit.NANOSECONDS))) + "\n";
+        String digest = HexFormat.of().formatHex(sha256().digest(socketFields.getBytes(StandardCharsets.US_ASCII)));
+        return new SocketBinding(new FilePin(realSocket, st), digest);
+    }
+
+    private record SocketBinding(FilePin pin, String identity) { }
 
     private static BimLwV2AttemptOwnershipLostException wrongClaim() {
         return new BimLwV2AttemptOwnershipLostException(new IllegalStateException("Wrong Mac attempt or source"));

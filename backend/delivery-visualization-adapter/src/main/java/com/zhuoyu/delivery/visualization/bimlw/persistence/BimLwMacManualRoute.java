@@ -28,6 +28,7 @@ public final class BimLwMacManualRoute {
     private final TransactionTemplate writeChecks;
     private final TransactionTemplate readChecks;
     private volatile java.util.function.BooleanSupplier hostAvailable = () -> true;
+    private volatile java.util.function.BooleanSupplier hostAdmitted = () -> true;
     private BimLwMacIntakeGate intakeGate = new BimLwMacIntakeGate(null, null);
 
     @Autowired
@@ -35,6 +36,7 @@ public final class BimLwMacManualRoute {
         BimLwV2TemporaryPreviewPolicy policy, BimLwV2TemporaryPreviewProperties windows, Environment environment) {
         this(jdbc, tx, policy, windows, BimLwMacRouteSettings.from(environment));
         this.hostAvailable = () -> false;
+        this.hostAdmitted = () -> false;
         this.intakeGate = new BimLwMacIntakeGate(
             environment.getProperty("delivery.bim-lw.mac-manual-route.submission-open-file"),
             environment.getProperty("delivery.bim-lw.mac-manual-route.submission-open-sha256"));
@@ -61,6 +63,18 @@ public final class BimLwMacManualRoute {
 
     public void setLocalHostAvailability(java.util.function.BooleanSupplier hostAvailable) {
         this.hostAvailable = Objects.requireNonNull(hostAvailable);
+    }
+
+    public void setLocalHostAdmission(java.util.function.BooleanSupplier hostAdmitted) {
+        this.hostAdmitted = Objects.requireNonNull(hostAdmitted);
+    }
+
+    public boolean isLocalHostAvailable() {
+        return hostAvailable.getAsBoolean();
+    }
+
+    public boolean isLocalHostAdmitted() {
+        return hostAvailable.getAsBoolean() && hostAdmitted.getAsBoolean();
     }
 
     /** A revoked requester must not stall later projects in the shared queue. Claim repeats this under lock. */

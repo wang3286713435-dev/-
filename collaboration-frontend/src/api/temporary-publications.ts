@@ -44,7 +44,9 @@ const TemporaryPublicationListResponseSchema = z.object({
   expectedViewerBuildId: z.string().max(128),
   activeItems: z.array(TemporaryPublicationItemSchema),
   inProgressItems: z.array(TemporaryPublicationItemSchema),
-  expiredItems: z.array(TemporaryPublicationItemSchema)
+  expiredItems: z.array(TemporaryPublicationItemSchema),
+  workerAvailable: z.boolean().optional(),
+  workerStatusMessage: z.string().max(512).optional()
 }).strict();
 
 export type TemporaryPublicationStage = z.infer<typeof TemporaryPublicationStageSchema>;

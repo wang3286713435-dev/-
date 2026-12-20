@@ -15,6 +15,7 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewAction;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwDtos.ModelPreviewState;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewShare;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwMacManualRoute;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.ExactSource;
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
@@ -41,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -69,6 +71,7 @@ public class TemporaryModelPublicationOrchestrator {
     private final UnifiedFileOpaqueCodec fileCodec;
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditLogApplicationService audit;
+    private final BimLwMacManualRoute macRoute;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
@@ -85,11 +88,14 @@ public class TemporaryModelPublicationOrchestrator {
         TemporaryModelPublicationProperties properties,
         UnifiedFileOpaqueCodec fileCodec,
         NamedParameterJdbcTemplate jdbc,
-        AuditLogApplicationService audit
+        AuditLogApplicationService audit,
+        ObjectProvider<BimLwMacManualRoute> macRouteProvider
     ) {
         this(
             temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
-            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit, Clock.systemUTC()
+            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit,
+            macRouteProvider != null ? macRouteProvider.getIfAvailable() : null,
+            Clock.systemUTC()
         );
     }
 
@@ -108,6 +114,28 @@ public class TemporaryModelPublicationOrchestrator {
         AuditLogApplicationService audit,
         Clock clock
     ) {
+        this(
+            temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
+            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit, null, clock
+        );
+    }
+
+    TemporaryModelPublicationOrchestrator(
+        TemporaryModelUploadPolicy temporaryProjects,
+        DataHubBimLwV2FilePreviewSourceResolver sources,
+        BimLwV2FilePreviewApplicationService filePreviewService,
+        BimLwV2FilePreviewJobReader jobs,
+        BimLwCosArtifactPublisher cosPublisher,
+        BimLwViewerVersionVerifier viewerVerifier,
+        BimLwPreviewShareService previewShares,
+        TemporaryModelPublicationStore store,
+        TemporaryModelPublicationProperties properties,
+        UnifiedFileOpaqueCodec fileCodec,
+        NamedParameterJdbcTemplate jdbc,
+        AuditLogApplicationService audit,
+        BimLwMacManualRoute macRoute,
+        Clock clock
+    ) {
         this.temporaryProjects = Objects.requireNonNull(temporaryProjects);
         this.sources = Objects.requireNonNull(sources);
         this.filePreviewService = Objects.requireNonNull(filePreviewService);
@@ -120,6 +148,7 @@ public class TemporaryModelPublicationOrchestrator {
         this.fileCodec = Objects.requireNonNull(fileCodec);
         this.jdbc = Objects.requireNonNull(jdbc);
         this.audit = Objects.requireNonNull(audit);
+        this.macRoute = macRoute;
         this.clock = Objects.requireNonNull(clock);
     }
 
@@ -142,12 +171,29 @@ public class TemporaryModelPublicationOrchestrator {
                 active.add(dto);
             }
         }
+        boolean workerAvailable;
+        String workerStatusMessage;
+        if (macRoute == null) {
+            workerAvailable = true;
+            workerStatusMessage = "本机轻量化引擎运行中";
+        } else if (macRoute.isLocalHostAdmitted()) {
+            workerAvailable = true;
+            workerStatusMessage = "本机轻量化引擎运行中（内网高速转换 → 自动上传 COS 外网访问）";
+        } else if (macRoute.isLocalHostAvailable()) {
+            workerAvailable = true;
+            workerStatusMessage = "本机轻量化引擎预热中（任务可正常排队，稳定窗口完成后自动开始转换）";
+        } else {
+            workerAvailable = false;
+            workerStatusMessage = "本机轻量化引擎未就绪（请确认本机 Docker Desktop 与内嵌 Worker 已启动）";
+        }
         return new TemporaryPublicationListResponse(
             Long.toString(projectId),
             properties.getExpectedViewerBuildId(),
             List.copyOf(active),
             List.copyOf(inProgress),
-            List.copyOf(expired)
+            List.copyOf(expired),
+            workerAvailable,
+            workerStatusMessage
         );
     }
 

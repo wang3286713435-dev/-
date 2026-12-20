@@ -104,7 +104,7 @@ import {createViewerNavigationPreference} from './viewer-navigation-preference.m
 import './viewer-navigation-preference.css';
 import { createViewerSectionCaps } from './viewer-section-caps.mjs';
 import { createViewerSectionContours } from './viewer-section-contours.mjs';
-import { bindGeometryUnit, bindGeometryUnitToBytes } from './viewer-geometry-units.mjs';
+import { bindGeometryUnit, bindGeometryUnitToBytesAsync } from './viewer-geometry-units.mjs';
 import { readComponentDimensionBounds, buildComponentDimensionLabels } from './viewer-component-dimensions.mjs';
 import './style.css';
 import './viewer-tool-overlay.css';
@@ -341,7 +341,7 @@ let modelViewRenderListener = null;
 const pickDurations = [];
 let activeViewerRequest = null;
 let federatedModel = null, federationPanel = null, federationAlignment = null, federatedProperties = null;
-let federationMembers = [], federationRetrying = false;
+let federationMembers = [], federationRetrying = false, federationWarningDismissed = false, federationWarningBanner = null;
 const federationStates = new Map();
 const federationSystemRetries = new Set();
 let fragmentsWorkerUrl = null;
@@ -1074,7 +1074,7 @@ const focusController = createComponentFocusController({
     }
   },
 });
-const treeSourceLoader = createViewerTreeSourceLoader({ fetchArtifact: viewerFetch });
+const treeSourceLoader = createViewerTreeSourceLoader({ fetchArtifact: viewerFetch, cache: geometryCacheClient });
 const employeeTreeReadState = employeeTreeDiagnostics === true && !isSample ? createEmployeeTreeDiagnostics(root.dataset) : null;
 const employeePropertyReadState = employeeTreeReadState ? createEmployeePropertyDiagnostics(root.dataset) : null;
 const componentPanels = createComponentPanels({
@@ -1100,13 +1100,14 @@ async function loadComponentSources(request, { retry = false } = {}) {
   const publishDiagnostic = employeeTreeReadState?.begin(request, viewerAbort.signal);
   const sources = await treeSourceLoader.load({ ...request, ...(isSample ? {
     expectedSha256s: { componentIndex: request.componentIndexSha256 ?? null, relations: request.relationsSha256 ?? null },
+    expectedSizes: { componentIndex: request.componentIndexSizeBytes, relations: request.relationsSizeBytes },
   } : {}), diagnoseBodyStream: Boolean(publishDiagnostic) },
   employeeTreeReadState && request.surface === 'collaboration' && !request.federation && !request.modelSources
     ? { request, signal: viewerAbort.signal, retry } : undefined);
   if (sources) publishDiagnostic?.(sources.errors);
   if (!sources || !request.localPreviewProperties) return sources;
   try {
-    const summary = await readSamplePropertySummary(request, { fetchArtifact: viewerFetch, signal: viewerAbort.signal });
+    const summary = await readSamplePropertySummary(request, { fetchArtifact: viewerFetch, signal: viewerAbort.signal, cache: geometryCacheClient });
     if (viewerDisposed) return null;
     return applySampleSummary(sources, summary);
   } catch (error) {
@@ -1515,7 +1516,7 @@ async function viewerRequest() {
   if (isSample) {
     if(!sampleFederation)return readSampleRequest(sampleTransport, viewerAbort.signal, sampleSidecars,{getAllowedActions:sampleAllowedActions});
     const federation=await readSampleFederation(sampleTransport, viewerAbort.signal, {
-      getAllowedActions: sampleAllowedActions, enableSystemMembershipOverlay: sampleFederationSystemOverlay,
+      getAllowedActions: sampleAllowedActions, enableSystemMembershipOverlay: sampleFederationSystemOverlay, artifactCache: geometryCacheClient,
     });
     return {...federation.members[0].request,federation,
       allowedActions:[...new Set(federation.members.flatMap(member=>member.request.allowedActions))]};
@@ -2641,9 +2642,72 @@ function updateFederationMetadata() {
   geometryUnitBinding=Object.freeze({status:known?'BOUND':'MISSING',unit:known?bindings[0].unit:null,fragmentSha256:null,
     members:Object.freeze(federationMembers.map(item=>Object.freeze({modelKey:item.key,...item.unitBinding})))});
   geometrySize.textContent=`${(actualFragmentBytes/1048576).toFixed(2)} MB`;
-  revisionLabel.textContent=`叠图 · ${federationMembers.length} 个专业`;
+  const totalCount=activeViewerRequest?.federation?.members?.length??federationMembers.length;
+  const failedCount=activeViewerRequest?.federation?.members?.filter(item=>federationStates.get(item.key)?.status==='failed').length??0;
+  revisionLabel.hidden=false;
+  revisionLabel.textContent=failedCount>0?`叠图 · ${federationMembers.length}/${totalCount} 个专业（${failedCount} 个失败）`:`叠图 · ${federationMembers.length} 个专业`;
   document.documentElement.dataset.federationModelCount=String(federationMembers.length);
   document.documentElement.dataset.federationAlignment=federationAlignment?.status??'pending';
+  syncFederationPartialWarning();
+}
+function ensureFederationPartialWarning() {
+  if(federationWarningBanner)return federationWarningBanner;
+  const banner=document.createElement('div');
+  banner.id='federation-partial-warning';
+  banner.className='viewer-federation-warning';
+  banner.setAttribute('role','alert');
+  banner.hidden=true;
+  const message=document.createElement('span');
+  message.className='viewer-federation-warning__message';
+  const actions=document.createElement('div');
+  actions.className='viewer-federation-warning__actions';
+  const retry=document.createElement('button');
+  retry.type='button';
+  retry.className='viewer-federation-warning__retry';
+  retry.textContent='重试失败专业';
+  const dismiss=document.createElement('button');
+  dismiss.type='button';
+  dismiss.className='viewer-federation-warning__dismiss';
+  dismiss.textContent='关闭';
+  retry.addEventListener('click',()=>{void retryFailedFederationMembers();});
+  dismiss.addEventListener('click',()=>{federationWarningDismissed=true;banner.hidden=true;});
+  actions.append(retry,dismiss);
+  banner.append(message,actions);
+  wrap.append(banner);
+  federationWarningBanner={banner,message,retry};
+  return federationWarningBanner;
+}
+function syncFederationPartialWarning() {
+  const members=activeViewerRequest?.federation?.members;
+  if(!members||!federatedModel){if(federationWarningBanner)federationWarningBanner.banner.hidden=true;return;}
+  const failed=members.map(item=>({member:item,state:federationStates.get(item.key)})).filter(entry=>entry.state?.status==='failed');
+  if(!failed.length){
+    federationWarningDismissed=false;
+    if(federationWarningBanner)federationWarningBanner.banner.hidden=true;
+    return;
+  }
+  if(federationWarningDismissed)return;
+  const ui=ensureFederationPartialWarning();
+  const names=failed.map(entry=>entry.member.name).join('、');
+  const firstReason=failed[0].state?.error||'加载失败';
+  ui.message.textContent=failed.length===1?`「${names}」未载入（${firstReason}），当前仅显示部分专业。`:`${failed.length} 个专业未载入（${names}），当前仅显示部分专业。`;
+  const retryable=failed.some(entry=>entry.state?.canRetry!==false);
+  ui.retry.hidden=!retryable;
+  ui.retry.disabled=federationRetrying;
+  ui.banner.hidden=false;
+}
+async function retryFailedFederationMembers() {
+  const members=activeViewerRequest?.federation?.members??[];
+  const targets=members.filter(item=>{const st=federationStates.get(item.key);return st?.status==='failed'&&st.canRetry!==false;});
+  if(!targets.length)return false;
+  federationWarningDismissed=false;
+  let allSucceeded=true;
+  for(const item of targets){
+    const ok=await retryFederationMember(item.key);
+    if(!ok)allSucceeded=false;
+  }
+  syncFederationPartialWarning();
+  return allSucceeded;
 }
 function ensureFederationPanel() {
   if(federationPanel)return;
@@ -2669,8 +2733,10 @@ async function initFederationModels(definition) {
   };
   report();
   document.querySelector('#loading-title').textContent=`正在叠合 ${definition.members.length} 个专业`;
+  federationWarningDismissed=false;
   await runOrderedFederationPipeline({members:definition.members,signal,
-    prepare:(member,{signal:taskSignal})=>prepareFederationMember({member,signal:taskSignal,geometryCache:geometryCacheClient,
+    prepare:async(member,{signal:taskSignal})=>{
+      const runPrepare=()=>prepareFederationMember({member,signal:taskSignal,geometryCache:geometryCacheClient,
         onProgress:({loaded,total:memberTotal,cached})=>{
           if(!current())return;downloads.set(member.key,loaded);
           const percent=memberTotal?Math.round(loaded/memberTotal*100):null;
@@ -2680,7 +2746,24 @@ async function initFederationModels(definition) {
           if(!current())return;
           const labels={preparing:'正在读取构件数据',validating:'正在校验',prepared:'已就绪，等待解析',cache:'正在读取本机模型缓存'};
           federationStates.set(member.key,{status:'loading',progress:labels[phase]??'正在准备'});syncFederationPanel();report();
-        }}),
+        }});
+      try{
+        return await runPrepare();
+      }catch(error){
+        if(taskSignal?.aborted||error?.name==='AbortError')throw error;
+        const recovery=describeViewerLoadError(error,{scope:'member'});
+        if(recovery.action!=='retry')throw error;
+        downloads.set(member.key,0);percentages.delete(member.key);
+        federationStates.set(member.key,{status:'loading',progress:'网络波动，正在自动重试'});syncFederationPanel();report();
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{taskSignal?.removeEventListener('abort',onAbort);resolve();},1500);
+          const onAbort=()=>{clearTimeout(timer);reject(taskSignal?.reason??new DOMException('专业加载已取消','AbortError'));};
+          taskSignal?.addEventListener('abort',onAbort,{once:true});
+        });
+        taskSignal?.throwIfAborted();
+        return await runPrepare();
+      }
+    },
     load:async(member,prepared,{signal:taskSignal})=>{
       activeName=member.name??member.key;
       federationStates.set(member.key,{status:'loading',progress:'正在解析'});syncFederationPanel();report();
@@ -2808,13 +2891,13 @@ async function retryFederationMember(key) {
       onBusy:setNativeExplosionBusy,onRenderModel:rebindNativeRenderModel});
     nativeExplosion=await wrapInteractiveExplosion(nativeExplosion,aggregate);check();
     toolWorldOffsets.clear();check();
-    federationStates.set(key,{status:'ready'});status.textContent=`已加入${member.name}`;
+    federationStates.set(key,{status:'ready'});updateFederationMetadata();status.textContent=`已加入${member.name}`;
     if(selectedComponent)void inspectSelection(selectedComponent);
     return true;
   } catch(error) {
     if(!added&&loaded)await manager.disposeModel(loaded.model.modelId).catch(()=>{});
     if(!current())return false;
-    const failure=setFederationMemberFailure(key,error);
+    const failure=setFederationMemberFailure(key,error);updateFederationMetadata();
     if(!nativeExplosion){
       let recovery;
       try {
@@ -2835,16 +2918,44 @@ async function retryFederationMember(key) {
 async function init() {
   resize();
   document.documentElement.dataset.viewerBootstrapReady = 'true';
-  const request = activeViewerRequest?.federation && isSample ? await viewerRequest() : activeViewerRequest ?? await viewerRequest();
-  assertActive();
-  activeViewerRequest = request;
-  const canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
-  const canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
-  componentPanels.setData(null, { canViewTree, canViewProperties });
-  componentPanels.setLoading('tree', canViewTree);
-  const nextWorkerUrl = await createViewerWorkerUrl({ workerPath, signal:viewerAbort.signal,
-    onCompatibility:result=>{document.documentElement.dataset.viewerWorkerCompatibility=result.status;} });
-  if (viewerDisposed || viewerAbort.signal.aborted) { URL.revokeObjectURL(nextWorkerUrl); assertActive(); }
+  const workerAbort = new AbortController();
+  const workerSignal = AbortSignal.any([viewerAbort.signal, workerAbort.signal]);
+  let createdWorkerUrl = null;
+  const workerPromise = createViewerWorkerUrl({
+    workerPath,
+    signal: workerSignal,
+    onCompatibility: result => { document.documentElement.dataset.viewerWorkerCompatibility = result.status; },
+  }).then(url => {
+    if (viewerDisposed || workerSignal.aborted) {
+      URL.revokeObjectURL(url);
+      return null;
+    }
+    createdWorkerUrl = url;
+    return url;
+  });
+  workerPromise.catch(() => {});
+  let request, nextWorkerUrl;
+  try {
+    request = activeViewerRequest?.federation && isSample ? await viewerRequest() : activeViewerRequest ?? await viewerRequest();
+    assertActive();
+    activeViewerRequest = request;
+    const canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
+    const canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
+    componentPanels.setData(null, { canViewTree, canViewProperties });
+    componentPanels.setLoading('tree', canViewTree);
+    nextWorkerUrl = await workerPromise;
+  } catch (error) {
+    workerAbort.abort(error);
+    if (createdWorkerUrl) {
+      URL.revokeObjectURL(createdWorkerUrl);
+      createdWorkerUrl = null;
+    }
+    throw error;
+  }
+  if (!nextWorkerUrl || viewerDisposed || viewerAbort.signal.aborted) {
+    if (nextWorkerUrl) URL.revokeObjectURL(nextWorkerUrl);
+    assertActive();
+  }
   fragmentsWorkerUrl = nextWorkerUrl;
   fragments = createViewerFragments(FragmentsModels,fragmentsWorkerUrl,{
     getGpuCacheBytesPerWorker:()=>mobileViewport()?32*1024*1024:128*1024*1024,
@@ -2889,9 +3000,16 @@ async function init() {
   }
   actualFragmentBytes = buffer.byteLength;
   retainedSourceBuffer = buffer;
-  geometryUnitBinding=bindGeometryUnitToBytes(geometryUnitConfiguration,buffer);
+  geometryUnitBinding=await bindGeometryUnitToBytesAsync(geometryUnitConfiguration,buffer);
+  assertActive();
   geometrySize.textContent = `${(buffer.byteLength / 1024 / 1024).toFixed(2)} MB`;
-  revisionLabel.textContent = isSample ? `样例快照 ${request.snapshotChecksum.slice(0, 10)}` : `版本 ${request.revisionId}`;
+  if (isSample) {
+    revisionLabel.textContent = '';
+    revisionLabel.hidden = true;
+  } else {
+    revisionLabel.hidden = false;
+    revisionLabel.textContent = `版本 ${request.revisionId}`;
+  }
   reportViewerProgress('PARSING_COMPONENTS');
   sourceModelId = `bim-lw-v2-${request.projectId}-${request.modelId}-${request.revisionId}`;
   model = await fragments.load(buffer.slice(0), {
@@ -3019,12 +3137,13 @@ async function init() {
   reportViewerProgress('READY');
   loading.hidden = true;
   document.querySelector('#roam-toggle').disabled=false;
+  const failedFederationCount=request.federation?.members?.filter(item=>federationStates.get(item.key)?.status==='failed').length??0;
   status.textContent = homeViewReady
-    ? request.federation?'':'模型已加载 · 可旋转、缩放和选择构件'
+    ? request.federation?(failedFederationCount?`部分专业加载失败（${failedFederationCount} 个），请点击上方提示重试`:''):'模型已加载 · 可旋转、缩放和选择构件'
     : '模型已加载，但主视图暂不可用；请调整窗口后重试';
   document.documentElement.dataset.viewerReady = 'true';
   idleWarmup?.firstFrame();
-  syncFederationPanel();emitViewerState();
+  syncFederationPanel();syncFederationPartialWarning();emitViewerState();
   document.documentElement.dataset.modelId = request.modelId;
   document.documentElement.dataset.revisionId = request.revisionId;
   document.documentElement.dataset.componentCount = String(geometryIds.length);
@@ -3503,7 +3622,7 @@ async function releaseModel() {
   verifiedMaterialOpacity = null; engineeringClassification = null;
   selectionGuard.invalidate();
   if (model) scene.remove(model.object);
-  federatedModel?.dispose();federatedModel=null;federationMembers=[];federationStates.clear();federationAlignment=null;federationRetrying=false;syncFederationPanel();
+  federatedModel?.dispose();federatedModel=null;federationMembers=[];federationStates.clear();federationAlignment=null;federationRetrying=false;federationWarningDismissed=false;syncFederationPanel();syncFederationPartialWarning();
   model = null;
   const previous = fragments; fragments = null;
   await previous?.dispose().catch(() => {});

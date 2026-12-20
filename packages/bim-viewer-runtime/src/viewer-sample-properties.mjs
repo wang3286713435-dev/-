@@ -1,21 +1,42 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { sha256Hex } from './viewer-sha256.mjs';
 import { readInspectionArtifact } from './viewer-inspection-artifact.mjs';
 import { sampleArtifactPath, sampleShardPath } from './viewer-sample-source.mjs';
 
 const MAX_COMPONENT_BYTES = 268_435_456;
-const digest = (bytes) => bytesToHex(sha256(new Uint8Array(bytes)));
+const digest = (bytes) => sha256Hex(bytes);
 
-async function readBoundJson(path, descriptor, { fetchArtifact, signal, timeoutMs }) {
+async function readBoundJson(path, descriptor, { fetchArtifact, signal, timeoutMs, cache = null }) {
   signal?.throwIfAborted();
   try {
+    const cacheable = Boolean(
+      cache
+      && typeof descriptor?.checksum === 'string' && /^[a-f0-9]{64}$/.test(descriptor.checksum)
+      && Number.isSafeInteger(descriptor?.sizeBytes) && descriptor.sizeBytes > 0,
+    );
+    const cacheDescriptor = cacheable
+      ? { sha256: descriptor.checksum, sizeBytes: descriptor.sizeBytes, authorized: true }
+      : null;
+    if (cacheDescriptor) {
+      const cached = await cache.get(cacheDescriptor, { signal });
+      signal?.throwIfAborted();
+      if (cached) {
+        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(cached));
+      }
+    }
     const buffer = await readInspectionArtifact({ allowed: true, url: path, expectedBytes: descriptor.sizeBytes,
       maxBytes: MAX_COMPONENT_BYTES, timeoutMs, fetchArtifact: (url, options) => fetchArtifact(url, {
         ...options, signal: signal ? AbortSignal.any([signal, options.signal]) : options.signal,
       }) });
     signal?.throwIfAborted();
-    if (digest(buffer) !== descriptor.checksum) throw Object.assign(new Error('样例属性分片完整性校验失败'),{code:'CHECKSUM_MISMATCH'});
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+    const actualSha = await digest(buffer);
+    signal?.throwIfAborted();
+    if (actualSha !== descriptor.checksum) throw Object.assign(new Error('样例属性分片完整性校验失败'),{code:'CHECKSUM_MISMATCH'});
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+    if (cacheDescriptor && !signal?.aborted) {
+      await cache.put(cacheDescriptor, buffer, { signal });
+      signal?.throwIfAborted();
+    }
+    return parsed;
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError') throw new DOMException('属性读取已取消', 'AbortError');
     const reason=error.code??error.message;
@@ -54,10 +75,10 @@ export async function readSampleComponentRecords(request, component, { fetchArti
 }
 
 /** Scalar names/types are search data only; this payload cannot satisfy a detail request. */
-export async function readSamplePropertySummary(request, { fetchArtifact, signal, timeoutMs } = {}) {
+export async function readSamplePropertySummary(request, { fetchArtifact, signal, timeoutMs, cache = null } = {}) {
   const layout = request?.localPreviewProperties;
   if (!layout || !request.allowedActions?.includes('VIEW_COMPONENT_LIST')) return null;
-  const summary = await readBoundJson(sampleArtifactPath('properties.json'), layout.summary, { fetchArtifact, signal, timeoutMs });
+  const summary = await readBoundJson(sampleArtifactPath('properties.json'), layout.summary, { fetchArtifact, signal, timeoutMs, cache });
   if (summary?.schemaVersion !== 'bim-lw-properties/1' || summary.contentScope !== 'SUMMARY_ONLY'
     || summary.complete !== false || !Array.isArray(summary.records) || summary.records.length !== layout.recordCount) {
     throw new Error('样例构件摘要格式无效');

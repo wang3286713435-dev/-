@@ -1,4 +1,11 @@
 import { createViewerMobileDetailSheet } from './viewer-mobile-detail-sheet.mjs';
+import {
+  cleanComponentDisplayName,
+  extractEngineeringHighlights,
+  formatEngineeringValue,
+  localizeIfcClass,
+  sortPropertyGroups,
+} from './viewer-engineering-details.mjs';
 
 /** Presentation only. The caller derives visibility from server-granted actions. */
 export function createComponentPanels({ document = globalThis.document, root = document,
@@ -152,13 +159,8 @@ export function createComponentPanels({ document = globalThis.document, root = d
   const updateBrowseSummary = () => {
     if (resetFilters) resetFilters.hidden = !(floorId || systemId || sourceKey);
     if (systemHint) {
-      const evidence = sourceKey
-        ? data.sourceOptions.find(option => option.id === sourceKey)?.hasSystemEvidence
-        : data.sourceOptions.every(option => option.hasSystemEvidence);
-      systemHint.hidden = Boolean(evidence);
-      systemHint.textContent = sourceKey ? '当前专业未提供可验证的系统关系'
-        : data.sourceOptions.some(option => option.hasSystemEvidence) ? '部分专业未提供可验证的系统关系'
-        : '当前模型未提供可验证的系统关系';
+      systemHint.hidden = true;
+      systemHint.textContent = '';
     }
     if (filterFooter) filterFooter.hidden = resetFilters.hidden && (!systemHint || systemHint.hidden);
   };
@@ -246,10 +248,10 @@ export function createComponentPanels({ document = globalThis.document, root = d
     detailsPanel.dataset.roaming = String(roaming);
     detailContent.hidden = sheet && !sheetExpanded && !sheetDragging;
     if (detailTitle) detailTitle.textContent = multiSelection?.label ?? (mobile && selected
-      ? detail?.name ?? selected.name ?? '未提供构件名称' : desktopDetailTitle);
+      ? cleanComponentDisplayName(detail?.name ?? selected.name, selected.ifcClass).title : desktopDetailTitle);
     if (detailSummary) {
       detailSummary.hidden = !mobile || !selected;
-      detailSummary.textContent = multiSelection?'隐藏和淡化隔离将应用于全部已选构件':selected ? `${selected.source?`${selected.source.modelName} · `:'模型构件 · '}${selected.ifcClass ?? '类型未提供'}${detailError ? ' · 属性读取失败，展开重试' : detailLoading ? ' · 属性读取中' : ''}` : '';
+      detailSummary.textContent = multiSelection?'隐藏和淡化隔离将应用于全部已选构件':selected ? `${selected.source?`${selected.source.modelName} · `:''}${localizeIfcClass(selected.ifcClass)}${detailError ? ' · 属性读取失败，展开重试' : detailLoading ? ' · 加载中…' : ''}` : '';
     }
     if (detailHandle) {
       detailHandle.hidden = !sheet;
@@ -340,40 +342,147 @@ export function createComponentPanels({ document = globalThis.document, root = d
     const field = (list, label, value, missing = '未提供') => {
       list.append(create('dt', label), create('dd', value === null || value === undefined || value === '' ? missing : String(value)));
     };
-    detailContent.append(create('h3', detail?.name ?? selected.name ?? '未提供构件名称'));
-    const identity = create('dl');
-    field(identity, 'IFC 类型', selected.ifcClass);
-    const identifiers = { ...selected.identifiers, ...detail?.identifiers };
-    field(identity, 'IFC GlobalId / sourceStableId', selected.source?.sourceStableId ?? selected.stableId);
-    if(selected.source){field(identity,'来源专业',selected.source.modelName);field(identity,'来源模型',selected.source.fileName);field(identity,'来源修订',selected.source.revisionId);}
-    field(identity, '源系统标识（IFC Tag）', identifiers.sourceCode);
-    field(identity, '内部几何 localId', (identifiers.geometryLocalIds ?? selected.localIds ?? []).join(', '));
-    field(identity, 'Worker 模型内构件编码', identifiers.workerComponentCode, '未下发');
-    field(identity, 'DataHub 文件编码', identifiers.filePlatformCode, '未下发');
-    field(identity, '所属层级', data?.ancestors(selected.stableId).map((node) => node.name ?? node.ifcClass ?? '未提供名称').join(' / '));
-    detailContent.append(identity);
-    if (detailError) { detailStatus.textContent = detailError; return; }
-    if (detailLoading || !detailResolved) { detailStatus.textContent = '正在读取构件属性'; return; }
-    if (!detail) { detailStatus.textContent = '模型未提供该构件属性'; return; }
-    const valueWithUnit = (item) => item.value === null || item.value === undefined || item.value === ''
-      ? '未提供' : `${item.value}${item.unit ? ` ${item.unit}` : '（单位未提供）'}`;
-    const propertyRows = (detail.dimensions ?? []).map((item) => ({ section: '模型提供的尺寸',
-      label: item.name ?? '未提供尺寸名', value: valueWithUnit(item) }));
-    if (!propertyRows.length) propertyRows.push({ section: '模型提供的尺寸', label: '尺寸', value: '未提供' });
-    for (const group of detail.groups ?? []) {
-      for (const item of group.items ?? []) propertyRows.push({ section: group.name ?? '未命名属性集',
-        label: item.name ?? '未提供属性名', value: item.unit ? `${item.value ?? '未提供'} ${item.unit}` : item.value });
+    const ancestors = data?.ancestors(selected.stableId) ?? [];
+    const cleanedName = cleanComponentDisplayName(detail?.name ?? selected.name, selected.ifcClass);
+    const localizedClass = localizeIfcClass(selected.ifcClass);
+    const hero = create('div');
+    hero.classList.add('component-details-hero');
+    const heroTitle = create('h3', cleanedName.title);
+    heroTitle.classList.add('component-details-hero__title');
+    if (cleanedName.rawTitle && cleanedName.rawTitle !== cleanedName.title) {
+      heroTitle.setAttribute('title', cleanedName.rawTitle);
     }
+    const badgeRow = create('div');
+    badgeRow.classList.add('component-details-badges');
+    const classBadge = create('span', localizedClass);
+    classBadge.classList.add('component-details-badge', 'is-primary');
+    badgeRow.append(classBadge);
+    if (selected.source?.modelName) {
+      const sourceBadge = create('span', selected.source.modelName);
+      sourceBadge.classList.add('component-details-badge');
+      badgeRow.append(sourceBadge);
+    }
+    hero.append(heroTitle, badgeRow);
+    detailContent.append(hero);
+
+    const highlights = extractEngineeringHighlights({ selected, detail, ancestors });
+    if (highlights.length) {
+      const grid = create('div');
+      grid.classList.add('component-details-highlights');
+      for (const item of highlights) {
+        const card = create('div');
+        card.classList.add('component-highlight-card');
+        if (item.wide) card.classList.add('is-wide');
+        const labelEl = create('span', item.label);
+        labelEl.classList.add('component-highlight-card__label');
+        const valueEl = create('strong', item.value);
+        valueEl.classList.add('component-highlight-card__value');
+        valueEl.setAttribute('title', item.value);
+        card.append(labelEl, valueEl);
+        grid.append(card);
+      }
+      detailContent.append(grid);
+    }
+
+    const appendTechnicalGroup = () => {
+      const identifiers = { ...selected.identifiers, ...detail?.identifiers };
+      const techGroup = create('details');
+      techGroup.classList.add('component-details-group', 'is-technical');
+      const techSummary = create('summary', '技术标识与溯源');
+      techSummary.classList.add('component-details-group__summary');
+      techGroup.append(techSummary);
+      const identity = create('dl');
+      field(identity, 'IFC 类型', selected.ifcClass);
+      field(identity, 'IFC GlobalId / sourceStableId', selected.source?.sourceStableId ?? selected.stableId);
+      if (cleanedName.rawTitle && cleanedName.rawTitle !== cleanedName.title) {
+        field(identity, '原始构件名', cleanedName.rawTitle);
+      }
+      if (selected.source) {
+        field(identity, '来源专业', selected.source.modelName);
+        field(identity, '来源模型', selected.source.fileName);
+        field(identity, '来源修订', selected.source.revisionId);
+      }
+      field(identity, '源系统标识（IFC Tag）', identifiers.sourceCode);
+      field(identity, '内部几何 localId', (identifiers.geometryLocalIds ?? selected.localIds ?? []).join(', '));
+      field(identity, 'Worker 模型内构件编码', identifiers.workerComponentCode, '未下发');
+      field(identity, 'DataHub 文件编码', identifiers.filePlatformCode, '未下发');
+      field(identity, '所属层级', ancestors.map((node) => node.name ?? node.ifcClass ?? '未提供名称').join(' / '));
+      techGroup.append(identity);
+      detailContent.append(techGroup);
+    };
+
+    if (detailError) {
+      appendTechnicalGroup();
+      detailStatus.textContent = detailError;
+      return;
+    }
+    if (detailLoading || !detailResolved) {
+      appendTechnicalGroup();
+      detailStatus.textContent = '正在读取工程属性…';
+      return;
+    }
+    if (!detail) {
+      appendTechnicalGroup();
+      detailStatus.textContent = '模型未提供扩展属性';
+      return;
+    }
+
+    const sortedGroups = [];
+    const dimItems = (detail.dimensions ?? [])
+      .map((item) => ({
+        name: item.name ?? '尺寸',
+        value: formatEngineeringValue(item.value, item.unit, { preserveMissingUnit: true }),
+      }))
+      .filter((item) => item.value !== null);
+    if (dimItems.length) {
+      sortedGroups.push({ name: '尺寸与几何', items: dimItems.map((item) => ({ name: item.name, value: item.value, unit: null })), priority: 0, defaultOpen: true });
+    }
+    for (const group of sortPropertyGroups(detail.groups ?? [])) {
+      sortedGroups.push(group);
+    }
+
+    const propertyRows = [];
+    for (const group of sortedGroups) {
+      for (const item of group.items) {
+        const formatted = group.priority === 0
+          ? item.value
+          : formatEngineeringValue(item.value, item.unit, { preserveMissingUnit: false });
+        if (formatted === null) continue;
+        propertyRows.push({
+          section: group.name,
+          defaultOpen: group.defaultOpen,
+          count: group.items.length,
+          label: item.name ?? '属性',
+          value: formatted,
+        });
+      }
+    }
+
     propertyPage = Math.min(propertyPage, Math.max(0, Math.ceil(propertyRows.length / 200) - 1));
     let section = null, properties = null;
     for (const row of propertyRows.slice(propertyPage * 200, (propertyPage + 1) * 200)) {
       if (section !== row.section) {
         section = row.section;
-        detailContent.append(create('h3', section));
-        properties = create('dl'); detailContent.append(properties);
+        const groupBox = create('details');
+        groupBox.classList.add('component-details-group');
+        if (row.defaultOpen) {
+          groupBox.open = true;
+          groupBox.setAttribute('open', '');
+        }
+        const summary = create('summary');
+        summary.classList.add('component-details-group__summary');
+        summary.append(create('span', section));
+        const countPill = create('span', String(row.count));
+        countPill.classList.add('component-details-group__count');
+        summary.append(countPill);
+        properties = create('dl');
+        groupBox.append(summary, properties);
+        detailContent.append(groupBox);
       }
       field(properties, row.label, row.value);
     }
+    appendTechnicalGroup();
+
     if (propertyRows.length > 200) {
       const pager = create('nav'); pager.classList.add('component-panel__pagination');
       pager.setAttribute('aria-label', '构件属性分页');

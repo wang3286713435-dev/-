@@ -64,6 +64,8 @@ test('temporary publication API clients validate inputs and decode valid respons
   const listed = await listTemporaryPublications(505, undefined, fetcher);
   assert.equal(listed.activeItems.length, 1);
   assert.equal(listed.activeItems[0]!.modelName, 'tower.ifc');
+  assert.equal(listed.workerAvailable, undefined);
+  assert.equal(listed.workerStatusMessage, undefined);
 
   const created = await createTemporaryPublication(505, {
     fileId: 'cfh_1',
@@ -79,6 +81,25 @@ test('temporary publication API clients validate inputs and decode valid respons
   assert.equal(requests[1]!.url, '/api/collaboration/projects/505/temporary-publications');
   assert.equal(requests[2]!.url, '/api/collaboration/projects/505/temporary-publications/tpub_1:extend');
   assert.equal(requests[3]!.url, '/api/collaboration/projects/505/temporary-publications/tpub_1:republish');
+});
+
+test('listTemporaryPublications parses worker availability status fields when present', async () => {
+  const fetcher: typeof fetch = async () => jsonOk({
+    projectId: '505',
+    expectedViewerBuildId: 'viewer-0.4.0-d54dde42b949209d',
+    activeItems: [sampleItem],
+    inProgressItems: [],
+    expiredItems: [],
+    workerAvailable: false,
+    workerStatusMessage: '本机轻量化引擎未就绪（请确认本机 Docker Desktop 与内嵌 Worker 已启动）'
+  });
+
+  const listed = await listTemporaryPublications(505, undefined, fetcher);
+  assert.equal(listed.workerAvailable, false);
+  assert.equal(
+    listed.workerStatusMessage,
+    '本机轻量化引擎未就绪（请确认本机 Docker Desktop 与内嵌 Worker 已启动）'
+  );
 });
 
 test('createTemporaryPublication rejects out-of-range expiry days before network call', async () => {

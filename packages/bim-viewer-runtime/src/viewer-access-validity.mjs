@@ -4,7 +4,9 @@ export function presentAccessValidity(metadata,elapsedMs=0){
  if(!validUnix(metadata?.expiresAtUnix)||!validUnix(metadata?.serverNowUnix)||!Number.isFinite(elapsedMs))return null;
  const remainingMs=Math.max(0,(metadata.expiresAtUnix-metadata.serverNowUnix)*1000-Math.max(0,elapsedMs));
  const minutes=Math.ceil(remainingMs/60000),expired=remainingMs===0;
- return {minutes,expired,text:expired?'凭据已过期（0分钟）':`凭据剩余有效期：${minutes}分钟`,
+ const days=Math.floor(minutes/1440),hours=Math.floor((minutes%1440)/60),remainingMinutes=minutes%60;
+ return {minutes,days,hours,remainingMinutes,expired,
+  text:expired?'凭据已过期（0天0小时0分钟）':`凭据剩余有效期：${days}天${hours}小时${remainingMinutes}分钟`,
   nextDelayMs:expired?null:Math.max(1,remainingMs-(minutes-1)*60000)};
 }
 
