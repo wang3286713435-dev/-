@@ -19,6 +19,7 @@ export type ProjectTransfers = {
   uploads: ProjectUploadQueue;
   downloads: ProjectDownloadQueue;
   longTasks?: ProjectLongTaskQueue;
+  cancelUploadSession?: (sessionId: string) => Promise<void>;
 };
 
 export type ProjectTransferDirectoryBinding = {

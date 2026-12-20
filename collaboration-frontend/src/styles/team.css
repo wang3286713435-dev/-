@@ -1,7 +1,10 @@
 .team-workspace__content {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  background: rgba(255, 255, 255, 0.86);
   border: 1px solid var(--zy-line);
-  border-radius: 12px;
+  border-radius: 18px;
+  box-shadow: var(--zy-shadow-sm);
   min-width: 0;
   overflow: hidden;
 }

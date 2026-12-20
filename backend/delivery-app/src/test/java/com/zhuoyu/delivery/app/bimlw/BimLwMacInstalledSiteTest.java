@@ -143,6 +143,102 @@ class BimLwMacInstalledSiteTest {
         assertThrows(UncheckedIOException.class, () -> factory.create(command, () -> {}));
     }
 
+    @Test void autoBindRuntimeSocketToleratesStaleSocketIdentityAndDeviceNumbersAndRebindsOnSocketRestart() throws Exception {
+        Path root = temp.toRealPath();
+        Path config = root.resolve("site-autobind.properties");
+        Path jar = root.resolve("service.jar");
+        Path customSocketDir = Files.createTempDirectory(Path.of("/tmp"), "blw-");
+        Path customSocket = customSocketDir.toRealPath().resolve("docker.sock");
+        ServerSocketChannel firstListener = null;
+        ServerSocketChannel secondListener = null;
+        try {
+            firstListener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+            firstListener.bind(UnixDomainSocketAddress.of(customSocket));
+            Properties autoProps = new Properties();
+            autoProps.putAll(properties);
+            autoProps.setProperty("mac.ifc.root-device", "999999");
+            autoProps.setProperty("mac.ifc.lock-device", "888888");
+            autoProps.setProperty("mac.ifc.socket", customSocket.toString());
+            autoProps.setProperty("mac.ifc.socket-identity", "0".repeat(64));
+            Files.createFile(config, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            try (var output = Files.newOutputStream(config)) {
+                autoProps.store(output, null);
+            }
+            var autoSite = new BimLwMacInstalledSite(config, digest(Files.readAllBytes(config)),
+                new NamedParameterJdbcTemplate(new DriverManagerDataSource()), clock, jar,
+                "00000000-0000-0000-0000-000000000001", true);
+            autoSite.sample(true);
+            assertTrue(autoSite.available());
+            assertFalse(autoSite.admitted());
+            for (int i = 0; i < 60; i++) {
+                clock.now = clock.now.plus(Duration.ofSeconds(2));
+                autoSite.sample(true);
+            }
+            assertTrue(autoSite.admitted());
+            assertDoesNotThrow(autoSite.hostGate()::requireAdmission);
+
+            firstListener.close();
+            firstListener = null;
+            Files.deleteIfExists(customSocket);
+            secondListener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+            secondListener.bind(UnixDomainSocketAddress.of(customSocket));
+
+            assertThrows(UncheckedIOException.class, autoSite.hostGate()::requireSameHost);
+            clock.now = clock.now.plus(Duration.ofSeconds(2));
+            autoSite.sample(true);
+            assertTrue(autoSite.available());
+            assertDoesNotThrow(autoSite.hostGate()::requireSameHost);
+
+            Files.writeString(stage, "STAGE");
+            clock.now = clock.now.plus(Duration.ofSeconds(2));
+            autoSite.sample(true);
+            assertFalse(autoSite.available());
+            assertThrows(UncheckedIOException.class, autoSite.hostGate()::requireSameHost);
+        } finally {
+            if (firstListener != null) firstListener.close();
+            if (secondListener != null) secondListener.close();
+            Files.deleteIfExists(customSocket);
+            Files.deleteIfExists(customSocketDir);
+        }
+    }
+
+    @Test void autoBindRuntimeSocketWaitsForMissingSocketAtStartupAndBindsWhenSocketAppears() throws Exception {
+        Path root = temp.toRealPath();
+        Path config = root.resolve("site-waiting.properties");
+        Path jar = root.resolve("service.jar");
+        Path customSocketDir = Files.createTempDirectory(Path.of("/tmp"), "blw-");
+        Path customSocket = customSocketDir.toRealPath().resolve("docker.sock");
+        ServerSocketChannel lateListener = null;
+        try {
+            Properties autoProps = new Properties();
+            autoProps.putAll(properties);
+            autoProps.setProperty("mac.ifc.root-device", "999999");
+            autoProps.setProperty("mac.ifc.lock-device", "888888");
+            autoProps.setProperty("mac.ifc.socket", customSocket.toString());
+            autoProps.setProperty("mac.ifc.socket-identity", "0".repeat(64));
+            Files.createFile(config, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            try (var output = Files.newOutputStream(config)) {
+                autoProps.store(output, null);
+            }
+            var autoSite = new BimLwMacInstalledSite(config, digest(Files.readAllBytes(config)),
+                new NamedParameterJdbcTemplate(new DriverManagerDataSource()), clock, jar,
+                "00000000-0000-0000-0000-000000000001", true);
+            autoSite.sample(true);
+            assertFalse(autoSite.available());
+
+            lateListener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+            lateListener.bind(UnixDomainSocketAddress.of(customSocket));
+            clock.now = clock.now.plus(Duration.ofSeconds(2));
+            autoSite.sample(true);
+            assertTrue(autoSite.available());
+            assertDoesNotThrow(autoSite.hostGate()::requireSameHost);
+        } finally {
+            if (lateListener != null) lateListener.close();
+            Files.deleteIfExists(customSocket);
+            Files.deleteIfExists(customSocketDir);
+        }
+    }
+
     private BimLwV2AttemptContext context(BimLwV2AttemptClaim claim, String fence) {
         return new BimLwV2AttemptContext(claim.attemptId(), claim.jobId(), 1, claim.leaseEpoch(), fence,
             1, 2, 3, "ba5a5d91-32a4-465f-8d43-20efbde3d3d9", 4, 5, 6, 7, "version-1",

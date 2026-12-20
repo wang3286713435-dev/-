@@ -46,8 +46,9 @@ class BimLwMacWorkerConfiguration {
     LocalSite bimLwMacInstalledSite(Environment env, NamedParameterJdbcTemplate jdbc, BimLwMacManualRoute route) {
         rejectCompetingWorkers(env);
         try {
+            boolean autoBindSocket = env.getProperty(WORKER + "auto-bind-runtime-socket", Boolean.class, true);
             var installed = BimLwMacInstalledSite.load(Path.of(env.getRequiredProperty(WORKER + "site-properties")),
-                env.getRequiredProperty(WORKER + "site-sha256"), jdbc, Clock.systemUTC());
+                env.getRequiredProperty(WORKER + "site-sha256"), jdbc, Clock.systemUTC(), autoBindSocket);
             var target = installed.target();
             if (!env.getRequiredProperty(ROUTE + "worker-build-id").equals(target.workerBuildId())
                 || !env.getRequiredProperty(ROUTE + "converter-version").equals(target.converterVersion())
@@ -55,6 +56,7 @@ class BimLwMacWorkerConfiguration {
                 throw new IllegalStateException("Mac route target does not match the installed converter");
             }
             route.setLocalHostAvailability(installed::available);
+            route.setLocalHostAdmission(installed::admitted);
             return new LocalSite(installed);
         } catch (java.io.UncheckedIOException | IllegalArgumentException | IllegalStateException unavailable) {
             LOG.error("BIM_LW_MAC_HOST_IDENTITY_UNVERIFIED: conversion paused; platform APIs remain online ({})",

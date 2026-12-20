@@ -61,7 +61,18 @@ public final class TemporaryModelPublicationDtos {
         String expectedViewerBuildId,
         List<TemporaryPublicationItem> activeItems,
         List<TemporaryPublicationItem> inProgressItems,
-        List<TemporaryPublicationItem> expiredItems
+        List<TemporaryPublicationItem> expiredItems,
+        boolean workerAvailable,
+        String workerStatusMessage
     ) {
+        public TemporaryPublicationListResponse(
+            String projectId,
+            String expectedViewerBuildId,
+            List<TemporaryPublicationItem> activeItems,
+            List<TemporaryPublicationItem> inProgressItems,
+            List<TemporaryPublicationItem> expiredItems
+        ) {
+            this(projectId, expectedViewerBuildId, activeItems, inProgressItems, expiredItems, true, "");
+        }
     }
 }

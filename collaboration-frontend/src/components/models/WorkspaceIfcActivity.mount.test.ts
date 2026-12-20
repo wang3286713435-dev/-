@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as vue from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
 import * as activity from '../../api/ifc-activity';
+import * as appleMotion from '../../lib/apple-motion';
 import * as auth from '../../lib/collaboration-auth-epoch';
 import * as roles from '../../lib/project-roles';
 import { projectWorkspaceLifecycleStore as lifecycle } from '../../stores/useProjectWorkspaceLifecycleStore';
@@ -68,7 +69,10 @@ function sfc(path: string, deps: Record<string, unknown> = {}): vue.Component {
 
 test('single top-bar queue tracks active progress and completed outcomes across projects without file-notification polling', async (t) => {
   const icon = { default: { render: () => null } };
-  const menus = sfc('../files/FileActivityMenus.vue', { './FileManagerIcon.vue': icon });
+  const menus = sfc('../files/FileActivityMenus.vue', {
+    './FileManagerIcon.vue': icon,
+    '@/lib/apple-motion': appleMotion
+  });
   const center = sfc('../files/transfer-ui/TransferCenter.vue', {
     '../FileManagerIcon.vue': icon,
     '../file-list': sizes,
@@ -80,6 +84,7 @@ test('single top-bar queue tracks active progress and completed outcomes across 
     '@/components/files/project-transfer-scope': { useProjectTransfers: () => null },
     '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
     '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
+    '@/lib/apple-motion': appleMotion,
     '@/lib/collaboration-auth-epoch': auth,
     '@/lib/project-roles': roles,
     '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle },
@@ -192,7 +197,10 @@ test('single top-bar queue tracks active progress and completed outcomes across 
 
 test('unified top-bar queue combines local transfers & ZIP tasks with server tasks and deduplicates active session', async (t) => {
   const icon = { default: { render: () => null } };
-  const menus = sfc('../files/FileActivityMenus.vue', { './FileManagerIcon.vue': icon });
+  const menus = sfc('../files/FileActivityMenus.vue', {
+    './FileManagerIcon.vue': icon,
+    '@/lib/apple-motion': appleMotion
+  });
   const center = sfc('../files/transfer-ui/TransferCenter.vue', {
     '../FileManagerIcon.vue': icon,
     '../file-list': sizes,
@@ -200,6 +208,7 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
   });
   const reconfirmCalls: unknown[] = [];
   const downloadZipCalls: string[] = [];
+  const cancelSessionCalls: string[] = [];
   const uploadsState = vue.shallowReactive({
     activeSessionId: 'sess-local-1',
     items: [
@@ -260,7 +269,8 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
         refresh: async () => {},
         cancel: async () => {},
         downloadZip: async (id: string) => { downloadZipCalls.push(id); }
-      }
+      },
+      cancelUploadSession: async (sessionId: string) => { cancelSessionCalls.push(sessionId); }
     }),
     directoryBinding: vue.shallowRef({ directory: { id: 'dir-1', rowVersion: 7 }, locateDirectory: () => {} })
   };
@@ -270,6 +280,7 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
     '@/components/files/project-transfer-scope': { useProjectTransfers: () => transferScope },
     '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
     '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
+    '@/lib/apple-motion': appleMotion,
     '@/lib/collaboration-auth-epoch': auth,
     '@/lib/project-roles': roles,
     '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle },
@@ -307,6 +318,7 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
           projectId: '844',
           items: [
             { id: 'fup_sess-local-1:1', status: 'RUNNING', title: 'local-upload.ifc（文件上传中）', message: 'dup', updatedAt: now, progressPercent: 50 },
+            { id: 'fup_sess-stuck-9:1', status: 'QUEUED', title: 'stuck.ifc（等待上传）', message: '等待上传', updatedAt: now, progressPercent: null },
             { id: 'tpub_pub1', status: 'QUEUED', title: 'temp.ifc（等待轻量化）', message: '排队中', updatedAt: now, progressPercent: null }
           ]
         }
@@ -323,15 +335,22 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
   await setImmediate();
   await vue.nextTick();
 
-  assert.ok(root.nodes().some((n) => n.props['aria-label'] === '2 个进行中'));
+  assert.ok(root.nodes().some((n) => n.props['aria-label'] === '3 个进行中'));
   const queueButton = root.nodes().find((n) => n.tag === 'button' && n.content.startsWith('队列'));
   assert.ok(queueButton);
   (queueButton.props.onClick as () => void)();
   await vue.nextTick();
 
   assert.match(root.content, /local-upload\.ifc/);
+  assert.match(root.content, /stuck\.ifc（等待上传）/);
   assert.match(root.content, /temp\.ifc（等待轻量化）/);
   assert.doesNotMatch(root.content, /dup/, 'active local session is deduplicated from server active list');
+
+  const cancelUploadBtn = root.nodes().find((n) => n.tag === 'button' && n.content.trim() === '取消上传');
+  assert.ok(cancelUploadBtn);
+  (cancelUploadBtn.props.onClick as () => void)();
+  await setImmediate();
+  assert.deepEqual(cancelSessionCalls, ['sess-stuck-9']);
 
   const reconfirmBtn = root.nodes().find((n) => n.tag === 'button' && n.content.trim() === '确认目录并继续');
   assert.ok(reconfirmBtn);

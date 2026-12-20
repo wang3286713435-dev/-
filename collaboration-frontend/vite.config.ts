@@ -22,7 +22,8 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         input: {
           app: fileURLToPath(new URL('./index.html', import.meta.url)),
-          bimViewer: fileURLToPath(new URL('./bim-viewer.html', import.meta.url))
+          bimViewer: fileURLToPath(new URL('./bim-viewer.html', import.meta.url)),
+          publicBimViewer: fileURLToPath(new URL('./public-bim-viewer.html', import.meta.url))
         }
       }
     },
@@ -40,16 +41,26 @@ export default defineConfig(({ mode }) => {
       ]
     },
     server: {
-      host: '127.0.0.1',
+      host: environment.VITE_DEV_HOST || '127.0.0.1',
       port: 15174,
       strictPort: true,
       proxy: {
         '/api': {
           target: apiProxyTarget,
           changeOrigin: true,
+          timeout: 600_000,
+          proxyTimeout: 600_000,
           configure(proxy) {
             proxy.on('proxyReq', (proxyReq) => {
               proxyReq.setHeader('Origin', collaborationOrigin);
+            });
+            proxy.on('proxyRes', (proxyRes) => {
+              const setCookie = proxyRes.headers['set-cookie'];
+              if (Array.isArray(setCookie)) {
+                proxyRes.headers['set-cookie'] = setCookie.map((cookie) =>
+                  cookie.replace(/;\s*Secure\b/gi, '')
+                );
+              }
             });
           }
         }

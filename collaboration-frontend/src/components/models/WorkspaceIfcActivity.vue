@@ -12,7 +12,9 @@
     <template #queue>
       <div class="ifc-activity" :aria-busy="activity.loading && !activity.data && !hasLocalTransfers">
         <div class="ifc-activity__tabs" role="tablist" aria-label="队列分类">
+          <span ref="tabPillRef" class="ifc-activity__tab-pill" aria-hidden="true" />
           <button
+            ref="activeTabBtnRef"
             type="button"
             role="tab"
             class="ifc-activity__tab"
@@ -23,6 +25,7 @@
             进行中<span v-if="totalActiveCount" class="tabular-nums">（{{ totalActiveCount }}）</span>
           </button>
           <button
+            ref="completedTabBtnRef"
             type="button"
             role="tab"
             class="ifc-activity__tab"
@@ -101,6 +104,17 @@
                   :value="row.progressPercent"
                   max="100"
                 />
+                <div
+                  v-if="serverUploadSessionId(row) && transfers?.cancelUploadSession"
+                  class="ifc-activity__row-actions"
+                >
+                  <button
+                    type="button"
+                    class="secondary-button"
+                    :disabled="cancellingSessionId === serverUploadSessionId(row)"
+                    @click="cancelServerUpload(serverUploadSessionId(row)!)"
+                  >{{ cancellingSessionId === serverUploadSessionId(row) ? '正在取消…' : '取消上传' }}</button>
+                </div>
               </li>
             </ul>
           </section>
@@ -173,7 +187,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { UnifiedFileFileTask } from '@zhuoyu/platform-contracts';
 import { readIfcActivity, type IfcActivity } from '@/api/ifc-activity';
 import type { UnifiedFileConflictAction } from '@/api/unified-file-command-port';
@@ -182,6 +196,7 @@ import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import TransferCenter from '@/components/files/transfer-ui/TransferCenter.vue';
 import { isUploadPending } from '@/components/files/transfer-ui/transfer-center-presentation';
 import type { TransferUploadRow } from '@/components/files/transfer-ui/transfer-center-types';
+import { animateSegmentedPill } from '@/lib/apple-motion';
 import { getCollaborationAuthEpoch } from '@/lib/collaboration-auth-epoch';
 import { hasProjectPermission } from '@/lib/project-roles';
 import { projectWorkspaceLifecycleStore } from '@/stores/useProjectWorkspaceLifecycleStore';
@@ -189,6 +204,16 @@ import { createIfcActivityFeed, projectIfcOutcomeTracker, type IfcActivityFeedSt
 
 const props = defineProps<{ projectId: number; permissions?: string[] }>();
 const activeTab = ref<'active' | 'completed'>('active');
+const tabPillRef = ref<HTMLElement | null>(null);
+const activeTabBtnRef = ref<HTMLButtonElement | null>(null);
+const completedTabBtnRef = ref<HTMLButtonElement | null>(null);
+let stopTabPill: (() => void) | null = null;
+
+function updateTabPill(immediate = false): void {
+  const target = activeTab.value === 'active' ? activeTabBtnRef.value : completedTabBtnRef.value;
+  stopTabPill?.();
+  stopTabPill = animateSegmentedPill(tabPillRef.value, target, immediate);
+}
 const transferScope = useProjectTransfers();
 const transfers = computed(() => {
   const candidate = transferScope?.transfers.value ?? null;
@@ -283,6 +308,27 @@ function discardUpload(id: string): void {
 
 function locateDirectory(directoryId: string): void {
   directoryBinding.value?.locateDirectory(directoryId);
+}
+
+const cancellingSessionId = shallowRef<string | null>(null);
+
+function serverUploadSessionId(row: IfcActivity): string | null {
+  if (!row.id.startsWith('fup_')) return null;
+  const separator = row.id.indexOf(':', 'fup_'.length);
+  if (separator <= 'fup_'.length) return null;
+  return row.id.slice('fup_'.length, separator);
+}
+
+async function cancelServerUpload(sessionId: string): Promise<void> {
+  const cancel = transfers.value?.cancelUploadSession;
+  if (!cancel || cancellingSessionId.value) return;
+  cancellingSessionId.value = sessionId;
+  try {
+    await cancel(sessionId);
+    refresh();
+  } finally {
+    if (cancellingSessionId.value === sessionId) cancellingSessionId.value = null;
+  }
 }
 
 function cancelLongTask(taskId: string): void {
@@ -425,7 +471,12 @@ function acknowledgeOutcome() {
   if (totalActiveCount.value === 0 && totalCompletedCount.value > 0) {
     activeTab.value = 'completed';
   }
+  void nextTick(() => updateTabPill(true));
 }
+
+watch(activeTab, () => {
+  void nextTick(() => updateTabPill(false));
+});
 
 watch(scope, () => {
   announcement.value = '';
@@ -440,11 +491,14 @@ onMounted(() => {
   window.addEventListener('collab:ifc-queue-changed', onQueueChanged);
   window.addEventListener('collab-file-upload-available', onFileAvailable);
   syncPolling();
+  void nextTick(() => updateTabPill(true));
 });
 onBeforeUnmount(() => {
   mounted = false;
   feed.setScope(null);
   clearTimer();
+  stopTabPill?.();
+  stopTabPill = null;
   document.removeEventListener('visibilitychange', syncPolling);
   window.removeEventListener('collab:ifc-queue-changed', onQueueChanged);
   window.removeEventListener('collab-file-upload-available', onFileAvailable);
@@ -454,16 +508,22 @@ onBeforeUnmount(() => {
 <style scoped>
 .ifc-activity { padding: .65rem .75rem .75rem; font-size: .875rem; display: grid; gap: .65rem; }
 .ifc-activity__tabs {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
-  background: var(--zy-surface-subtle, #f1f5f9); border-radius: 8px; padding: 3px;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px; position: relative;
+  background: rgba(15, 23, 42, 0.06); border-radius: 10px; padding: 3px;
+}
+.ifc-activity__tab-pill {
+  position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 7px; opacity: 0;
+  background: #ffffff; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  pointer-events: none; z-index: 0;
 }
 .ifc-activity__tab {
-  border: 0; border-radius: 6px; background: transparent; color: var(--zy-muted, #64748b);
+  position: relative; z-index: 1;
+  border: 0; border-radius: 7px; background: transparent; color: var(--zy-muted, #6e6e73);
   cursor: pointer; font: inherit; font-size: .8125rem; font-weight: 600; min-height: 32px; padding: 4px 8px;
+  transition: color 180ms var(--zy-ease-apple, ease);
 }
 .ifc-activity__tab.is-active {
-  background: var(--zy-surface, #fff); color: var(--zy-blue-dark, #1d4ed8);
-  box-shadow: 0 1px 2px rgb(15 23 42 / 8%);
+  color: var(--zy-navy, #1d1d1f);
 }
 .ifc-activity__section { display: grid; gap: .35rem; }
 .ifc-activity__section + .ifc-activity__section { padding-top: .55rem; border-block-start: 1px solid var(--zy-line, #e2e8f0); }

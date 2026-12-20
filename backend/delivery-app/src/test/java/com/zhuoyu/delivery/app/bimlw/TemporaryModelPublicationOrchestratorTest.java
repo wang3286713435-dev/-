@@ -51,7 +51,7 @@ class TemporaryModelPublicationOrchestratorTest {
 
     private static final Instant NOW = Instant.parse("2026-12-16T00:00:00Z");
     private static final String DIGEST = "a".repeat(64);
-    private static final String BUILD_ID = "viewer-0.4.0-d54dde42b949209d";
+    private static final String BUILD_ID = "viewer-0.4.0-20ac7aea8c8d9dcc";
 
     private final TemporaryModelUploadPolicy temporaryProjects = mock(TemporaryModelUploadPolicy.class);
     private final DataHubBimLwV2FilePreviewSourceResolver sources = mock(DataHubBimLwV2FilePreviewSourceResolver.class);
@@ -250,6 +250,7 @@ class TemporaryModelPublicationOrchestratorTest {
 
     @Test
     void advanceSingleFallsBackToLocalMinioWhenCosFailsAndFallbackEnabled() {
+        assertThat(properties.isFallbackToLocalOnCosFailure()).isTrue();
         PublicationRecord uploading = record(PublicationStage.UPLOADING_COS, 91L, DIGEST, null, null);
         when(cosPublisher.publish(505L, 91L, DIGEST)).thenThrow(new RuntimeException("cos unreachable"));
 

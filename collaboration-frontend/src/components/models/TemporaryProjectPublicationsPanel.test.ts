@@ -16,6 +16,10 @@ test('resolveSafePublicViewerUrl allows https and local dev urls but blocks java
     resolveSafePublicViewerUrl('http://localhost:5173/public/model-preview#tok'),
     { ok: true, url: 'http://localhost:5173/public/model-preview#tok' }
   );
+  assert.deepEqual(
+    resolveSafePublicViewerUrl('http://192.168.1.22:15174/public/model-preview#tok'),
+    { ok: true, url: 'http://192.168.1.22:15174/public/model-preview#tok' }
+  );
   assert.equal(resolveSafePublicViewerUrl('javascript:alert(1)').ok, false);
   assert.equal(resolveSafePublicViewerUrl('http://viewer.zhuoyusmart.top/public/model-preview#tok').ok, false);
   assert.equal(resolveSafePublicViewerUrl(null).ok, false);

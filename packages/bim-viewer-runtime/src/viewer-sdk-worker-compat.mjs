@@ -1,4 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2.js';
+import { sha256Hex } from './viewer-sha256.mjs';
 
 const workerSha256 = 'b943c3bfd31793b9fdac0a2eca94176447d44624173b51c60bcb45834e62050b';
 const anchor = `  checkMaterialExists(material, ids) {
@@ -37,7 +37,7 @@ const replacement = `  checkMaterialExists(material, ids) {
 /** Startup-only compatibility for one pinned browser SDK Worker; source files stay unchanged. */
 export async function prepareViewerWorkerBlob(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  const sourceSha256 = Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  const sourceSha256 = await sha256Hex(bytes);
   if (sourceSha256 !== workerSha256) return { blob, status: 'UNPATCHED_UNKNOWN_WORKER', sourceSha256 };
   const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const start = source.indexOf(anchor);

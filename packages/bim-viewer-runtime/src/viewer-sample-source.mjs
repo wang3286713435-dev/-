@@ -1,8 +1,7 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { sha256Hex } from './viewer-sha256.mjs';
 import { readInspectionArtifact } from './viewer-inspection-artifact.mjs';
 
-const digest = (bytes) => bytesToHex(sha256(new Uint8Array(bytes)));
+const digest = (bytes) => sha256Hex(bytes);
 const SIDECAR_PATHS = Object.freeze({ classification: Object.freeze(['/assets/engineering-classification.json', '/assets/engineering-classification-v2.json']),
   material: Object.freeze(['/assets/model-appearance.json']), systemMembership: Object.freeze(['/assets/ifc-system-membership.json']) });
 const SAMPLE_ACTIONS=Object.freeze(['VIEW_MODEL','VIEW_COMPONENT_LIST','VIEW_COMPONENT_PROPERTIES']);
@@ -64,7 +63,9 @@ async function readConfiguredSidecars(config, fetchImpl, signal) {
         maxBytes, ...(optionalSystemMembership ? {timeoutMs: 3000} : {}), fetchArtifact: (url, options) => fetchImpl(url, { ...options, credentials: 'omit', cache: 'no-store',
           signal: signal ? AbortSignal.any([signal, options.signal]) : options.signal }) });
       signal?.throwIfAborted();
-      if (digest(bytes) !== descriptor.checksum) throw new Error('checksum mismatch');
+      const sha = await digest(bytes);
+      signal?.throwIfAborted();
+      if (sha !== descriptor.checksum) throw new Error('checksum mismatch');
       result[kind] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch (error) {
       if (optionalSystemMembership && !signal?.aborted) continue;
@@ -126,10 +127,19 @@ function validateShardedProperties(manifest, properties) {
   return Object.freeze({ ...layout, summary: Object.freeze({ ...layout.summary }), shards: Object.freeze(shards) });
 }
 
-export async function readSampleRequest(fetchImpl = fetch, signal, sampleSidecars, {getAllowedActions}={}) {
-  const response = await fetchImpl(sampleArtifactPath('manifest.json'), { credentials: 'omit', cache: 'no-store', signal });
-  if (!response.ok) throw new Error('样例轻量化产物尚未准备好，请稍后重试');
-  const manifestBytes = await readManifestBytes(response, signal);
+export async function readSampleRequest(fetchImpl = fetch, signal, sampleSidecars, {getAllowedActions, cache = null, expectedManifestSha256}={}) {
+  const shaBound = cache && typeof expectedManifestSha256 === 'string' && /^[a-f0-9]{64}$/.test(expectedManifestSha256);
+  const cacheDescriptor = shaBound ? { sha256: expectedManifestSha256, authorized: true } : null;
+  const cachedManifest = cacheDescriptor ? await cache.get(cacheDescriptor, { signal }) : null;
+  signal?.throwIfAborted();
+  let manifestBytes;
+  if (cachedManifest) {
+    manifestBytes = new Uint8Array(cachedManifest);
+  } else {
+    const response = await fetchImpl(sampleArtifactPath('manifest.json'), { credentials: 'omit', cache: 'no-store', signal });
+    if (!response.ok) throw new Error('样例轻量化产物尚未准备好，请稍后重试');
+    manifestBytes = await readManifestBytes(response, signal);
+  }
   const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
   const sharded = manifest.profile === 'MAC_PREVIEW_SHARDED' || manifest.profile === 'MAC_NATIVE_PREVIEW';
   if ((!sharded && (manifest.profile !== 'BIM_VIEW' || manifest.publicationState !== 'CANDIDATE_UNBOUND')) || !Array.isArray(manifest.artifacts)) {
@@ -152,9 +162,18 @@ export async function readSampleRequest(fetchImpl = fetch, signal, sampleSidecar
   const properties = artifact(sharded ? 'LOCAL_PROPERTIES_SUMMARY' : 'PROPERTIES', 'properties.json');
   const metadata = artifact('MODEL_METADATA', 'model-metadata.json');
   const localPreviewProperties = sharded ? validateShardedProperties(manifest, properties) : undefined;
-  const fragmentSha256 = manifest.artifacts.find(entry => entry.slot === 'FRAGMENTS_MODEL').checksum;
-  const componentIndexSha256 = manifest.artifacts.find(entry => entry.slot === 'COMPONENT_INDEX').checksum;
-  const relationsSha256 = manifest.artifacts.find(entry => entry.slot === 'RELATIONS').checksum;
+  const fragmentEntry = manifest.artifacts.find(entry => entry.slot === 'FRAGMENTS_MODEL');
+  const componentIndexEntry = manifest.artifacts.find(entry => entry.slot === 'COMPONENT_INDEX');
+  const relationsEntry = manifest.artifacts.find(entry => entry.slot === 'RELATIONS');
+  const fragmentSha256 = fragmentEntry.checksum;
+  const componentIndexSha256 = componentIndexEntry.checksum;
+  const relationsSha256 = relationsEntry.checksum;
+  const baseArtifactManifestSha256 = await digest(manifestBytes);
+  signal?.throwIfAborted();
+  if (!cachedManifest && cacheDescriptor && baseArtifactManifestSha256 === expectedManifestSha256) {
+    await cache.put(cacheDescriptor, manifestBytes.buffer.slice(manifestBytes.byteOffset, manifestBytes.byteOffset + manifestBytes.byteLength), { signal });
+    signal?.throwIfAborted();
+  }
   const modelId=`sample-${checksum}`,revisionId=`snapshot-${checksum}-${sizeBytes}`;
   const allowedActions=await resolveAllowedActions({modelId,revisionId,...(/^[a-f0-9]{64}$/.test(fragmentSha256??'')?{fragmentSha256}:{})},getAllowedActions,signal);
   const permittedSidecars=allowedActions.includes('VIEW_COMPONENT_LIST')?sampleSidecars:undefined;
@@ -165,11 +184,13 @@ export async function readSampleRequest(fetchImpl = fetch, signal, sampleSidecar
   const verifiedSidecars = await readConfiguredSidecars(permittedSidecars, fetchImpl, signal);
   return Object.freeze({
     surface: 'sample', projectId: 'sample', modelId, revisionId, snapshotChecksum: checksum,
-    sourceSizeBytes: sizeBytes, sourceIfcSchema: manifest.source.ifcSchema, baseArtifactManifestSha256: digest(manifestBytes),
+    sourceSizeBytes: sizeBytes, sourceIfcSchema: manifest.source.ifcSchema, baseArtifactManifestSha256,
     fragmentSha256, componentIndexSha256, relationsSha256, ...(verifiedSidecars ? { sampleSidecars: verifiedSidecars } : {}),
     fragment: sampleArtifactPath('model.frag'), componentIndex: sampleArtifactPath('component-index.json'),
     relations: sampleArtifactPath('relations.json'),
-    fragmentSizeBytes: manifest.artifacts.find((entry) => entry.slot === 'FRAGMENTS_MODEL').sizeBytes,
+    fragmentSizeBytes: fragmentEntry.sizeBytes,
+    componentIndexSizeBytes: componentIndexEntry.sizeBytes,
+    relationsSizeBytes: relationsEntry.sizeBytes,
     allowedActions,
     properties: sampleArtifactPath('properties.json'), propertiesSizeBytes: properties.sizeBytes,
     metadata: sampleArtifactPath('model-metadata.json'), metadataSizeBytes: metadata.sizeBytes,

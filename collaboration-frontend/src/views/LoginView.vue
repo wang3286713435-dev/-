@@ -1,6 +1,8 @@
 <template>
-  <main class="auth-page">
-    <section class="auth-intro" aria-labelledby="product-name">
+  <main ref="pageRef" class="auth-page">
+    <div class="apple-ambient-orb apple-ambient-orb--primary" aria-hidden="true" />
+    <div class="apple-ambient-orb apple-ambient-orb--secondary" aria-hidden="true" />
+    <section ref="introRef" class="auth-intro" aria-labelledby="product-name">
       <ZhuoyuBrandMark />
       <p class="eyebrow">卓羽智能</p>
       <h1 id="product-name">卓羽项目协同</h1>
@@ -11,7 +13,7 @@
       </dl>
     </section>
 
-    <section class="auth-panel" aria-labelledby="login-title">
+    <section ref="panelRef" class="auth-panel" aria-labelledby="login-title">
       <div class="auth-panel__heading">
         <p class="eyebrow">协同账号</p>
         <h2 id="login-title">登录项目大厅</h2>
@@ -74,24 +76,66 @@
 </template>
 
 <script setup lang="ts">
-import { onUnmounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { passwordLogin } from '@/api/auth';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { enterCollaborationProject } from '@/api/projects';
 import ZhuoyuBrandMark from '@/components/ZhuoyuBrandMark.vue';
+import {
+  animateAmbientOrbs,
+  animateGlassReveal,
+  bindTactilePress,
+  createMotionScope
+} from '@/lib/apple-motion';
 import { prepareCollaborationLoginReturn } from '@/lib/collaboration-login-recovery';
 import { clearActiveProjectSession, saveProjectSession } from '@/lib/session';
 
 const router = useRouter();
 const route = useRoute();
+const pageRef = ref<HTMLElement | null>(null);
+const introRef = ref<HTMLElement | null>(null);
+const panelRef = ref<HTMLElement | null>(null);
+const motionScope = createMotionScope(() => pageRef.value);
+let stopOrbs: (() => void) | null = null;
+let stopGlassReveal: (() => void) | null = null;
+let stopTactilePress: (() => void) | null = null;
 const loginName = ref('');
 const password = ref('');
 const submitting = ref(false);
 const errorMessage = ref('');
 const loggedIn = ref(false);
 let loginRequestVersion = 0;
+
+onMounted(() => {
+  motionScope.run((gsap) => {
+    const items = introRef.value?.children;
+    if (items?.length) {
+      gsap.from(Array.from(items), {
+        y: 18,
+        opacity: 0,
+        duration: 0.56,
+        stagger: 0.06,
+        ease: 'expo.out',
+        clearProps: 'transform,opacity'
+      });
+    }
+  });
+  stopGlassReveal = animateGlassReveal(panelRef.value);
+  stopOrbs = animateAmbientOrbs(pageRef.value, '.apple-ambient-orb');
+  stopTactilePress = bindTactilePress(pageRef.value);
+});
+
+onBeforeUnmount(() => {
+  motionScope.revert();
+  stopGlassReveal?.();
+  stopOrbs?.();
+  stopTactilePress?.();
+  stopGlassReveal = null;
+  stopOrbs = null;
+  stopTactilePress = null;
+});
 
 onUnmounted(() => { loginRequestVersion += 1; });
 

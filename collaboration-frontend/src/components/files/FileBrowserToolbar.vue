@@ -216,11 +216,12 @@ function fileKindLabel(kind: string): string {
 <style scoped>
 .file-browser-toolbar {
   align-items: end;
+  background: rgba(255, 255, 255, 0.65);
   border-bottom: 1px solid var(--zy-line);
   display: grid;
   gap: 10px;
   grid-template-columns: minmax(0, 1fr) auto 44px;
-  padding: 12px;
+  padding: 12px 14px;
 }
 
 .directory-drawer-button { display: none; }
@@ -234,40 +235,57 @@ function fileKindLabel(kind: string): string {
 
 .toolbar-command {
   align-items: center;
-  background: var(--zy-surface);
+  background: rgba(255, 255, 255, 0.86);
   border: 1px solid var(--zy-line-strong);
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: var(--zy-shadow-xs);
   color: var(--zy-ink);
   cursor: pointer;
   display: inline-flex;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
   gap: 7px;
   min-height: 40px;
-  padding: 0 13px;
+  padding: 0 14px;
+  transition: background 180ms var(--zy-ease-apple), border-color 180ms var(--zy-ease-apple), box-shadow 180ms var(--zy-ease-apple), color 180ms var(--zy-ease-apple);
+}
+
+.toolbar-command:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
 }
 
 .toolbar-command--primary {
   background: var(--zy-blue);
-  border-color: var(--zy-blue);
+  border-color: rgba(0, 91, 181, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 113, 227, 0.18);
   color: white;
+}
+
+.toolbar-command--primary:hover:not(:disabled) {
+  background: var(--zy-blue-dark);
+  border-color: var(--zy-blue-dark);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 16px rgba(0, 113, 227, 0.24);
 }
 
 .toolbar-command:disabled { cursor: not-allowed; opacity: .5; }
 
 .file-search-field {
   align-items: center;
-  background: var(--zy-surface);
+  background: #ffffff;
   border: 1px solid var(--zy-line-strong);
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: var(--zy-shadow-xs);
   color: var(--zy-muted);
   display: flex;
   min-height: 40px;
   padding: 0 11px;
+  transition: border-color 180ms var(--zy-ease-apple), box-shadow 180ms var(--zy-ease-apple);
 }
 
 .file-search-field:focus-within {
   border-color: var(--zy-blue);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+  box-shadow: 0 0 0 3.5px rgba(0, 113, 227, 0.16);
 }
 
 .file-search-field input {
@@ -307,18 +325,20 @@ function fileKindLabel(kind: string): string {
 .toolbar-icon-button,
 .directory-drawer-button {
   align-items: center;
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
   justify-content: center;
   min-height: 40px;
+  transition: background 180ms var(--zy-ease-apple), border-color 180ms var(--zy-ease-apple), box-shadow 180ms var(--zy-ease-apple), color 180ms var(--zy-ease-apple);
 }
 
 .toolbar-search-button {
   background: var(--zy-blue);
-  border: 1px solid var(--zy-blue);
-  color: var(--zy-surface);
+  border: 1px solid rgba(0, 91, 181, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 113, 227, 0.18);
+  color: #ffffff;
   display: inline-flex;
-  font-weight: 650;
+  font-weight: 600;
   padding: 0 16px;
 }
 

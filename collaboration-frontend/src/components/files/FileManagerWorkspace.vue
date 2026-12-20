@@ -160,9 +160,8 @@
         />
       </section>
 
+      <div v-if="selectedFile" ref="detailPaneRef" class="file-manager-detail-pane">
       <FileDetailPanel
-        v-if="selectedFile"
-        class="file-manager-detail-pane"
         :file="selectedFile"
         :workspace="workspace"
         @select-related="emit('selectFile', $event)"
@@ -187,6 +186,7 @@
         @download-version="emit('downloadVersion', $event)"
         @switch-version="emit('switchVersion', $event)"
       />
+      </div>
     </div>
 
     <FileManagerDrawer
@@ -238,7 +238,7 @@
         @switch-version="emit('switchVersion', $event)"
       />
     </FileManagerDrawer>
-    <div v-if="fileDropActive" class="file-manager-drop-target" :class="{ 'is-refused': !canDrop }" role="status">
+    <div v-if="fileDropActive" ref="dropTargetRef" class="file-manager-drop-target" :class="{ 'is-refused': !canDrop }" role="status">
       <strong>{{ canDrop ? '松开后加入上传队列' : '当前目录不能接收上传' }}</strong>
       <span>{{ canDrop ? page.location.breadcrumbs.at(-1)?.name || '项目文件' : '请先打开一个有上传权限的目录' }}</span>
     </div>
@@ -248,12 +248,14 @@
 <script setup lang="ts">
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
   watch,
   type CSSProperties
 } from 'vue';
+import { animatePopoverEnter, animateSideSheetEnter } from '@/lib/apple-motion';
 import type {
   FileAction,
   UnifiedFileFileVersion,
@@ -389,6 +391,10 @@ function dropWorkspaceFiles(event: DragEvent): void {
 
 const DIRECTORY_WIDTH_STORAGE_KEY = 'zhuoyu.collab.fileManager.directoryWidth';
 const layoutRef = ref<HTMLElement | null>(null);
+const detailPaneRef = ref<HTMLElement | null>(null);
+const dropTargetRef = ref<HTMLElement | null>(null);
+let stopDetailMotion: (() => void) | null = null;
+let stopDropMotion: (() => void) | null = null;
 const layoutWidth = ref(0);
 const directoryPaneWidth = ref(DEFAULT_DIRECTORY_PANE_WIDTH);
 const resizingDirectory = ref(false);
@@ -433,8 +439,28 @@ watch(() => props.loading, (loading) => {
   }, 8000);
 }, { immediate: true });
 
+watch(() => Boolean(props.selectedFile), async (hasSelection) => {
+  stopDetailMotion?.();
+  stopDetailMotion = null;
+  if (!hasSelection) return;
+  await nextTick();
+  stopDetailMotion = animateSideSheetEnter(detailPaneRef.value);
+});
+
+watch(fileDropActive, async (active) => {
+  stopDropMotion?.();
+  stopDropMotion = null;
+  if (!active) return;
+  await nextTick();
+  stopDropMotion = animatePopoverEnter(dropTargetRef.value, { y: -10, scale: 0.94, duration: 0.24 });
+});
+
 onBeforeUnmount(() => {
   if (slowLoadingTimer !== null) window.clearTimeout(slowLoadingTimer);
+  stopDetailMotion?.();
+  stopDropMotion?.();
+  stopDetailMotion = null;
+  stopDropMotion = null;
   stopDirectoryResize();
   window.removeEventListener('resize', clampDirectoryWidthToLayout);
 });
@@ -564,13 +590,15 @@ const emit = defineEmits<{
   display: grid;
   gap: 4px;
   pointer-events: none;
-  padding: 12px 20px;
-  border: 1px solid var(--zy-blue);
-  border-radius: 10px;
-  background: var(--zy-surface);
+  padding: 14px 24px;
+  border: 1px solid rgba(0, 113, 227, 0.35);
+  border-radius: 16px;
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  background: rgba(255, 255, 255, 0.86);
   color: var(--zy-blue);
   text-align: center;
-  box-shadow: 0 8px 22px rgb(15 31 53 / 12%);
+  box-shadow: var(--zy-shadow-float);
 }
 
 .file-manager-drop-target.is-refused {
@@ -578,14 +606,18 @@ const emit = defineEmits<{
   color: var(--zy-muted);
 }
 .file-manager-workspace {
-  background: #eef2f7;
+  background: transparent;
   min-width: 0;
   overflow-x: hidden;
 }
 
 .file-manager-layout {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  background: rgba(255, 255, 255, 0.88);
   border: 1px solid var(--zy-line);
+  border-radius: 16px;
+  box-shadow: var(--zy-shadow-sm);
   display: grid;
   grid-template-columns:
     var(--file-directory-pane-width, 320px)
@@ -619,11 +651,14 @@ const emit = defineEmits<{
 }
 
 .file-manager-detail-pane {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  background: rgba(255, 255, 255, 0.86);
   border-left: 1px solid var(--zy-line);
   bottom: 0;
-  box-shadow: -12px 0 28px rgb(15 23 42 / 12%);
+  box-shadow: -18px 0 42px rgb(15 23 42 / 12%);
   max-width: min(360px, 42vw);
+  overflow: auto;
   position: absolute;
   right: 0;
   top: 0;

@@ -37,5 +37,22 @@ test('expired share authorization does not read disk and quota failures preserve
  const committed=f.rows.get(`${sha}:3`);f.store.put=async()=>{throw new DOMException('Quota exhausted','QuotaExceededError');};
  assert.equal(await cache.put(d,bytes),false);assert.equal(f.rows.get(`${sha}:3`),committed);
  assert.deepEqual(new Uint8Array(await cache.get(d)),new Uint8Array(bytes));
- clock=2001;const reads=f.reads();assert.equal(await cache.get(d),null);assert.equal(f.reads(),reads);cache.dispose();
+  clock=2001;const reads=f.reads();assert.equal(await cache.get(d),null);assert.equal(f.reads(),reads);cache.dispose();
+});
+
+test('SHA-only descriptors cache verified variable-size artifacts, enforce auth/corruption guards, and track LRU bytes',async()=>{
+ const f=fixture();let clock=1000;
+ const cache=createVerifiedGeometryCache({store:f.store,now:()=>clock,expiresAt:10000,maxBytes:6,maxEntries:4});
+ const entry=text=>{const buf=new TextEncoder().encode(text).buffer;return{buf,d:{sha256:createHash('sha256').update(new Uint8Array(buf)).digest('hex'),authorized:true}};};
+ const a=entry('abcd'),b=entry('efg');
+ assert.equal(await cache.put(a.d,a.buf),true);
+ assert.deepEqual(new Uint8Array(await cache.get(a.d)),new Uint8Array(a.buf));
+ assert.equal(await cache.get({...a.d,authorized:false}),null);
+ clock++;
+ assert.equal(await cache.put(b.d,b.buf),true);
+ assert.equal(await cache.get(a.d),null,'evicted when SHA-only entry size pushes past maxBytes');
+ assert.deepEqual(new Uint8Array(await cache.get(b.d)),new Uint8Array(b.buf));
+ const row=[...f.rows.values()][0];row.blob=new Blob(['zzz']);
+ assert.equal(await cache.get(b.d),null);assert.equal(cache.getState().corrupt,1);
+ cache.dispose();
 });

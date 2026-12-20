@@ -80,6 +80,10 @@ public class BimLwPreviewShareService {
     );
     private static final Set<ViewerArtifactCode> PUBLIC_RESOURCE_CODES = Set.of(
         ViewerArtifactCode.FRAGMENTS_MODEL,
+        ViewerArtifactCode.COMPONENT_INDEX,
+        ViewerArtifactCode.RELATIONS,
+        ViewerArtifactCode.PROPERTIES,
+        ViewerArtifactCode.MODEL_METADATA,
         ViewerArtifactCode.THUMBNAIL_IMAGE,
         ViewerArtifactCode.PREVIEW_IMAGE
     );

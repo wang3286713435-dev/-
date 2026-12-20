@@ -1,4 +1,5 @@
 import type { TemporaryPublicationItem, TemporaryPublicationStage } from '@/api/temporary-publications';
+import { isLocalIntranetOrigin } from '@/api/office-upload';
 
 export type SafeViewerOpenResult =
   | { ok: true; url: string }
@@ -36,8 +37,7 @@ export function resolveSafePublicViewerUrl(rawUrl: string | null | undefined): S
   try {
     const parsed = new URL(trimmed);
     const isHttps = parsed.protocol === 'https:';
-    const isLocalHttp = parsed.protocol === 'http:'
-      && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    const isLocalHttp = parsed.protocol === 'http:' && isLocalIntranetOrigin(parsed.origin);
     if (!isHttps && !isLocalHttp) {
       return { ok: false, message: '预览链接协议不受信任，已阻止打开。' };
     }

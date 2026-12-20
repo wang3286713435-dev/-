@@ -10,9 +10,54 @@
 .viewer-federation-row__copy > small { color: #52687d; font-size: 11px; }
 .viewer-federation-row[data-status='failed'] { border-color: #ac5c47; }
 .viewer-federation-row[data-status='loading'] { border-style: dashed; }
+.viewer-federation-warning {
+ position: absolute;
+ top: 10px;
+ left: 12px;
+ z-index: 26;
+ display: flex;
+ align-items: center;
+ flex-wrap: wrap;
+ gap: 8px 12px;
+ max-width: min(640px, calc(100% - 140px));
+ padding: 9px 12px;
+ border: 1px solid #d48872;
+ border-radius: 10px;
+ color: #5b1d12;
+ background: rgba(255, 248, 245, 0.96);
+ box-shadow: 0 8px 20px rgba(24, 34, 48, 0.14);
+ font-size: 13px;
+ line-height: 1.45;
+}
+.viewer-federation-warning[hidden] { display: none !important; }
+.viewer-federation-warning__message { flex: 1 1 220px; min-width: 0; }
+.viewer-federation-warning__actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.viewer-federation-warning__retry {
+ min-height: 32px;
+ padding: 4px 10px;
+ border: 1px solid #b44d34;
+ border-radius: 7px;
+ color: #fff;
+ background: #b44d34;
+ font-size: 12px;
+ font-weight: 600;
+ cursor: pointer;
+}
+.viewer-federation-warning__retry:disabled { opacity: .6; cursor: wait; }
+.viewer-federation-warning__dismiss {
+ min-height: 32px;
+ padding: 4px 9px;
+ border: 1px solid #d8b5aa;
+ border-radius: 7px;
+ color: #5b1d12;
+ background: #fff;
+ font-size: 12px;
+ cursor: pointer;
+}
 @media (max-width: 900px), (pointer: coarse) {
  #viewer-toolbar { overflow-x: auto; overscroll-behavior-inline: contain; min-width: 0; }
  .viewer-federation-panel { width: auto; }
  .viewer-federation-panel .viewer-toolbar-panel__heading { top: -10px; }
  .viewer-federation-row__label { min-height: 60px; }
+ .viewer-federation-warning { top: 8px; left: 8px; right: 8px; max-width: none; }
 }

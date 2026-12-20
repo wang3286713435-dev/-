@@ -1,5 +1,5 @@
 import {readGeometryArtifact} from './viewer-download.mjs';
-import {bindGeometryUnitToBytes} from './viewer-geometry-units.mjs';
+import {bindGeometryUnitToBytesAsync} from './viewer-geometry-units.mjs';
 import {readInspectionArtifact} from './viewer-inspection-artifact.mjs';
 import {createViewerTreeSourceLoader} from './viewer-tree-source-loader.mjs';
 import {readSamplePropertySummary,applySampleSummary} from './viewer-sample-properties.mjs';
@@ -110,23 +110,24 @@ export async function prepareFederationMember({member,signal,onProgress=()=>{},o
  const fetchArtifact=(path,options={})=>fetchViewerArtifact((url,init)=>member.fetchArtifact(url,init),path,{
   ...options,signal:options.signal&&signal?AbortSignal.any([options.signal,signal]):options.signal??signal,
  });
- const loader=createViewerTreeSourceLoader({fetchArtifact,timeoutMs:INITIAL_READ_TIMEOUT_MS});let retained=false;
+ const loader=createViewerTreeSourceLoader({fetchArtifact,cache:geometryCache,timeoutMs:INITIAL_READ_TIMEOUT_MS});let retained=false;
  try{
   signal.throwIfAborted();onStage({phase:'preparing'});
   const listAllowed=request.allowedActions.includes('VIEW_COMPONENT_LIST');
   const [bytes,sources,metadataBytes,summary]=await Promise.all([
    readGeometryArtifact({fetchArtifact,path:request.fragment,expectedBytes:request.fragmentSizeBytes,
     expectedSha256:member.geometryUnit?.fragmentSha256??request.fragmentSha256,authorized:true,cache:geometryCache,signal,onProgress,onCached:()=>onStage({phase:'cache'})}),
-   listAllowed?loader.load({...request,...(request.surface==='sample'?{expectedSha256s:{componentIndex:request.componentIndexSha256,relations:request.relationsSha256}}:{})}):Promise.resolve({componentIndex:null,relations:null,errors:[]}),
+   listAllowed?loader.load({...request,...(request.surface==='sample'?{expectedSha256s:{componentIndex:request.componentIndexSha256,relations:request.relationsSha256},expectedSizes:{componentIndex:request.componentIndexSizeBytes,relations:request.relationsSizeBytes}}:{})}):Promise.resolve({componentIndex:null,relations:null,errors:[]}),
    readInspectionArtifact({allowed:listAllowed||request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES'),url:request.metadata,expectedBytes:request.metadataSizeBytes,maxBytes:2097152,fetchArtifact,timeoutMs:INITIAL_READ_TIMEOUT_MS}),
-   listAllowed&&request.localPreviewProperties?readSamplePropertySummary(request,{fetchArtifact,signal,timeoutMs:INITIAL_READ_TIMEOUT_MS}):Promise.resolve(null),
+   listAllowed&&request.localPreviewProperties?readSamplePropertySummary(request,{fetchArtifact,signal,timeoutMs:INITIAL_READ_TIMEOUT_MS,cache:geometryCache}):Promise.resolve(null),
   ]);
   signal.throwIfAborted();onStage({phase:'validating'});
   if(!sources||sources.errors.length){
    const errors=Object.freeze([...(sources?.errors??['TREE_SOURCE_UNAVAILABLE'])]);
    throw Object.assign(new Error(`专业构件目录校验失败：${errors.join('、')}`),{code:'FEDERATION_TREE_READ_FAILED',treeSourceErrors:errors});
   }
-  const binding=bindGeometryUnitToBytes(member.geometryUnit,bytes);
+  const binding=await bindGeometryUnitToBytesAsync(member.geometryUnit,bytes);
+  signal.throwIfAborted();
   if(member.geometryUnit&&binding.status!=='BOUND')throw new Error('专业几何单位与实际产物不一致');
   const tree=summary?applySampleSummary(sources,summary):sources;
   const prepared=Object.freeze({sourceBytes:bytes,unitBinding:binding,componentIndex:tree.componentIndex,relations:tree.relations,

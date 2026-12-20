@@ -14,7 +14,7 @@ export function createViewerFps({container,document=container?.ownerDocument,now
   if(!count||currentTime-samples[count-1]>=idleMs)return Object.freeze({status:'idle',fps:null,sampleCount:count});
   return Object.freeze({status:count>1?'active':'sampling',fps:span>0?(count-1)*1000/span:null,sampleCount:count});
  };
- const publish=()=>{if(disposed)return;const value=state();element.dataset.state=value.status;
+ const publish=()=>{if(disposed)return;const value=state();element.dataset.state=value.status;element.dataset.hasSpeed=String(movementSpeed!==null);
   const fpsText=value.status==='hidden'?'FPS — · 后台':value.status==='idle'?'FPS — · 静止':value.fps===null?'FPS — · 采样':`FPS ${Math.round(value.fps)}`;
   element.textContent=fpsText+(movementSpeed===null?'':` · 速度 ${movementSpeed.toFixed(1)} m/s`);};
  let timer=null;

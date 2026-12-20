@@ -6,6 +6,7 @@ import {
   createCollaborationViewerSession,
   type EmployeeViewerContext
 } from '@/api/bimViewerV105';
+import PublicUnifiedBimViewer from '@/components/viewer/PublicUnifiedBimViewer.vue';
 import SharedBimViewer from '@/components/viewer/SharedBimViewer.vue';
 import {
   consumePublicPreviewToken,
@@ -131,9 +132,8 @@ function goBack(): void {
 </script>
 
 <template>
-  <SharedBimViewer
+  <PublicUnifiedBimViewer
     v-if="mode === 'public'"
-    mode="public"
     :public-token="publicToken"
   />
   <SharedBimViewer

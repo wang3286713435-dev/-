@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { preparePublicUnifiedViewer, type PublicViewerGatewayLike } from './public-viewer-bridge';
+import { employeeViewerReleaseInput } from '@/lib/employee-viewer-release-input';
+
+test('preparePublicUnifiedViewer synthesizes a valid v0.4.2 sample manifest using all available public artifacts', async () => {
+  const fragBytes = new Uint8Array([1, 2, 3, 4, 5]);
+  const indexBytes = new TextEncoder().encode(JSON.stringify({
+    schemaVersion: 'bim-lw-component-index/1',
+    sourceSystem: 'IFC_GLOBAL_ID',
+    components: [{ localId: 1, sourceStableId: 'guid-1', ifcClass: 'IfcWall', name: 'Wall 1' }]
+  }));
+  const relBytes = new TextEncoder().encode(JSON.stringify({
+    schemaVersion: 'bim-lw-relations/1',
+    relations: []
+  }));
+  const propsBytes = new TextEncoder().encode(JSON.stringify({
+    schemaVersion: 'bim-lw-properties/1',
+    records: []
+  }));
+  const metaBytes = new TextEncoder().encode(JSON.stringify({
+    schemaVersion: 'bim-lw-model-metadata/1',
+    lengthUnit: 'METRE'
+  }));
+  const store: Record<string, Uint8Array> = {
+    h_frag: fragBytes,
+    h_idx: indexBytes,
+    h_rel: relBytes,
+    h_props: propsBytes,
+    h_meta: metaBytes
+  };
+  const gateway: PublicViewerGatewayLike = {
+    exchange: async (token) => {
+      assert.equal(token, 'tok_123');
+      return {
+        modelName: 'tower.ifc',
+        versionLabel: 'v2',
+        readiness: 'INTERACTIVE_READY',
+        expiresAt: '2026-12-27T00:00:00Z',
+        capabilities: ['ROTATE']
+      } as Awaited<ReturnType<PublicViewerGatewayLike['exchange']>>;
+    },
+    resources: async () => ({
+      resources: [
+        { artifactCode: 'FRAGMENTS_MODEL', resourceHandle: 'h_frag', sizeBytes: fragBytes.byteLength },
+        { artifactCode: 'COMPONENT_INDEX', resourceHandle: 'h_idx', sizeBytes: indexBytes.byteLength },
+        { artifactCode: 'RELATIONS', resourceHandle: 'h_rel', sizeBytes: relBytes.byteLength },
+        { artifactCode: 'PROPERTIES', resourceHandle: 'h_props', sizeBytes: propsBytes.byteLength },
+        { artifactCode: 'MODEL_METADATA', resourceHandle: 'h_meta', sizeBytes: metaBytes.byteLength }
+      ]
+    }),
+    resourceBytes: async ({ handle }) => store[handle]!
+  };
+
+  const nowMs = Date.parse('2026-12-20T00:00:00Z');
+  const prepared = await preparePublicUnifiedViewer('tok_123', { gateway, nowMs });
+
+  assert.equal(prepared.buildId, employeeViewerReleaseInput.buildId);
+  assert.equal(prepared.title, 'tower.ifc · v2');
+  assert.deepEqual(prepared.accessValidity, {
+    expiresAtUnix: Math.floor(Date.parse('2026-12-27T00:00:00Z') / 1000),
+    serverNowUnix: Math.floor(nowMs / 1000)
+  });
+
+  const manifestRes = await prepared.sampleFetch('/assets/manifest.json');
+  assert.equal(manifestRes.status, 200);
+  const manifest = await manifestRes.json() as {
+    profile: string;
+    publicationState: string;
+    source: { checksum: string; sizeBytes: number; ifcSchema: string };
+    artifacts: Array<{ slot: string; path: string; sizeBytes: number; checksum: string }>;
+  };
+  assert.equal(manifest.profile, 'BIM_VIEW');
+  assert.equal(manifest.publicationState, 'CANDIDATE_UNBOUND');
+  assert.equal(manifest.source.sizeBytes, fragBytes.byteLength);
+  assert.equal(manifest.artifacts.length, 5);
+  assert.deepEqual(
+    manifest.artifacts.map((a) => a.slot),
+    ['FRAGMENTS_MODEL', 'COMPONENT_INDEX', 'RELATIONS', 'PROPERTIES', 'MODEL_METADATA']
+  );
+
+  const metaRes = await prepared.sampleFetch('/assets/model-metadata.json');
+  assert.deepEqual(await metaRes.json(), {
+    schemaVersion: 'bim-lw-model-metadata/1',
+    lengthUnit: 'METRE'
+  });
+  const missingRes = await prepared.sampleFetch('/assets/other.bin');
+  assert.equal(missingRes.status, 404);
+});
+
+test('preparePublicUnifiedViewer synthesizes minimal sidecars when backend only exposes FRAGMENTS_MODEL', async () => {
+  const fragBytes = new Uint8Array([9, 8, 7]);
+  const gateway: PublicViewerGatewayLike = {
+    exchange: async () => ({
+      modelName: 'legacy.ifc',
+      versionLabel: 'v1',
+      readiness: 'INTERACTIVE_READY',
+      expiresAt: '2026-12-25T00:00:00Z',
+      capabilities: ['ROTATE']
+    } as Awaited<ReturnType<PublicViewerGatewayLike['exchange']>>),
+    resources: async () => ({
+      resources: [
+        { artifactCode: 'FRAGMENTS_MODEL', resourceHandle: 'h_frag', sizeBytes: fragBytes.byteLength }
+      ]
+    }),
+    resourceBytes: async () => fragBytes
+  };
+
+  const prepared = await preparePublicUnifiedViewer('tok_legacy', { gateway });
+  const indexRes = await prepared.sampleFetch('/assets/component-index.json');
+  assert.deepEqual(await indexRes.json(), {
+    schemaVersion: 'bim-lw-component-index/1',
+    sourceSystem: 'IFC_GLOBAL_ID',
+    components: []
+  });
+  const propsRes = await prepared.sampleFetch('/assets/properties.json');
+  assert.deepEqual(await propsRes.json(), {
+    schemaVersion: 'bim-lw-properties/1',
+    records: []
+  });
+});

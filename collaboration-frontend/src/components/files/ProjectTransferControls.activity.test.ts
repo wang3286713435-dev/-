@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as vue from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
+import * as appleMotion from '../../lib/apple-motion';
 import * as sizes from './file-list';
 import * as presentation from './transfer-ui/transfer-center-presentation';
 
@@ -85,7 +86,8 @@ test('opening the file activity queue renders one shared list and in-panel actio
   const icon = { default: { render: () => null } };
   const menus = component('./FileActivityMenus.vue', {
     './FileManagerIcon.vue': icon,
-    '@/api/file-notifications': { createFileNotificationsApi: () => ({ count: async () => 0 }) }
+    '@/api/file-notifications': { createFileNotificationsApi: () => ({ count: async () => 0 }) },
+    '@/lib/apple-motion': appleMotion
   });
   const center = component('./transfer-ui/TransferCenter.vue', {
     '../FileManagerIcon.vue': icon, '../file-list': sizes, './transfer-center-presentation': presentation

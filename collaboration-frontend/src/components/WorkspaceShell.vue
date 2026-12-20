@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="shellRootRef"
     class="project-workspace"
     :class="{
       'project-workspace--file-workspace': props.layoutMode === 'file-workspace'
@@ -61,7 +62,7 @@
     </header>
 
     <div ref="bodyElement" class="project-workspace__body">
-      <main id="workspace-main" class="project-main" tabindex="-1">
+      <main id="workspace-main" ref="mainElement" class="project-main" tabindex="-1">
         <slot />
       </main>
     </div>
@@ -169,6 +170,7 @@ import {
   type WorkspaceNavigationItem
 } from '@/components/workspace-navigation';
 import ZhuoyuBrandMark from '@/components/ZhuoyuBrandMark.vue';
+import { animateRouteCrossLift, bindTactilePress } from '@/lib/apple-motion';
 import { buildDataHubCatalogUrl } from '@/lib/datahub-link';
 import { projectUnreadStore } from '@/stores/useProjectUnreadStore';
 import { projectWorkspaceLifecycleStore } from '@/stores/useProjectWorkspaceLifecycleStore';
@@ -203,7 +205,11 @@ const sidebarElement = ref<HTMLElement | null>(null);
 const topbarElement = ref<HTMLElement | null>(null);
 const bodyElement = ref<HTMLElement | null>(null);
 const bottomElement = ref<HTMLElement | null>(null);
+const shellRootRef = ref<HTMLElement | null>(null);
+const mainElement = ref<HTMLElement | null>(null);
 const skipLinkElement = ref<HTMLElement | null>(null);
+let stopRouteMotion: (() => void) | null = null;
+let stopTactilePress: (() => void) | null = null;
 let wideQuery: MediaQueryList | null = null;
 let mobileQuery: MediaQueryList | null = null;
 
@@ -312,6 +318,11 @@ watch(() => route.fullPath, () => {
   drawerOpen.value = drawerController.isOpen;
 });
 
+watch(() => route.name, () => {
+  stopRouteMotion?.();
+  stopRouteMotion = animateRouteCrossLift(mainElement.value);
+});
+
 watch(projectWorkspaceLifecycleStore.active, (active) => {
   if (!active) {
     projectUnreadStore.stop();
@@ -330,6 +341,7 @@ onMounted(() => {
   wideQuery.addEventListener('change', handleDrawerBreakpoint);
   mobileQuery = window.matchMedia('(max-width: 760px)');
   mobileQuery.addEventListener('change', handleDrawerModeBreakpoint);
+  stopTactilePress = bindTactilePress(shellRootRef.value);
 });
 
 onBeforeUnmount(() => {
@@ -338,6 +350,10 @@ onBeforeUnmount(() => {
   projectUnreadStore.stop();
   drawerController.dispose();
   drawerOpen.value = false;
+  stopRouteMotion?.();
+  stopTactilePress?.();
+  stopRouteMotion = null;
+  stopTactilePress = null;
 });
 
 function openDrawer(): void {

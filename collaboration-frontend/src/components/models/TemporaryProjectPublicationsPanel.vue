@@ -4,7 +4,15 @@
       <div>
         <h2>临时项目轻量化模型</h2>
         <p class="temp-pubs__hint">
-          双击有效模型可在新标签页直接打开公开 Viewer 预览（支持 COS 307 预签名直连加速，异常自动回退本地流）；已过期模型保留于底部，支持一键续期或重新发布。
+          上传与本机轻量化全程走内网高速流转；产生产物后自动上传 COS 并生成支持外网访问的 Viewer 分享链接与 QR 码，双击有效模型可直接打开预览。
+        </p>
+        <p
+          v-if="data?.workerStatusMessage"
+          class="temp-pubs__worker-status"
+          :class="data.workerAvailable === false ? 'temp-pubs__worker-status--warn' : 'temp-pubs__worker-status--ready'"
+          role="status"
+        >
+          {{ data.workerStatusMessage }}
         </p>
       </div>
       <div class="temp-pubs__toolbar-actions">
@@ -564,6 +572,26 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 13px;
   color: var(--text-muted, #64748b);
+}
+
+.temp-pubs__worker-status {
+  display: inline-flex;
+  align-items: center;
+  margin: 8px 0 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.temp-pubs__worker-status--ready {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.temp-pubs__worker-status--warn {
+  background: #fef3c7;
+  color: #92400e;
 }
 
 .temp-pubs__toolbar-actions {

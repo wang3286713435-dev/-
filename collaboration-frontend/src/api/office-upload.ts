@@ -16,11 +16,28 @@ export type OfficeUploadPutOptions = CollaborationBinaryPutOptions & {
 const officeOrigin = 'https://files-lan.zhuoyusmart.top';
 const partPath = /^\/api\/collaboration\/projects\/([1-9]\d*)\/files-v2\/uploads\/([A-Za-z0-9_-]{1,128})\/entries\/([1-9]\d*)\/parts\/([1-9]\d*)$/;
 
+export function isLocalIntranetOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!ipv4) return false;
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    return a === 10
+      || (a === 192 && b === 168)
+      || (a === 172 && b >= 16 && b <= 31);
+  } catch {
+    return false;
+  }
+}
+
 // Discover uploads separately from downloads: an older, download-only gateway
 // is a valid public-route fallback. Ordinary page visits never run this probe.
 export function createOfficeUploadTransport(
   fetcher: typeof fetch,
-  enabled = () => globalThis.location?.origin === 'https://collab.zhuoyusmart.top'
+  enabled = () => globalThis.location?.origin === 'https://collab.zhuoyusmart.top',
+  sameOrigin = () => isLocalIntranetOrigin(globalThis.location?.origin)
 ) {
   let officeReady = false;
   let nextProbe = 0;
@@ -68,7 +85,8 @@ export function createOfficeUploadTransport(
     return entry.value;
   }
   async function put<T>(path: string, body: Blob, options: OfficeUploadPutOptions): Promise<T> {
-    const requireOfficeRoute = options.requireOfficeRoute === true && enabled();
+    const useSameOrigin = sameOrigin();
+    const requireOfficeRoute = options.requireOfficeRoute === true && (enabled() || useSameOrigin);
     const publicPut = () => {
       if (requireOfficeRoute) {
         return Promise.reject(
@@ -79,15 +97,19 @@ export function createOfficeUploadTransport(
     };
     options.signal?.throwIfAborted();
     const target = partPath.exec(path);
-    if (!target || !await probe()) return publicPut();
+    if (!target || (!useSameOrigin && !await probe())) return publicPut();
     const [, projectId, sessionId, entryOrdinalRaw, partNumberRaw] = target;
     const grantPath = collaborationOfficeUploadGrantPath(projectId, sessionId);
-    const url = officeOrigin + officeUploadPartPath(
+    const partSuffix = officeUploadPartPath(
       projectId,
       sessionId,
       Number(entryOrdinalRaw),
       Number(partNumberRaw)
     );
+    const originPrefix = useSameOrigin
+      ? (globalThis.location?.origin ?? '')
+      : officeOrigin;
+    const url = originPrefix + partSuffix;
     for (let attempt = 0; ; attempt++) {
       options.signal?.throwIfAborted();
       const grant = await sessionGrant(grantPath);
@@ -107,12 +129,12 @@ export function createOfficeUploadTransport(
       } catch (error) {
         options.signal?.throwIfAborted();
         if (!(error instanceof TypeError)) throw error;
-        rememberRoute(false);
+        if (!useSameOrigin) rememberRoute(false);
         // The response can be lost after the server committed the part. Replay
         // the exact same session, ordinal, part and checksum for idempotency.
         return publicPut();
       }
-      if ([502, 503, 504].includes(response.status) && !response.headers.get('Content-Type')?.includes('json')) {
+      if (!useSameOrigin && [502, 503, 504].includes(response.status) && !response.headers.get('Content-Type')?.includes('json')) {
         rememberRoute(false);
         return publicPut();
       }

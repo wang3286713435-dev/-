@@ -5,6 +5,7 @@ import ts from 'typescript';
 import * as vue from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
+import * as appleMotion from '../../lib/apple-motion';
 import * as resources from './file-browser-resource';
 import * as sizes from './file-list';
 import * as modelPreview from './file-model-preview-eligibility';
@@ -27,7 +28,8 @@ function loadList(): vue.Component {
     './FileScanIndicator.vue': { default: emptyComponent },
     './file-browser-resource': resources,
     './file-list': sizes,
-    './file-model-preview-eligibility': modelPreview
+    './file-model-preview-eligibility': modelPreview,
+    '@/lib/apple-motion': appleMotion
   };
   const localRequire = (name: string) => {
     assert.ok(name in dependencies, `unexpected file-list dependency: ${name}`);

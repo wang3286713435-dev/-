@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { sha256Hex } from './viewer-sha256.mjs';
 import { viewerHttpReadFailure } from './viewer-load-recovery.mjs';
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -60,7 +59,6 @@ async function readGeometryStream(response, { expectedBytes, expectedSha256, sig
     if (expectedSha256 !== undefined) throw failure('GEOMETRY_STREAM_UNAVAILABLE', '几何包无法安全读取，请重试');
     return response.arrayBuffer();
   }
-  const hasher = expectedSha256 === undefined ? null : sha256.create();
   let reader=response.body.getReader(), rejectRead=null, idleError;
   const onAbort = () => {cancelReader(reader);rejectRead?.(signal.reason??new DOMException('模型下载已取消','AbortError'));};
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -101,7 +99,6 @@ async function readGeometryStream(response, { expectedBytes, expectedSha256, sig
       if (!(value instanceof Uint8Array)) throw failure('GEOMETRY_STREAM_INVALID', '几何包数据无效，请重试');
       loaded += value.byteLength;
       if (loaded > 768 * 1024 * 1024 || (total && loaded > total)) throw new Error('几何包大小与产物清单不一致');
-      hasher?.update(value);
       if(target)target.set(value,loaded-value.byteLength);else chunks.push(value.slice());
       onProgress({ loaded, total });
     }
@@ -114,12 +111,18 @@ async function readGeometryStream(response, { expectedBytes, expectedSha256, sig
   }
   if (total && loaded !== total) throw new Error('几何包下载不完整，请重试');
   signal?.throwIfAborted();
-  if (hasher && bytesToHex(hasher.digest()) !== expectedSha256) {
-    throw failure('GEOMETRY_CHECKSUM_MISMATCH', '几何包摘要与产物清单不一致，请重新打开');
+  let output = target;
+  if (!output) {
+    output = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) { output.set(chunk, offset); offset += chunk.byteLength; }
   }
-  if(target)return target.buffer;
-  const bytes = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes.buffer;
+  if (expectedSha256 !== undefined) {
+    const actualSha256 = await sha256Hex(output);
+    signal?.throwIfAborted();
+    if (actualSha256 !== expectedSha256) {
+      throw failure('GEOMETRY_CHECKSUM_MISMATCH', '几何包摘要与产物清单不一致，请重新打开');
+    }
+  }
+  return output.buffer;
 }
