@@ -1,7 +1,8 @@
 import '@zhuoyu/bim-viewer-runtime/style.css';
 import { mountViewer, type ViewerHandle } from '@zhuoyu/bim-viewer-runtime/mount';
+import type { ProjectSingleViewerCapability } from '@/api/project-single-viewer-bootstrap';
 import { employeeViewerReleaseInput } from '@/lib/employee-viewer-release-input';
-import { preparePublicUnifiedViewer } from './public-viewer-bridge';
+import { prepareEmployeeIntranetViewer, preparePublicUnifiedViewer } from './public-viewer-bridge';
 
 const CONNECT_TYPE = 'zhuoyu:public-viewer:connect';
 const READY_TYPE = 'zhuoyu:public-viewer:ready';
@@ -38,14 +39,25 @@ async function disposeActive(): Promise<void> {
   await handle?.dispose();
 }
 
-async function handleConnect(port: MessagePort, publicToken: string): Promise<void> {
+type ConnectPayload = {
+  publicToken?: unknown;
+  employeePayload?: unknown;
+  title?: unknown;
+};
+
+async function handleConnect(port: MessagePort, payload: ConnectPayload): Promise<void> {
   await disposeActive();
   const abort = new AbortController();
   activeAbort = abort;
   try {
-    const prepared = await preparePublicUnifiedViewer(publicToken, {
-      signal: abort.signal
-    });
+    const publicToken = typeof payload.publicToken === 'string' ? payload.publicToken : '';
+    const employeePayload = payload.employeePayload && typeof payload.employeePayload === 'object'
+      ? payload.employeePayload as ProjectSingleViewerCapability
+      : null;
+    const title = typeof payload.title === 'string' ? payload.title : undefined;
+    const prepared = employeePayload
+      ? await prepareEmployeeIntranetViewer(employeePayload, { signal: abort.signal, title })
+      : await preparePublicUnifiedViewer(publicToken, { signal: abort.signal });
     document.title = prepared.title;
     const handle = mountViewer({
       mode: 'sample',
@@ -79,9 +91,10 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (!port) return;
   connected = true;
   port.onmessage = (portEvent: MessageEvent) => {
-    const payload = portEvent.data as { publicToken?: unknown } | null;
-    const token = typeof payload?.publicToken === 'string' ? payload.publicToken : '';
-    void handleConnect(port, token);
+    const payload = portEvent.data && typeof portEvent.data === 'object'
+      ? portEvent.data as ConnectPayload
+      : {};
+    void handleConnect(port, payload);
   };
   port.start();
 });

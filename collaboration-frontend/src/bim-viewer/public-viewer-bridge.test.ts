@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { preparePublicUnifiedViewer, type PublicViewerGatewayLike } from './public-viewer-bridge';
+import {
+  prepareEmployeeIntranetViewer,
+  preparePublicUnifiedViewer,
+  type PublicViewerGatewayLike
+} from './public-viewer-bridge';
 import { employeeViewerReleaseInput } from '@/lib/employee-viewer-release-input';
 
 test('preparePublicUnifiedViewer synthesizes a valid v0.4.2 sample manifest using all available public artifacts', async () => {
@@ -118,4 +122,36 @@ test('preparePublicUnifiedViewer synthesizes minimal sidecars when backend only 
     schemaVersion: 'bim-lw-properties/1',
     records: []
   });
+});
+
+test('prepareEmployeeIntranetViewer fetches same-origin employee artifacts with viewer session header', async () => {
+  const fragBytes = new Uint8Array([4, 5, 6]);
+  const calls: Array<{ url: string; session: string | null }> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url: String(input),
+      session: headers.get('X-Zhuoyu-BIM-Viewer-Session')
+    });
+    return new Response(fragBytes, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  };
+  const prepared = await prepareEmployeeIntranetViewer(
+    {
+      surface: 'collaboration',
+      projectId: '844',
+      modelId: '1',
+      revisionId: '2',
+      session: 'bimsession_test',
+      fragment: 'bimart_' + '1'.repeat(64),
+      fragmentSizeBytes: fragBytes.byteLength,
+      allowedActions: ['VIEW_MODEL']
+    },
+    { fetcher, title: '测试模型' }
+  );
+  assert.equal(prepared.title, '测试模型');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, `/api/collaboration/projects/844/bim-lw/viewer/artifacts/bimart_${'1'.repeat(64)}/content`);
+  assert.equal(calls[0]!.session, 'bimsession_test');
+  const manifestRes = await prepared.sampleFetch('/assets/manifest.json');
+  assert.equal(manifestRes.status, 200);
 });

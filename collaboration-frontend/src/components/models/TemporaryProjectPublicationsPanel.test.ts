@@ -4,6 +4,7 @@ import {
   cosRetentionLabel,
   qrDownloadFileName,
   resolveSafePublicViewerUrl,
+  rewritePreviewUrlForIntranet,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
 
@@ -36,4 +37,28 @@ test('stage, COS retention and QR download file name helpers reflect pipeline st
 
   assert.equal(qrDownloadFileName('C塔施工图.ifc', 'v2', 'svg'), 'C塔施工图-v2-qr.svg');
   assert.equal(qrDownloadFileName('model / test.ifc', 'v1', 'png'), 'model-test-v1-qr.png');
+});
+
+test('rewritePreviewUrlForIntranet rewrites public preview links to active 192.168 origin', () => {
+  assert.equal(
+    rewritePreviewUrlForIntranet(
+      'https://collab.zhuoyusmart.top/public/model-preview#bmshare_123',
+      'http://192.168.1.22:15174'
+    ),
+    'http://192.168.1.22:15174/public/model-preview#bmshare_123'
+  );
+  assert.equal(
+    rewritePreviewUrlForIntranet(
+      'https://collab.zhuoyusmart.top/public/model-preview#bmshare_123',
+      'https://collab.zhuoyusmart.top'
+    ),
+    'https://collab.zhuoyusmart.top/public/model-preview#bmshare_123'
+  );
+  assert.equal(
+    rewritePreviewUrlForIntranet(
+      'https://other.example.com/custom-path#abc',
+      'http://192.168.1.22:15174'
+    ),
+    'https://other.example.com/custom-path#abc'
+  );
 });

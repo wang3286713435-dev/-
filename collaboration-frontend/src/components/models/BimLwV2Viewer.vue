@@ -55,6 +55,7 @@ import { friendlyCollaborationError } from '@/api/collaboration';
 import { projectSingleViewerBootstrap, validateProjectSingleViewerSession } from '@/api/project-single-viewer-bootstrap';
 import type { ProjectSingleViewerCapability } from '@/api/project-single-viewer-bootstrap';
 import { matchesResolvedBimId } from '@/api/bim-lw-viewer-reference';
+import { isLocalIntranetOrigin } from '@/api/office-upload';
 import { readReleasedEmployeeViewer } from '@/lib/employee-viewer-release';
 import { attestedViewerEndpoint, useProjectOverlayReceiver } from './project-overlay-receiver';
 import { exchangeViewerLaunchWithSingleRecovery } from './viewer-launch-recovery';
@@ -86,12 +87,18 @@ const viewerLoadReady = ref(false);
 const receiverStarted = ref(false);
 const frameGeneration = ref(0);
 const testReceiver = useProjectOverlayReceiver();
+const useLocalLanViewer = computed(() =>
+  typeof window !== 'undefined'
+  && isLocalIntranetOrigin(window.location.origin)
+  && !testReceiver?.value
+);
 const pairedReceiver = computed(() => typeof window !== 'undefined' && window.location.origin === 'https://collab.zhuoyusmart.top'
   ? readReleasedEmployeeViewer(props.workspace.projectId) : testReceiver?.value ?? null);
 type Endpoint = NonNullable<ReturnType<typeof attestedViewerEndpoint>>;
-type PendingViewer = { payload: ProjectSingleViewerCapability; endpoint: Endpoint; expiresAt: number; abort: AbortController };
+type PendingViewer = { payload: ProjectSingleViewerCapability; endpoint: Endpoint | null; expiresAt: number; abort: AbortController };
 let viewerBootstrap: PendingViewer | null = null;
 let viewerProgressConnection: ViewerFrameProgressConnection | null = null;
+let localLanPort: MessagePort | null = null;
 let viewerHandoffAbort: AbortController | null = null;
 let consumedInitialLaunchCode: string | null = null;
 let loadId = 0;
@@ -120,6 +127,11 @@ function resetHandoff() {
   viewerHandoffAbort = null;
   viewerProgressConnection?.close();
   viewerProgressConnection = null;
+  if (localLanPort) {
+    localLanPort.onmessage = null;
+    localLanPort.close();
+    localLanPort = null;
+  }
 }
 
 function pairStillCurrent(endpoint: Endpoint) {
@@ -137,8 +149,9 @@ async function load(): Promise<void> {
   state.value = 'loading';
   message.value = '正在确认模型版本和轻量化产物。';
   try {
-    const endpoint = attestedViewerEndpoint(pairedReceiver.value);
-    if (!endpoint) throw new Error('新版 Viewer 尚未接入或连接已失效，请联系项目管理员。');
+    const lanMode = useLocalLanViewer.value;
+    const endpoint = lanMode ? null : attestedViewerEndpoint(pairedReceiver.value);
+    if (!lanMode && !endpoint) throw new Error('新版 Viewer 尚未接入或连接已失效，请联系项目管理员。');
     const { workspace, modelId, revision, reissueLaunch } = props;
     const fileLaunch = props.initialLaunch;
     const filePin = fileLaunch ? { ...fileLaunch, allowedActions: [...fileLaunch.allowedActions] } : undefined;
@@ -149,7 +162,7 @@ async function load(): Promise<void> {
     const fetcher: typeof fetch = (input, init) => globalThis.fetch(input,
       { ...init, redirect: 'error', referrerPolicy: 'no-referrer', signal });
     const requireCurrent = () => {
-      if (signal.aborted || currentLoad !== loadId || !pairStillCurrent(endpoint)) {
+      if (signal.aborted || currentLoad !== loadId || (endpoint && !pairStillCurrent(endpoint))) {
         throw new Error('模型预览会话已失效，请重新打开。');
       }
     };
@@ -192,7 +205,7 @@ async function load(): Promise<void> {
     );
     requireCurrent();
     viewerBootstrap = { payload: projectSingleViewerBootstrap(validated, catalog, signal), endpoint, expiresAt: validated.expiresAt, abort };
-    viewerUrl.value = endpoint.frameUrl;
+    viewerUrl.value = endpoint ? endpoint.frameUrl : '/public-bim-viewer.html';
     state.value = 'ready';
   } catch (error) {
     if (currentLoad !== loadId) return;
@@ -209,17 +222,43 @@ async function deliverViewerBootstrap(event: Event): Promise<void> {
   const currentLoad = loadId;
   // Claim the session before awaiting: the frame may fire another load event.
   viewerBootstrap = null;
-  if (!pairStillCurrent(pending.endpoint) || pending.expiresAt <= Date.now()) {
+  if (pending.expiresAt <= Date.now() || (pending.endpoint && !pairStillCurrent(pending.endpoint))) {
     message.value = '模型预览会话已失效，请重新打开。';
     state.value = 'error';
     return;
   }
+  if (!pending.endpoint) {
+    const channel = new MessageChannel();
+    localLanPort = channel.port1;
+    channel.port1.onmessage = (msgEvent: MessageEvent) => {
+      if (currentLoad !== loadId) return;
+      const data = msgEvent.data as { type?: unknown; message?: unknown } | null;
+      if (data?.type === 'zhuoyu:public-viewer:ready') {
+        receiverStarted.value = true;
+        viewerLoadReady.value = true;
+      } else if (data?.type === 'zhuoyu:public-viewer:error') {
+        message.value = typeof data.message === 'string' && data.message.trim()
+          ? data.message
+          : '模型预览连接失败，请重试。';
+        state.value = 'error';
+      }
+    };
+    channel.port1.start();
+    const origin = window.location.origin;
+    targetWindow.postMessage({ type: 'zhuoyu:public-viewer:connect' }, origin, [channel.port2]);
+    channel.port1.postMessage({
+      employeePayload: pending.payload,
+      title: props.title || props.revision?.versionLabel || '模型预览'
+    });
+    return;
+  }
+  const boundEndpoint = pending.endpoint;
   try {
     const onProgress = (progress: ViewerProgressEvent) => handleViewerProgress(progress, currentLoad);
     const { abort } = pending;
-    const connection = await pending.endpoint.connect({ targetWindow, targetOrigin: pending.endpoint.origin,
+    const connection = await boundEndpoint.connect({ targetWindow, targetOrigin: boundEndpoint.origin,
       payload: pending.payload, signal: abort.signal, onProgress });
-    if (currentLoad !== loadId || !pairStillCurrent(pending.endpoint)) {
+    if (currentLoad !== loadId || !pairStillCurrent(boundEndpoint)) {
       connection?.close();
       return;
     }

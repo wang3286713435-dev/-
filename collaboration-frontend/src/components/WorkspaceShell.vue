@@ -171,6 +171,7 @@ import {
 } from '@/components/workspace-navigation';
 import ZhuoyuBrandMark from '@/components/ZhuoyuBrandMark.vue';
 import { animateRouteCrossLift, bindTactilePress } from '@/lib/apple-motion';
+import { isLocalIntranetOrigin } from '@/api/office-upload';
 import { buildDataHubCatalogUrl } from '@/lib/datahub-link';
 import { projectUnreadStore } from '@/stores/useProjectUnreadStore';
 import { projectWorkspaceLifecycleStore } from '@/stores/useProjectWorkspaceLifecycleStore';
@@ -186,14 +187,21 @@ const props = withDefaults(defineProps<{
   layoutMode: 'standard'
 });
 const route = useRoute();
+const chatEnabled = import.meta.env.VITE_ENABLE_COLLAB_CHAT === 'true';
 const navigationGroups = computed(() => visibleWorkspaceNavigation(
   props.permissions,
-  import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true'
+  import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true',
+  chatEnabled
 ));
-const dataHubCatalogUrl = buildDataHubCatalogUrl(
-  import.meta.env.VITE_DATAHUB_BASE_URL,
-  import.meta.env.PROD ? 'production' : 'development'
-);
+const dataHubCatalogUrl = (
+  import.meta.env.VITE_INTRANET_ONLY === 'true'
+  || (typeof window !== 'undefined' && isLocalIntranetOrigin(window.location.origin))
+)
+  ? undefined
+  : buildDataHubCatalogUrl(
+    import.meta.env.VITE_DATAHUB_BASE_URL,
+    import.meta.env.PROD ? 'production' : 'development'
+  );
 const unreadBadge = computed(() => projectUnreadStore.reliable.value
   ? projectUnreadStore.badge.value ?? undefined
   : undefined);
@@ -331,7 +339,7 @@ watch(projectWorkspaceLifecycleStore.active, (active) => {
   projectUnreadStore.start({
     projectId: active.projectId,
     sessionKey: active.sessionKey,
-    canViewChat: active.permissions.includes('CHAT:VIEW:PROJECT'),
+    canViewChat: chatEnabled && active.permissions.includes('CHAT:VIEW:PROJECT'),
     workspace: active.workspace
   });
 }, { immediate: true });

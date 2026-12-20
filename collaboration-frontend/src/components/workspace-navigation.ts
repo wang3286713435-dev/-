@@ -50,11 +50,13 @@ export const WORKSPACE_NAVIGATION_GROUPS: readonly WorkspaceNavigationGroup[] = 
 
 export function visibleWorkspaceNavigation(
   permissions: readonly string[] | undefined,
-  bimLwV2ViewerEnabled = false
+  bimLwV2ViewerEnabled = false,
+  chatEnabled = false
 ): WorkspaceNavigationGroup[] {
   const granted = new Set(permissions ?? []);
   const items = BASE_NAVIGATION_ITEMS.filter((item) => {
     if (item.name === 'project-models' && !bimLwV2ViewerEnabled) return false;
+    if (item.name === 'project-messages' && !chatEnabled) return false;
     return granted.has(item.permission);
   });
   return items.length > 0

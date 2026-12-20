@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { PublicViewerContext, ViewerArtifactCode } from '@zhuoyu/platform-contracts';
+import { BIM_LW_VIEWER_SESSION_HEADER } from '@zhuoyu/platform-contracts';
 import { createPublicViewerGateway, type ViewerBinaryResource } from '@/api/bimViewerV105';
+import type { ProjectSingleViewerCapability } from '@/api/project-single-viewer-bootstrap';
 import { employeeViewerReleaseInput } from '@/lib/employee-viewer-release-input';
 
 export type PublicUnifiedViewerAccessValidity = Readonly<{
@@ -12,7 +14,7 @@ export type PublicUnifiedViewerAccessValidity = Readonly<{
 export type PreparedPublicUnifiedViewer = Readonly<{
   title: string;
   buildId: string;
-  context: PublicViewerContext;
+  context?: PublicViewerContext;
   sampleFetch: typeof fetch;
   accessValidity?: PublicUnifiedViewerAccessValidity;
 }>;
@@ -84,7 +86,7 @@ function buildAccessValidity(
   });
 }
 
-function toJsonResponse(bytes: Uint8Array, contentType: string): Response {
+function toBytesResponse(bytes: Uint8Array, contentType: string): Response {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return new Response(copy, {
@@ -107,6 +109,65 @@ function requestPathname(input: RequestInfo | URL): string {
   } catch {
     return raw;
   }
+}
+
+async function buildSampleManifestAndFetch(
+  artifacts: {
+    fragmentBytes: Uint8Array;
+    componentIndexBytes: Uint8Array;
+    relationsBytes: Uint8Array;
+    propertiesBytes: Uint8Array;
+    metadataBytes: Uint8Array;
+  },
+  signal?: AbortSignal
+): Promise<typeof fetch> {
+  const { fragmentBytes, componentIndexBytes, relationsBytes, propertiesBytes, metadataBytes } = artifacts;
+  const [fragmentSha, componentIndexSha, relationsSha, propertiesSha, metadataSha] =
+    await Promise.all([
+      sha256HexBytes(fragmentBytes),
+      sha256HexBytes(componentIndexBytes),
+      sha256HexBytes(relationsBytes),
+      sha256HexBytes(propertiesBytes),
+      sha256HexBytes(metadataBytes)
+    ]);
+  signal?.throwIfAborted();
+
+  const manifest = {
+    profile: 'BIM_VIEW',
+    publicationState: 'CANDIDATE_UNBOUND',
+    source: {
+      checksum: fragmentSha,
+      sizeBytes: fragmentBytes.byteLength,
+      ifcSchema: 'IFC4'
+    },
+    artifacts: [
+      { slot: 'FRAGMENTS_MODEL', path: 'model.frag', sizeBytes: fragmentBytes.byteLength, checksum: fragmentSha },
+      { slot: 'COMPONENT_INDEX', path: 'component-index.json', sizeBytes: componentIndexBytes.byteLength, checksum: componentIndexSha },
+      { slot: 'RELATIONS', path: 'relations.json', sizeBytes: relationsBytes.byteLength, checksum: relationsSha },
+      { slot: 'PROPERTIES', path: 'properties.json', sizeBytes: propertiesBytes.byteLength, checksum: propertiesSha },
+      { slot: 'MODEL_METADATA', path: 'model-metadata.json', sizeBytes: metadataBytes.byteLength, checksum: metadataSha }
+    ]
+  };
+  const manifestBytes = encoder.encode(JSON.stringify(manifest));
+
+  const files = new Map<string, { bytes: Uint8Array; contentType: string }>([
+    ['/assets/manifest.json', { bytes: manifestBytes, contentType: 'application/json' }],
+    ['/assets/model.frag', { bytes: fragmentBytes, contentType: 'application/octet-stream' }],
+    ['/assets/component-index.json', { bytes: componentIndexBytes, contentType: 'application/json' }],
+    ['/assets/relations.json', { bytes: relationsBytes, contentType: 'application/json' }],
+    ['/assets/properties.json', { bytes: propertiesBytes, contentType: 'application/json' }],
+    ['/assets/model-metadata.json', { bytes: metadataBytes, contentType: 'application/json' }]
+  ]);
+
+  return async (input) => {
+    signal?.throwIfAborted();
+    const pathname = requestPathname(input);
+    const entry = files.get(pathname);
+    if (!entry) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return toBytesResponse(entry.bytes, entry.contentType);
+  };
 }
 
 export async function preparePublicUnifiedViewer(
@@ -175,77 +236,10 @@ export async function preparePublicUnifiedViewer(
     readOptionalArtifact('MODEL_METADATA', MINIMAL_MODEL_METADATA)
   ]);
 
-  const [fragmentSha, componentIndexSha, relationsSha, propertiesSha, metadataSha] =
-    await Promise.all([
-      sha256HexBytes(fragmentBytes),
-      sha256HexBytes(componentIndexBytes),
-      sha256HexBytes(relationsBytes),
-      sha256HexBytes(propertiesBytes),
-      sha256HexBytes(metadataBytes)
-    ]);
-  signal?.throwIfAborted();
-
-  const manifest = {
-    profile: 'BIM_VIEW',
-    publicationState: 'CANDIDATE_UNBOUND',
-    source: {
-      checksum: fragmentSha,
-      sizeBytes: fragmentBytes.byteLength,
-      ifcSchema: 'IFC4'
-    },
-    artifacts: [
-      {
-        slot: 'FRAGMENTS_MODEL',
-        path: 'model.frag',
-        sizeBytes: fragmentBytes.byteLength,
-        checksum: fragmentSha
-      },
-      {
-        slot: 'COMPONENT_INDEX',
-        path: 'component-index.json',
-        sizeBytes: componentIndexBytes.byteLength,
-        checksum: componentIndexSha
-      },
-      {
-        slot: 'RELATIONS',
-        path: 'relations.json',
-        sizeBytes: relationsBytes.byteLength,
-        checksum: relationsSha
-      },
-      {
-        slot: 'PROPERTIES',
-        path: 'properties.json',
-        sizeBytes: propertiesBytes.byteLength,
-        checksum: propertiesSha
-      },
-      {
-        slot: 'MODEL_METADATA',
-        path: 'model-metadata.json',
-        sizeBytes: metadataBytes.byteLength,
-        checksum: metadataSha
-      }
-    ]
-  };
-  const manifestBytes = encoder.encode(JSON.stringify(manifest));
-
-  const files = new Map<string, { bytes: Uint8Array; contentType: string }>([
-    ['/assets/manifest.json', { bytes: manifestBytes, contentType: 'application/json' }],
-    ['/assets/model.frag', { bytes: fragmentBytes, contentType: 'application/octet-stream' }],
-    ['/assets/component-index.json', { bytes: componentIndexBytes, contentType: 'application/json' }],
-    ['/assets/relations.json', { bytes: relationsBytes, contentType: 'application/json' }],
-    ['/assets/properties.json', { bytes: propertiesBytes, contentType: 'application/json' }],
-    ['/assets/model-metadata.json', { bytes: metadataBytes, contentType: 'application/json' }]
-  ]);
-
-  const sampleFetch: typeof fetch = async (input) => {
-    signal?.throwIfAborted();
-    const pathname = requestPathname(input);
-    const entry = files.get(pathname);
-    if (!entry) {
-      return new Response('Not Found', { status: 404 });
-    }
-    return toJsonResponse(entry.bytes, entry.contentType);
-  };
+  const sampleFetch = await buildSampleManifestAndFetch(
+    { fragmentBytes, componentIndexBytes, relationsBytes, propertiesBytes, metadataBytes },
+    signal
+  );
 
   const title = [context.modelName, context.versionLabel]
     .filter((value) => typeof value === 'string' && value.trim().length > 0)
@@ -258,5 +252,84 @@ export async function preparePublicUnifiedViewer(
     context,
     sampleFetch,
     ...(accessValidity ? { accessValidity } : {})
+  });
+}
+
+export async function prepareEmployeeIntranetViewer(
+  payload: ProjectSingleViewerCapability,
+  options: {
+    signal?: AbortSignal;
+    fetcher?: typeof fetch;
+    title?: string;
+  } = {}
+): Promise<PreparedPublicUnifiedViewer> {
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const basePath = `/api/collaboration/projects/${encodeURIComponent(payload.projectId)}/bim-lw/viewer/artifacts`;
+  const headers: HeadersInit = {
+    Accept: '*/*',
+    [BIM_LW_VIEWER_SESSION_HEADER]: payload.session
+  };
+
+  async function readEmployeeArtifact(handle: string | undefined, required: boolean, fallbackBytes: Uint8Array): Promise<Uint8Array> {
+    if (!handle) {
+      if (required) throw new Error('该版本没有可用的轻量化几何');
+      return fallbackBytes;
+    }
+    try {
+      const response = await fetcher(`${basePath}/${encodeURIComponent(handle)}/content`, {
+        method: 'GET',
+        headers,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        signal
+      });
+      if ([401, 403, 410].includes(response.status)) {
+        throw new Error('模型查看会话已失效，请重新打开');
+      }
+      if (!response.ok) {
+        if (required) throw new Error('模型资源暂时无法读取');
+        return fallbackBytes;
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength === 0) {
+        if (required) throw new Error('模型资源为空');
+        return fallbackBytes;
+      }
+      return bytes;
+    } catch (error) {
+      if (signal?.aborted || required) throw error;
+      if (error instanceof Error && error.message === '模型查看会话已失效，请重新打开') {
+        throw error;
+      }
+      return fallbackBytes;
+    }
+  }
+
+  const fragmentBytes = await readEmployeeArtifact(payload.fragment, true, new Uint8Array());
+  signal?.throwIfAborted();
+  const [componentIndexBytes, relationsBytes, propertiesBytes] = await Promise.all([
+    readEmployeeArtifact(payload.componentIndex, false, MINIMAL_COMPONENT_INDEX),
+    readEmployeeArtifact(payload.relations, false, MINIMAL_RELATIONS),
+    readEmployeeArtifact(payload.properties, false, MINIMAL_PROPERTIES)
+  ]);
+
+  const sampleFetch = await buildSampleManifestAndFetch(
+    {
+      fragmentBytes,
+      componentIndexBytes,
+      relationsBytes,
+      propertiesBytes,
+      metadataBytes: MINIMAL_MODEL_METADATA
+    },
+    signal
+  );
+
+  return Object.freeze({
+    title: options.title?.trim() || '轻量化模型预览',
+    buildId: employeeViewerReleaseInput.buildId,
+    sampleFetch
   });
 }

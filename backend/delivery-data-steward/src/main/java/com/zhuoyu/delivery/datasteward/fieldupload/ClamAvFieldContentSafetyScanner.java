@@ -47,7 +47,7 @@ public final class ClamAvFieldContentSafetyScanner implements FieldContentSafety
             socket.setSoTimeout(readTimeoutMillis);
             DataOutputStream output = new DataOutputStream(socket.getOutputStream());
             output.write(INSTREAM_COMMAND);
-            byte[] buffer = new byte[8 * 1024];
+            byte[] buffer = new byte[64 * 1024];
             long streamedBytes = 0;
             int read;
             while ((read = input.read(buffer)) != -1) {

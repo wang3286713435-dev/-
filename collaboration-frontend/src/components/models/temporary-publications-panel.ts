@@ -29,6 +29,27 @@ export function cosRetentionLabel(item: Pick<TemporaryPublicationItem, 'cosReady
   return 'COS 产物尚未就绪，重新发布将重新生成';
 }
 
+export function rewritePreviewUrlForIntranet(
+  rawUrl: string | null | undefined,
+  currentOrigin?: string
+): string | null | undefined {
+  if (!rawUrl || !currentOrigin || !isLocalIntranetOrigin(currentOrigin)) {
+    return rawUrl;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.pathname !== '/public/model-preview') {
+      return rawUrl;
+    }
+    const target = new URL(currentOrigin);
+    parsed.protocol = target.protocol;
+    parsed.host = target.host;
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function resolveSafePublicViewerUrl(rawUrl: string | null | undefined): SafeViewerOpenResult {
   const trimmed = rawUrl?.trim();
   if (!trimmed) {
