@@ -31,6 +31,10 @@ function createLobbyHarness(input: {
     ref: <T>(value: T) => ({ value }), reactive: <T>(value: T) => value,
     computed: <T>(read: () => T) => ({ get value() { return read(); } }),
     onMounted: (callback: () => void) => mounted.push(callback), onUnmounted: (callback: () => void) => unmounted.push(callback),
+    watch: () => {},
+    animateSegmentedPill: () => () => {},
+    animateStaggerReveal: () => () => {},
+    bindTactilePress: () => () => {},
     nextTick: (callback?: () => void) => Promise.resolve().then(callback),
     useRouter: () => ({ push: async (value: unknown) => { navigated.push(value); }, replace: async (value: unknown) => { navigated.push(value); } }),
     createTemporaryWorkspaceApi: () => api,
@@ -43,7 +47,12 @@ function createLobbyHarness(input: {
     requiresCollaborationLogin: (_error: unknown) => false,
     normalizeProjectTargetPath: (path: string) => path,
     clearActiveProjectSession() {}, saveProjectSession: (_storage: unknown, value: unknown) => saved.push(value),
-    window: { sessionStorage: {}, crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' } },
+    window: {
+      sessionStorage: {},
+      crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
+      addEventListener() {},
+      removeEventListener() {}
+    },
     __lobby: undefined as unknown
   };
   const compiled = ts.transpile(script, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })
@@ -131,7 +140,7 @@ test('an expired lobby session offers same-site login without turning every load
 test('lobby invalidates old loads and entries before saving or navigating after a new intent or unmount', () => {
   const source = viewSource('ProjectLobbyView');
 
-  assert.match(source, /onUnmounted\(\(\) => \{ requestVersion \+= 1; createController\.dispose\(\); \}\)/);
+  assert.match(source, /onUnmounted\(\(\) => \{[\s\S]*requestVersion \+= 1;[\s\S]*createController\.dispose\(\);/);
   assert.match(source, /const loadedProjects = await listMyCollaborationProjects\(\);\s*if \(version !== requestVersion\) return;\s*projects\.value = loadedProjects/s);
   assert.match(source, /const workspace = await enterCollaborationProject\(projectId\);\s*if \(version !== requestVersion\) return;/s);
   assert.match(source, /await logoutCollaboration\(\);\s*if \(version !== requestVersion\) return;\s*clearActiveProjectSession/s);

@@ -28,9 +28,12 @@
 }
 
 .messages-workspace {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  background: rgba(255, 255, 255, 0.88);
   border: 1px solid var(--zy-line);
-  border-radius: 12px;
+  border-radius: 18px;
+  box-shadow: var(--zy-shadow-sm);
   display: grid;
   grid-template-columns: minmax(240px, 290px) minmax(0, 1fr);
   min-height: 620px;
@@ -99,15 +102,17 @@
   min-height: 76px;
   padding: 12px 14px;
   text-align: left;
+  transition: background 180ms var(--zy-ease-apple), box-shadow 180ms var(--zy-ease-apple);
   width: 100%;
 }
 
 .conversation-list__items button:hover {
-  background: #f2f6fb;
+  background: rgba(15, 23, 42, 0.04);
 }
 
 .conversation-list__items button.conversation-list__item--active {
   background: var(--zy-blue-soft);
+  box-shadow: inset 3px 0 0 var(--zy-blue);
 }
 
 .conversation-list__avatar,
@@ -245,10 +250,11 @@
 }
 
 .message-thread__message--mine {
-  background: #f3f7ff;
-  border-radius: 8px;
-  margin: 8px -10px;
-  padding: 14px 12px;
+  background: rgba(0, 113, 227, 0.085);
+  border: 1px solid rgba(0, 113, 227, 0.12);
+  border-radius: 14px;
+  margin: 10px -8px;
+  padding: 14px 16px;
 }
 
 .message-thread__meta {
@@ -297,7 +303,9 @@
 }
 
 .message-composer {
-  background: #f8fbfe;
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  background: rgba(248, 248, 250, 0.84);
   border-top: 1px solid var(--zy-line);
   display: grid;
   gap: 8px;
@@ -374,11 +382,13 @@
 }
 
 .message-composer__mention-menu {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  background: rgba(255, 255, 255, 0.88);
   border: 1px solid var(--zy-line-strong);
-  border-radius: 10px;
+  border-radius: 14px;
   bottom: calc(100% + 8px);
-  box-shadow: 0 8px 22px rgba(15, 31, 53, 0.16);
+  box-shadow: var(--zy-shadow-md);
   display: grid;
   gap: 8px;
   left: 0;

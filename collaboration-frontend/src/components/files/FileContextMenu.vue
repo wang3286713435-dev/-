@@ -24,8 +24,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, type CSSProperties } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, type CSSProperties } from 'vue';
 import type { FileAction } from '@zhuoyu/platform-contracts';
+import { animatePopoverEnter } from '@/lib/apple-motion';
 
 export type FileContextMenuItem =
   | { id: 'open'; kind: 'OPEN'; label: string; danger?: false }
@@ -48,15 +49,22 @@ const emit = defineEmits<{
 }>();
 
 const menuRef = ref<HTMLElement | null>(null);
+let stopEnterMotion: (() => void) | null = null;
 const menuStyle = computed<CSSProperties>(() => ({
   left: `${props.x}px`,
   top: `${props.y}px`
 }));
 
 onMounted(() => {
+  stopEnterMotion = animatePopoverEnter(menuRef.value, { y: -4, scale: 0.96, duration: 0.2 });
   if (props.autoFocus) {
     void nextTick(() => menuButtons()[0]?.focus());
   }
+});
+
+onBeforeUnmount(() => {
+  stopEnterMotion?.();
+  stopEnterMotion = null;
 });
 
 function menuButtons(): HTMLButtonElement[] {
@@ -92,14 +100,17 @@ function handleKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 .file-context-menu {
-  background: var(--zy-surface, #fff);
-  border: 1px solid var(--zy-line-strong, #cbd5e1);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
   display: grid;
-  min-width: 172px;
-  padding: 5px;
+  min-width: 176px;
+  padding: 6px;
   position: fixed;
+  transform-origin: top left;
   z-index: 80;
 }
 
@@ -107,30 +118,31 @@ function handleKeydown(event: KeyboardEvent): void {
   background: transparent;
   border: 0;
   border-radius: 7px;
-  color: var(--zy-ink, #0f172a);
+  color: var(--zy-ink, #1d1d1f);
   cursor: pointer;
   font: inherit;
   font-size: 13px;
-  font-weight: 550;
-  min-height: 38px;
+  font-weight: 540;
+  min-height: 36px;
   padding: 0 12px;
   text-align: left;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .file-context-menu button:hover,
 .file-context-menu button:focus-visible {
-  background: var(--zy-blue-soft, #eff6ff);
-  color: var(--zy-blue-dark, #1d4ed8);
+  background: var(--zy-blue, #0071e3);
+  color: #ffffff;
   outline: none;
 }
 
 .file-context-menu button.is-danger {
-  color: var(--zy-danger, #dc2626);
+  color: var(--zy-danger, #d92d20);
 }
 
 .file-context-menu button.is-danger:hover,
 .file-context-menu button.is-danger:focus-visible {
-  background: #fef2f2;
-  color: #b91c1c;
+  background: #ff3b30;
+  color: #ffffff;
 }
 </style>

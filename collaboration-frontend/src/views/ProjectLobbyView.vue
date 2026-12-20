@@ -1,5 +1,5 @@
 <template>
-  <div class="lobby-page">
+  <div ref="lobbyRootRef" class="lobby-page">
     <header class="lobby-header">
       <div class="lobby-brand">
         <ZhuoyuBrandMark class="brand-mark--small" />
@@ -107,9 +107,11 @@
               />
             </label>
             <div class="lobby-type-filters" role="group" aria-label="按项目类型筛选">
+              <span ref="typePillRef" class="lobby-type-filters__pill" aria-hidden="true" />
               <button
-                v-for="tab in projectTypeTabs"
+                v-for="(tab, index) in projectTypeTabs"
                 :key="tab.value"
+                :ref="(el) => setTypeButtonRef(el, index)"
                 type="button"
                 class="lobby-type-pill"
                 :class="{ 'is-active': projectTypeFilter === tab.value }"
@@ -127,7 +129,7 @@
             <button class="secondary-button" type="button" @click="resetLobbyFilters">清除筛选</button>
           </div>
 
-          <ul v-else class="project-list" aria-label="已授权项目">
+          <ul v-else ref="listRef" class="project-list" aria-label="已授权项目">
             <li v-for="project in filteredProjects" :key="project.projectId">
               <article class="project-row">
                 <div class="project-row__identity">
@@ -177,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, type ComponentPublicInstance } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 
 import { friendlyCollaborationError } from '@/api/collaboration';
@@ -187,6 +189,11 @@ import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
 import ZhuoyuBrandMark from '@/components/ZhuoyuBrandMark.vue';
 import TemporaryWorkspaceCreateForm from '@/components/workspaces/TemporaryWorkspaceCreateForm.vue';
 import TemporaryWorkspaceMembersPanel from '@/components/workspaces/TemporaryWorkspaceMembersPanel.vue';
+import {
+  animateSegmentedPill,
+  animateStaggerReveal,
+  bindTactilePress
+} from '@/lib/apple-motion';
 import { requiresCollaborationLogin } from '@/lib/collaboration-login-recovery';
 import { canCreateTemporaryWorkspace, createTemporaryWorkspaceCreateController } from '@/lib/temporary-workspace-create-controller';
 import { normalizeProjectTargetPath } from '@/lib/launch';
@@ -195,6 +202,13 @@ import type { CollaborationProjectSummary } from '@/types/collaboration';
 import type { TemporaryWorkspaceCapabilities } from '@zhuoyu/platform-contracts';
 
 const router = useRouter();
+const lobbyRootRef = ref<HTMLElement | null>(null);
+const listRef = ref<HTMLElement | null>(null);
+const typePillRef = ref<HTMLElement | null>(null);
+const typeButtonRefs = ref<(HTMLButtonElement | null)[]>([]);
+let stopPill: (() => void) | null = null;
+let stopListReveal: (() => void) | null = null;
+let stopTactilePress: (() => void) | null = null;
 const pageState = ref<'loading' | 'ready' | 'error' | 'login-required'>('loading');
 const projects = ref<CollaborationProjectSummary[]>([]);
 const searchQuery = ref('');
@@ -204,6 +218,32 @@ const projectTypeTabs: ReadonlyArray<{ value: 'ALL' | 'STANDARD' | 'TEMPORARY'; 
   { value: 'STANDARD', label: '正式项目' },
   { value: 'TEMPORARY', label: '临时项目' }
 ];
+
+function setTypeButtonRef(el: Element | ComponentPublicInstance | null, index: number): void {
+  typeButtonRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function updateTypePill(immediate = false): void {
+  const index = projectTypeTabs.findIndex((tab) => tab.value === projectTypeFilter.value);
+  const activeButton = index >= 0 ? typeButtonRefs.value[index] ?? null : null;
+  stopPill?.();
+  stopPill = animateSegmentedPill(typePillRef.value, activeButton, immediate);
+}
+
+function revealProjectRows(): void {
+  stopListReveal?.();
+  stopListReveal = animateStaggerReveal(listRef.value, ':scope > li', {
+    y: 12,
+    scale: 0.992,
+    duration: 0.42,
+    stagger: 0.04,
+    maxItems: 12
+  });
+}
+
+function handleLobbyResize(): void {
+  updateTypePill(true);
+}
 const filteredProjects = computed(() => {
   const keyword = searchQuery.value.trim().toLocaleLowerCase();
   return projects.value.filter((project) => {
@@ -249,8 +289,36 @@ const membersTarget = ref<{ projectId: number; name: string } | null>(null);
 const membersTrigger = ref<HTMLButtonElement | null>(null);
 let requestVersion = 0;
 
-onMounted(loadProjects);
-onUnmounted(() => { requestVersion += 1; createController.dispose(); });
+onMounted(() => {
+  void loadProjects();
+  stopTactilePress = bindTactilePress(lobbyRootRef.value);
+  window.addEventListener('resize', handleLobbyResize);
+});
+
+watch(projectTypeFilter, async () => {
+  await nextTick();
+  updateTypePill(false);
+  revealProjectRows();
+});
+
+watch(pageState, async (state) => {
+  if (state !== 'ready') return;
+  await nextTick();
+  updateTypePill(true);
+  revealProjectRows();
+});
+
+onUnmounted(() => {
+  requestVersion += 1;
+  createController.dispose();
+  window.removeEventListener('resize', handleLobbyResize);
+  stopPill?.();
+  stopListReveal?.();
+  stopTactilePress?.();
+  stopPill = null;
+  stopListReveal = null;
+  stopTactilePress = null;
+});
 
 function syncCreationState(): void {
   Object.assign(createState, createController.state);
@@ -522,37 +590,70 @@ async function logout() {
 }
 
 .lobby-search-field input {
-  background: var(--zy-surface);
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  background: rgba(255, 255, 255, 0.88);
   border: 1px solid var(--zy-line-strong);
-  border-radius: 8px;
+  border-radius: 11px;
+  box-shadow: var(--zy-shadow-xs);
   color: var(--zy-ink);
   font: inherit;
   min-height: 40px;
-  padding: 6px 12px;
+  padding: 6px 14px;
+  transition: border-color 180ms var(--zy-ease-apple), box-shadow 180ms var(--zy-ease-apple), background 180ms var(--zy-ease-apple);
   width: 100%;
 }
 
+.lobby-search-field input:focus {
+  background: #ffffff;
+  border-color: var(--zy-blue);
+  box-shadow: 0 0 0 3.5px rgba(0, 113, 227, 0.16);
+  outline: none;
+}
+
 .lobby-type-filters {
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 11px;
   display: inline-flex;
-  gap: 6px;
+  gap: 2px;
+  padding: 3px;
+  position: relative;
+}
+
+.lobby-type-filters__pill {
+  background: #ffffff;
+  border-radius: 8px;
+  bottom: 3px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 3px;
+  z-index: 0;
 }
 
 .lobby-type-pill {
-  background: var(--zy-surface);
-  border: 1px solid var(--zy-line-strong);
-  border-radius: 999px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
   color: var(--zy-muted);
   cursor: pointer;
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  min-height: 36px;
-  padding: 0 14px;
+  min-height: 34px;
+  padding: 0 15px;
+  position: relative;
+  transition: color 180ms var(--zy-ease-apple);
+  z-index: 1;
+}
+
+.lobby-type-pill:hover {
+  color: var(--zy-navy);
 }
 
 .lobby-type-pill.is-active {
-  background: var(--zy-blue-soft);
-  border-color: var(--zy-blue);
-  color: var(--zy-blue-dark);
+  color: var(--zy-navy);
 }
 </style>

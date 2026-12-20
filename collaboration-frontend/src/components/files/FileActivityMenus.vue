@@ -28,6 +28,7 @@
     <section
       v-if="open"
       :id="panelId"
+      ref="panelRef"
       class="activity-panel"
       :aria-label="queueTitle"
     >
@@ -50,7 +51,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { animatePopoverEnter } from '@/lib/apple-motion';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import FileManagerIcon from './FileManagerIcon.vue';
 
@@ -73,7 +75,9 @@ const emit = defineEmits<{
 const panelId = `file-activity-${useId()}`;
 const root = ref<HTMLElement | null>(null);
 const queueButton = ref<HTMLButtonElement | null>(null);
+const panelRef = ref<HTMLElement | null>(null);
 const open = ref(false);
+let stopPanelMotion: (() => void) | null = null;
 const badge = (count: number) => (count > 99 ? '99+' : String(count));
 
 function openPanel(): void {
@@ -118,6 +122,14 @@ function onVisibilityChange(): void {
   if (document.visibilityState === 'hidden') close(false);
 }
 
+watch(open, async (isOpen) => {
+  stopPanelMotion?.();
+  stopPanelMotion = null;
+  if (!isOpen) return;
+  await nextTick();
+  stopPanelMotion = animatePopoverEnter(panelRef.value, { y: -8, scale: 0.96, duration: 0.26 });
+});
+
 watch(() => [props.workspace.projectId, props.showQueue] as const, () => {
   open.value = false;
 });
@@ -129,6 +141,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  stopPanelMotion?.();
+  stopPanelMotion = null;
   document.removeEventListener('pointerdown', closeOutside);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('collab:open-activity-queue', onOpenQueueEvent);
@@ -139,26 +153,31 @@ onBeforeUnmount(() => {
 .file-activity { position: relative; display: flex; gap: .5rem; align-items: center; }
 .activity-trigger {
   position: relative; display: inline-flex; align-items: center; gap: .375rem; min-height: 2.5rem;
-  padding: .35rem .75rem; border: 1px solid var(--zy-line-strong, #cbd5e1); border-radius: .5rem;
-  background: var(--zy-surface, #fff); color: var(--zy-ink, #0f172a); cursor: pointer;
+  padding: .35rem .8rem; border: 1px solid var(--zy-line-strong, rgba(15, 23, 42, 0.14)); border-radius: 10px;
+  backdrop-filter: saturate(180%) blur(12px); -webkit-backdrop-filter: saturate(180%) blur(12px);
+  background: rgba(255, 255, 255, 0.82); color: var(--zy-ink, #1d1d1f); cursor: pointer;
+  box-shadow: var(--zy-shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.04));
   font: inherit; font-size: .875rem; font-weight: 600;
+  transition: background 180ms var(--zy-ease-apple, ease), border-color 180ms var(--zy-ease-apple, ease);
 }
-.activity-trigger:hover { background: var(--zy-blue-soft, #eff6ff); border-color: var(--zy-blue, #2563eb); }
-.activity-trigger:focus-visible, .activity-close:focus-visible { outline: 2px solid var(--zy-blue, #2563eb); outline-offset: 2px; }
+.activity-trigger:hover { background: #ffffff; border-color: rgba(0, 113, 227, 0.45); }
+.activity-trigger:focus-visible, .activity-close:focus-visible { outline: 2px solid var(--zy-blue, #0071e3); outline-offset: 2px; }
 .activity-count {
   min-width: 1.25rem; padding: 0 .35rem; border-radius: 999px;
-  background: var(--zy-blue, #2563eb); color: #fff; font-size: .75rem; line-height: 1.25rem; text-align: center;
+  background: var(--zy-blue, #0071e3); color: #fff; font-size: .75rem; line-height: 1.25rem; text-align: center;
 }
 .activity-outcome {
   width: .5rem; height: .5rem; border-radius: 999px;
-  background: var(--zy-blue, #2563eb); box-shadow: 0 0 0 2px var(--zy-surface, #fff);
+  background: var(--zy-blue, #0071e3); box-shadow: 0 0 0 2px #fff;
 }
 .activity-panel {
   position: absolute; top: calc(100% + .5rem); right: 0; z-index: 40;
   width: min(26rem, calc(100vw - 1.5rem)); max-height: min(32rem, 72vh);
   display: flex; flex-direction: column; overflow: hidden;
-  border: 1px solid var(--zy-line-strong, #cbd5e1); border-radius: .75rem;
-  background: var(--zy-surface, #fff); box-shadow: 0 12px 32px rgb(15 23 42 / 14%);
+  border: 1px solid rgba(15, 23, 42, 0.1); border-radius: 16px;
+  backdrop-filter: saturate(180%) blur(24px); -webkit-backdrop-filter: saturate(180%) blur(24px);
+  background: rgba(255, 255, 255, 0.86); box-shadow: 0 22px 48px rgb(15 23 42 / 16%), 0 2px 6px rgb(15 23 42 / 5%);
+  transform-origin: top right;
 }
 .activity-panel__head {
   display: flex; align-items: center; justify-content: space-between;

@@ -16,7 +16,7 @@
       <span class="file-browser-list__head-actions">更多</span>
     </div>
 
-    <ul class="file-browser-list__items" @click.self="closeContextMenu(false)">
+    <ul ref="listItemsRef" class="file-browser-list__items" @click.self="closeContextMenu(false)">
       <li
         v-for="directory in directories"
         :key="directory.access.identity.directoryId ?? directory.name"
@@ -180,8 +180,9 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FileAction } from '@zhuoyu/platform-contracts';
+import { animateStaggerReveal } from '@/lib/apple-motion';
 
 import FileContextMenu, { type FileContextMenuItem } from './FileContextMenu.vue';
 import FileManagerIcon from './FileManagerIcon.vue';
@@ -237,15 +238,29 @@ interface FileContextMenuState {
   focusMenu: boolean;
 }
 
+const listItemsRef = ref<HTMLElement | null>(null);
 const activeResourceKey = ref<string | null>(null);
 const contextMenu = ref<FileContextMenuState | null>(null);
 let contextMenuOpener: HTMLElement | null = null;
+let stopListMotion: (() => void) | null = null;
+
+function revealRows(): void {
+  stopListMotion?.();
+  stopListMotion = animateStaggerReveal(listItemsRef.value, '.file-browser-row', {
+    y: 8,
+    scale: 0.995,
+    duration: 0.34,
+    stagger: 0.022,
+    maxItems: 14
+  });
+}
 
 onMounted(() => {
   document.addEventListener('pointerdown', handleDocumentPointerdown);
   document.addEventListener('keydown', handleDocumentKeydown);
   window.addEventListener('resize', handleViewportChange);
   window.addEventListener('scroll', handleViewportChange, true);
+  revealRows();
 });
 
 onBeforeUnmount(() => {
@@ -253,11 +268,17 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', handleDocumentKeydown);
   window.removeEventListener('resize', handleViewportChange);
   window.removeEventListener('scroll', handleViewportChange, true);
+  stopListMotion?.();
+  stopListMotion = null;
 });
 
 watch(
   () => [props.directories, props.files],
-  () => closeContextMenu(false)
+  async () => {
+    closeContextMenu(false);
+    await nextTick();
+    revealRows();
+  }
 );
 
 function handleDocumentPointerdown(): void {
@@ -565,11 +586,11 @@ function searchMatchLabel(file: FileBrowserFile): string {
 }
 
 .file-browser-list__head {
-  background: #f1f5fa;
+  background: rgba(245, 245, 247, 0.82);
   border-bottom: 1px solid var(--zy-line);
   color: var(--zy-muted);
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
   padding: 9px 14px;
 }
 
@@ -588,16 +609,17 @@ function searchMatchLabel(file: FileBrowserFile): string {
   cursor: default;
   min-width: 0;
   padding: 6px 14px;
+  transition: background 150ms var(--zy-ease-apple), box-shadow 150ms var(--zy-ease-apple);
   user-select: none;
 }
 
 .file-browser-row:hover {
-  background: #f7faff;
+  background: rgba(15, 23, 42, 0.028);
 }
 
 .file-browser-row.is-selected {
-  background: #eef5ff;
-  box-shadow: inset 2px 0 0 var(--zy-blue);
+  background: rgba(0, 113, 227, 0.085);
+  box-shadow: inset 3px 0 0 var(--zy-blue);
 }
 
 .file-browser-row.is-batch-selected {
@@ -651,8 +673,8 @@ function searchMatchLabel(file: FileBrowserFile): string {
 
 .file-browser-kind-icon {
   align-items: center;
-  background: #eef2f7;
-  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.055);
+  border-radius: 10px;
   color: var(--zy-muted);
   display: inline-flex;
   flex: 0 0 36px;
@@ -662,7 +684,7 @@ function searchMatchLabel(file: FileBrowserFile): string {
 }
 
 .file-browser-kind-icon--folder {
-  background: var(--zy-blue-soft);
+  background: linear-gradient(145deg, rgba(0, 113, 227, 0.14) 0%, rgba(90, 173, 255, 0.24) 100%);
   color: var(--zy-blue-dark);
 }
 
