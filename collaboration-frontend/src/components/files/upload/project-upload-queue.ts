@@ -236,6 +236,30 @@ export class ProjectUploadQueue {
     return false;
   }
 
+  async cancel(batchId: string): Promise<boolean> {
+    if (!this.isCurrent()) return false;
+    if (this.pending.some((batch) => batch.id === batchId)) {
+      this.pending = this.pending.filter((batch) => batch.id !== batchId);
+      return true;
+    }
+    const batch = this.active;
+    if (!batch || batch.id !== batchId) return false;
+    if (batch.phase === 'TARGET_REQUIRES_CONFIRMATION' && !this.pumping) {
+      this.active = null;
+      this.kick();
+      return true;
+    }
+    if (batch.controller) {
+      await batch.controller.cancel();
+      return true;
+    }
+    if (batch.dropVersion) {
+      batch.dropVersion.reset();
+      return true;
+    }
+    return false;
+  }
+
   /** Reconfirm the same destination from a current directory read; never retarget a draft. */
   reconfirm(batchId: string, workspace: ActiveCollaborationWorkspace, directoryId: string, rowVersion: number): boolean {
     const batch = this.active;

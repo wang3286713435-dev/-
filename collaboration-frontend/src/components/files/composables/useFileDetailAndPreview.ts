@@ -257,6 +257,7 @@ export function useFileDetailAndPreview(options: {
     const revisionId = file.access.identity.revisionId;
     const requestedActionKey = `preview:${fileId}`;
     const popup = openBlankPopup();
+    showPreviewLoading(popup);
     actionKey.value = requestedActionKey;
     const actionRequest = actionRequestGate.begin(projectId, requestedActionKey);
     options.browserError.value = null;
@@ -326,8 +327,18 @@ export function useFileDetailAndPreview(options: {
       name: file.name,
       revisionId: file.access.identity.revisionId
     });
-    if (options.isActive() && handedOff) {
+    if (!options.isActive()) return;
+    if (handedOff) {
       downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
+    } else {
+      const targetId = JSON.stringify([fileId, file.access.identity.revisionId ?? null]);
+      const failedRow = downloads.value.rows.find((row) =>
+        row.status === 'FAILED' && (row.id === targetId || row.name === file.name)
+      );
+      if (failedRow) {
+        downloadStatusMessage.value = null;
+        options.browserError.value = failedRow.detail || '未能准备下载，请重试。';
+      }
     }
   }
 
@@ -356,6 +367,7 @@ export function useFileDetailAndPreview(options: {
     const workspace = options.getWorkspace();
     const projectId = workspace.projectId;
     const popup = openBlankPopup();
+    showPreviewLoading(popup);
     versionPreviewRevision.value = version.revisionId;
     versionError.value = null;
     failedOfficePreview.value = null;
@@ -406,8 +418,18 @@ export function useFileDetailAndPreview(options: {
       revisionId: version.revisionId,
       requestRevisionId: version.revisionId
     });
-    if (options.isActive() && handedOff) {
+    if (!options.isActive()) return;
+    if (handedOff) {
       downloadStatusMessage.value = '已交给浏览器，请在浏览器下载列表查看。';
+    } else {
+      const targetId = JSON.stringify([fileId, version.revisionId ?? null]);
+      const failedRow = downloads.value.rows.find((row) =>
+        row.status === 'FAILED' && (row.id === targetId || row.name === version.originalName)
+      );
+      if (failedRow) {
+        downloadStatusMessage.value = null;
+        versionError.value = failedRow.detail || '未能准备下载，请重试。';
+      }
     }
   }
 
@@ -588,6 +610,21 @@ function openSafeUrl(url: string): void {
   const popup = openBlankPopup();
   if (popup) popup.location.href = url;
   else window.location.assign(url);
+}
+
+function showPreviewLoading(popup: Window | null): void {
+  if (!popup || popup.closed) return;
+  try {
+    popup.opener = null;
+    popup.document.title = '正在加载预览';
+    const notice = popup.document.createElement('p');
+    notice.setAttribute('role', 'status');
+    notice.style.cssText = 'font-family:system-ui,-apple-system,sans-serif;color:#475569;padding:32px;margin:0;';
+    notice.textContent = '正在加载文件预览，请稍候…';
+    popup.document.body.replaceChildren(notice);
+  } catch {
+    // Popup document may be inaccessible; caller still navigates when ready.
+  }
 }
 
 function showPreviewPending(popup: Window | null): void {

@@ -13,14 +13,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class ConfiguredResumableUploadContentSafetyScanner implements ResumableUploadContentSafetyScanner {
 
+    private static final int DRAIN_BUFFER_BYTES = 64 * 1024;
+
+    private final boolean clamAvEnabled;
     private final String scannerMode;
     private final FieldContentSafetyScanner clamAv;
 
     public ConfiguredResumableUploadContentSafetyScanner(FieldUploadScannerProperties properties) {
+        FieldUploadScannerProperties.ClamAv configuration = properties.getClamav();
+        clamAvEnabled = configuration.isEnabled();
         scannerMode = properties.getScannerMode() == null
             ? ""
             : properties.getScannerMode().trim().toUpperCase(Locale.ROOT);
-        FieldUploadScannerProperties.ClamAv configuration = properties.getClamav();
         clamAv = new ClamAvFieldContentSafetyScanner(
             configuration.getHost(),
             configuration.getPort(),
@@ -30,7 +34,19 @@ public class ConfiguredResumableUploadContentSafetyScanner implements ResumableU
     }
 
     @Override
+    public boolean isScanBypassed() {
+        return !clamAvEnabled;
+    }
+
+    @Override
     public ScanResult scan(InputStream input, String fileName, String contentType, long sizeBytes) throws IOException {
+        if (!clamAvEnabled) {
+            byte[] buffer = new byte[DRAIN_BUFFER_BYTES];
+            while (input.read(buffer) != -1) {
+                // Drain fully so DigestInputStream callers still verify exact EOF and SHA-256.
+            }
+            return ScanResult.safe();
+        }
         if (!"CLAMAV".equals(scannerMode)) {
             return ScanResult.unavailable("上传恶意内容检查尚未配置为 ClamAV");
         }

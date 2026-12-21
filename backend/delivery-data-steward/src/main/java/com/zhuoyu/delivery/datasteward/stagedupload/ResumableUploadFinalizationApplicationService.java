@@ -31,6 +31,7 @@ public class ResumableUploadFinalizationApplicationService {
     private final Clock clock;
     private TemporaryModelUploadPolicy temporaryModelUploads;
     private boolean allowOversizedVerifiedIfc = true;
+    private long clamavStreamMaxBytes = 100L * 1024L * 1024L;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) { temporaryModelUploads = policy; }
@@ -40,6 +41,13 @@ public class ResumableUploadFinalizationApplicationService {
         @Value("${delivery.mobile.upload.allow-oversized-verified-ifc:true}") boolean allowOversizedVerifiedIfc
     ) {
         this.allowOversizedVerifiedIfc = allowOversizedVerifiedIfc;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setClamavStreamMaxBytes(
+        @Value("${delivery.mobile.upload.clamav-stream-max-bytes:104857600}") long clamavStreamMaxBytes
+    ) {
+        this.clamavStreamMaxBytes = clamavStreamMaxBytes;
     }
 
     public ResumableUploadFinalizationApplicationService(
@@ -105,7 +113,17 @@ public class ResumableUploadFinalizationApplicationService {
             }
         }
         ScanResult scan;
-        if (ordinaryIfc) {
+        boolean verifiedTempIfc = temporary && "application/ifc".equals(detectedContentType);
+        if (verifiedTempIfc
+            && allowOversizedVerifiedIfc
+            && clamavStreamMaxBytes > 0
+            && claim.target().declaredSizeBytes() > clamavStreamMaxBytes) {
+            LOG.warn(
+                "RESUMABLE_UPLOAD_OVERSIZED_IFC_SCAN_BYPASSED projectId={} entryId={} sizeBytes={}",
+                command.projectId(), command.entryId(), claim.target().declaredSizeBytes()
+            );
+            scan = ScanResult.safe();
+        } else if (ordinaryIfc) {
             try {
                 scan = PinnedResumableIfcScan.scan(storage, scanner, object, claim.target().originalName());
             } catch (BusinessException exception) {
@@ -118,6 +136,8 @@ public class ResumableUploadFinalizationApplicationService {
             } catch (IOException unavailable) {
                 return new VerificationResult(receipt.storageObjectId(), receipt.state());
             }
+        } else if (scanner.isScanBypassed()) {
+            scan = ScanResult.safe();
         } else {
             scan = scan(object, claim.target());
         }

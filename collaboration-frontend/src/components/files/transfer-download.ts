@@ -83,8 +83,10 @@ export function handoffFileDownload(url: string): void {
   const link = document.createElement('a');
   link.href = url;
   link.download = '';
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
+  if (!url.startsWith('/')) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
   link.hidden = true;
   document.body.append(link);
   try { link.click(); } finally { link.remove(); }

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 @Component
 public final class ConfiguredFieldContentSafetyScanner implements FieldContentSafetyScanner {
 
+    private final boolean clamAvEnabled;
     private final String mode;
     private final FieldContentSafetyScanner structuralScanner;
     private final FieldContentSafetyScanner clamAvScanner;
@@ -18,13 +19,16 @@ public final class ConfiguredFieldContentSafetyScanner implements FieldContentSa
         FieldUploadScannerProperties properties,
         Environment environment
     ) {
+        FieldUploadScannerProperties.ClamAv clamAv = properties.getClamav();
+        clamAvEnabled = clamAv.isEnabled();
         mode = properties.getScannerMode() == null
             ? "STRUCTURAL"
             : properties.getScannerMode().trim().toUpperCase(Locale.ROOT);
         boolean releaseProfile = environment.acceptsProfiles(
             Profiles.of("miniapp-preprod", "preprod", "preproduction", "prod", "production")
         );
-        if ((properties.isRequireExternalScanner() || (releaseProfile && properties.isEnabled()))
+        if (clamAvEnabled
+            && (properties.isRequireExternalScanner() || (releaseProfile && properties.isEnabled()))
             && !"CLAMAV".equals(mode)) {
             throw new IllegalStateException(
                 "Enabled release uploads require delivery.mobile.upload.scanner-mode=CLAMAV"
@@ -36,7 +40,6 @@ public final class ConfiguredFieldContentSafetyScanner implements FieldContentSa
             new StreamingSignatureSafetyScanner(),
             properties.getTemporaryDirectory()
         );
-        FieldUploadScannerProperties.ClamAv clamAv = properties.getClamav();
         FieldContentSafetyScanner externalScanner = new ClamAvFieldContentSafetyScanner(
             clamAv.getHost(),
             clamAv.getPort(),
@@ -55,7 +58,8 @@ public final class ConfiguredFieldContentSafetyScanner implements FieldContentSa
         throws IOException {
         return switch (mode) {
             case "STRUCTURAL" -> structuralScanner.scan(input, fileName, contentType, sizeBytes);
-            case "CLAMAV" -> clamAvScanner.scan(input, fileName, contentType, sizeBytes);
+            case "CLAMAV" -> (clamAvEnabled ? clamAvScanner : structuralScanner)
+                .scan(input, fileName, contentType, sizeBytes);
             default -> ScanResult.unavailable("未配置可信的上传安全检查模式");
         };
     }

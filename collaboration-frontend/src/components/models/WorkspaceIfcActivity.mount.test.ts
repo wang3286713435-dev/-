@@ -366,3 +366,104 @@ test('unified top-bar queue combines local transfers & ZIP tasks with server tas
   (downloadZipBtn.props.onClick as () => void)();
   assert.deepEqual(downloadZipCalls, ['zip-1']);
 });
+
+test('displays error message when cancelUploadSession rejects instead of failing silently', async (t) => {
+  const icon = { default: { render: () => null } };
+  const menus = sfc('../files/FileActivityMenus.vue', {
+    './FileManagerIcon.vue': icon,
+    '@/lib/apple-motion': appleMotion
+  });
+  const center = sfc('../files/transfer-ui/TransferCenter.vue', {
+    '../FileManagerIcon.vue': icon,
+    '../file-list': sizes,
+    './transfer-center-presentation': transferPresentation
+  });
+  const workspaceSession = vue.ref({
+    projectId: 844,
+    projectName: '测试项目',
+    roleCode: 'PROJECT_OWNER',
+    roleName: '项目负责人',
+    targetPath: '/p/844/files',
+    expiresAt: '2099-01-01T00:00:00Z'
+  });
+  const transferScope = {
+    authority: { workspaceSession },
+    transfers: vue.shallowRef({
+      uploads: { activeSessionId: null, items: [], retry: () => {}, reconfirm: () => true, discard: () => {}, resolveConflict: () => {}, cancel: async () => true },
+      downloads: { rows: [] },
+      longTasks: { tasks: [], busyTaskId: null, errorMessage: null, add: () => {}, refresh: async () => {}, cancel: async () => {}, downloadZip: async () => {} },
+      cancelUploadSession: async () => { throw new Error('上传会话正在完成文件，暂不能取消'); }
+    }),
+    directoryBinding: vue.shallowRef(null)
+  };
+  const component = sfc('./WorkspaceIfcActivity.vue', {
+    '@/api/ifc-activity': activity,
+    '@/components/files/FileActivityMenus.vue': { default: menus },
+    '@/components/files/project-transfer-scope': { useProjectTransfers: () => transferScope },
+    '@/components/files/transfer-ui/TransferCenter.vue': { default: center },
+    '@/components/files/transfer-ui/transfer-center-presentation': transferPresentation,
+    '@/lib/apple-motion': appleMotion,
+    '@/lib/collaboration-auth-epoch': auth,
+    '@/lib/project-roles': roles,
+    '@/stores/useProjectWorkspaceLifecycleStore': { projectWorkspaceLifecycleStore: lifecycle },
+    './ifc-activity-feed': feed
+  });
+
+  const root = new Element('root');
+  const globals = new Map<string, PropertyDescriptor | undefined>();
+  function install(name: string, value: unknown) {
+    globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
+  let app: vue.App<Element> | undefined;
+  let generation = 0;
+  t.after(() => {
+    app?.unmount();
+    lifecycle.release(generation);
+    auth.advanceCollaborationAuthEpoch();
+    for (const [name, prior] of globals) {
+      if (prior) Object.defineProperty(globalThis, name, prior);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  install('Node', Element);
+  install('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+  install('window', win);
+  install('fetch', (async (input: string) => {
+    if (String(input).includes('bim-lw/activity')) {
+      return Response.json({
+        code: 'OK',
+        message: '',
+        data: {
+          projectId: '844',
+          items: [
+            { id: 'fup_sess-err-1:1', status: 'RUNNING', title: 'err.ifc（文件校验中）', message: '校验中', updatedAt: '2026-12-21T03:00:00Z', progressPercent: 99 }
+          ]
+        }
+      });
+    }
+    throw new Error('Unexpected fetch: ' + input);
+  }) as typeof fetch);
+
+  generation = lifecycle.begin();
+  const permissions = ['FILE:VIEW:PROJECT', 'BIM:VIEW:PROJECT'];
+  lifecycle.publish(generation, workspaceSession.value, { ...workspaceSession.value, permissions });
+  app = renderer.createApp(component, { projectId: 844, permissions });
+  app.mount(root);
+  await setImmediate();
+  await vue.nextTick();
+
+  const queueButton = root.nodes().find((n) => n.tag === 'button' && n.content.startsWith('队列'));
+  assert.ok(queueButton);
+  (queueButton.props.onClick as () => void)();
+  await vue.nextTick();
+
+  const cancelUploadBtn = root.nodes().find((n) => n.tag === 'button' && n.content.trim() === '取消上传');
+  assert.ok(cancelUploadBtn);
+  (cancelUploadBtn.props.onClick as () => void)();
+  await setImmediate();
+  await vue.nextTick();
+
+  assert.match(root.content, /上传会话正在完成文件，暂不能取消/);
+});
