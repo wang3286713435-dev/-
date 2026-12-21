@@ -14,6 +14,7 @@ class ConfiguredFieldContentSafetyScannerTest {
         FieldUploadScannerProperties properties = new FieldUploadScannerProperties();
         properties.setEnabled(true);
         properties.setScannerMode("STRUCTURAL");
+        properties.getClamav().setEnabled(true);
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles("preprod");
 
@@ -27,6 +28,7 @@ class ConfiguredFieldContentSafetyScannerTest {
         FieldUploadScannerProperties properties = new FieldUploadScannerProperties();
         properties.setEnabled(true);
         properties.setScannerMode("STRUCTURAL");
+        properties.getClamav().setEnabled(true);
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles("miniapp-preprod");
 
@@ -44,6 +46,31 @@ class ConfiguredFieldContentSafetyScannerTest {
         properties.setScannerMode("STRUCTURAL");
         ConfiguredFieldContentSafetyScanner scanner =
             new ConfiguredFieldContentSafetyScanner(properties, new MockEnvironment());
+
+        FieldContentSafetyScanner.ScanResult result = scanner.scan(
+            new ByteArrayInputStream(disguised),
+            "disguised.jpg",
+            "image/jpeg",
+            (long) disguised.length
+        );
+
+        assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.REJECTED);
+        assertThat(result.code()).isEqualTo("FIELD_UPLOAD_FILE_STRUCTURE_INVALID");
+    }
+
+    @Test
+    void productionUploadsStartAndUseLocalStructuralScanWhenClamAvIsDisabledByDefault() throws Exception {
+        byte[] disguised = new byte[]{
+            (byte) 0xff, (byte) 0xd8, (byte) 0xff, 'n', 'o', 't', '-', 'j', 'p', 'e', 'g'
+        };
+        FieldUploadScannerProperties properties = new FieldUploadScannerProperties();
+        properties.setEnabled(true);
+        properties.setScannerMode("CLAMAV");
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("production");
+
+        ConfiguredFieldContentSafetyScanner scanner =
+            new ConfiguredFieldContentSafetyScanner(properties, environment);
 
         FieldContentSafetyScanner.ScanResult result = scanner.scan(
             new ByteArrayInputStream(disguised),

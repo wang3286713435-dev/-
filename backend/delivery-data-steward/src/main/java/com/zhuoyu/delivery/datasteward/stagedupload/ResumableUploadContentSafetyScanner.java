@@ -6,5 +6,9 @@ import java.io.InputStream;
 
 public interface ResumableUploadContentSafetyScanner {
 
+    default boolean isScanBypassed() {
+        return false;
+    }
+
     ScanResult scan(InputStream input, String fileName, String contentType, long sizeBytes) throws IOException;
 }

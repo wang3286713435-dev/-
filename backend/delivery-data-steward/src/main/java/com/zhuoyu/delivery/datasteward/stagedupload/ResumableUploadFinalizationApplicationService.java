@@ -136,6 +136,8 @@ public class ResumableUploadFinalizationApplicationService {
             } catch (IOException unavailable) {
                 return new VerificationResult(receipt.storageObjectId(), receipt.state());
             }
+        } else if (scanner.isScanBypassed()) {
+            scan = ScanResult.safe();
         } else {
             scan = scan(object, claim.target());
         }

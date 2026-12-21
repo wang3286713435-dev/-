@@ -136,6 +136,7 @@ delivery:
       scanner-mode: ${DELIVERY_MOBILE_UPLOAD_SCANNER_MODE:STRUCTURAL}
       require-external-scanner: ${DELIVERY_MOBILE_UPLOAD_REQUIRE_EXTERNAL_SCANNER:false}
       clamav:
+        enabled: ${DELIVERY_CLAMAV_ENABLED:false}
         host: ${DELIVERY_CLAMAV_HOST:127.0.0.1}
         port: ${DELIVERY_CLAMAV_PORT:3310}
         connect-timeout-millis: ${DELIVERY_CLAMAV_CONNECT_TIMEOUT_MILLIS:5000}

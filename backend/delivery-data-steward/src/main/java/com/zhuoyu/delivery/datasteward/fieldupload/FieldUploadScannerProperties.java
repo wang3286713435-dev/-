@@ -59,10 +59,19 @@ public class FieldUploadScannerProperties {
 
     public static class ClamAv {
 
+        private boolean enabled;
         private String host = "127.0.0.1";
         private int port = 3310;
         private int connectTimeoutMillis = 5_000;
         private int readTimeoutMillis = 120_000;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
 
         public String getHost() {
             return host;

@@ -287,6 +287,33 @@ class ResumableUploadFinalizationApplicationServiceTest {
         verify(repository).markScanPassed(any(), eq(704L), eq(Instant.parse("2026-08-09T12:00:00Z")), eq("application/ifc"));
     }
 
+    @Test
+    void skipsRedundantMinioReadAndClamAvWhenScannerIsBypassed() throws Exception {
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(claim());
+        when(storage.composeResumableUploadObject(any(), eq("document.pdf"), eq("application/pdf"),
+            eq(11L), eq(CHECKSUM))).thenReturn(object());
+        when(repository.recordComposedObject(any(), any(), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn(new ResumableUploadSessionRepository.ComposedObjectReceipt(705L, "SCANNING"));
+        when(scanner.isScanBypassed()).thenReturn(true);
+        when(repository.markScanPassed(any(), eq(705L), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn("COMMITTING");
+        when(commits.commit(any())).thenReturn(new ResumableUploadLedgerCommitService.CommitResult(
+            93L, 413L, 213L, "AVAILABLE"
+        ));
+
+        var response = service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ));
+
+        assertThat(response.storageObjectId()).isEqualTo(705L);
+        assertThat(response.state()).isEqualTo("AVAILABLE");
+        verify(storage, never()).openResumableUploadObject(any());
+        verify(scanner, never()).scan(any(), any(), any(), any(Long.class));
+        verify(repository).markScanPassed(any(), eq(705L), eq(Instant.parse("2026-08-09T12:00:00Z")));
+    }
+
     private static AccessibleProject project() {
         return new AccessibleProject(503L, "P-503", "测试项目", "OTHER", "ACTIVE", null,
             "PROJECT_MEMBER", "项目成员");
