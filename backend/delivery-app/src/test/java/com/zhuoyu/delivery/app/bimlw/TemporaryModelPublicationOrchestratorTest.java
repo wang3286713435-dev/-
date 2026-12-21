@@ -93,8 +93,9 @@ class TemporaryModelPublicationOrchestratorTest {
             CREATE TABLE data_project_storage_workspaces (
                 project_id BIGINT NOT NULL,
                 namespace_key VARCHAR(64) NOT NULL,
-                identity_mode VARCHAR(32) NOT NULL,
-                deleted TINYINT(1) NOT NULL DEFAULT 0
+                storage_mode VARCHAR(32) NOT NULL,
+                deleted TINYINT(1) NOT NULL DEFAULT 0,
+                delete_token BIGINT NOT NULL DEFAULT 0
             )
             """);
         jdbc.getJdbcTemplate().execute("""
@@ -122,7 +123,7 @@ class TemporaryModelPublicationOrchestratorTest {
         );
         jdbc.getJdbcTemplate().execute("INSERT INTO data_file_revisions VALUES (2001, 505, 1001, 'v2')");
         jdbc.getJdbcTemplate().execute("INSERT INTO data_project_storage_workspaces VALUES (505, '"
-            + "a".repeat(32) + "', 'CANONICAL', 0)");
+            + "a".repeat(32) + "', 'OBJECT_PRIMARY', 0, 0)");
 
         properties = new TemporaryModelPublicationProperties();
         properties.setExpectedViewerBuildId(BUILD_ID);

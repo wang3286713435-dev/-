@@ -722,19 +722,36 @@ public class TemporaryModelPublicationOrchestrator {
             )).stream().findFirst().orElse(new SourceMetadata("IFC 模型", "第 1 版"));
     }
 
-    private String opaqueFileHandle(long projectId, long internalFileId) {
+    private record WorkspaceIdentity(
+        String namespaceKey,
+        com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode mode
+    ) {
+    }
+
+    private Optional<WorkspaceIdentity> loadWorkspaceIdentity(long projectId) {
         var workspace = jdbc.queryForList("""
-            SELECT namespace_key, identity_mode
+            SELECT namespace_key, storage_mode
             FROM data_project_storage_workspaces
-            WHERE project_id = :projectId AND deleted = 0
+            WHERE project_id = :projectId AND deleted = 0 AND delete_token = 0
             LIMIT 1
             """, new MapSqlParameterSource("projectId", projectId));
         if (workspace.isEmpty()) {
+            return Optional.empty();
+        }
+        String namespace = Objects.toString(workspace.getFirst().get("namespace_key"), "");
+        String storageMode = Objects.toString(workspace.getFirst().get("storage_mode"), "");
+        var mode = "OBJECT_PRIMARY".equalsIgnoreCase(storageMode)
+            ? com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode.CANONICAL
+            : com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode.LEGACY_HYBRID;
+        return Optional.of(new WorkspaceIdentity(namespace, mode));
+    }
+
+    private String opaqueFileHandle(long projectId, long internalFileId) {
+        var workspace = loadWorkspaceIdentity(projectId);
+        if (workspace.isEmpty()) {
             return Long.toString(internalFileId);
         }
-        var mode = com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode.valueOf(
-            Objects.toString(workspace.getFirst().get("identity_mode"), "HYBRID")
-        );
+        var mode = workspace.get().mode();
         return jdbc.queryForList("SELECT asset_uuid FROM data_file_resources WHERE id = :id LIMIT 1",
             new MapSqlParameterSource("id", internalFileId), String.class)
             .stream().findFirst()
@@ -743,20 +760,11 @@ public class TemporaryModelPublicationOrchestrator {
     }
 
     private String opaqueRevisionHandle(long projectId, long internalRevisionId) {
-        var workspace = jdbc.queryForList("""
-            SELECT namespace_key, identity_mode
-            FROM data_project_storage_workspaces
-            WHERE project_id = :projectId AND deleted = 0
-            LIMIT 1
-            """, new MapSqlParameterSource("projectId", projectId));
+        var workspace = loadWorkspaceIdentity(projectId);
         if (workspace.isEmpty()) {
             return Long.toString(internalRevisionId);
         }
-        String ns = Objects.toString(workspace.getFirst().get("namespace_key"), "");
-        var mode = com.zhuoyu.delivery.shared.contract.file.FileDirectoryIdentityMode.valueOf(
-            Objects.toString(workspace.getFirst().get("identity_mode"), "HYBRID")
-        );
-        return fileCodec.revisionHandle(ns, internalRevisionId, mode);
+        return fileCodec.revisionHandle(workspace.get().namespaceKey(), internalRevisionId, workspace.get().mode());
     }
 
     private void requireTemporaryProject(long projectId) {

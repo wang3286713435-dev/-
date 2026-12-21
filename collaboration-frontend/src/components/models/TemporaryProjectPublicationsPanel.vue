@@ -216,7 +216,6 @@ import {
   cosRetentionLabel,
   qrDownloadFileName,
   resolveSafePublicViewerUrl,
-  rewritePreviewUrlForIntranet,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
 import { renderQrDataUrl, renderQrSvg } from '@/lib/qr-code';
@@ -334,8 +333,7 @@ function formatDateTime(iso: string): string {
 }
 
 function resolveViewerUrl(rawUrl: string | null | undefined): ReturnType<typeof resolveSafePublicViewerUrl> {
-  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-  return resolveSafePublicViewerUrl(rewritePreviewUrlForIntranet(rawUrl, origin));
+  return resolveSafePublicViewerUrl(rawUrl);
 }
 
 function openViewer(item: TemporaryPublicationItem): void {
