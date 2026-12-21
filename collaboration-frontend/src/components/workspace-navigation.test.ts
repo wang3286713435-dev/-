@@ -24,13 +24,29 @@ test('workspace navigation registry exposes flat core collaboration items withou
   );
 });
 
-test('workspace navigation filters every item by exact permission and removes empty groups', () => {
+test('workspace navigation filters every item by exact permission, hides chat by default, and removes empty groups', () => {
   assert.deepEqual(
     visibleWorkspaceNavigation([
       'FILE:VIEW:PROJECT',
       'TEAM:VIEW:PROJECT',
       'CHAT:VIEW:PROJECT'
     ]).map((group) => ({
+      label: group.label,
+      items: group.items.map((item) => item.name)
+    })),
+    [
+      {
+        label: '项目工作区',
+        items: ['project-files', 'project-team']
+      }
+    ]
+  );
+  assert.deepEqual(
+    visibleWorkspaceNavigation([
+      'FILE:VIEW:PROJECT',
+      'TEAM:VIEW:PROJECT',
+      'CHAT:VIEW:PROJECT'
+    ], false, true).map((group) => ({
       label: group.label,
       items: group.items.map((item) => item.name)
     })),

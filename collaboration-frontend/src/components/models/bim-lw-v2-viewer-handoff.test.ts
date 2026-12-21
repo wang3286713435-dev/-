@@ -126,6 +126,7 @@ function mountViewer(t: TestContext, connect: (handoff: Handoff) => Promise<Conn
     '@/api/collaboration': { friendlyCollaborationError: (error: Error) => error.message },
     '@/api/project-single-viewer-bootstrap': singleViewerBootstrap,
     '@/api/bim-lw-viewer-reference': viewerReferences,
+    '@/api/office-upload': { isLocalIntranetOrigin: () => false },
     './viewer-launch-recovery': { exchangeViewerLaunchWithSingleRecovery },
     './project-overlay-receiver': viewerReceiver,
     '@/lib/employee-viewer-release': { readReleasedEmployeeViewer: (project: number) => bindEmployeeViewerRelease(

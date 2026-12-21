@@ -102,9 +102,35 @@ public class BimLwViewerVersionVerifier {
         }
         if ("http".equalsIgnoreCase(uri.getScheme())) {
             String host = uri.getHost();
-            return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host);
+            return "localhost".equalsIgnoreCase(host)
+                || "127.0.0.1".equals(host)
+                || isPrivateIpv4(host);
         }
         return false;
+    }
+
+    private static boolean isPrivateIpv4(String host) {
+        if (host == null) {
+            return false;
+        }
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) {
+            return false;
+        }
+        int[] octets = new int[4];
+        for (int i = 0; i < 4; i++) {
+            try {
+                octets[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+            if (octets[i] < 0 || octets[i] > 255) {
+                return false;
+            }
+        }
+        return octets[0] == 10
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31);
     }
 
     private static HttpProbe defaultProbe() {

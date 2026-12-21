@@ -216,6 +216,7 @@ import {
   cosRetentionLabel,
   qrDownloadFileName,
   resolveSafePublicViewerUrl,
+  rewritePreviewUrlForIntranet,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
 import { renderQrDataUrl, renderQrSvg } from '@/lib/qr-code';
@@ -332,8 +333,13 @@ function formatDateTime(iso: string): string {
   });
 }
 
+function resolveViewerUrl(rawUrl: string | null | undefined): ReturnType<typeof resolveSafePublicViewerUrl> {
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  return resolveSafePublicViewerUrl(rewritePreviewUrlForIntranet(rawUrl, origin));
+}
+
 function openViewer(item: TemporaryPublicationItem): void {
-  const resolved = resolveSafePublicViewerUrl(item.viewerUrl);
+  const resolved = resolveViewerUrl(item.viewerUrl);
   if (!resolved.ok) {
     errorMessage.value = resolved.message;
     return;
@@ -343,7 +349,7 @@ function openViewer(item: TemporaryPublicationItem): void {
 }
 
 async function copyLink(item: TemporaryPublicationItem): Promise<void> {
-  const resolved = resolveSafePublicViewerUrl(item.viewerUrl);
+  const resolved = resolveViewerUrl(item.viewerUrl);
   if (!resolved.ok) {
     errorMessage.value = resolved.message;
     return;
@@ -391,7 +397,8 @@ function toggleQr(publicationId: string): void {
 }
 
 function qrDataUrl(url: string): string {
-  return renderQrDataUrl(url, { sizePx: 220 });
+  const resolved = resolveViewerUrl(url);
+  return renderQrDataUrl(resolved.ok ? resolved.url : url, { sizePx: 220 });
 }
 
 function triggerBlobDownload(blob: Blob, fileName: string): void {
@@ -406,7 +413,7 @@ function triggerBlobDownload(blob: Blob, fileName: string): void {
 }
 
 function downloadSvg(item: TemporaryPublicationItem): void {
-  const resolved = resolveSafePublicViewerUrl(item.viewerUrl);
+  const resolved = resolveViewerUrl(item.viewerUrl);
   if (!resolved.ok) {
     errorMessage.value = resolved.message;
     return;
@@ -416,7 +423,7 @@ function downloadSvg(item: TemporaryPublicationItem): void {
 }
 
 function downloadPng(item: TemporaryPublicationItem): void {
-  const resolved = resolveSafePublicViewerUrl(item.viewerUrl);
+  const resolved = resolveViewerUrl(item.viewerUrl);
   if (!resolved.ok) {
     errorMessage.value = resolved.message;
     return;

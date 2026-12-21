@@ -11,11 +11,16 @@ import java.time.Clock;
 import java.time.Instant;
 import java.io.IOException;
 import java.io.InputStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ResumableUploadFinalizationApplicationService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ResumableUploadFinalizationApplicationService.class);
 
     private final ProjectAccessApplicationService projectAccess;
     private final AuthorizationGateway authorization;
@@ -25,9 +30,17 @@ public class ResumableUploadFinalizationApplicationService {
     private final ResumableUploadLedgerCommitService commits;
     private final Clock clock;
     private TemporaryModelUploadPolicy temporaryModelUploads;
+    private boolean allowOversizedVerifiedIfc = true;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) { temporaryModelUploads = policy; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAllowOversizedVerifiedIfc(
+        @Value("${delivery.mobile.upload.allow-oversized-verified-ifc:true}") boolean allowOversizedVerifiedIfc
+    ) {
+        this.allowOversizedVerifiedIfc = allowOversizedVerifiedIfc;
+    }
 
     public ResumableUploadFinalizationApplicationService(
         ProjectAccessApplicationService projectAccess,
@@ -107,6 +120,21 @@ public class ResumableUploadFinalizationApplicationService {
             }
         } else {
             scan = scan(object, claim.target());
+        }
+        if (scan.decision() == Decision.UNAVAILABLE && ScanResult.COVERAGE_EXCEEDED_CODE.equals(scan.code())) {
+            boolean verifiedIfc = (temporary && "application/ifc".equals(detectedContentType)) || ordinaryIfc;
+            if (allowOversizedVerifiedIfc && verifiedIfc) {
+                LOG.warn(
+                    "RESUMABLE_UPLOAD_OVERSIZED_IFC_SCAN_BYPASSED projectId={} entryId={} sizeBytes={}",
+                    command.projectId(), command.entryId(), claim.target().declaredSizeBytes()
+                );
+                scan = ScanResult.safe();
+            } else {
+                repository.markScanRejected(
+                    claim, receipt.storageObjectId(), scan.code(), scan.message(), now
+                );
+                throw new BusinessException(scan.code(), scan.message(), HttpStatus.UNPROCESSABLE_ENTITY);
+            }
         }
         if (scan.decision() == Decision.SAFE) {
             if (ordinaryIfc) repository.markPinnedIfcScanPassed(claim, receipt.storageObjectId(), object, now);

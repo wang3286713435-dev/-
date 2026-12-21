@@ -53,6 +53,7 @@ type UploadControllerOptions = {
   createIdempotencyKey?: () => string;
   wait?: (milliseconds: number) => Promise<void>;
   concurrency?: number;
+  partConcurrency?: number;
   now?: () => number;
   isScopeCurrent?: () => boolean;
   requireExactPreparedBinding?: boolean;
@@ -92,6 +93,7 @@ export class UnifiedFileUploadController {
   private readonly createIdempotencyKey: () => string;
   private readonly wait: (milliseconds: number) => Promise<void>;
   private readonly concurrency: number;
+  private readonly partConcurrency: number | undefined;
   private readonly now: () => number;
   private readonly isScopeCurrent: () => boolean;
   private readonly requireExactPreparedBinding: boolean;
@@ -106,6 +108,9 @@ export class UnifiedFileUploadController {
       window.setTimeout(resolve, milliseconds);
     }));
     this.concurrency = Math.max(1, Math.min(options.concurrency ?? 3, 3));
+    this.partConcurrency = options.partConcurrency === undefined
+      ? undefined
+      : Math.max(1, Math.min(options.partConcurrency, 4));
     this.now = options.now ?? Date.now;
     this.isScopeCurrent = options.isScopeCurrent ?? (() => true);
     this.requireExactPreparedBinding = options.requireExactPreparedBinding ?? false;
@@ -505,46 +510,124 @@ export class UnifiedFileUploadController {
     const task = this.taskForEntry(entry.entryOrdinal);
     if (!task) throw new Error('上传会话与本地文件不一致');
     const received = new Set(entry.receivedPartNumbers);
-    let uploadedBytes = [...received].reduce((sum, partNumber) => {
+    const partSize = (partNumber: number) => {
       const start = (partNumber - 1) * entry.chunkSizeBytes;
-      return sum + Math.max(0, Math.min(entry.chunkSizeBytes, task.file.size - start));
-    }, 0);
+      return Math.max(0, Math.min(entry.chunkSizeBytes, task.file.size - start));
+    };
+    let uploadedBytes = [...received].reduce((sum, partNumber) => sum + partSize(partNumber), 0);
+    let maxSentBytes = uploadedBytes;
+    const inFlightSent = new Map<number, number>();
+    const updateTransferProgress = () => {
+      const currentSent = uploadedBytes + [...inFlightSent.values()].reduce((sum, bytes) => sum + bytes, 0);
+      maxSentBytes = Math.max(maxSentBytes, Math.min(task.file.size, currentSent));
+      this.patchTask(task.key, {
+        progress: percent(maxSentBytes, task.file.size),
+        sentBytes: maxSentBytes,
+        confirmedBytes: Math.min(task.file.size, uploadedBytes)
+      });
+    };
     this.patchTask(task.key, {
       state: 'UPLOADING',
       progress: percent(uploadedBytes, task.file.size),
       sentBytes: uploadedBytes,
       confirmedBytes: uploadedBytes
     });
+    const missingParts: number[] = [];
     for (let partNumber = 1; partNumber <= entry.partCount; partNumber += 1) {
-      if (!this.isCurrent(generation) || signal?.aborted) return;
-      if (received.has(partNumber)) continue;
-      const start = (partNumber - 1) * entry.chunkSizeBytes;
-      const body = task.file.slice(start, Math.min(task.file.size, start + entry.chunkSizeBytes));
-      const checksum = await this.hashBlob(body);
-      if (!this.isCurrent(generation) || signal?.aborted) return;
-      const acknowledgedBeforePart = uploadedBytes;
-      let receivingProgress = true;
-      const requireOfficeRoute = Boolean(
-        this.modelGrant
-        && this.modelGrant.projectId === this.workspace?.projectId
-        && modelExtension(task.file) === 'IFC'
-      );
+      if (!received.has(partNumber)) missingParts.push(partNumber);
+    }
+    const effectivePartConcurrency = this.partConcurrency !== undefined
+      ? Math.min(this.partConcurrency, missingParts.length)
+      : (entry.chunkSizeBytes >= 1024 * 1024 ? Math.min(3, missingParts.length) : 1);
+    const requireOfficeRoute = Boolean(
+      this.modelGrant
+      && this.modelGrant.projectId === this.workspace?.projectId
+      && modelExtension(task.file) === 'IFC'
+    );
+    if (effectivePartConcurrency > 1) {
+      const entryAbort = new AbortController();
+      const onParentAbort = () => entryAbort.abort(signal?.reason);
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      let nextPart = 0;
+      let firstError: unknown;
+      let failed = false;
       try {
-        await this.port.uploadPart(
-          this.workspace!, sessionId, entry.entryOrdinal, partNumber, body, checksum, task.file.type || null, signal,
-          (bytesSentForAttempt) => {
-            if (!receivingProgress || !this.isCurrent(generation) || signal?.aborted || !Number.isFinite(bytesSentForAttempt)) return;
-            const sentBytes = acknowledgedBeforePart + Math.max(0, Math.min(body.size, bytesSentForAttempt));
-            this.patchTask(task.key, { sentBytes, progress: percent(sentBytes, task.file.size) });
-          },
-          ...(requireOfficeRoute ? [{ requireOfficeRoute: true }] : [])
-        );
+        await Promise.all(Array.from({ length: effectivePartConcurrency }, async () => {
+          while (!failed && this.isCurrent(generation) && !entryAbort.signal.aborted) {
+            const partNumber = missingParts[nextPart++];
+            if (partNumber === undefined) return;
+            const start = (partNumber - 1) * entry.chunkSizeBytes;
+            const body = task.file.slice(start, Math.min(task.file.size, start + entry.chunkSizeBytes));
+            let checksum: string;
+            try {
+              checksum = await this.hashBlob(body);
+            } catch (error) {
+              if (!failed) { failed = true; firstError = error; entryAbort.abort(error); }
+              return;
+            }
+            if (failed || !this.isCurrent(generation) || entryAbort.signal.aborted) return;
+            let receivingProgress = true;
+            inFlightSent.set(partNumber, 0);
+            try {
+              await this.port.uploadPart(
+                this.workspace!, sessionId, entry.entryOrdinal, partNumber, body, checksum, task.file.type || null,
+                entryAbort.signal,
+                (bytesSentForAttempt) => {
+                  if (!receivingProgress || failed || !this.isCurrent(generation) || entryAbort.signal.aborted
+                    || !Number.isFinite(bytesSentForAttempt)) return;
+                  inFlightSent.set(partNumber, Math.max(0, Math.min(body.size, bytesSentForAttempt)));
+                  updateTransferProgress();
+                },
+                ...(requireOfficeRoute ? [{ requireOfficeRoute: true }] : [])
+              );
+              inFlightSent.delete(partNumber);
+              if (!failed && this.isCurrent(generation) && !entryAbort.signal.aborted) {
+                uploadedBytes += body.size;
+                updateTransferProgress();
+              }
+            } catch (error) {
+              inFlightSent.delete(partNumber);
+              if (!failed && !signal?.aborted) {
+                failed = true;
+                firstError = error;
+                entryAbort.abort(error);
+              }
+              return;
+            } finally {
+              receivingProgress = false;
+            }
+          }
+        }));
       } finally {
-        receivingProgress = false;
+        signal?.removeEventListener('abort', onParentAbort);
       }
-      if (!this.isCurrent(generation) || signal?.aborted) return;
-      uploadedBytes += body.size;
-      this.patchTask(task.key, { progress: percent(uploadedBytes, task.file.size), sentBytes: uploadedBytes, confirmedBytes: uploadedBytes });
+      if (failed) throw firstError;
+    } else {
+      for (const partNumber of missingParts) {
+        if (!this.isCurrent(generation) || signal?.aborted) return;
+        const start = (partNumber - 1) * entry.chunkSizeBytes;
+        const body = task.file.slice(start, Math.min(task.file.size, start + entry.chunkSizeBytes));
+        const checksum = await this.hashBlob(body);
+        if (!this.isCurrent(generation) || signal?.aborted) return;
+        const acknowledgedBeforePart = uploadedBytes;
+        let receivingProgress = true;
+        try {
+          await this.port.uploadPart(
+            this.workspace!, sessionId, entry.entryOrdinal, partNumber, body, checksum, task.file.type || null, signal,
+            (bytesSentForAttempt) => {
+              if (!receivingProgress || !this.isCurrent(generation) || signal?.aborted || !Number.isFinite(bytesSentForAttempt)) return;
+              const sentBytes = acknowledgedBeforePart + Math.max(0, Math.min(body.size, bytesSentForAttempt));
+              this.patchTask(task.key, { sentBytes, progress: percent(sentBytes, task.file.size) });
+            },
+            ...(requireOfficeRoute ? [{ requireOfficeRoute: true }] : [])
+          );
+        } finally {
+          receivingProgress = false;
+        }
+        if (!this.isCurrent(generation) || signal?.aborted) return;
+        uploadedBytes += body.size;
+        this.patchTask(task.key, { progress: percent(uploadedBytes, task.file.size), sentBytes: uploadedBytes, confirmedBytes: uploadedBytes });
+      }
     }
     if (!this.isCurrent(generation) || signal?.aborted) return;
     this.patchTask(task.key, { state: 'COMMITTING' });
@@ -648,7 +731,7 @@ export class UnifiedFileUploadController {
       if (this.tasks.every((task) =>
         TERMINAL_STATES.has(task.state) || task.state === 'WAITING_FOR_CONFLICT' || task.state === 'AWAITING_CONFIRMATION'
       )) return;
-      await this.wait(1000);
+      await this.wait(attempt < 10 ? 400 : 1000);
     }
     if (this.isCurrent(generation)) this.markObservationPending();
   }

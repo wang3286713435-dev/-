@@ -108,6 +108,44 @@ test('browser bytes progress reports the in-flight part without counting it as a
   assert.deepEqual([controller.tasks[0]?.sentBytes, controller.tasks[0]?.confirmedBytes], [8, 8]);
 });
 
+test('parallel multi-part uploads aggregate progress across concurrent parts before finalizing', async () => {
+  const uploaded: number[] = [];
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const controller = new UnifiedFileUploadController(uploadPortDouble({
+    prepareUpload: async () => ({
+      ...uploadSession(),
+      entries: [{
+        ...uploadSession().entries[0]!,
+        sizeBytes: 12,
+        chunkSizeBytes: 4,
+        partCount: 3,
+        receivedPartNumbers: []
+      }]
+    }),
+    uploadPart: async (_scope, _session, _ordinal, part, blob, _checksum, _type, _signal, reportProgress) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      reportProgress?.(blob.size);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      uploaded.push(part);
+      inFlight -= 1;
+      return { partNumber: part, receivedBytes: blob.size, idempotent: false, state: 'UPLOADING' };
+    },
+    finalizeUpload: async () => ({
+      ...uploadSession('AVAILABLE').entries[0]!,
+      sizeBytes: 12,
+      chunkSizeBytes: 4,
+      partCount: 3
+    })
+  }), { hashBlob: async () => 'hash', partConcurrency: 3 });
+  await controller.start(workspace, 'ldh_target', 4, [new File(['123456789012'], 'large-doc.pdf')]);
+  assert.ok(peakInFlight >= 2, `expected concurrent parts, got peak ${peakInFlight}`);
+  assert.deepEqual([...uploaded].sort(), [1, 2, 3]);
+  assert.equal(controller.tasks[0]?.state, 'AVAILABLE');
+  assert.equal(controller.tasks[0]?.progress, 100);
+});
+
 test('one rejected item keeps its accepted sibling in flight until it settles', async () => {
   let releaseSecond!: () => void;
   const second = new Promise<void>((resolve) => { releaseSecond = resolve; });

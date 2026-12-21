@@ -53,12 +53,21 @@ export default defineConfig(({ mode }) => {
           configure(proxy) {
             proxy.on('proxyReq', (proxyReq) => {
               proxyReq.setHeader('Origin', collaborationOrigin);
+              const cookie = proxyReq.getHeader('cookie');
+              if (typeof cookie === 'string' && cookie.includes('zhuoyu-bim-preview=')) {
+                proxyReq.setHeader(
+                  'cookie',
+                  cookie.replace(/(^|;\s*)zhuoyu-bim-preview=/g, '$1__Host-zhuoyu-bim-preview=')
+                );
+              }
             });
             proxy.on('proxyRes', (proxyRes) => {
               const setCookie = proxyRes.headers['set-cookie'];
               if (Array.isArray(setCookie)) {
                 proxyRes.headers['set-cookie'] = setCookie.map((cookie) =>
-                  cookie.replace(/;\s*Secure\b/gi, '')
+                  cookie
+                    .replace(/;\s*Secure\b/gi, '')
+                    .replace(/^__Host-zhuoyu-bim-preview=/, 'zhuoyu-bim-preview=')
                 );
               }
             });

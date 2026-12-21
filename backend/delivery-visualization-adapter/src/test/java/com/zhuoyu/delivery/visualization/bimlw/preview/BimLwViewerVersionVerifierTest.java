@@ -98,6 +98,20 @@ class BimLwViewerVersionVerifierTest {
     }
 
     @Test
+    void allowsPrivateLanHttpViewerUrl() {
+        properties.setViewerCheckUrl("http://192.168.1.22:15174/public-bim-viewer.html");
+        var verifier = new BimLwViewerVersionVerifier(
+            properties,
+            (uri, timeout) -> new ProbeResponse(200, null, "<html data-viewer-build=\"viewer-0.4.0-d54dde42b949209d\"></html>"),
+            Clock.fixed(NOW, ZoneOffset.UTC)
+        );
+
+        VerificationResult result = verifier.verify();
+
+        assertThat(result.verified()).isTrue();
+    }
+
+    @Test
     void handlesNetworkIoFailureCleanly() {
         var verifier = new BimLwViewerVersionVerifier(
             properties,
