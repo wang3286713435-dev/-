@@ -56,7 +56,8 @@ public class TemporaryModelPublicationOrchestrator {
     private static final String AUDIT_MODULE = "temp-model-publish";
     private static final Set<ModelPreviewAction> SUBMIT_ACTIONS = Set.of(
         ModelPreviewAction.VIEW_MODEL,
-        ModelPreviewAction.SUBMIT_LIGHTWEIGHT
+        ModelPreviewAction.SUBMIT_LIGHTWEIGHT,
+        ModelPreviewAction.RETRY_LIGHTWEIGHT
     );
 
     private final TemporaryModelUploadPolicy temporaryProjects;
@@ -230,6 +231,12 @@ public class TemporaryModelPublicationOrchestrator {
         FileModelPreviewResult submitted = filePreviewService.open(
             userId, projectId, request.fileId(), SUBMIT_ACTIONS, request.expectedSourceRevisionId()
         );
+        if (submitted.state() == ModelPreviewState.FAILED
+            && submitted.allowedActions().contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
+            submitted = filePreviewService.retry(
+                userId, projectId, request.fileId(), SUBMIT_ACTIONS, request.expectedSourceRevisionId()
+            );
+        }
         if (submitted.state() == ModelPreviewState.FAILED) {
             throw new BusinessException("BIM_LW_PROCESSING_FAILED", "模型轻量化任务失败，请检查模型文件后重试", HttpStatus.CONFLICT);
         }
@@ -380,16 +387,27 @@ public class TemporaryModelPublicationOrchestrator {
         FileModelPreviewResult openResult = filePreviewService.open(
             userId, projectId, opaqueFileId, SUBMIT_ACTIONS, opaqueRevisionId
         );
+        if (openResult.state() == ModelPreviewState.FAILED
+            && openResult.allowedActions().contains(ModelPreviewAction.RETRY_LIGHTWEIGHT)) {
+            openResult = filePreviewService.retry(
+                userId, projectId, opaqueFileId, SUBMIT_ACTIONS, opaqueRevisionId
+            );
+        }
         if (openResult.state() == ModelPreviewState.FAILED) {
             throw new BusinessException("BIM_LW_REPUBLISH_FAILED", "原轻量化任务失败，请在文件管理核对后重新提交", HttpStatus.CONFLICT);
         }
         if (openResult.state() == ModelPreviewState.QUEUE_PAUSED) {
             throw new BusinessException("BIM_LW_QUEUE_PAUSED", "当前轻量化队列暂停中，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE);
         }
+        Long nextJobId = current.bimLwJobId();
+        ResolvedSource refreshed = sources.resolve(projectId, opaqueFileId, true);
+        if (refreshed.kind() == SourceKind.ELIGIBLE && refreshed.internalRevisionId() != null) {
+            nextJobId = jobs.find(refreshed.exactSource()).map(JobSnapshot::jobId).orElse(nextJobId);
+        }
         if (!store.restartForRenewOrRepublish(
             current.id(), current.rowVersion(), PublicationStage.QUEUED,
             "已重新加入本机轻量化队列，等待转换…", expiryDays, nextQr,
-            current.bimLwJobId(), null, null, true
+            nextJobId, null, null, true
         )) {
             throw conflict();
         }
@@ -456,10 +474,21 @@ public class TemporaryModelPublicationOrchestrator {
             );
             return;
         }
-        if ("FINAL_FAILED".equals(probe.jobStatus()) || "CANCELED".equals(probe.jobStatus())) {
-            String message = probe.failureMessage() != null && !probe.failureMessage().isBlank()
-                ? "本机轻量化失败：" + probe.failureMessage()
-                : "本机轻量化未完成，请检查模型文件后重试。";
+        if ("FINAL_FAILED".equals(probe.jobStatus())
+            || "CANCELED".equals(probe.jobStatus())
+            || "RETRYABLE_FAILED".equals(probe.jobStatus())) {
+            String detail = probe.failureMessage() != null && !probe.failureMessage().isBlank()
+                ? probe.failureMessage() : null;
+            String message;
+            if ("RETRYABLE_FAILED".equals(probe.jobStatus())) {
+                message = detail != null
+                    ? "本机轻量化未完成（可重试）：" + detail
+                    : "本机轻量化未完成（可重试），请检查后重试。";
+            } else {
+                message = detail != null
+                    ? "本机轻量化失败：" + detail
+                    : "本机轻量化未完成，请检查模型文件后重试。";
+            }
             store.markFailed(
                 record.id(), record.rowVersion(),
                 probe.failureCode() != null ? probe.failureCode() : "BIM_LW_CONVERSION_FAILED",

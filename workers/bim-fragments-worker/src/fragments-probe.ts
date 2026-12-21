@@ -13,7 +13,7 @@ export const FRAGMENTS_PROBE_SCHEMA = "bim-lw-fragments-probe/1" as const;
 export const MAX_FRAGMENTS_PROBE_BYTES = 768 * 1024 * 1024;
 export const MAX_FRAGMENTS_PROBE_RESULT_BYTES = 128 * 1024 * 1024;
 export const MAX_FRAGMENTS_PROBE_COMPONENTS = 1_000_000;
-const MAX_METADATA_VALUES = 8_000_000;
+const MAX_METADATA_VALUES = 32_000_000;
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const WORKER_BUILD_ID = /^sha256:[a-f0-9]{64}$/;

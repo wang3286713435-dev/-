@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import hashlib
 import math
+import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
@@ -139,6 +140,16 @@ def analyze_ifc(
         for product in products
         if getattr(product, "GlobalId", None)
     )
+    products_with_rep: list[tuple[ifcopenshell.entity_instance, str]] = []
+    products_by_express_id: dict[int, tuple[ifcopenshell.entity_instance, str]] = {}
+    for product in products:
+        if not getattr(product, "Representation", None):
+            continue
+        stable_id = getattr(product, "GlobalId", None) or f"#{product.id()}"
+        entry = (product, stable_id)
+        products_with_rep.append(entry)
+        products_by_express_id[product.id()] = entry
+
     settings = ifcopenshell.geom.settings()
     settings.set(settings.USE_WORLD_COORDS, True)
     minimum = [math.inf, math.inf, math.inf]
@@ -148,45 +159,53 @@ def analyze_ifc(
     non_mesh_representation_ids: list[str] = []
     geometry_failure_ids: list[str] = []
     total_vertex_count = 0
-    for product in products:
-        if not getattr(product, "Representation", None):
-            continue
-        stable_id = getattr(product, "GlobalId", None) or f"#{product.id()}"
+    succeeded_ids: set[str] = set()
+
+    if products_with_rep:
+        env_threads = os.environ.get("BIM_LW_GEOM_THREADS")
         try:
-            shape = ifcopenshell.geom.create_shape(settings, product)
-        except Exception:
-            (
-                geometry_failure_ids
-                if _has_mesh_representation(product)
-                else non_mesh_representation_ids
-            ).append(stable_id)
-            continue
-        shape_vertices = shape.geometry.verts
-        if len(shape_vertices) < 3 or len(shape_vertices) % 3 != 0:
-            (
-                geometry_failure_ids
-                if _has_mesh_representation(product)
-                else non_mesh_representation_ids
-            ).append(stable_id)
-            continue
-        if not all(math.isfinite(value) for value in shape_vertices):
-            raise IfcValidationError(
-                "IFC_GEOMETRY_INVALID",
-                "IFC 几何坐标包含无效数值",
-            )
-        vertex_count = len(shape_vertices) // 3
-        total_vertex_count += vertex_count
-        if total_vertex_count > limits.max_total_vertex_count:
-            raise IfcValidationError(
-                "IFC_GEOMETRY_LIMIT_EXCEEDED",
-                "IFC 几何顶点数量超过当前 Worker 安全上限",
-            )
-        for axis in range(3):
-            coordinates = shape_vertices[axis::3]
-            minimum[axis] = min(minimum[axis], min(coordinates))
-            maximum[axis] = max(maximum[axis], max(coordinates))
-        geometric_component_count += 1
-        geometric_component_ids.append(stable_id)
+            raw_threads = int(env_threads) if env_threads else (os.cpu_count() or 1)
+        except ValueError:
+            raw_threads = os.cpu_count() or 1
+        thread_count = max(1, min(8, raw_threads))
+        iterator = ifcopenshell.geom.iterator(settings, model, thread_count)
+        if iterator.initialize():
+            while True:
+                shape = iterator.get()
+                matched = products_by_express_id.get(shape.id)
+                if matched is not None:
+                    _, stable_id = matched
+                    if stable_id not in succeeded_ids:
+                        shape_vertices = shape.geometry.verts
+                        if len(shape_vertices) >= 3 and len(shape_vertices) % 3 == 0:
+                            if not all(math.isfinite(value) for value in shape_vertices):
+                                raise IfcValidationError(
+                                    "IFC_GEOMETRY_INVALID",
+                                    "IFC 几何坐标包含无效数值",
+                                )
+                            vertex_count = len(shape_vertices) // 3
+                            total_vertex_count += vertex_count
+                            if total_vertex_count > limits.max_total_vertex_count:
+                                raise IfcValidationError(
+                                    "IFC_GEOMETRY_LIMIT_EXCEEDED",
+                                    "IFC 几何顶点数量超过当前 Worker 安全上限",
+                                )
+                            for axis in range(3):
+                                coordinates = shape_vertices[axis::3]
+                                minimum[axis] = min(minimum[axis], min(coordinates))
+                                maximum[axis] = max(maximum[axis], max(coordinates))
+                            succeeded_ids.add(stable_id)
+                if not iterator.next():
+                    break
+
+    for product, stable_id in products_with_rep:
+        if stable_id in succeeded_ids:
+            geometric_component_count += 1
+            geometric_component_ids.append(stable_id)
+        elif _has_mesh_representation(product):
+            geometry_failure_ids.append(stable_id)
+        else:
+            non_mesh_representation_ids.append(stable_id)
 
     if geometric_component_count == 0:
         raise IfcValidationError("IFC_GEOMETRY_EMPTY", "IFC 不包含可预览几何")

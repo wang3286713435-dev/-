@@ -9,13 +9,13 @@ const {performance} = require('node:perf_hooks');
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 const IFC = {
-  ref: 'zhuoyu-ifc-worker@sha256:c0905b8867e4ceee024063351479493454f6fe9bb35fc4ae8bb35a5259550ab2',
-  leaf: 'sha256:aa70fb521148c80db2bc584fcb106bdb390c163f2cae569648e9057c859d2126',
-  build: 'git-366332f6493b848617d9a76746f40c3b0db183a9'
+  ref: 'zhuoyu-ifc-worker@sha256:8817f4ca8ee30f47f99bdd02627c79581732302355f0cc0043eb6a0599d49b91',
+  leaf: 'sha256:8817f4ca8ee30f47f99bdd02627c79581732302355f0cc0043eb6a0599d49b91',
+  build: 'git-c54f6574be04fa3c5bc37e444af1d77b5849b8cf'
 };
 const FRAGMENTS = {
-  ref: 'sha256:57f1e1865ffbe1d1a47a864cdf212c04c8dce29443175547a8dcd1f02299893c',
-  leaf: 'sha256:57f1e1865ffbe1d1a47a864cdf212c04c8dce29443175547a8dcd1f02299893c'
+  ref: 'sha256:5e9490827eb520a85d0f9c5fd005d58dbd6ddf5944834ce80f73c3ac46c12032',
+  leaf: 'sha256:5e9490827eb520a85d0f9c5fd005d58dbd6ddf5944834ce80f73c3ac46c12032'
 };
 const hex64 = /^[0-9a-f]{64}$/;
 const EVIDENCE_FILES = ['component-index.json','manifest.json','model-metadata.json','quality-report.json'];
@@ -51,7 +51,7 @@ function validateFields(p) {
     typeof p.modelId === 'string' && /^model-[1-9]\d{0,18}-revision-[1-9]\d{0,18}$/.test(p.modelId) &&
     typeof p.daemonId === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._-]{7,127}$/.test(p.daemonId) &&
     boundedInt(p.sourceSize,1,p.stage === 'probe' ? 4*GiB : GiB) &&
-    boundedInt(p.memoryMiB,256,8192) && boundedInt(p.cpuCount,1,4) &&
+    boundedInt(p.memoryMiB,256,10240) && boundedInt(p.cpuCount,1,8) &&
     boundedInt(p.timeoutSeconds,1,14400), 'PLAN', 66);
 }
 
@@ -135,12 +135,12 @@ async function inspectPlan(p, assertLease) {
 function recipe(p) {
   const source = (dest) => ({path:p.source,dest,readOnly:true,directory:false});
   const output = (dest) => ({path:p.output,dest,readOnly:false,directory:true});
-  const nodeHeap = '--env=NODE_OPTIONS=--max-old-space-size=' + Math.floor(p.memoryMiB / 2);
+  const nodeHeap = '--env=NODE_OPTIONS=--max-old-space-size=' + Math.min(6144, Math.floor(p.memoryMiB * 0.75));
   if (p.stage === 'evidence') {
     return {
       image:IFC,
       mounts:[source('/attempt/input/source.ifc'),output('/attempt/evidence')],
-      extra:['--entrypoint=/usr/local/bin/zhuoyu-ifc-evidence','--env=PYTHONUNBUFFERED=1','--env=PYTHONDONTWRITEBYTECODE=1'],
+      extra:['--entrypoint=/usr/local/bin/zhuoyu-ifc-evidence','--env=PYTHONUNBUFFERED=1','--env=PYTHONDONTWRITEBYTECODE=1','--env=BIM_LW_GEOM_THREADS='+p.cpuCount],
       cmd:['--attempt-root','/attempt','--source','input/source.ifc','--output','evidence/ifcopenshell','--worker-build-id',IFC.build],
       dir:'ifcopenshell', names:EVIDENCE_FILES, maxFile:64*MiB, maxTotal:192*MiB
     };
@@ -166,7 +166,7 @@ function recipe(p) {
 }
 
 function pidBudget(p) {
-  return p.memoryMiB <= 512 && p.cpuCount === 1 ? 32 : 64;
+  return p.memoryMiB <= 512 && p.cpuCount === 1 ? 32 : (p.cpuCount > 4 ? 128 : 64);
 }
 
 function scratchMiB(p) {

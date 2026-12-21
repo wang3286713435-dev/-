@@ -57,8 +57,8 @@ test('pins the physical arm64 converter and includes only attempt-scoped mounts'
   const {recipe,createArgs} = require('./stage.cjs');
   const spec = recipe(p);
   const args = createArgs(p,spec,'owned-stage',{'x.scope':p.scopeHash});
-  assert.equal(spec.image.ref,'zhuoyu-ifc-worker@sha256:c0905b8867e4ceee024063351479493454f6fe9bb35fc4ae8bb35a5259550ab2');
-  assert.match(spec.image.leaf,/^sha256:aa70fb/);
+  assert.equal(spec.image.ref,'zhuoyu-ifc-worker@sha256:8817f4ca8ee30f47f99bdd02627c79581732302355f0cc0043eb6a0599d49b91');
+  assert.match(spec.image.leaf,/^sha256:8817f4/);
   assert.equal(args.filter(a => a.startsWith('--mount=')).length,2);
   assert(args.includes('--memory=2048m') && args.includes('--cpus=2') && args.includes('--network=none'));
   assert(args.some(a => a.includes(p.source) && a.endsWith('readonly')));
@@ -281,7 +281,7 @@ test('candidate and sealed probe keep the original resource limits', t => {
     const args=createArgs(p,recipe(p),'own',{});
     assert(args.includes('--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777'));
     assert(args.includes('--ulimit=fsize='+fileLimit+':'+fileLimit));
-    assert(args.includes('--env=NODE_OPTIONS=--max-old-space-size=3072'));
+    assert(args.includes('--env=NODE_OPTIONS=--max-old-space-size=4608'));
     assert(args.includes('--memory=6144m') && args.includes('--memory-swap=6144m'));
   }
 });

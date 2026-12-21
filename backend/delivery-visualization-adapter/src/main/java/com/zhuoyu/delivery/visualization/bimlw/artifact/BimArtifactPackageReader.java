@@ -43,7 +43,7 @@ public final class BimArtifactPackageReader {
     private static final long MAX_MANIFEST_BYTES = 1024 * 1024;
     private static final long MAX_TOTAL_ARTIFACT_BYTES = 1024L * 1024 * 1024;
     private static final long MAX_FRAGMENTS_BYTES = 768L * 1024 * 1024;
-    private static final long MAX_JSON_BYTES = 128L * 1024 * 1024;
+    private static final long MAX_JSON_BYTES = 256L * 1024 * 1024;
     private static final long MAX_IMAGE_BYTES = 32L * 1024 * 1024;
     private static final Pattern SHA_256 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern WORKER_BUILD_ID = Pattern.compile("sha256:[0-9a-f]{64}");

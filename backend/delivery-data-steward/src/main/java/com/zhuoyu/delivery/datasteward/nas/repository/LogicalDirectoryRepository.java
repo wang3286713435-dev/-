@@ -596,6 +596,7 @@ public class LogicalDirectoryRepository {
             JOIN data_nas_directory_records directory ON directory.id = file.logical_directory_id
             SET file.process_status = 'QUARANTINED',
                 file.logical_quarantine_record_id = :quarantineRecordId,
+                file.delete_token = file.id,
                 file.updated_by = :operatorId,
                 file.row_version = file.row_version + 1,
                 file.lifecycle_epoch = file.lifecycle_epoch + 1
@@ -665,6 +666,7 @@ public class LogicalDirectoryRepository {
             UPDATE data_file_resources file
             SET file.process_status = 'PROCESSED',
                 file.logical_quarantine_record_id = NULL,
+                file.delete_token = 0,
                 file.updated_by = :operatorId,
                 file.row_version = file.row_version + 1,
                 file.lifecycle_epoch = file.lifecycle_epoch + 1

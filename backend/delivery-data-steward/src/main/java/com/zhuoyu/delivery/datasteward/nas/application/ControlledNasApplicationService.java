@@ -58,6 +58,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -697,6 +698,16 @@ public class ControlledNasApplicationService {
         if ("FILE".equalsIgnoreCase(record.targetType()) && record.fileId() != null) {
             FileRecord file = requireFile(projectId, record.fileId());
             if (file.objectStored()) {
+                if (file.logicalDirectoryId() != null
+                    && repository.findActiveFileByDirectoryAndName(
+                        projectId, file.logicalDirectoryId(), file.originalName()
+                    ).isPresent()) {
+                    throw new BusinessException(
+                        "RESTORE_NAME_CONFLICT",
+                        "原目录已存在同名文件，请先重命名或删除当前文件后再恢复",
+                        HttpStatus.CONFLICT
+                    );
+                }
                 repository.restoreObjectFile(projectId, record.fileId(), quarantineRecordId, userId);
                 repository.restoreBindingsForFile(projectId, record.fileId(), userId);
                 repository.markQuarantineRestored(projectId, quarantineRecordId, userId, null);
@@ -710,7 +721,15 @@ public class ControlledNasApplicationService {
             Optional<LogicalDirectoryRecord> directory = logicalDirectoryRepository.findById(
                 projectId, record.directoryId());
             if (directory.isPresent() && directory.get().logicalObjectDirectory()) {
-                logicalDirectoryRepository.restoreSubtree(projectId, quarantineRecordId, userId);
+                try {
+                    logicalDirectoryRepository.restoreSubtree(projectId, quarantineRecordId, userId);
+                } catch (DuplicateKeyException conflict) {
+                    throw new BusinessException(
+                        "RESTORE_NAME_CONFLICT",
+                        "原目录已存在同名文件或文件夹，请先处理冲突后再恢复",
+                        HttpStatus.CONFLICT
+                    );
+                }
                 repository.markQuarantineRestored(projectId, quarantineRecordId, userId, null);
                 return recordSuccess(userId, projectId, "QUARANTINE_RESTORE", "DIRECTORY",
                     record.directoryId(), null, record.directoryId(), quarantineRecordId,

@@ -97,7 +97,7 @@ class MacIfcWorkerRuntimeTest {
 
     @Test void includesPinnedArm64ConversionConfigAndExistingSourceLimit() {
         var target = MacIfcWorkerRuntime.supportedTarget();
-        assertEquals("a5865e5bd100d1a13196f94bf06789d9ffeee88a5cf8c0aeada3cce954237b7a", target.configDigest());
+        assertEquals("8d67c3dae949db733ac225ea1e6a8c2e2ceb185dbd974db1ae5633a1e1e0bfb8", target.configDigest());
         assertEquals(MacIfcWorkerRuntime.IFC_LEAF, target.providerVersion());
         assertDoesNotThrow(() -> new MacIfcWorkerRuntime.Budget(1024L << 20, 4096, 2, Duration.ofMinutes(45)));
         assertThrows(IllegalArgumentException.class, () -> new MacIfcWorkerRuntime.Budget(1025L << 20, 512, 1, Duration.ofSeconds(60)));

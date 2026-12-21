@@ -15,7 +15,7 @@ import { renderFragmentsSurfacePreview } from "./surface-preview.js";
 export const CANDIDATE_BUDGETS = Object.freeze({
   maxSourceBytes: 1024 * 1024 * 1024,
   maxFragmentsBytes: 768 * 1024 * 1024,
-  maxJsonArtifactBytes: 128 * 1024 * 1024,
+  maxJsonArtifactBytes: 256 * 1024 * 1024,
   maxImageArtifactBytes: 32 * 1024 * 1024,
   maxTotalArtifactBytes: 1024 * 1024 * 1024,
 });

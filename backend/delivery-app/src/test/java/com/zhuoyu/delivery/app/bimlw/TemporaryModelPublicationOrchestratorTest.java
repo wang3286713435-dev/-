@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy;
@@ -63,6 +64,7 @@ class TemporaryModelPublicationOrchestratorTest {
     private final TemporaryModelPublicationStore store = mock(TemporaryModelPublicationStore.class);
     private final AuditLogApplicationService audit = mock(AuditLogApplicationService.class);
     private final UnifiedFileOpaqueCodec fileCodec = new UnifiedFileOpaqueCodec();
+    private NamedParameterJdbcTemplate jdbc;
     private TemporaryModelPublicationProperties properties;
     private TemporaryModelPublicationOrchestrator orchestrator;
 
@@ -72,7 +74,7 @@ class TemporaryModelPublicationOrchestratorTest {
             "jdbc:h2:mem:temp_orch_" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1",
             "sa", ""
         );
-        var jdbc = new NamedParameterJdbcTemplate(ds);
+        jdbc = new NamedParameterJdbcTemplate(ds);
         jdbc.getJdbcTemplate().execute("""
             CREATE TABLE data_file_resources (
                 id BIGINT PRIMARY KEY,
@@ -118,6 +120,27 @@ class TemporaryModelPublicationOrchestratorTest {
                 ready_at TIMESTAMP NULL
             )
             """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE visualization_bim_lw_jobs (
+                id BIGINT PRIMARY KEY,
+                project_id BIGINT NOT NULL,
+                model_id BIGINT NOT NULL,
+                file_id BIGINT NOT NULL,
+                revision_id BIGINT NOT NULL,
+                source_object_version_id BIGINT NOT NULL,
+                desired_profile VARCHAR(32) NOT NULL,
+                status VARCHAR(32) NOT NULL
+            )
+            """);
+        jdbc.getJdbcTemplate().execute("""
+            CREATE TABLE visualization_bim_lw_attempts (
+                id BIGINT PRIMARY KEY,
+                job_id BIGINT NOT NULL,
+                attempt_no INT NOT NULL,
+                failure_code VARCHAR(64) NULL,
+                failure_message VARCHAR(512) NULL
+            )
+            """);
         jdbc.getJdbcTemplate().execute(
             "INSERT INTO data_file_resources VALUES (1001, 505, '11111111-1111-1111-1111-111111111111', 'tower.ifc')"
         );
@@ -146,7 +169,7 @@ class TemporaryModelPublicationOrchestratorTest {
         when(sources.resolve(505L, fileId, true)).thenReturn(eligible);
         when(store.findLatestForSource(505L, 1001L, 2001L)).thenReturn(Optional.empty());
         when(filePreviewService.open(81L, 505L, fileId,
-            Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT), revId))
+            Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT, ModelPreviewAction.RETRY_LIGHTWEIGHT), revId))
             .thenReturn(new FileModelPreviewResult(
                 "505", fileId, revId, ModelPreviewState.QUEUED,
                 Set.of(ModelPreviewAction.VIEW_MODEL),
@@ -276,6 +299,76 @@ class TemporaryModelPublicationOrchestratorTest {
             eq(uploading.id()), eq(uploading.rowVersion()),
             eq("COS_UPLOAD_FAILED"),
             org.mockito.ArgumentMatchers.contains("上传 COS 失败")
+        );
+    }
+
+    @Test
+    void advanceConversionMarksFailedOnRetryableFailed() {
+        jdbc.getJdbcTemplate().execute(
+            "INSERT INTO visualization_bim_lw_jobs VALUES (11, 505, 74, 1001, 2001, 3001, 'BIM_VIEW', 'RETRYABLE_FAILED')"
+        );
+        jdbc.getJdbcTemplate().execute(
+            "INSERT INTO visualization_bim_lw_attempts VALUES (17, 11, 1, 'BIM_LW_MAC_IFC_CONVERTER_EXIT', 'converter failed')"
+        );
+        PublicationRecord converting = record(PublicationStage.CONVERTING, null, null, null, null);
+
+        orchestrator.advanceSingle(converting);
+
+        verify(store).markFailed(
+            eq(converting.id()), eq(converting.rowVersion()),
+            eq("BIM_LW_MAC_IFC_CONVERTER_EXIT"),
+            org.mockito.ArgumentMatchers.contains("可重试")
+        );
+    }
+
+    @Test
+    void republishCallsRetryWhenOpenReturnsRetryableFailed() {
+        String fileId = fileCodec.fileHandle("11111111-1111-1111-1111-111111111111", FileDirectoryIdentityMode.CANONICAL);
+        String revId = fileCodec.revisionHandle("a".repeat(32), 2001L, FileDirectoryIdentityMode.CANONICAL);
+        Set<ModelPreviewAction> expectedActions = Set.of(
+            ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.SUBMIT_LIGHTWEIGHT, ModelPreviewAction.RETRY_LIGHTWEIGHT
+        );
+        String handle = "tmppub_" + "1".repeat(32);
+        PublicationRecord failed = record(PublicationStage.FAILED, null, null, null, null);
+        when(store.findByHandle(505L, handle)).thenReturn(Optional.of(failed));
+        FileModelPreviewResult retryableFailed = new FileModelPreviewResult(
+            "505", fileId, revId, ModelPreviewState.FAILED,
+            Set.of(ModelPreviewAction.VIEW_MODEL, ModelPreviewAction.RETRY_LIGHTWEIGHT),
+            "bmm_" + "1".repeat(32), "bmr_" + "1".repeat(32), "bmj_" + "1".repeat(32),
+            null, null, null, null, null, null, null, null, null,
+            "BIM_LW_MAC_IFC_CONVERTER_EXIT", "failed", null
+        );
+        FileModelPreviewResult queued = new FileModelPreviewResult(
+            "505", fileId, revId, ModelPreviewState.QUEUED,
+            Set.of(ModelPreviewAction.VIEW_MODEL),
+            "bmm_" + "1".repeat(32), "bmr_" + "1".repeat(32), "bmj_" + "2".repeat(32),
+            2000, null, null, null, null, null, null, null, null,
+            null, null, null
+        );
+        when(filePreviewService.open(81L, 505L, fileId, expectedActions, revId)).thenReturn(retryableFailed);
+        when(filePreviewService.retry(81L, 505L, fileId, expectedActions, revId)).thenReturn(queued);
+        ResolvedSource eligible = new ResolvedSource(
+            SourceKind.ELIGIBLE, 505L, fileId, revId, 1001L, 2001L, 5001L, 3001L, 7001L,
+            "1".repeat(64), 1024L, "application/ifc", 74L, null, null, null, null
+        );
+        when(sources.resolve(505L, fileId, true)).thenReturn(eligible);
+        when(jobs.find(any(ExactSource.class))).thenReturn(Optional.of(
+            new JobSnapshot(22L, 74L, 2001L, "PENDING", null, null, false)
+        ));
+        when(store.restartForRenewOrRepublish(
+            eq(1L), eq(1L), eq(PublicationStage.QUEUED), anyString(), eq(7), eq(true),
+            eq(22L), eq(null), eq(null), eq(true)
+        )).thenReturn(true);
+
+        TemporaryPublicationItem item = orchestrator.republish(
+            81L, 505L, handle, new RenewTemporaryPublicationRequest(7, true)
+        );
+
+        assertThat(item.stage()).isEqualTo("FAILED");
+        verify(filePreviewService).retry(81L, 505L, fileId, expectedActions, revId);
+        verify(store).restartForRenewOrRepublish(
+            eq(1L), eq(1L), eq(PublicationStage.QUEUED), anyString(), eq(7), eq(true),
+            eq(22L), eq(null), eq(null), eq(true)
         );
     }
 

@@ -258,6 +258,9 @@ public class ControlledNasRepository {
               AND logical_directory_id = :logicalDirectoryId
               AND original_name = :originalName
               AND deleted = 0
+              AND delete_token = 0
+              AND logical_quarantine_record_id IS NULL
+              AND process_status <> 'QUARANTINED'
             ORDER BY id DESC
             LIMIT 1
             """, new MapSqlParameterSource()
@@ -742,6 +745,7 @@ public class ControlledNasRepository {
             UPDATE data_file_resources file
             SET file.process_status = 'QUARANTINED',
                 file.logical_quarantine_record_id = :quarantineRecordId,
+                file.delete_token = file.id,
                 file.row_version = file.row_version + 1,
                 file.lifecycle_epoch = file.lifecycle_epoch + 1,
                 file.updated_by = :operatorId
@@ -774,6 +778,7 @@ public class ControlledNasRepository {
             SET file.process_status = 'PROCESSED',
                 file.review_status = 'APPROVED',
                 file.logical_quarantine_record_id = NULL,
+                file.delete_token = 0,
                 file.row_version = file.row_version + 1,
                 file.lifecycle_epoch = file.lifecycle_epoch + 1,
                 file.updated_by = :operatorId
