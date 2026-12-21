@@ -237,6 +237,56 @@ class ResumableUploadFinalizationApplicationServiceTest {
             eq(Instant.parse("2026-08-09T12:00:00Z")));
     }
 
+    @Test
+    void bypassesClamAvStreamImmediatelyForVerifiedTemporaryIfcAboveConfiguredLimit() throws Exception {
+        var policy = mock(TemporaryModelUploadPolicy.class);
+        when(policy.isTemporary(503L)).thenReturn(true);
+        service.setTemporaryModelUploads(policy);
+        service.setClamavStreamMaxBytes(100L);
+        byte[] ifcBytes = ("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');\n"
+            + "FILE_NAME('m.ifc','2026-01-01T00:00:00',(''),(''),'','','');\n"
+            + "FILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(ifcBytes.length).isGreaterThan(100);
+        var ifcClaim = new ResumableUploadSessionRepository.FinalizationClaim(
+            new ResumableUploadSessionRepository.FinalizationTarget(
+                SESSION_ID, 503L, 7L, 81L, 44L, null, "big.ifc", "application/ifc", (long) ifcBytes.length,
+                CHECKSUM, null, "UPLOADING", "UPLOADING", 1, 32L * 1024L * 1024L,
+                Instant.parse("2026-08-10T12:00:00Z")
+            ),
+            List.of(new StorageService.ResumableUploadPartReference(
+                1, "MINIO", "private", "staging/resumable/" + "a".repeat(64) + "/81/1/" + "b".repeat(32),
+                CHECKSUM, (long) ifcBytes.length
+            ))
+        );
+        var ifcObject = new StorageService.ObjectWriteResult(
+            "MINIO", "private", "objects/ab/" + "b".repeat(32), "etag", CHECKSUM,
+            "application/ifc", (long) ifcBytes.length, "c".repeat(64), Instant.parse("2026-08-09T12:00:00Z")
+        );
+        when(projectAccess.requireAccessibleProject(7L, 503L)).thenReturn(project());
+        when(repository.claimForVerification(503L, 7L, SESSION_ID, 81L, Instant.parse("2026-08-09T12:00:00Z")))
+            .thenReturn(ifcClaim);
+        when(storage.composeResumableUploadObject(any(), eq("big.ifc"), eq("application/ifc"),
+            eq((long) ifcBytes.length), eq(CHECKSUM))).thenReturn(ifcObject);
+        when(repository.recordComposedObject(any(), any(), eq(Instant.parse("2026-08-09T12:00:00Z"))))
+            .thenReturn(new ResumableUploadSessionRepository.ComposedObjectReceipt(704L, "SCANNING"));
+        when(storage.openResumableUploadObject(any())).thenAnswer(ignored -> new ByteArrayInputStream(ifcBytes));
+        when(repository.markScanPassed(any(), eq(704L), eq(Instant.parse("2026-08-09T12:00:00Z")), eq("application/ifc")))
+            .thenReturn("COMMITTING");
+        when(commits.commit(any())).thenReturn(new ResumableUploadLedgerCommitService.CommitResult(
+            92L, 412L, 212L, "AVAILABLE"
+        ));
+
+        var response = service.verify(new ResumableUploadFinalizationApplicationService.FinalizeCommand(
+            7L, 503L, SESSION_ID, 81L
+        ));
+
+        assertThat(response.storageObjectId()).isEqualTo(704L);
+        assertThat(response.state()).isEqualTo("AVAILABLE");
+        verify(scanner, never()).scan(any(), any(), any(), any(Long.class));
+        verify(repository).markScanPassed(any(), eq(704L), eq(Instant.parse("2026-08-09T12:00:00Z")), eq("application/ifc"));
+    }
+
     private static AccessibleProject project() {
         return new AccessibleProject(503L, "P-503", "测试项目", "OTHER", "ACTIVE", null,
             "PROJECT_MEMBER", "项目成员");

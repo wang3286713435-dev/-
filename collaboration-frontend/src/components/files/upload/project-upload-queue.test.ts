@@ -357,3 +357,41 @@ test('reconfirm sets clearExistingRecovery so a blocked upload recovery hint doe
   assert.deepEqual(writes, ['model.ifc']);
   assert.equal(queue.items[0]?.state, 'AVAILABLE');
 });
+
+test('cancel aborts an active upload session and calls server cancel', async () => {
+  const actions: string[] = [];
+  let resolvePart!: () => void;
+  const item = {
+    entryOrdinal: 1, originalName: 'slow.pdf', requestedRelativePath: '', contentType: null,
+    state: 'UPLOADING', sizeBytes: 3, targetDirectoryId: 'ldh_target',
+    chunkSizeBytes: 4, partCount: 1, receivedParts: [], receivedPartNumbers: [], declaredChecksum: null
+  };
+  const port: Partial<UnifiedFileCommandPort> = {
+    prepareUpload: async () => ({
+      sessionId: 'ufs_cancel_me', projectId: String(workspace.projectId), state: 'UPLOADING',
+      expiresAt: '2099-08-16T00:15:00Z', entries: [item]
+    }),
+    uploadPart: (_scope, _session, _ord, _part, _body, _hash, _type, signal) => new Promise((resolve, reject) => {
+      resolvePart = () => resolve({ partNumber: 1, receivedBytes: 3, idempotent: false, state: 'UPLOADING' });
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }),
+    changeUploadState: async (_scope, sessionId, action) => {
+      actions.push(`${sessionId}:${action}`);
+      return {
+        sessionId, projectId: String(workspace.projectId), state: 'CANCELLED',
+        expiresAt: '2099-08-16T00:15:00Z', entries: [{ ...item, state: 'CANCELLED' }]
+      };
+    }
+  };
+  const queue = new ProjectUploadQueue({ port: port as UnifiedFileCommandPort, validateTarget: async () => workspace });
+  const enqueued = queue.enqueue(queueDraft('slow.pdf'));
+  assert.ok(enqueued.ok);
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await queue.cancel(enqueued.batchId), true);
+  await queue.whenIdle();
+  resolvePart?.();
+  assert.deepEqual(actions, ['ufs_cancel_me:cancel']);
+  assert.equal(queue.items[0]?.state, 'CANCELLED');
+});

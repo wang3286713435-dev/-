@@ -50,13 +50,25 @@ public final class ClamAvFieldContentSafetyScanner implements FieldContentSafety
             byte[] buffer = new byte[64 * 1024];
             long streamedBytes = 0;
             int read;
-            while ((read = input.read(buffer)) != -1) {
-                streamedBytes += read;
-                output.writeInt(read);
-                output.write(buffer, 0, read);
+            try {
+                while ((read = input.read(buffer)) != -1) {
+                    streamedBytes += read;
+                    output.writeInt(read);
+                    output.write(buffer, 0, read);
+                }
+                output.writeInt(0);
+                output.flush();
+            } catch (IOException writeFailure) {
+                try {
+                    ClamAvResponse earlyResponse = readResponse(socket.getInputStream());
+                    if (earlyResponse.nullTerminated()) {
+                        return parseResponse(earlyResponse);
+                    }
+                } catch (IOException ignored) {
+                    // Fall through to scannerUnavailable if no complete response arrived before close.
+                }
+                return scannerUnavailable("恶意内容检查服务暂不可用，上传已安全中止");
             }
-            output.writeInt(0);
-            output.flush();
             if (sizeBytes == null || streamedBytes != sizeBytes) {
                 return ScanResult.rejected(
                     "FIELD_UPLOAD_SIZE_MISMATCH",
@@ -65,27 +77,31 @@ public final class ClamAvFieldContentSafetyScanner implements FieldContentSafety
             }
 
             ClamAvResponse response = readResponse(socket.getInputStream());
-            if (!response.nullTerminated()) {
-                return scannerUnavailable("恶意内容检查服务返回不完整，上传已安全中止");
-            }
-            String normalized = response.value().trim().toUpperCase(Locale.ROOT);
-            if (normalized.matches("^STREAM: HEURISTICS\\.LIMITS\\.EXCEEDED(?:\\.[A-Z0-9_]+)* FOUND$")
-                || normalized.matches("^INSTREAM SIZE LIMIT EXCEEDED\\.? ERROR$")) {
-                return ScanResult.coverageExceeded();
-            }
-            if (normalized.matches("^STREAM: .+ FOUND$")) {
-                return ScanResult.rejected(
-                    "FIELD_UPLOAD_MALWARE_DETECTED",
-                    "文件未通过恶意内容检查"
-                );
-            }
-            if ("STREAM: OK".equals(normalized)) {
-                return ScanResult.safe();
-            }
-            return scannerUnavailable("恶意内容检查服务返回异常，上传已安全中止");
+            return parseResponse(response);
         } catch (IOException exception) {
             return scannerUnavailable("恶意内容检查服务暂不可用，上传已安全中止");
         }
+    }
+
+    private ScanResult parseResponse(ClamAvResponse response) {
+        if (!response.nullTerminated()) {
+            return scannerUnavailable("恶意内容检查服务返回不完整，上传已安全中止");
+        }
+        String normalized = response.value().trim().toUpperCase(Locale.ROOT);
+        if (normalized.matches("^STREAM: HEURISTICS\\.LIMITS\\.EXCEEDED(?:\\.[A-Z0-9_]+)* FOUND$")
+            || normalized.matches("^INSTREAM SIZE LIMIT EXCEEDED\\.? ERROR$")) {
+            return ScanResult.coverageExceeded();
+        }
+        if (normalized.matches("^STREAM: .+ FOUND$")) {
+            return ScanResult.rejected(
+                "FIELD_UPLOAD_MALWARE_DETECTED",
+                "文件未通过恶意内容检查"
+            );
+        }
+        if ("STREAM: OK".equals(normalized)) {
+            return ScanResult.safe();
+        }
+        return scannerUnavailable("恶意内容检查服务返回异常，上传已安全中止");
     }
 
     private ClamAvResponse readResponse(InputStream input) throws IOException {

@@ -79,7 +79,9 @@ class FileDeliveryCacheRepository implements FileDeliveryCacheStore {
            AND storage_object.delete_token = 0
            AND storage_object.provider = 'MINIO'
            AND storage_object.storage_state = 'OBJECT_STORED'
-           AND storage_object.migration_status IN ('COMPLETED', 'NOT_REQUIRED')
+           AND (storage_object.migration_status IN ('COMPLETED', 'NOT_REQUIRED')
+                OR (storage_object.migration_status = 'STAGED'
+                    AND storage_object.source_provider = 'RESUMABLE_UPLOAD'))
            AND storage_object.checksum = object_version.checksum
            AND storage_object.size_bytes = object_version.size_bytes
            AND storage_object.exact_source_pin IS NOT NULL

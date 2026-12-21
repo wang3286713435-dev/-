@@ -13,6 +13,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 
@@ -74,6 +75,11 @@ public class GlobalExceptionHandler {
                 "FIELD_UPLOAD_NETWORK_INTERRUPTED",
                 "文件传输未完成，请重新选择文件后重试"
             ));
+    }
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientAbort(AsyncRequestNotUsableException exception) {
+        LOGGER.debug("Client aborted response stream: {}", exception.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

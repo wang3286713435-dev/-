@@ -88,6 +88,41 @@ class ClamAvFieldContentSafetyScannerTest {
     }
 
     @Test
+    void detectsEarlyInstreamLimitReplyWhenServerClosesSocketMidUpload() throws Exception {
+        byte[] payload = new byte[2 * 1024 * 1024];
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread serverThread = Thread.ofPlatform().start(() -> {
+                try (Socket socket = server.accept()) {
+                    DataInputStream input = new DataInputStream(socket.getInputStream());
+                    while (input.readUnsignedByte() != 0) {
+                        // consume command
+                    }
+                    int firstLen = input.readInt();
+                    if (firstLen > 0) {
+                        input.skipNBytes(firstLen);
+                    }
+                    socket.getOutputStream().write(
+                        "INSTREAM size limit exceeded. ERROR\0".getBytes(StandardCharsets.US_ASCII)
+                    );
+                    socket.getOutputStream().flush();
+                } catch (IOException ignored) {
+                    // client socket close expected after early error
+                }
+            });
+            var scanner = new ClamAvFieldContentSafetyScanner("127.0.0.1", server.getLocalPort(), 500, 1_000);
+            var result = scanner.scan(
+                new ByteArrayInputStream(payload),
+                "large.ifc",
+                "application/ifc",
+                (long) payload.length
+            );
+            serverThread.join(2_000);
+            assertThat(result.decision()).isEqualTo(FieldContentSafetyScanner.Decision.UNAVAILABLE);
+            assertThat(result.code()).isEqualTo("FIELD_UPLOAD_SCAN_COVERAGE_EXCEEDED");
+        }
+    }
+
+    @Test
     void failsClosedWhenTheClamAvResponseCannotBeParsed() throws Exception {
         byte[] payload = "safe".getBytes(StandardCharsets.US_ASCII);
         try (FakeClamAvServer server = new FakeClamAvServer("unexpected response\0", 0)) {

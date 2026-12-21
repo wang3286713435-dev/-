@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ProjectDownloadQueue } from './transfer-download';
+import { handoffFileDownload, ProjectDownloadQueue } from './transfer-download';
 
 test('only the same pending revision is deduplicated, and other file work can finish independently', async () => {
   let first!: (url: string) => void;
@@ -64,4 +64,43 @@ test('a failed prepare is isolated and explicitly retrying it reuses its idempot
   assert.equal(queue.rows[0]?.detail, '下载通道：高速缓存');
   assert.deepEqual(attempted, [attempted[0], attempted[0]]);
   assert.equal(attempted[0]?.revision, 'old');
+});
+
+test('handoffFileDownload keeps same-origin /api downloads in-page and uses _blank for external URLs', () => {
+  const originalDocument = globalThis.document;
+  const created: Array<{ href: string; download: string; target?: string; rel?: string; hidden: boolean; clicked: boolean; removed: boolean }> = [];
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement: () => {
+        const el = {
+          href: '',
+          download: '',
+          hidden: false,
+          clicked: false,
+          removed: false,
+          click() { el.clicked = true; },
+          remove() { el.removed = true; }
+        } as { href: string; download: string; target?: string; rel?: string; hidden: boolean; clicked: boolean; removed: boolean; click(): void; remove(): void };
+        created.push(el);
+        return el;
+      },
+      body: { append() {} }
+    }
+  });
+  try {
+    handoffFileDownload('/api/collaboration/asset-content/abc');
+    handoffFileDownload('https://cos.example.com/signed');
+  } finally {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
+  }
+  assert.equal(created.length, 2);
+  assert.equal(created[0]?.target, undefined);
+  assert.equal(created[0]?.rel, undefined);
+  assert.equal(created[0]?.clicked, true);
+  assert.equal(created[0]?.removed, true);
+  assert.equal(created[1]?.target, '_blank');
+  assert.equal(created[1]?.rel, 'noopener noreferrer');
+  assert.equal(created[1]?.clicked, true);
+  assert.equal(created[1]?.removed, true);
 });

@@ -632,6 +632,17 @@ public class ResumableUploadSessionRepository {
         if (updated != 1) {
             throw new BusinessException("UPLOAD_ENTRY_CHANGED", "上传文件状态已变化", HttpStatus.CONFLICT);
         }
+        jdbcTemplate.update("""
+            UPDATE data_storage_objects
+            SET migration_status = 'COMPLETED', updated_by = :userId
+            WHERE id = :storageObjectId
+              AND source_provider = 'RESUMABLE_UPLOAD'
+              AND storage_state = 'OBJECT_STORED'
+              AND migration_status = 'STAGED'
+              AND deleted = 0
+            """, new MapSqlParameterSource()
+            .addValue("storageObjectId", expected.storageObjectId())
+            .addValue("userId", expected.target().userId()));
         return "AVAILABLE";
     }
 
@@ -1021,15 +1032,12 @@ public class ResumableUploadSessionRepository {
             FOR UPDATE
             """, new MapSqlParameterSource("sessionId", session.id()), (rs, rowNum) ->
                 new SessionEntryState(rs.getLong("id"), rs.getString("state")));
-        if (entries.stream().anyMatch(entry -> "VERIFYING".equals(entry.state())
-            || "SCANNING".equals(entry.state()) || "COMMITTING".equals(entry.state()))) {
-            throw new BusinessException("UPLOAD_SESSION_BUSY", "上传会话正在完成文件，暂不能取消", HttpStatus.CONFLICT);
-        }
         jdbcTemplate.update("""
             UPDATE data_file_upload_entries
             SET state = 'CANCELLED', completed_at = :cancelledAt, row_version = row_version + 1
             WHERE session_id = :sessionId
-              AND state IN ('PREPARED', 'UPLOADING', 'RETRYING', 'WAITING_FOR_CONFLICT')
+              AND state IN ('PREPARED', 'UPLOADING', 'RETRYING', 'WAITING_FOR_CONFLICT',
+                            'VERIFYING', 'SCANNING', 'COMMITTING')
             """, new MapSqlParameterSource()
             .addValue("sessionId", session.id())
             .addValue("cancelledAt", Timestamp.from(now)));

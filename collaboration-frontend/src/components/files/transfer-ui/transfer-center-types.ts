@@ -22,6 +22,7 @@ export interface TransferUploadRow {
   sizeBytes?: number;
   relativePath?: string;
   canRetry?: boolean;
+  canCancel?: boolean;
   skipOnly?: boolean;
   fileId?: string;
   canResolveConflict?: boolean;

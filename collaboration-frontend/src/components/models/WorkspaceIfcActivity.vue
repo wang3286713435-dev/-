@@ -40,11 +40,13 @@
         <template v-if="activeTab === 'active'">
           <section v-if="activeUploadRows.length || activeDownloadRows.length" class="ifc-activity__section" aria-label="文件传输">
             <p class="ifc-activity__label">文件传输</p>
+            <p v-if="cancelError" class="ifc-activity__error" role="alert">{{ cancelError }}</p>
             <TransferCenter
               embedded
               :uploads="activeUploadRows"
               :downloads="activeDownloadRows"
               @retry-upload="retryUpload"
+              @cancel-upload="cancelLocalUpload"
               @reconfirm-upload="reconfirmUpload"
               @discard-upload="discardUpload"
               @locate-directory="locateDirectory"
@@ -81,6 +83,7 @@
             <p v-if="(activeUploadRows.length || activeDownloadRows.length || activeLongTasks.length) && (activeServerRows.length || activity.unavailable)" class="ifc-activity__label">
               {{ scope.canReadIfc ? '模型轻量化与后台任务' : '后台任务' }}
             </p>
+            <p v-if="cancelError && !activeUploadRows.length && !activeDownloadRows.length" class="ifc-activity__error" role="alert">{{ cancelError }}</p>
             <p v-if="activity.unavailable" role="status">
               暂时未能读取队列。
               <button type="button" class="secondary-button" @click="refresh">重试</button>
@@ -247,6 +250,11 @@ const uploadRows = computed<TransferUploadRow[]>(() => (transfers.value?.uploads
   sizeBytes: item.sizeBytes,
   relativePath: item.relativePath,
   canRetry: item.canRetry,
+  canCancel: item.state !== 'TARGET_REQUIRES_CONFIRMATION'
+    && item.state !== 'AVAILABLE'
+    && item.state !== 'FAILED'
+    && item.state !== 'SKIPPED'
+    && item.state !== 'CANCELLED',
   targetDirectoryId: item.targetDirectoryId,
   canReconfirm: directoryBinding.value?.directory?.id === item.targetDirectoryId,
   canResolveConflict: item.state === 'WAITING_FOR_CONFLICT' && item.entryOrdinal !== null,
@@ -311,6 +319,7 @@ function locateDirectory(directoryId: string): void {
 }
 
 const cancellingSessionId = shallowRef<string | null>(null);
+const cancelError = shallowRef<string | null>(null);
 
 function serverUploadSessionId(row: IfcActivity): string | null {
   if (!row.id.startsWith('fup_')) return null;
@@ -319,13 +328,32 @@ function serverUploadSessionId(row: IfcActivity): string | null {
   return row.id.slice('fup_'.length, separator);
 }
 
+async function cancelLocalUpload(id: string): Promise<void> {
+  const upload = transfers.value?.uploads.items.find((row) => row.id === id);
+  if (!upload || !transfers.value?.uploads.cancel) return;
+  cancelError.value = null;
+  try {
+    await transfers.value.uploads.cancel(upload.batchId);
+    refresh();
+  } catch (error) {
+    cancelError.value = error instanceof Error && error.message.trim()
+      ? error.message
+      : '取消上传失败，请稍后重试';
+  }
+}
+
 async function cancelServerUpload(sessionId: string): Promise<void> {
   const cancel = transfers.value?.cancelUploadSession;
   if (!cancel || cancellingSessionId.value) return;
+  cancelError.value = null;
   cancellingSessionId.value = sessionId;
   try {
     await cancel(sessionId);
     refresh();
+  } catch (error) {
+    cancelError.value = error instanceof Error && error.message.trim()
+      ? error.message
+      : '取消上传失败，请稍后重试';
   } finally {
     if (cancellingSessionId.value === sessionId) cancellingSessionId.value = null;
   }
