@@ -126,6 +126,7 @@ import { useRouter } from 'vue-router';
 
 import { startDirectConversation } from '@/api/messages';
 import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
+import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import TeamMembersPanel from '@/components/team/TeamMembersPanel.vue';
 import TeamRolesPanel from '@/components/team/TeamRolesPanel.vue';
@@ -155,7 +156,7 @@ const panelRevision = ref(0);
 const tempMembersOpen = ref(false);
 const canManageTemporaryMembers = ref(false);
 const router = useRouter();
-const workspace = useProjectWorkspace();
+const workspace = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const temporaryWorkspaceApi = createTemporaryWorkspaceApi();
 const {
   projectId,

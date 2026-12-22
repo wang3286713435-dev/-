@@ -27,6 +27,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { ViewerLaunch } from '@zhuoyu/platform-contracts';
 import BimLwV2Viewer from '@/components/models/BimLwV2Viewer.vue';
+import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { hasProjectPermission } from '@/lib/project-roles';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
@@ -35,7 +36,7 @@ import { createBimLwV2ViewerLaunch } from '@/api/models';
 import { requestFixedModelViewerLaunch } from '@/api/fixed-model-viewer-launch';
 
 const route = useRoute();
-const workspaceAuthority = useProjectWorkspace();
+const workspaceAuthority = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const { projectId, workspaceSession, context, pageState, errorMessage } = workspaceAuthority;
 const requiresLogin = workspaceAuthority.requiresLogin ?? computed(() => false);
 const loginLocation = workspaceAuthority.loginLocation ?? computed(() => ({

@@ -95,6 +95,7 @@ import TemporaryProjectPublicationsPanel from '@/components/models/TemporaryProj
 import { useProjectOverlayReceiver } from '@/components/models/project-overlay-receiver';
 import { createProjectModelFileActivation } from '@/components/models/project-model-file-activation';
 import { createProjectModelFileInventoryController } from '@/components/models/project-model-file-inventory-controller';
+import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { ApiError } from '@/lib/api';
@@ -117,7 +118,7 @@ const {
   loginLocation,
   loadWorkspace,
   recoverWorkspaceSession
-} = useProjectWorkspace();
+} = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const canViewModels = computed(() => hasProjectPermission(context.value?.permissions, 'BIM', 'VIEW'));
 const inventoryController = createProjectModelFileInventoryController({
   read(input) {

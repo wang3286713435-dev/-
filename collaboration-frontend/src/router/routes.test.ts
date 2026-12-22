@@ -23,7 +23,7 @@ function makeBaseComponents() {
   };
 }
 
-test('file browsing and secure IFC preview share one transfer owner', () => {
+test('all project workspace menus share one resident transfer owner', () => {
   const components = makeBaseComponents();
   const router = createRouter({
     history: createMemoryHistory(),
@@ -31,11 +31,22 @@ test('file browsing and secure IFC preview share one transfer owner', () => {
   });
   const files = router.resolve('/p/505/files');
   const preview = router.resolve({ name: 'project-file-model-preview', params: { projectId: 505, fileId: 'f-1' } });
+  const models = router.resolve('/p/505/models');
+  const fixedViewer = router.resolve('/p/505/models/12/viewer/34');
+  const team = router.resolve('/p/505/team');
+  const messages = router.resolve('/p/505/messages');
   assert.equal(files.name, 'project-files');
   assert.equal(preview.path, '/p/505/files/f-1/model-preview');
+  assert.equal(models.name, 'project-models');
+  assert.equal(fixedViewer.name, 'project-model-shared-viewer');
+  assert.equal(team.name, 'project-team');
+  assert.equal(messages.name, 'project-messages');
   assert.equal(files.matched[0]?.components?.default, components.projectFileTransferView);
-  assert.equal(files.matched[0], preview.matched[0]);
+  for (const sibling of [preview, models, fixedViewer, team, messages]) {
+    assert.equal(sibling.matched[0], files.matched[0]);
+  }
   assert.ok(!router.resolve('/public/model-preview').matched.includes(files.matched[0]!));
+  assert.ok(!router.resolve('/projects').matched.includes(files.matched[0]!));
 });
 
 test('keeps the published mobile, public and fixed-revision viewer routes available', () => {
@@ -44,8 +55,9 @@ test('keeps the published mobile, public and fixed-revision viewer routes availa
   for (const path of ['/viewer/mobile', '/public/model-preview']) {
     assert.equal(routes.find((route) => route.path === path)?.component, components.sharedBimViewerView);
   }
+  const projectRoute = routes.find((route) => route.path === '/p/:projectId');
   assert.equal(
-    routes.find((route) => route.path === '/p/:projectId/models/:modelId/viewer/:revisionId')?.component,
+    projectRoute?.children?.find((route) => route.path === 'models/:modelId/viewer/:revisionId')?.component,
     components.fixedModelViewerView
   );
 });
@@ -73,6 +85,11 @@ test('overview and unknown project subpaths redirect to project files and retire
   assert.equal(router.resolve('/p/503/messages').name, 'project-messages');
 
   const routes = buildCollaborationRoutes(components, { bimLwV2ViewerEnabled: false });
+  const projectRoute = routes.find((route) => route.path === '/p/:projectId');
+  const registeredPaths = new Set([
+    ...routes.map((route) => route.path),
+    ...(projectRoute?.children ?? []).map((child) => `/p/:projectId/${child.path}`)
+  ]);
   for (const retiredPath of [
     '/activate',
     '/wecom-entry',
@@ -83,7 +100,7 @@ test('overview and unknown project subpaths redirect to project files and retire
     '/p/:projectId/business',
     '/p/:projectId/bim'
   ]) {
-    assert.equal(routes.some((route) => route.path === retiredPath), false, `retired path ${retiredPath} must not exist`);
+    assert.equal(registeredPaths.has(retiredPath), false, `retired path ${retiredPath} must not exist`);
   }
 });
 
@@ -102,10 +119,13 @@ test('navigation registry stays flat with files, models, team and messages', () 
 test('V2 Viewer flag registers model routes and file model preview route', () => {
   const components = makeBaseComponents();
   const routes = buildCollaborationRoutes(components, { bimLwV2ViewerEnabled: true });
-  assert.equal(routes.find((route) => route.path === '/p/:projectId/models')?.component, components.projectModelsView);
-  const filesRoute = routes.find((route) => route.path === '/p/:projectId/files');
+  const projectRoute = routes.find((route) => route.path === '/p/:projectId');
   assert.equal(
-    filesRoute?.children?.find((child) => child.name === 'project-file-model-preview')?.component,
+    projectRoute?.children?.find((child) => child.name === 'project-models')?.component,
+    components.projectModelsView
+  );
+  assert.equal(
+    projectRoute?.children?.find((child) => child.name === 'project-file-model-preview')?.component,
     components.projectFileModelPreviewView
   );
 });
