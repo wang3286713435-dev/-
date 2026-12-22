@@ -218,6 +218,7 @@ import {
   resolveSafePublicViewerUrl,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
+import { ApiError } from '@/lib/api';
 import { renderQrDataUrl, renderQrSvg } from '@/lib/qr-code';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
 
@@ -491,6 +492,13 @@ async function submitDialog(payload: { expiryDays: number; generateQr: boolean }
     if (isWorkspaceSessionInvalid(error)) {
       dialogState.value = null;
       emit('sessionInvalid', message);
+      return;
+    }
+    if (error instanceof ApiError
+      && (error.code === 'TEMP_PUBLICATION_SOURCE_DELETED' || error.code === 'TEMP_PUBLICATION_NOT_FOUND')) {
+      dialogState.value = null;
+      errorMessage.value = message;
+      void loadList({ silent: true });
       return;
     }
     dialogError.value = message;

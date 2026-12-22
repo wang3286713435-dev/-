@@ -34,7 +34,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -156,11 +158,18 @@ public class TemporaryModelPublicationOrchestrator {
     public TemporaryPublicationListResponse list(long projectId) {
         requireTemporaryProject(projectId);
         List<PublicationRecord> rows = store.listByProject(projectId, 200);
+        Set<Long> activeFileIds = findActiveFileIds(
+            projectId,
+            rows.stream().map(PublicationRecord::fileId).toList()
+        );
         Instant now = clock.instant();
         List<TemporaryPublicationItem> active = new ArrayList<>();
         List<TemporaryPublicationItem> inProgress = new ArrayList<>();
         List<TemporaryPublicationItem> expired = new ArrayList<>();
         for (PublicationRecord row : rows) {
+            if (!activeFileIds.contains(row.fileId())) {
+                continue;
+            }
             boolean pastExpiry = row.stage() == PublicationStage.EXPIRED
                 || (row.stage() == PublicationStage.PUBLISHED && row.expiresAt() != null && !row.expiresAt().isAfter(now));
             TemporaryPublicationItem dto = toDto(row, pastExpiry);
@@ -305,6 +314,7 @@ public class TemporaryModelPublicationOrchestrator {
         requireTemporaryProject(projectId);
         int expiryDays = validateExpiryDays(request.expiryDays());
         PublicationRecord current = requireRecord(projectId, publicationHandle);
+        requireActiveSourceFile(projectId, current.fileId());
         boolean nextQr = request.generateQr() != null ? request.generateQr() : current.generateQr();
 
         if (!current.hasCosArtifacts()) {
@@ -355,6 +365,7 @@ public class TemporaryModelPublicationOrchestrator {
         requireTemporaryProject(projectId);
         int expiryDays = validateExpiryDays(request.expiryDays());
         PublicationRecord current = requireRecord(projectId, publicationHandle);
+        requireActiveSourceFile(projectId, current.fileId());
         if (current.stage().isInProgress()) {
             return toDto(current, false);
         }
@@ -459,6 +470,14 @@ public class TemporaryModelPublicationOrchestrator {
     }
 
     private void advanceConversion(PublicationRecord record) {
+        if (!isSourceFileActive(record.projectId(), record.fileId())) {
+            store.markFailed(
+                record.id(), record.rowVersion(),
+                "TEMP_PUBLICATION_SOURCE_DELETED",
+                "原模型文件已删除或已移入回收站"
+            );
+            return;
+        }
         ConversionProbe probe = readConversionProbe(record);
         if (probe == null) {
             return;
@@ -732,6 +751,50 @@ public class TemporaryModelPublicationOrchestrator {
                 rs.getString("failure_code"),
                 rs.getString("failure_message")
             )).stream().findFirst().orElse(null);
+    }
+
+    private Set<Long> findActiveFileIds(long projectId, Collection<Long> fileIds) {
+        if (fileIds == null || fileIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> uniqueIds = new LinkedHashSet<>();
+        for (Long fileId : fileIds) {
+            if (fileId != null && fileId > 0) {
+                uniqueIds.add(fileId);
+            }
+        }
+        if (uniqueIds.isEmpty()) {
+            return Set.of();
+        }
+        List<Long> active = jdbc.queryForList("""
+            SELECT id
+            FROM data_file_resources
+            WHERE project_id = :projectId
+              AND id IN (:fileIds)
+              AND deleted = 0
+              AND delete_token = 0
+              AND logical_quarantine_record_id IS NULL
+              AND UPPER(COALESCE(process_status, 'ACTIVE')) NOT IN (
+                  'QUARANTINED', 'DELETED', 'DELETE_REQUESTED', 'PENDING_DELETE'
+              )
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("fileIds", uniqueIds), Long.class);
+        return Set.copyOf(active);
+    }
+
+    private boolean isSourceFileActive(long projectId, long fileId) {
+        return findActiveFileIds(projectId, List.of(fileId)).contains(fileId);
+    }
+
+    private void requireActiveSourceFile(long projectId, long fileId) {
+        if (!isSourceFileActive(projectId, fileId)) {
+            throw new BusinessException(
+                "TEMP_PUBLICATION_SOURCE_DELETED",
+                "原模型文件已删除或已移入回收站，请重新上传后再发起轻量化",
+                HttpStatus.NOT_FOUND
+            );
+        }
     }
 
     private SourceMetadata readSourceMetadata(long projectId, long fileId, long revisionId) {

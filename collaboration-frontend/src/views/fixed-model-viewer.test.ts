@@ -18,6 +18,7 @@ test('employee deep link issues only the path revision and drops the old launch 
   const modules: Record<string, unknown> = {
     vue, 'vue-router':{useRoute:()=>route},
     '@/composables/useProjectWorkspace':{useProjectWorkspace:()=>({workspaceSession:workspace,projectId:project,context:ctx,pageState:vue.ref('ready'),errorMessage:vue.ref('')})},
+    '@/components/files/project-transfer-scope':{useProjectTransfers:()=>null},
     '@/api/fixed-model-viewer-launch':{requestFixedModelViewerLaunch},
     '@/lib/project-roles':{hasProjectPermission},
     '@/lib/session':{isWorkspaceSessionInvalid:()=>false},

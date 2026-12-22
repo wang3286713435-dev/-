@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.app.bimlw;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -13,6 +14,8 @@ import static org.mockito.Mockito.when;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
 import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy;
 import com.zhuoyu.delivery.integration.collaboration.DataHubBimLwV2FilePreviewSourceResolver;
@@ -80,7 +83,11 @@ class TemporaryModelPublicationOrchestratorTest {
                 id BIGINT PRIMARY KEY,
                 project_id BIGINT NOT NULL,
                 asset_uuid VARCHAR(64) NOT NULL,
-                original_name VARCHAR(512) NOT NULL
+                original_name VARCHAR(512) NOT NULL,
+                deleted TINYINT(1) NOT NULL DEFAULT 0,
+                delete_token BIGINT NOT NULL DEFAULT 0,
+                logical_quarantine_record_id BIGINT NULL,
+                process_status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE'
             )
             """);
         jdbc.getJdbcTemplate().execute("""
@@ -142,7 +149,7 @@ class TemporaryModelPublicationOrchestratorTest {
             )
             """);
         jdbc.getJdbcTemplate().execute(
-            "INSERT INTO data_file_resources VALUES (1001, 505, '11111111-1111-1111-1111-111111111111', 'tower.ifc')"
+            "INSERT INTO data_file_resources (id, project_id, asset_uuid, original_name) VALUES (1001, 505, '11111111-1111-1111-1111-111111111111', 'tower.ifc')"
         );
         jdbc.getJdbcTemplate().execute("INSERT INTO data_file_revisions VALUES (2001, 505, 1001, 'v2')");
         jdbc.getJdbcTemplate().execute("INSERT INTO data_project_storage_workspaces VALUES (505, '"
@@ -369,6 +376,80 @@ class TemporaryModelPublicationOrchestratorTest {
         verify(store).restartForRenewOrRepublish(
             eq(1L), eq(1L), eq(PublicationStage.QUEUED), anyString(), eq(7), eq(true),
             eq(22L), eq(null), eq(null), eq(true)
+        );
+    }
+
+    @Test
+    void listExcludesPublicationsWhoseSourceFileIsDeletedOrQuarantined() {
+        jdbc.getJdbcTemplate().execute(
+            "INSERT INTO data_file_resources (id, project_id, asset_uuid, original_name, deleted, delete_token, logical_quarantine_record_id, process_status) "
+                + "VALUES (1002, 505, '22222222-2222-2222-2222-222222222222', 'trashed.ifc', 0, 1002, 99, 'QUARANTINED')"
+        );
+        jdbc.getJdbcTemplate().execute(
+            "INSERT INTO data_file_resources (id, project_id, asset_uuid, original_name, deleted, delete_token, logical_quarantine_record_id, process_status) "
+                + "VALUES (1003, 505, '33333333-3333-3333-3333-333333333333', 'deleted.ifc', 1, 1003, NULL, 'DELETED')"
+        );
+        PublicationRecord activeFailed = recordForFile(1L, "tmppub_" + "a".repeat(32), 1001L, "tower.ifc", PublicationStage.FAILED);
+        PublicationRecord quarantinedFailed = recordForFile(2L, "tmppub_" + "b".repeat(32), 1002L, "trashed.ifc", PublicationStage.FAILED);
+        PublicationRecord deletedFailed = recordForFile(3L, "tmppub_" + "c".repeat(32), 1003L, "deleted.ifc", PublicationStage.FAILED);
+        PublicationRecord missingFileFailed = recordForFile(4L, "tmppub_" + "d".repeat(32), 1004L, "missing.ifc", PublicationStage.FAILED);
+        when(store.listByProject(505L, 200)).thenReturn(
+            List.of(activeFailed, quarantinedFailed, deletedFailed, missingFileFailed)
+        );
+
+        TemporaryPublicationListResponse response = orchestrator.list(505L);
+
+        assertThat(response.inProgressItems()).hasSize(1);
+        assertThat(response.inProgressItems().getFirst().modelName()).isEqualTo("tower.ifc");
+        assertThat(response.activeItems()).isEmpty();
+        assertThat(response.expiredItems()).isEmpty();
+    }
+
+    @Test
+    void republishRejectsDeletedSourceFileWithSourceDeletedError() {
+        jdbc.getJdbcTemplate().execute(
+            "UPDATE data_file_resources SET delete_token = 1001, logical_quarantine_record_id = 88, process_status = 'QUARANTINED' WHERE id = 1001"
+        );
+        String handle = "tmppub_" + "2".repeat(32);
+        PublicationRecord failed = record(PublicationStage.FAILED, null, null, null, null);
+        when(store.findByHandle(505L, handle)).thenReturn(Optional.of(failed));
+
+        assertThatThrownBy(() -> orchestrator.republish(
+            81L, 505L, handle, new RenewTemporaryPublicationRequest(7, true)
+        ))
+            .isInstanceOf(BusinessException.class)
+            .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo("TEMP_PUBLICATION_SOURCE_DELETED"));
+    }
+
+    @Test
+    void advanceConversionMarksFailedWhenSourceFileDeleted() {
+        jdbc.getJdbcTemplate().execute(
+            "UPDATE data_file_resources SET deleted = 1, delete_token = 1001, process_status = 'DELETED' WHERE id = 1001"
+        );
+        PublicationRecord converting = record(PublicationStage.CONVERTING, null, null, null, null);
+
+        orchestrator.advanceSingle(converting);
+
+        verify(store).markFailed(
+            eq(converting.id()), eq(converting.rowVersion()),
+            eq("TEMP_PUBLICATION_SOURCE_DELETED"),
+            org.mockito.ArgumentMatchers.contains("已删除")
+        );
+    }
+
+    private static PublicationRecord recordForFile(
+        long id,
+        String handle,
+        long fileId,
+        String modelName,
+        PublicationStage stage
+    ) {
+        return new PublicationRecord(
+            id, handle, 505L, fileId, 2001L, 3001L, 74L,
+            modelName, "v1", 11L, null, null,
+            null, 7, true, stage, "msg", "BIM_LW_MAC_IFC_CONVERTER_EXIT",
+            null, null, null, null, null,
+            BUILD_ID, null, null, null, null, 81L, 1L, NOW, NOW
         );
     }
 

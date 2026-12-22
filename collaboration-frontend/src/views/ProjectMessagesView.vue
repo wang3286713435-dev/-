@@ -273,6 +273,7 @@ import {
   isDecimalSequenceAhead
 } from '@/components/messages/message-workspace-controller';
 import { createPageMessagePoller } from '@/components/messages/page-message-poller';
+import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import {
   createMessageDirectTargetController,
@@ -298,7 +299,7 @@ import type {
 
 const route = useRoute();
 const router = useRouter();
-const workspace = useProjectWorkspace();
+const workspace = useProjectTransfers()?.authority ?? useProjectWorkspace();
 const {
   projectId,
   validProjectId,
