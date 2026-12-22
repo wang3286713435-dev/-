@@ -111,27 +111,32 @@ function requestPathname(input: RequestInfo | URL): string {
   }
 }
 
+type SamplePropertiesSource =
+  | { bytes: Uint8Array }
+  | { sizeBytes: number; load: () => Promise<Uint8Array> };
+
 async function buildSampleManifestAndFetch(
   artifacts: {
     fragmentBytes: Uint8Array;
     componentIndexBytes: Uint8Array;
     relationsBytes: Uint8Array;
-    propertiesBytes: Uint8Array;
+    properties: SamplePropertiesSource;
     metadataBytes: Uint8Array;
   },
   signal?: AbortSignal
 ): Promise<typeof fetch> {
-  const { fragmentBytes, componentIndexBytes, relationsBytes, propertiesBytes, metadataBytes } = artifacts;
+  const { fragmentBytes, componentIndexBytes, relationsBytes, properties, metadataBytes } = artifacts;
   const [fragmentSha, componentIndexSha, relationsSha, propertiesSha, metadataSha] =
     await Promise.all([
       sha256HexBytes(fragmentBytes),
       sha256HexBytes(componentIndexBytes),
       sha256HexBytes(relationsBytes),
-      sha256HexBytes(propertiesBytes),
+      'bytes' in properties ? sha256HexBytes(properties.bytes) : Promise.resolve('0'.repeat(64)),
       sha256HexBytes(metadataBytes)
     ]);
   signal?.throwIfAborted();
 
+  const propertiesSizeBytes = 'bytes' in properties ? properties.bytes.byteLength : properties.sizeBytes;
   const manifest = {
     profile: 'BIM_VIEW',
     publicationState: 'CANDIDATE_UNBOUND',
@@ -144,7 +149,7 @@ async function buildSampleManifestAndFetch(
       { slot: 'FRAGMENTS_MODEL', path: 'model.frag', sizeBytes: fragmentBytes.byteLength, checksum: fragmentSha },
       { slot: 'COMPONENT_INDEX', path: 'component-index.json', sizeBytes: componentIndexBytes.byteLength, checksum: componentIndexSha },
       { slot: 'RELATIONS', path: 'relations.json', sizeBytes: relationsBytes.byteLength, checksum: relationsSha },
-      { slot: 'PROPERTIES', path: 'properties.json', sizeBytes: propertiesBytes.byteLength, checksum: propertiesSha },
+      { slot: 'PROPERTIES', path: 'properties.json', sizeBytes: propertiesSizeBytes, checksum: propertiesSha },
       { slot: 'MODEL_METADATA', path: 'model-metadata.json', sizeBytes: metadataBytes.byteLength, checksum: metadataSha }
     ]
   };
@@ -155,18 +160,33 @@ async function buildSampleManifestAndFetch(
     ['/assets/model.frag', { bytes: fragmentBytes, contentType: 'application/octet-stream' }],
     ['/assets/component-index.json', { bytes: componentIndexBytes, contentType: 'application/json' }],
     ['/assets/relations.json', { bytes: relationsBytes, contentType: 'application/json' }],
-    ['/assets/properties.json', { bytes: propertiesBytes, contentType: 'application/json' }],
     ['/assets/model-metadata.json', { bytes: metadataBytes, contentType: 'application/json' }]
   ]);
+  if ('bytes' in properties) {
+    files.set('/assets/properties.json', { bytes: properties.bytes, contentType: 'application/json' });
+  }
+
+  let pendingProperties: Promise<Uint8Array> | null = null;
 
   return async (input) => {
     signal?.throwIfAborted();
     const pathname = requestPathname(input);
     const entry = files.get(pathname);
-    if (!entry) {
-      return new Response('Not Found', { status: 404 });
+    if (entry) {
+      return toBytesResponse(entry.bytes, entry.contentType);
     }
-    return toBytesResponse(entry.bytes, entry.contentType);
+    if (pathname === '/assets/properties.json' && 'load' in properties) {
+      if (!pendingProperties) {
+        pendingProperties = properties.load().catch((error) => {
+          pendingProperties = null;
+          throw error;
+        });
+      }
+      const bytes = await pendingProperties;
+      signal?.throwIfAborted();
+      return toBytesResponse(bytes, 'application/json');
+    }
+    return new Response('Not Found', { status: 404 });
   };
 }
 
@@ -200,13 +220,6 @@ export async function preparePublicUnifiedViewer(
     throw new Error('该版本没有可用的轻量化几何');
   }
 
-  options.onProgress?.('正在下载轻量化几何包…');
-  const fragmentBytes = await gateway.resourceBytes(
-    { handle: fragmentItem.resourceHandle, sizeBytes: fragmentItem.sizeBytes },
-    signal
-  );
-  signal?.throwIfAborted();
-
   async function readOptionalArtifact(code: string, fallbackBytes: Uint8Array): Promise<Uint8Array> {
     const item = byCode.get(code);
     if (!item || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes <= 0) {
@@ -228,16 +241,33 @@ export async function preparePublicUnifiedViewer(
     }
   }
 
-  options.onProgress?.('正在读取构件索引与属性…');
-  const [componentIndexBytes, relationsBytes, propertiesBytes, metadataBytes] = await Promise.all([
+  options.onProgress?.('正在下载轻量化几何与构件索引…');
+  const [fragmentBytes, componentIndexBytes, relationsBytes, metadataBytes] = await Promise.all([
+    gateway.resourceBytes(
+      { handle: fragmentItem.resourceHandle, sizeBytes: fragmentItem.sizeBytes },
+      signal
+    ),
     readOptionalArtifact('COMPONENT_INDEX', MINIMAL_COMPONENT_INDEX),
     readOptionalArtifact('RELATIONS', MINIMAL_RELATIONS),
-    readOptionalArtifact('PROPERTIES', MINIMAL_PROPERTIES),
     readOptionalArtifact('MODEL_METADATA', MINIMAL_MODEL_METADATA)
   ]);
+  signal?.throwIfAborted();
+
+  const propertiesItem = byCode.get('PROPERTIES');
+  const properties: SamplePropertiesSource =
+    propertiesItem && Number.isSafeInteger(propertiesItem.sizeBytes) && propertiesItem.sizeBytes > 0
+      ? {
+          sizeBytes: propertiesItem.sizeBytes,
+          load: () =>
+            gateway.resourceBytes(
+              { handle: propertiesItem.resourceHandle, sizeBytes: propertiesItem.sizeBytes },
+              signal
+            )
+        }
+      : { bytes: MINIMAL_PROPERTIES };
 
   const sampleFetch = await buildSampleManifestAndFetch(
-    { fragmentBytes, componentIndexBytes, relationsBytes, propertiesBytes, metadataBytes },
+    { fragmentBytes, componentIndexBytes, relationsBytes, properties, metadataBytes },
     signal
   );
 
@@ -321,7 +351,7 @@ export async function prepareEmployeeIntranetViewer(
       fragmentBytes,
       componentIndexBytes,
       relationsBytes,
-      propertiesBytes,
+      properties: { bytes: propertiesBytes },
       metadataBytes: MINIMAL_MODEL_METADATA
     },
     signal

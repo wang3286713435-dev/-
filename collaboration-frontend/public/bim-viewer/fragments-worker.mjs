@@ -6768,19 +6768,19 @@ class Matrix4 {
     return this;
   }
   /**
-	 * Creates a perspective projection matrix. This is used internally by
-	 * {@link PerspectiveCamera#updateProjectionMatrix}.
-
-	 * @param {number} left - Left boundary of the viewing frustum at the near plane.
-	 * @param {number} right - Right boundary of the viewing frustum at the near plane.
-	 * @param {number} top - Top boundary of the viewing frustum at the near plane.
-	 * @param {number} bottom - Bottom boundary of the viewing frustum at the near plane.
-	 * @param {number} near - The distance from the camera to the near plane.
-	 * @param {number} far - The distance from the camera to the far plane.
-	 * @param {(WebGLCoordinateSystem|WebGPUCoordinateSystem)} [coordinateSystem=WebGLCoordinateSystem] - The coordinate system.
-	 * @param {boolean} [reversedDepth=false] - Whether to use a reversed depth.
-	 * @return {Matrix4} A reference to this matrix.
-	 */
+  	 * Creates a perspective projection matrix. This is used internally by
+  	 * {@link PerspectiveCamera#updateProjectionMatrix}.
+  
+  	 * @param {number} left - Left boundary of the viewing frustum at the near plane.
+  	 * @param {number} right - Right boundary of the viewing frustum at the near plane.
+  	 * @param {number} top - Top boundary of the viewing frustum at the near plane.
+  	 * @param {number} bottom - Bottom boundary of the viewing frustum at the near plane.
+  	 * @param {number} near - The distance from the camera to the near plane.
+  	 * @param {number} far - The distance from the camera to the far plane.
+  	 * @param {(WebGLCoordinateSystem|WebGPUCoordinateSystem)} [coordinateSystem=WebGLCoordinateSystem] - The coordinate system.
+  	 * @param {boolean} [reversedDepth=false] - Whether to use a reversed depth.
+  	 * @return {Matrix4} A reference to this matrix.
+  	 */
   makePerspective(left, right, top, bottom, near, far, coordinateSystem = WebGLCoordinateSystem, reversedDepth = false) {
     const te = this.elements;
     const x = 2 * near / (right - left);
@@ -6821,19 +6821,19 @@ class Matrix4 {
     return this;
   }
   /**
-	 * Creates a orthographic projection matrix. This is used internally by
-	 * {@link OrthographicCamera#updateProjectionMatrix}.
-
-	 * @param {number} left - Left boundary of the viewing frustum at the near plane.
-	 * @param {number} right - Right boundary of the viewing frustum at the near plane.
-	 * @param {number} top - Top boundary of the viewing frustum at the near plane.
-	 * @param {number} bottom - Bottom boundary of the viewing frustum at the near plane.
-	 * @param {number} near - The distance from the camera to the near plane.
-	 * @param {number} far - The distance from the camera to the far plane.
-	 * @param {(WebGLCoordinateSystem|WebGPUCoordinateSystem)} [coordinateSystem=WebGLCoordinateSystem] - The coordinate system.
-	 * @param {boolean} [reversedDepth=false] - Whether to use a reversed depth.
-	 * @return {Matrix4} A reference to this matrix.
-	 */
+  	 * Creates a orthographic projection matrix. This is used internally by
+  	 * {@link OrthographicCamera#updateProjectionMatrix}.
+  
+  	 * @param {number} left - Left boundary of the viewing frustum at the near plane.
+  	 * @param {number} right - Right boundary of the viewing frustum at the near plane.
+  	 * @param {number} top - Top boundary of the viewing frustum at the near plane.
+  	 * @param {number} bottom - Bottom boundary of the viewing frustum at the near plane.
+  	 * @param {number} near - The distance from the camera to the near plane.
+  	 * @param {number} far - The distance from the camera to the far plane.
+  	 * @param {(WebGLCoordinateSystem|WebGPUCoordinateSystem)} [coordinateSystem=WebGLCoordinateSystem] - The coordinate system.
+  	 * @param {boolean} [reversedDepth=false] - Whether to use a reversed depth.
+  	 * @return {Matrix4} A reference to this matrix.
+  	 */
   makeOrthographic(left, right, top, bottom, near, far, coordinateSystem = WebGLCoordinateSystem, reversedDepth = false) {
     const te = this.elements;
     const x = 2 / (right - left);
