@@ -18,6 +18,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [vue()],
     build: {
+      target: 'es2022',
       manifest: true,
       rollupOptions: {
         input: {
