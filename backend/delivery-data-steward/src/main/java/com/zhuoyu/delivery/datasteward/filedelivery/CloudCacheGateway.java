@@ -35,6 +35,16 @@ public interface CloudCacheGateway {
 
     void abortMultipart(String providerObjectRef, String uploadId);
 
+    default CloudObject putObject(
+        String providerObjectRef,
+        String contentType,
+        String sourceChecksum,
+        InputStream inputStream,
+        long sizeBytes
+    ) {
+        throw new UnsupportedOperationException("Single-request PUT is not supported by this gateway");
+    }
+
     CloudObject head(String providerObjectRef);
 
     Optional<CloudObject> find(String providerObjectRef);

@@ -8,4 +8,6 @@ test('intranet-only mode blocks external origins and allows 192.168/localhost or
   assert.equal(isBlockedByIntranetOnlyMode('http://192.168.1.22:15174', true), false);
   assert.equal(isBlockedByIntranetOnlyMode('http://localhost:15174', true), false);
   assert.equal(isBlockedByIntranetOnlyMode('http://127.0.0.1:15174', true), false);
+  assert.equal(isBlockedByIntranetOnlyMode('https://viewer-preview.zhuoyusmart.top', true, '/public/model-preview'), false);
+  assert.equal(isBlockedByIntranetOnlyMode('https://viewer-preview.zhuoyusmart.top', true, '/login'), true);
 });

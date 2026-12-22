@@ -9,7 +9,11 @@ import './styles/team.css';
 
 if (
   typeof window !== 'undefined'
-  && isBlockedByIntranetOnlyMode(window.location.origin, import.meta.env.VITE_INTRANET_ONLY === 'true')
+  && isBlockedByIntranetOnlyMode(
+    window.location.origin,
+    import.meta.env.VITE_INTRANET_ONLY === 'true',
+    window.location.pathname
+  )
 ) {
   const root = document.querySelector('#app');
   if (root) {

@@ -22,6 +22,7 @@ import com.qcloud.cos.model.ListPartsRequest;
 import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.PartListing;
 import com.qcloud.cos.model.PartSummary;
+import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.UploadPartRequest;
 import com.qcloud.cos.model.UploadPartResult;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
@@ -54,6 +55,36 @@ class TencentCosCacheGatewayTest {
             .isInstanceOfSatisfying(BusinessException.class, error ->
                 org.assertj.core.api.Assertions.assertThat(error.getCode())
                     .isEqualTo("COS_TEMPORARILY_UNAVAILABLE")
+            );
+    }
+
+    @Test
+    void acceptsPrefixScopedCredentialsWhenHeadBucketReturns403AndPrefixProbeReturns404() {
+        COSClient client = mock(COSClient.class);
+        CosServiceException bucketDenied = new CosServiceException("AccessDenied");
+        bucketDenied.setStatusCode(403);
+        when(client.headBucket(any())).thenThrow(bucketDenied);
+        CosServiceException probeNotFound = new CosServiceException("NoSuchKey");
+        probeNotFound.setStatusCode(404);
+        when(client.getObjectMetadata("isolated-cache-1234567890", "test-prefix/v1/.connection-probe"))
+            .thenThrow(probeNotFound);
+        TencentCosCacheGateway gateway = new TencentCosCacheGateway(
+            client,
+            enabledProperties("ap-guangzhou"),
+            Clock.systemUTC()
+        );
+
+        gateway.validateConnection();
+
+        verify(client).getObjectMetadata("isolated-cache-1234567890", "test-prefix/v1/.connection-probe");
+
+        reset(client);
+        when(client.headBucket(any())).thenThrow(bucketDenied);
+        when(client.getObjectMetadata("isolated-cache-1234567890", "test-prefix/v1/.connection-probe"))
+            .thenThrow(bucketDenied);
+        assertThatThrownBy(gateway::validateConnection)
+            .isInstanceOfSatisfying(BusinessException.class, error ->
+                assertThat(error.getCode()).isEqualTo("COS_TEMPORARILY_UNAVAILABLE")
             );
     }
 
@@ -235,6 +266,37 @@ class TencentCosCacheGatewayTest {
         assertThatThrownBy(() -> gateway.find(objectRef))
             .isInstanceOfSatisfying(BusinessException.class, exception ->
                 assertThat(exception.getCode()).isEqualTo("COS_TEMPORARILY_UNAVAILABLE"));
+    }
+
+    @Test
+    void writesEncryptedSinglePutObjectWithPinnedChecksumMetadataAndHeadsResult() {
+        COSClient client = mock(COSClient.class);
+        ObjectMetadata headMeta = new ObjectMetadata();
+        headMeta.setContentLength(16L);
+        headMeta.setContentType("application/json");
+        headMeta.addUserMetadata("source-sha256", "d".repeat(64));
+        when(client.getObjectMetadata("isolated-cache-1234567890", "test-prefix/v1/ee/obj"))
+            .thenReturn(headMeta);
+        TencentCosCacheGateway gateway = new TencentCosCacheGateway(
+            client,
+            enabledProperties("ap-guangzhou"),
+            Clock.systemUTC()
+        );
+
+        CloudCacheGateway.CloudObject written = gateway.putObject(
+            "test-prefix/v1/ee/obj",
+            "application/json",
+            "d".repeat(64),
+            new ByteArrayInputStream(new byte[16]),
+            16L
+        );
+
+        ArgumentCaptor<PutObjectRequest> putReq = ArgumentCaptor.forClass(PutObjectRequest.class);
+        verify(client).putObject(putReq.capture());
+        assertThat(putReq.getValue().getMetadata().getSSEAlgorithm()).isEqualTo("AES256");
+        assertThat(putReq.getValue().getMetadata().getUserMetaDataOf("source-sha256")).isEqualTo("d".repeat(64));
+        assertThat(written.sizeBytes()).isEqualTo(16L);
+        assertThat(written.sourceChecksum()).isEqualTo("d".repeat(64));
     }
 
     private static FileDeliveryProperties enabledProperties(String region) {

@@ -18,6 +18,7 @@ import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.PartETag;
 import com.qcloud.cos.model.PartListing;
 import com.qcloud.cos.model.PartSummary;
+import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.UploadPartRequest;
 import com.qcloud.cos.model.UploadPartResult;
 import com.qcloud.cos.region.Region;
@@ -88,6 +89,14 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
             }
         } catch (BusinessException exception) {
             throw exception;
+        } catch (CosServiceException exception) {
+            if (exception.getStatusCode() == 403) {
+                // Prefix-scoped CAM credentials may not hold bucket-level HeadBucket;
+                // verify connectivity and prefix permission via a read-only object probe.
+                find(prefix + "/v1/.connection-probe");
+                return;
+            }
+            throw unavailable();
         } catch (RuntimeException exception) {
             throw unavailable();
         }
@@ -206,6 +215,37 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
                 requireObjectRef(providerObjectRef),
                 requireText(uploadId, "uploadId")
             ));
+        } catch (RuntimeException exception) {
+            throw uploadFailed(exception);
+        }
+    }
+
+    @Override
+    public CloudObject putObject(
+        String providerObjectRef,
+        String contentType,
+        String sourceChecksum,
+        InputStream inputStream,
+        long sizeBytes
+    ) {
+        String key = requireObjectRef(providerObjectRef);
+        if (sizeBytes <= 0L || sourceChecksum == null
+            || !sourceChecksum.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("source identity is invalid");
+        }
+        try {
+            ObjectMetadata metadata = new ObjectMetadata();
+            metadata.setContentType(hasText(contentType) ? contentType : "application/octet-stream");
+            metadata.setContentLength(sizeBytes);
+            metadata.setSSEAlgorithm("AES256");
+            metadata.setUserMetadata(Map.of(CHECKSUM_METADATA, sourceChecksum));
+            client.putObject(new PutObjectRequest(
+                bucket,
+                key,
+                Objects.requireNonNull(inputStream, "inputStream"),
+                metadata
+            ));
+            return head(providerObjectRef);
         } catch (RuntimeException exception) {
             throw uploadFailed(exception);
         }

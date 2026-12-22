@@ -64,36 +64,49 @@ class BimLwCosArtifactPublisherTest {
     }
 
     @Test
-    void publishUploadsFragmentsAndThumbnailsUsingMultipartAndSkipsNonVisualArtifacts() {
+    void publishUploadsAllPublicViewerArtifactsUsingMultipartAndSkipsInternalArtifacts() {
         byte[] fragBytes = "frag-payload".getBytes();
+        byte[] propsBytes = "{\"records\":[]}".getBytes();
         byte[] thumbBytes = new byte[] {1, 2, 3, 4};
         when(viewerStore.listArtifacts(ARTIFACT_SET)).thenReturn(List.of(
             new BimLwV2ViewerStore.ArtifactRecord(11L, "v1", ViewerArtifactCode.FRAGMENTS_MODEL,
                 "application/octet-stream", fragBytes.length, "1".repeat(64)),
             new BimLwV2ViewerStore.ArtifactRecord(12L, "v2", ViewerArtifactCode.PROPERTIES,
-                "application/json", 500L, "2".repeat(64)),
+                "application/json", propsBytes.length, "2".repeat(64)),
             new BimLwV2ViewerStore.ArtifactRecord(13L, "v3", ViewerArtifactCode.THUMBNAIL_IMAGE,
-                "image/png", thumbBytes.length, "3".repeat(64))
+                "image/png", thumbBytes.length, "3".repeat(64)),
+            new BimLwV2ViewerStore.ArtifactRecord(14L, "v4", ViewerArtifactCode.QUALITY_REPORT,
+                "application/json", 500L, "4".repeat(64))
         ));
         String fragRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL";
+        String propsRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/PROPERTIES";
         String thumbRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/THUMBNAIL_IMAGE";
         when(cloud.find(anyString())).thenReturn(Optional.empty());
         when(cloud.initiateMultipart(fragRef, "application/octet-stream", "1".repeat(64), fragBytes.length))
             .thenReturn(new CloudCacheGateway.MultipartUpload("up-frag"));
+        when(cloud.initiateMultipart(propsRef, "application/json", "2".repeat(64), propsBytes.length))
+            .thenReturn(new CloudCacheGateway.MultipartUpload("up-props"));
         when(cloud.initiateMultipart(thumbRef, "image/png", "3".repeat(64), thumbBytes.length))
             .thenReturn(new CloudCacheGateway.MultipartUpload("up-thumb"));
         var fragPart = new CloudCacheGateway.UploadedPart(1, "etag-1", fragBytes.length);
-        var thumbPart = new CloudCacheGateway.UploadedPart(1, "etag-2", thumbBytes.length);
+        var propsPart = new CloudCacheGateway.UploadedPart(1, "etag-2", propsBytes.length);
+        var thumbPart = new CloudCacheGateway.UploadedPart(1, "etag-3", thumbBytes.length);
         when(cloud.uploadPart(eq(fragRef), eq("up-frag"), eq(1), any(), eq((long) fragBytes.length)))
             .thenReturn(fragPart);
+        when(cloud.uploadPart(eq(propsRef), eq("up-props"), eq(1), any(), eq((long) propsBytes.length)))
+            .thenReturn(propsPart);
         when(cloud.uploadPart(eq(thumbRef), eq("up-thumb"), eq(1), any(), eq((long) thumbBytes.length)))
             .thenReturn(thumbPart);
         when(cloud.completeMultipart(fragRef, "up-frag", List.of(fragPart)))
             .thenReturn(new CloudCacheGateway.CloudObject(fragRef, fragBytes.length, "application/octet-stream", "1".repeat(64)));
+        when(cloud.completeMultipart(propsRef, "up-props", List.of(propsPart)))
+            .thenReturn(new CloudCacheGateway.CloudObject(propsRef, propsBytes.length, "application/json", "2".repeat(64)));
         when(cloud.completeMultipart(thumbRef, "up-thumb", List.of(thumbPart)))
             .thenReturn(new CloudCacheGateway.CloudObject(thumbRef, thumbBytes.length, "image/png", "3".repeat(64)));
         when(storage.openExactStoredObjectRange(eq(11L), anyString(), eq((long) fragBytes.length), anyString(), eq(0L), eq((long) fragBytes.length)))
             .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(fragBytes), "application/octet-stream", fragBytes.length, 0L, fragBytes.length));
+        when(storage.openExactStoredObjectRange(eq(12L), anyString(), eq((long) propsBytes.length), anyString(), eq(0L), eq((long) propsBytes.length)))
+            .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(propsBytes), "application/json", propsBytes.length, 0L, propsBytes.length));
         when(storage.openExactStoredObjectRange(eq(13L), anyString(), eq((long) thumbBytes.length), anyString(), eq(0L), eq((long) thumbBytes.length)))
             .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(thumbBytes), "image/png", thumbBytes.length, 0L, thumbBytes.length));
 
@@ -101,10 +114,11 @@ class BimLwCosArtifactPublisherTest {
 
         assertThat(result.cosObjectPrefix()).isEqualTo("collab-prod/v1/temp-bim/505/" + DIGEST);
         assertThat(result.items()).extracting(BimLwCosArtifactPublisher.CosManifestItem::artifactCode)
-            .containsExactly("FRAGMENTS_MODEL", "THUMBNAIL_IMAGE");
+            .containsExactly("FRAGMENTS_MODEL", "PROPERTIES", "THUMBNAIL_IMAGE");
         verify(cloud).completeMultipart(fragRef, "up-frag", List.of(fragPart));
+        verify(cloud).completeMultipart(propsRef, "up-props", List.of(propsPart));
         verify(cloud).completeMultipart(thumbRef, "up-thumb", List.of(thumbPart));
-        verify(cloud, never()).initiateMultipart(eq("collab-prod/v1/temp-bim/505/" + DIGEST + "/PROPERTIES"), anyString(), anyString(), anyLong());
+        verify(cloud, never()).initiateMultipart(eq("collab-prod/v1/temp-bim/505/" + DIGEST + "/QUALITY_REPORT"), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -143,6 +157,33 @@ class BimLwCosArtifactPublisherTest {
         assertThatThrownBy(() -> publisher.publish(PROJECT, ARTIFACT_SET, DIGEST))
             .isInstanceOf(IllegalStateException.class);
         verify(cloud).abortMultipart(fragRef, "up-fail");
+    }
+
+    @Test
+    void publishFallsBackToSinglePutWhenMultipartIsAccessDenied() {
+        byte[] fragBytes = "frag-put-payload".getBytes();
+        String fragRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL";
+        when(viewerStore.listArtifacts(ARTIFACT_SET)).thenReturn(List.of(
+            new BimLwV2ViewerStore.ArtifactRecord(11L, "v1", ViewerArtifactCode.FRAGMENTS_MODEL,
+                "application/octet-stream", fragBytes.length, "1".repeat(64))
+        ));
+        when(cloud.find(fragRef)).thenReturn(Optional.empty());
+        BusinessException multipartDenied = new BusinessException(
+            "CACHE_UPLOAD_FAILED", "denied", org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE
+        );
+        multipartDenied.initCause(new RuntimeException("Access Denied (Status Code: 403; Error Code: AccessDenied)"));
+        when(cloud.initiateMultipart(fragRef, "application/octet-stream", "1".repeat(64), fragBytes.length))
+            .thenThrow(multipartDenied);
+        when(storage.openExactStoredObjectRange(eq(11L), anyString(), eq((long) fragBytes.length), anyString(), eq(0L), eq((long) fragBytes.length)))
+            .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(fragBytes), "application/octet-stream", fragBytes.length, 0L, fragBytes.length));
+        when(cloud.putObject(eq(fragRef), eq("application/octet-stream"), eq("1".repeat(64)), any(), eq((long) fragBytes.length)))
+            .thenReturn(new CloudCacheGateway.CloudObject(fragRef, fragBytes.length, "application/octet-stream", "1".repeat(64)));
+
+        BimLwCosArtifactPublisher.PublishResult result = publisher.publish(PROJECT, ARTIFACT_SET, DIGEST);
+
+        assertThat(result.items()).extracting(BimLwCosArtifactPublisher.CosManifestItem::artifactCode)
+            .containsExactly("FRAGMENTS_MODEL");
+        verify(cloud).putObject(eq(fragRef), eq("application/octet-stream"), eq("1".repeat(64)), any(), eq((long) fragBytes.length));
     }
 
     @Test

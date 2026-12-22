@@ -36,6 +36,10 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCl
 
     private static final Set<ViewerArtifactCode> PUBLISHABLE_CODES = Set.of(
         ViewerArtifactCode.FRAGMENTS_MODEL,
+        ViewerArtifactCode.COMPONENT_INDEX,
+        ViewerArtifactCode.RELATIONS,
+        ViewerArtifactCode.PROPERTIES,
+        ViewerArtifactCode.MODEL_METADATA,
         ViewerArtifactCode.THUMBNAIL_IMAGE,
         ViewerArtifactCode.PREVIEW_IMAGE
     );
@@ -43,6 +47,7 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCl
     private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
     private static final long MIN_PART_SIZE = 5L * 1024 * 1024;
     private static final long MAX_PART_SIZE = 32L * 1024 * 1024;
+    private static final long MAX_SINGLE_PUT_BYTES = 512L * 1024 * 1024;
     private static final Duration MAX_SIGNED_URL_TTL = Duration.ofMinutes(5);
 
     private final CloudCacheGateway cloud;
@@ -162,12 +167,21 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCl
             && artifact.checksum().equalsIgnoreCase(Objects.toString(existing.get().sourceChecksum(), ""))) {
             return;
         }
-        String uploadId = cloud.initiateMultipart(
-            objectRef,
-            artifact.contentType(),
-            artifact.checksum(),
-            artifact.sizeBytes()
-        ).uploadId();
+        String uploadId;
+        try {
+            uploadId = cloud.initiateMultipart(
+                objectRef,
+                artifact.contentType(),
+                artifact.checksum(),
+                artifact.sizeBytes()
+            ).uploadId();
+        } catch (BusinessException exception) {
+            if (isMultipartAccessDenied(exception) && artifact.sizeBytes() <= MAX_SINGLE_PUT_BYTES) {
+                uploadSingleArtifactViaPut(artifact, objectRef);
+                return;
+            }
+            throw exception;
+        }
         long partSize = Math.max(MIN_PART_SIZE, Math.min(MAX_PART_SIZE, fileDeliveryProperties.getPartSizeBytes()));
         List<CloudCacheGateway.UploadedPart> parts = new ArrayList<>();
         try {
@@ -190,14 +204,7 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCl
                 partNumber++;
             }
             CloudCacheGateway.CloudObject completed = cloud.completeMultipart(objectRef, uploadId, parts);
-            if (completed.sizeBytes() != artifact.sizeBytes()
-                || !artifact.checksum().equalsIgnoreCase(Objects.toString(completed.sourceChecksum(), ""))) {
-                throw new BusinessException(
-                    "COS_ARTIFACT_VERIFICATION_FAILED",
-                    "COS 上传产物校验不一致，请重试。",
-                    HttpStatus.SERVICE_UNAVAILABLE
-                );
-            }
+            verifyUploadedObject(artifact, completed);
         } catch (RuntimeException exception) {
             abortQuietly(objectRef, uploadId);
             throw exception;
@@ -209,6 +216,66 @@ public class BimLwCosArtifactPublisher implements BimLwCosArtifactMirror, AutoCl
                 HttpStatus.SERVICE_UNAVAILABLE
             );
         }
+    }
+
+    private void uploadSingleArtifactViaPut(BimLwV2ViewerStore.ArtifactRecord artifact, String objectRef) {
+        try {
+            StorageService.StoredRangeResource full = storage.openExactStoredObjectRange(
+                artifact.storageObjectId(),
+                artifact.contentType(),
+                artifact.sizeBytes(),
+                artifact.checksum(),
+                0L,
+                artifact.sizeBytes()
+            );
+            CloudCacheGateway.CloudObject completed;
+            try (InputStream input = full.resource().getInputStream()) {
+                completed = cloud.putObject(
+                    objectRef,
+                    artifact.contentType(),
+                    artifact.checksum(),
+                    input,
+                    artifact.sizeBytes()
+                );
+            }
+            verifyUploadedObject(artifact, completed);
+        } catch (IOException exception) {
+            throw new BusinessException(
+                "COS_ARTIFACT_READ_FAILED",
+                "读取轻量化产物上传 COS 失败。",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    private static void verifyUploadedObject(
+        BimLwV2ViewerStore.ArtifactRecord artifact,
+        CloudCacheGateway.CloudObject completed
+    ) {
+        if (completed == null
+            || completed.sizeBytes() != artifact.sizeBytes()
+            || !artifact.checksum().equalsIgnoreCase(Objects.toString(completed.sourceChecksum(), ""))) {
+            throw new BusinessException(
+                "COS_ARTIFACT_VERIFICATION_FAILED",
+                "COS 上传产物校验不一致，请重试。",
+                HttpStatus.SERVICE_UNAVAILABLE
+            );
+        }
+    }
+
+    private static boolean isMultipartAccessDenied(BusinessException exception) {
+        if (!"CACHE_UPLOAD_FAILED".equals(exception.getCode())) {
+            return false;
+        }
+        Throwable cause = exception.getCause();
+        while (cause != null) {
+            String msg = cause.getMessage();
+            if (msg != null && (msg.contains("AccessDenied") || msg.contains("Access Denied") || msg.contains("403"))) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     public void deletePublishedArtifacts(String manifestJson) {
