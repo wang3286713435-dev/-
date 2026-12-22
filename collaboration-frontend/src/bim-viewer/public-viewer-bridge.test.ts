@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   prepareEmployeeIntranetViewer,
+  prepareFastPublicUnifiedViewer,
   preparePublicUnifiedViewer,
   type PublicViewerGatewayLike
 } from './public-viewer-bridge';
@@ -167,4 +168,81 @@ test('prepareEmployeeIntranetViewer fetches same-origin employee artifacts with 
   assert.equal(calls[0]!.session, 'bimsession_test');
   const manifestRes = await prepared.sampleFetch('/assets/manifest.json');
   assert.equal(manifestRes.status, 200);
+});
+
+test('prepareFastPublicUnifiedViewer builds manifest from /session/manifest without pre-fetching artifacts and streams COS on demand', async () => {
+  const fragSha = 'a'.repeat(64);
+  const idxSha = 'b'.repeat(64);
+  const fetchedUrls: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    if (url.endsWith('/shares:exchange')) {
+      return new Response(JSON.stringify({ code: 'OK', data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (url.endsWith('/session/manifest')) {
+      return new Response(
+        JSON.stringify({
+          code: 'OK',
+          data: {
+            projectId: '844',
+            shareHandle: 'bmshare_' + '1'.repeat(64),
+            modelName: 'S(6).ifc',
+            versionLabel: 'V1',
+            expiresAt: '2026-12-29T00:00:00Z',
+            serverNow: '2026-12-22T10:00:00Z',
+            geometryUnit: {
+              evidence: 'CONVERTER_GEOMETRY_FRAME',
+              symbol: 'm',
+              metersPerUnit: 1,
+              fragmentSha256: fragSha
+            },
+            artifacts: [
+              { resourceHandle: 'h_frag', artifactCode: 'FRAGMENTS_MODEL', contentType: 'application/octet-stream', sizeBytes: 5, checksum: fragSha },
+              { resourceHandle: 'h_idx', artifactCode: 'COMPONENT_INDEX', contentType: 'application/json', sizeBytes: 12, checksum: idxSha }
+            ]
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/h_frag/content')) {
+      return new Response(new Uint8Array([1, 2, 3, 4, 5]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '5' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const prepared = await prepareFastPublicUnifiedViewer('tok_fast_123', { fetcher });
+  assert.equal(prepared.projectId, '844');
+  assert.equal(prepared.title, 'S(6).ifc · V1');
+  assert.deepEqual(prepared.geometryUnit, {
+    evidence: 'CONVERTER_GEOMETRY_FRAME',
+    symbol: 'm',
+    metersPerUnit: 1,
+    fragmentSha256: fragSha
+  });
+  // Must NOT pre-fetch geometry or properties before mountViewer
+  assert.deepEqual(fetchedUrls, [
+    '/api/public/bim-lw/model-preview/shares:exchange',
+    '/api/public/bim-lw/model-preview/session/manifest'
+  ]);
+
+  const manifestRes = await prepared.sampleFetch('/assets/manifest.json');
+  const manifest = await manifestRes.json() as {
+    source: { checksum: string };
+    artifacts: Array<{ slot: string; checksum: string }>;
+  };
+  assert.equal(manifest.source.checksum, fragSha);
+  assert.equal(manifest.artifacts.find((a) => a.slot === 'FRAGMENTS_MODEL')?.checksum, fragSha);
+
+  const fragRes = await prepared.sampleFetch('/assets/model.frag');
+  assert.equal(fragRes.status, 200);
+  assert.equal((await fragRes.arrayBuffer()).byteLength, 5);
+  assert.equal(fetchedUrls.some((u) => u.includes('/h_frag/content')), true);
 });

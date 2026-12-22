@@ -1,0 +1,212 @@
+/* Mobile layout & host parity with temporary share-host viewer */
+@media (max-width: 900px), (pointer: coarse) {
+  .viewer-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-header .model-heading {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .model-header .viewer-account-button {
+    flex: 0 0 44px;
+  }
+
+  #viewer-toolbar,
+  #viewer-workspace {
+    min-width: 0;
+  }
+}
+
+/* Guest mode: visually gray out synced viewpoints trigger while keeping click-to-login */
+html[data-public-review-mode='guest'] #review-toggle {
+  opacity: 0.48;
+  filter: grayscale(0.75);
+  color: #64748b;
+}
+
+html[data-public-review-mode='guest'] #review-toggle:hover {
+  opacity: 0.72;
+}
+
+/* Team / Guest account modal styling */
+#team-account-dialog {
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - 2rem));
+  color: #182b40;
+  font: 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+  background: #ffffff;
+  border: 1px solid #c5d0dd;
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 20px 56px rgba(23, 42, 66, 0.24);
+}
+
+#team-account-dialog::backdrop {
+  background: rgba(21, 38, 55, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+#team-account-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+#team-account-dialog h2 {
+  font-size: 1.08rem;
+  font-weight: 650;
+  margin: 0;
+}
+
+#team-account-dialog .team-dialog-hint {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #52657a;
+}
+
+#team-account-dialog form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+#team-account-dialog label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+}
+
+#team-account-dialog button,
+#team-account-dialog input {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #aab9ca;
+  border-radius: 8px;
+  color: #182b40;
+  background: #ffffff;
+  font: inherit;
+}
+
+#team-account-dialog button {
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+#team-account-dialog button[data-close] {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+  color: #475569;
+}
+
+#team-account-dialog .team-dialog-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+#team-account-dialog button[type='submit'] {
+  color: #ffffff;
+  background: #16599a;
+  border-color: #16599a;
+  font-weight: 600;
+}
+
+#team-account-dialog button[type='submit']:hover {
+  background: #124a82;
+}
+
+#team-account-dialog .team-guest-button {
+  color: #475569;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+#team-account-dialog .team-guest-button:hover {
+  background: #e2e8f0;
+}
+
+#team-account-dialog .team-identity-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+#team-account-dialog .team-identity-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: #16599a;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+#team-account-dialog .team-identity-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#team-account-dialog .team-identity-meta strong {
+  font-size: 15px;
+  color: #0f172a;
+}
+
+#team-account-dialog .team-identity-meta small {
+  font-size: 12px;
+  color: #64748b;
+}
+
+#team-account-dialog .team-logout-button {
+  width: 100%;
+  margin-top: 12px;
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+#team-account-dialog .team-logout-button:hover {
+  background: #fee2e2;
+}
+
+#team-account-dialog :focus-visible {
+  outline: 3px solid #477eb1;
+  outline-offset: 2px;
+}
+
+#team-account-dialog input {
+  width: 100%;
+  font-size: 16px;
+}
+
+#team-account-dialog [role='status']:empty {
+  display: none;
+}
+
+#team-account-dialog [role='status'] {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: #b45309;
+}
+
+#team-account-dialog [hidden],
+.viewer-review-panel button[hidden],
+.viewer-review-panel label[hidden] {
+  display: none !important;
+}

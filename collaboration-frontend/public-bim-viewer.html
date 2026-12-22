@@ -4,11 +4,63 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="robots" content="noindex, nofollow" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#2563a6" />
+    <link rel="icon" type="image/svg+xml" href="/zhuoyusmart/favicon.svg" />
+    <link rel="preload" href="/bim-viewer/fragments-worker.mjs" as="fetch" crossorigin />
     <title>模型预览</title>
   </head>
   <body>
     <div id="app"></div>
+    <dialog id="team-account-dialog" aria-labelledby="team-login-title">
+      <header>
+        <h2 id="team-login-title">共享模型账号登录</h2>
+        <button type="button" data-close aria-label="关闭账号面板">关闭</button>
+      </header>
+      <p class="team-dialog-hint" data-login-hint>
+        可使用公司平台账号或访客账号（如 zhuoyu-01）登录以同步团队共享视点；选择游客浏览则仅本地查看，无法同步视点。
+      </p>
+      <form data-login-form>
+        <label>
+          账号
+          <input
+            name="username"
+            required
+            maxlength="64"
+            placeholder="输入账号或访客账号（如 zhuoyu-01）"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </label>
+        <label>
+          密码
+          <input
+            name="password"
+            type="password"
+            required
+            maxlength="256"
+            placeholder="请输入密码"
+            autocomplete="current-password"
+          />
+        </label>
+        <div class="team-dialog-actions">
+          <button type="submit">登录并同步视点</button>
+          <button type="button" data-guest-continue class="team-guest-button">
+            游客浏览（不同步视点）
+          </button>
+        </div>
+      </form>
+      <div class="team-identity-card" data-identity-box hidden>
+        <div class="team-identity-avatar" data-identity-avatar aria-hidden="true"></div>
+        <div class="team-identity-meta">
+          <strong data-identity-name></strong>
+          <small data-identity-username></small>
+        </div>
+      </div>
+      <button type="button" data-logout class="team-logout-button" hidden>退出登录</button>
+      <p role="status" aria-live="polite" data-notice></p>
+    </dialog>
     <script type="module" src="/src/bim-viewer/public-entry.ts"></script>
   </body>
 </html>
