@@ -33,6 +33,7 @@ test('preparePublicUnifiedViewer synthesizes a valid v0.4.2 sample manifest usin
     h_props: propsBytes,
     h_meta: metaBytes
   };
+  const requestedHandles: string[] = [];
   const gateway: PublicViewerGatewayLike = {
     exchange: async (token) => {
       assert.equal(token, 'tok_123');
@@ -53,12 +54,16 @@ test('preparePublicUnifiedViewer synthesizes a valid v0.4.2 sample manifest usin
         { artifactCode: 'MODEL_METADATA', resourceHandle: 'h_meta', sizeBytes: metaBytes.byteLength }
       ]
     }),
-    resourceBytes: async ({ handle }) => store[handle]!
+    resourceBytes: async ({ handle }) => {
+      requestedHandles.push(handle);
+      return store[handle]!;
+    }
   };
 
   const nowMs = Date.parse('2026-12-20T00:00:00Z');
   const prepared = await preparePublicUnifiedViewer('tok_123', { gateway, nowMs });
 
+  assert.equal(requestedHandles.includes('h_props'), false);
   assert.equal(prepared.buildId, employeeViewerReleaseInput.buildId);
   assert.equal(prepared.title, 'tower.ifc · v2');
   assert.deepEqual(prepared.accessValidity, {
@@ -88,6 +93,14 @@ test('preparePublicUnifiedViewer synthesizes a valid v0.4.2 sample manifest usin
     schemaVersion: 'bim-lw-model-metadata/1',
     lengthUnit: 'METRE'
   });
+  const propsRes = await prepared.sampleFetch('/assets/properties.json');
+  assert.deepEqual(await propsRes.json(), {
+    schemaVersion: 'bim-lw-properties/1',
+    records: []
+  });
+  assert.equal(requestedHandles.filter((h) => h === 'h_props').length, 1);
+  await prepared.sampleFetch('/assets/properties.json');
+  assert.equal(requestedHandles.filter((h) => h === 'h_props').length, 1);
   const missingRes = await prepared.sampleFetch('/assets/other.bin');
   assert.equal(missingRes.status, 404);
 });

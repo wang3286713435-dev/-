@@ -2934,13 +2934,13 @@ async function init() {
     return url;
   });
   workerPromise.catch(() => {});
-  let request, nextWorkerUrl;
+  let request, nextWorkerUrl, canViewTree = false, canViewProperties = false;
   try {
     request = activeViewerRequest?.federation && isSample ? await viewerRequest() : activeViewerRequest ?? await viewerRequest();
     assertActive();
     activeViewerRequest = request;
-    const canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
-    const canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
+    canViewTree = request.allowedActions.includes('VIEW_COMPONENT_LIST');
+    canViewProperties = request.allowedActions.includes('VIEW_COMPONENT_PROPERTIES');
     componentPanels.setData(null, { canViewTree, canViewProperties });
     componentPanels.setLoading('tree', canViewTree);
     nextWorkerUrl = await workerPromise;
