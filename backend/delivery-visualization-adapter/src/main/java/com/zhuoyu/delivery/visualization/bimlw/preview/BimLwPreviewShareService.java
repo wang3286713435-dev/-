@@ -322,6 +322,62 @@ public class BimLwPreviewShareService {
     }
 
     @Transactional
+    public PublicViewerManifest manifest(String sessionToken) {
+        SessionAccess access = requireSession(sessionToken);
+        List<PublicViewerManifestArtifact> artifacts = viewerStore
+            .listArtifacts(access.target().artifactSetId())
+            .stream()
+            .filter(artifact -> PUBLIC_RESOURCE_CODES.contains(artifact.artifactCode()))
+            .map(artifact -> new PublicViewerManifestArtifact(
+                tokens.resourceHandle(
+                    access.target().artifactSetDigest(), artifact.artifactCode().name()
+                ),
+                artifact.artifactCode().name(),
+                artifact.contentType(),
+                artifact.sizeBytes(),
+                artifact.checksum()
+            ))
+            .toList();
+        String fragmentChecksum = artifacts.stream()
+            .filter(item -> ViewerArtifactCode.FRAGMENTS_MODEL.name().equals(item.artifactCode()))
+            .map(PublicViewerManifestArtifact::checksum)
+            .filter(value -> value != null && value.matches("[a-f0-9]{64}"))
+            .findFirst()
+            .orElse(null);
+        PublicViewerGeometryUnit geometryUnit = fragmentChecksum == null
+            ? null
+            : new PublicViewerGeometryUnit(
+                "CONVERTER_GEOMETRY_FRAME", "m", 1.0d, fragmentChecksum
+            );
+        auditRead(access, "bim_lw.preview.public.manifest", Map.of("count", artifacts.size()));
+        return new PublicViewerManifest(
+            String.valueOf(access.target().projectId()),
+            access.share().shareHandle(),
+            access.target().modelName(),
+            access.target().versionLabel(),
+            access.share().expiresAt(),
+            clock.instant(),
+            geometryUnit,
+            artifacts
+        );
+    }
+
+    @Transactional
+    SessionAccess requireActiveSession(String sessionToken) {
+        return requireSession(sessionToken);
+    }
+
+    @Transactional
+    String requireFragmentChecksum(SessionAccess access) {
+        return viewerStore.listArtifacts(access.target().artifactSetId()).stream()
+            .filter(artifact -> artifact.artifactCode() == ViewerArtifactCode.FRAGMENTS_MODEL)
+            .map(BimLwV2ViewerStore.ArtifactRecord::checksum)
+            .filter(value -> value != null && value.matches("[a-f0-9]{64}"))
+            .findFirst()
+            .orElseThrow(BimLwPreviewShareService::resourceNotFound);
+    }
+
+    @Transactional
     public PublicViewerResourceCatalog resources(String sessionToken) {
         SessionAccess access = requireSession(sessionToken);
         List<PublicViewerResource> resources = viewerStore
@@ -908,7 +964,36 @@ public class BimLwPreviewShareService {
     ) {
     }
 
-    private record SessionAccess(
+    public record PublicViewerManifestArtifact(
+        String resourceHandle,
+        String artifactCode,
+        String contentType,
+        long sizeBytes,
+        String checksum
+    ) {
+    }
+
+    public record PublicViewerGeometryUnit(
+        String evidence,
+        String symbol,
+        double metersPerUnit,
+        String fragmentSha256
+    ) {
+    }
+
+    public record PublicViewerManifest(
+        String projectId,
+        String shareHandle,
+        String modelName,
+        String versionLabel,
+        Instant expiresAt,
+        Instant serverNow,
+        PublicViewerGeometryUnit geometryUnit,
+        List<PublicViewerManifestArtifact> artifacts
+    ) {
+    }
+
+    record SessionAccess(
         long sessionId,
         ShareRecord share,
         FixedReadyTarget target

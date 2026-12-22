@@ -211,7 +211,7 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
                 .toList();
         }
         assertThat(versions).isNotEmpty();
-        assertThat(versions.getLast()).isEqualTo(124);
+        assertThat(versions.getLast()).isEqualTo(125);
 
         String v123 = Files.readString(
             migrationDir.resolve("V123__collab_activity_and_notification_indexes.sql"),
@@ -238,6 +238,17 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
             .contains("verified_viewer_build_id");
         assertThat(v124.toUpperCase())
             .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN");
+
+        String v125 = Files.readString(
+            migrationDir.resolve("V125__public_preview_review_and_guest_accounts.sql"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(v125)
+            .contains("CREATE TABLE visualization_bim_lw_public_review_accounts")
+            .contains("CREATE TABLE visualization_bim_lw_public_review_sessions")
+            .contains("CREATE TABLE visualization_bim_lw_public_review_viewpoints");
+        assertThat(v125.toUpperCase())
+            .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "ALTER TABLE");
     }
 
     private static void assertConditionalNegativeOrderChain(
