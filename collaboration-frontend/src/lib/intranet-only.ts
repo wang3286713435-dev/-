@@ -5,8 +5,12 @@ export const INTRANET_ONLY_NOTICE =
 
 export function isBlockedByIntranetOnlyMode(
   origin: string | undefined,
-  intranetOnlyFlag: boolean
+  intranetOnlyFlag: boolean,
+  pathname?: string
 ): boolean {
   if (!intranetOnlyFlag) return false;
+  if (pathname === '/public/model-preview' || pathname === '/public-bim-viewer.html') {
+    return false;
+  }
   return !isLocalIntranetOrigin(origin);
 }
