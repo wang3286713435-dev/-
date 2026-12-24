@@ -18,6 +18,7 @@ import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.PartETag;
 import com.qcloud.cos.model.PartListing;
 import com.qcloud.cos.model.PartSummary;
+import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.UploadPartRequest;
 import com.qcloud.cos.model.UploadPartResult;
 import com.qcloud.cos.region.Region;
@@ -88,6 +89,14 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
             }
         } catch (BusinessException exception) {
             throw exception;
+        } catch (CosServiceException exception) {
+            if (exception.getStatusCode() == 403) {
+                // Prefix-scoped CAM credentials may not hold bucket-level HeadBucket;
+                // verify connectivity and prefix permission via a read-only object probe.
+                find(prefix + "/v1/.connection-probe");
+                return;
+            }
+            throw unavailable();
         } catch (RuntimeException exception) {
             throw unavailable();
         }
@@ -100,14 +109,29 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
         String sourceChecksum,
         long sourceSizeBytes
     ) {
+        return initiateMultipart(providerObjectRef, contentType, null, sourceChecksum, sourceSizeBytes);
+    }
+
+    @Override
+    public MultipartUpload initiateMultipart(
+        String providerObjectRef,
+        String contentType,
+        String contentEncoding,
+        String sourceChecksum,
+        long sourceSizeBytes
+    ) {
         String key = requireObjectRef(providerObjectRef);
         if (sourceSizeBytes <= 0L || sourceChecksum == null
             || !sourceChecksum.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("source identity is invalid");
         }
+        String normalizedEncoding = normalizeContentEncoding(contentEncoding);
         try {
             ObjectMetadata metadata = new ObjectMetadata();
             metadata.setContentType(hasText(contentType) ? contentType : "application/octet-stream");
+            if (normalizedEncoding != null) {
+                metadata.setContentEncoding(normalizedEncoding);
+            }
             metadata.setContentLength(sourceSizeBytes);
             metadata.setSSEAlgorithm("AES256");
             metadata.setUserMetadata(Map.of(CHECKSUM_METADATA, sourceChecksum));
@@ -212,6 +236,53 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
     }
 
     @Override
+    public CloudObject putObject(
+        String providerObjectRef,
+        String contentType,
+        String sourceChecksum,
+        InputStream inputStream,
+        long sizeBytes
+    ) {
+        return putObject(providerObjectRef, contentType, null, sourceChecksum, inputStream, sizeBytes);
+    }
+
+    @Override
+    public CloudObject putObject(
+        String providerObjectRef,
+        String contentType,
+        String contentEncoding,
+        String sourceChecksum,
+        InputStream inputStream,
+        long sizeBytes
+    ) {
+        String key = requireObjectRef(providerObjectRef);
+        if (sizeBytes <= 0L || sourceChecksum == null
+            || !sourceChecksum.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("source identity is invalid");
+        }
+        String normalizedEncoding = normalizeContentEncoding(contentEncoding);
+        try {
+            ObjectMetadata metadata = new ObjectMetadata();
+            metadata.setContentType(hasText(contentType) ? contentType : "application/octet-stream");
+            if (normalizedEncoding != null) {
+                metadata.setContentEncoding(normalizedEncoding);
+            }
+            metadata.setContentLength(sizeBytes);
+            metadata.setSSEAlgorithm("AES256");
+            metadata.setUserMetadata(Map.of(CHECKSUM_METADATA, sourceChecksum));
+            client.putObject(new PutObjectRequest(
+                bucket,
+                key,
+                Objects.requireNonNull(inputStream, "inputStream"),
+                metadata
+            ));
+            return head(providerObjectRef);
+        } catch (RuntimeException exception) {
+            throw uploadFailed(exception);
+        }
+    }
+
+    @Override
     public CloudObject head(String providerObjectRef) {
         return find(providerObjectRef).orElseThrow(TencentCosCacheGateway::unavailable);
     }
@@ -225,7 +296,8 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
                 key,
                 metadata.getContentLength(),
                 metadata.getContentType(),
-                metadata.getUserMetaDataOf(CHECKSUM_METADATA)
+                metadata.getUserMetaDataOf(CHECKSUM_METADATA),
+                metadata.getContentEncoding()
             ));
         } catch (CosServiceException exception) {
             if (exception.getStatusCode() == 404) {
@@ -291,6 +363,17 @@ final class TencentCosCacheGateway implements CloudCacheGateway, AutoCloseable {
             throw new IllegalArgumentException("provider object reference is outside the cache prefix");
         }
         return safe;
+    }
+
+    private static String normalizeContentEncoding(String value) {
+        if (!hasText(value)) {
+            return null;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (!"gzip".equals(normalized)) {
+            throw new IllegalArgumentException("Unsupported COS content encoding");
+        }
+        return normalized;
     }
 
     private static String normalizeRegion(String value) {

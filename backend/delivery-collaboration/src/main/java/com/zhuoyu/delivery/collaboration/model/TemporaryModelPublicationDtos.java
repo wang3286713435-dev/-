@@ -52,8 +52,43 @@ public final class TemporaryModelPublicationDtos {
         boolean active,
         boolean expired,
         boolean canExtend,
-        boolean canRepublish
+        boolean canRepublish,
+        Integer progressPercent,
+        String progressDetail
     ) {
+        public TemporaryPublicationItem(
+            String publicationId,
+            String projectId,
+            String fileId,
+            String revisionId,
+            String modelName,
+            String versionLabel,
+            String stage,
+            String stageMessage,
+            String failureCode,
+            int expiryDays,
+            boolean generateQr,
+            boolean cosReady,
+            boolean cosCleaned,
+            String verifiedViewerBuildId,
+            String viewerVerifiedAt,
+            String viewerUrl,
+            String expiresAt,
+            String cosCleanupAfter,
+            String createdAt,
+            String updatedAt,
+            boolean active,
+            boolean expired,
+            boolean canExtend,
+            boolean canRepublish
+        ) {
+            this(
+                publicationId, projectId, fileId, revisionId, modelName, versionLabel,
+                stage, stageMessage, failureCode, expiryDays, generateQr, cosReady, cosCleaned,
+                verifiedViewerBuildId, viewerVerifiedAt, viewerUrl, expiresAt, cosCleanupAfter,
+                createdAt, updatedAt, active, expired, canExtend, canRepublish, null, null
+            );
+        }
     }
 
     public record TemporaryPublicationListResponse(

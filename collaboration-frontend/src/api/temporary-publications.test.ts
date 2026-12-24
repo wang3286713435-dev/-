@@ -102,6 +102,28 @@ test('listTemporaryPublications parses worker availability status fields when pr
   );
 });
 
+test('listTemporaryPublications parses live progressPercent and progressDetail fields', async () => {
+  const fetcher: typeof fetch = async () => jsonOk({
+    projectId: '505',
+    expectedViewerBuildId: 'viewer-0.4.0-d54dde42b949209d',
+    activeItems: [],
+    inProgressItems: [{
+      ...sampleItem,
+      stage: 'UPLOADING_COS',
+      active: false,
+      viewerUrl: null,
+      progressPercent: 82,
+      progressDetail: '正在压缩并上传产物到 COS（已完成 4 / 7 项，48%）…'
+    }],
+    expiredItems: []
+  });
+
+  const listed = await listTemporaryPublications(505, undefined, fetcher);
+  assert.equal(listed.inProgressItems.length, 1);
+  assert.equal(listed.inProgressItems[0]!.progressPercent, 82);
+  assert.equal(listed.inProgressItems[0]!.progressDetail, '正在压缩并上传产物到 COS（已完成 4 / 7 项，48%）…');
+});
+
 test('createTemporaryPublication rejects out-of-range expiry days before network call', async () => {
   let called = false;
   const fetcher: typeof fetch = async () => {

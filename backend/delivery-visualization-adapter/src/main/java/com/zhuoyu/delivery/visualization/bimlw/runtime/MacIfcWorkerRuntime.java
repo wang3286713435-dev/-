@@ -11,6 +11,7 @@ import com.zhuoyu.delivery.visualization.bimlw.artifact.VerifiedBimArtifactPacka
 import com.zhuoyu.delivery.visualization.bimlw.persistence.context.BimLwV2DesiredTarget;
 import com.zhuoyu.delivery.visualization.bimlw.platform.fragments.BimFragmentsProbeResultParser;
 import com.zhuoyu.delivery.visualization.bimlw.platform.fragments.RestrictedFragmentsProbeAdapter;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import com.zhuoyu.delivery.visualization.bimlw.source.BimSourceMaterializer;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -29,15 +30,15 @@ import static com.zhuoyu.delivery.visualization.bimlw.application.execution.BimL
 
 /** Local execution of the Mac image pair. The owning attempt supplies its live slot and lease. */
 public final class MacIfcWorkerRuntime implements BimLwV2IfcWorkerRuntimePort {
-    static final String IFC_LEAF = "sha256:aa70fb521148c80db2bc584fcb106bdb390c163f2cae569648e9057c859d2126";
-    static final String IFC_BUILD = "git-366332f6493b848617d9a76746f40c3b0db183a9";
-    static final String FRAGMENTS_LEAF = "sha256:57f1e1865ffbe1d1a47a864cdf212c04c8dce29443175547a8dcd1f02299893c";
+    static final String IFC_LEAF = "sha256:8817f4ca8ee30f47f99bdd02627c79581732302355f0cc0043eb6a0599d49b91";
+    static final String IFC_BUILD = "git-c54f6574be04fa3c5bc37e444af1d77b5849b8cf";
+    static final String FRAGMENTS_LEAF = "sha256:5e9490827eb520a85d0f9c5fd005d58dbd6ddf5944834ce80f73c3ac46c12032";
 
     /** Set these to the resources available to this one claimed source and host window. */
     public record Budget(long maxSourceBytes, int memoryMiB, int cpuCount, Duration stageTimeout) {
         public Budget {
             if (maxSourceBytes <= 0 || maxSourceBytes > BimSourceMaterializer.MAX_SOURCE_BYTES
-                || memoryMiB < 512 || memoryMiB > 8192 || cpuCount < 1 || cpuCount > 4
+                || memoryMiB < 512 || memoryMiB > 10240 || cpuCount < 1 || cpuCount > 8
                 || stageTimeout.toSeconds() < 30 || stageTimeout.compareTo(Duration.ofHours(2)) > 0) {
                 throw new IllegalArgumentException("Invalid Mac converter resource budget");
             }
@@ -105,8 +106,16 @@ public final class MacIfcWorkerRuntime implements BimLwV2IfcWorkerRuntimePort {
             var stage = new MacIfcWorkerStage(site, command, marker, new UnixSystem().getUid(), journal);
             createDirectory(output);
             Path evidenceRoot = createDirectory(output.resolve("ifc-evidence-stage"));
+            long expectedEvidenceSeconds = Math.max(15L, local.sizeBytes() / (512L * 1024L));
+            BimLwLiveProgressTracker.reportCurrentJobTimedStage(
+                "EVIDENCE", 15, 44, expectedEvidenceSeconds, "正在解析模型构件与属性"
+            );
             stage.run("evidence", source, local.checksum(), local.sizeBytes(), null, evidenceRoot);
             Path candidateRoot = createDirectory(output.resolve("fragments-candidate-stage"));
+            long expectedCandidateSeconds = Math.max(10L, local.sizeBytes() / (2_500_000L));
+            BimLwLiveProgressTracker.reportCurrentJobTimedStage(
+                "CANDIDATE", 45, 58, expectedCandidateSeconds, "正在生成轻量化几何包"
+            );
             stage.run("candidate", source, local.checksum(), local.sizeBytes(), evidenceRoot.resolve("ifcopenshell"), candidateRoot);
             checkFile(source, local.sizeBytes(), local.checksum(), local.fileKey(), null, command);
             Path result = candidateRoot.resolve("candidate-package");
@@ -119,6 +128,7 @@ public final class MacIfcWorkerRuntime implements BimLwV2IfcWorkerRuntimePort {
             VerifiedArtifact fragments = verified.artifacts().stream().filter(a -> a.relativePath().equals("model.frag")).findFirst().orElseThrow();
             var nativeProbe = new RestrictedFragmentsProbeAdapter(invocation -> {
                 try {
+                    BimLwLiveProgressTracker.reportCurrentJobFixed("PROBE", 64, "正在校验轻量化几何包…");
                     createDirectory(invocation.outputRoot().resolve("probe-result"));
                     stage.run("probe", invocation.snapshotPath(), invocation.expectedSha256(),
                         invocation.expectedSizeBytes(), null, invocation.outputRoot());

@@ -57,21 +57,21 @@ import javax.imageio.stream.ImageInputStream;
 public final class BimArtifactSemanticValidator {
 
     static final long MAX_FRAGMENTS_BYTES = 768L * 1024 * 1024;
-    static final long MAX_JSON_BYTES = 128L * 1024 * 1024;
+    static final long MAX_JSON_BYTES = 256L * 1024 * 1024;
     static final long MAX_IMAGE_BYTES = 32L * 1024 * 1024;
     static final long MAX_COMPONENT_INDEX_JSON_TOKENS = 1_000_000L;
-    public static final long MAX_PROPERTIES_JSON_TOKENS = 16_000_000L;
+    public static final long MAX_PROPERTIES_JSON_TOKENS = 32_000_000L;
     static final long MAX_RELATIONS_JSON_TOKENS = 8_500_000L;
     static final long MAX_MODEL_METADATA_JSON_TOKENS = 50_000L;
     static final long MAX_QUALITY_REPORT_JSON_TOKENS = 500_000L;
-    static final long MAX_TOTAL_JSON_TOKENS = 17_000_000L;
+    static final long MAX_TOTAL_JSON_TOKENS = 34_000_000L;
     static final long MAX_COMPONENT_INDEX_JSON_TEXT_CHARACTERS =
         8L * 1024 * 1024;
-    static final long MAX_PROPERTIES_JSON_TEXT_CHARACTERS = 64L * 1024 * 1024;
+    static final long MAX_PROPERTIES_JSON_TEXT_CHARACTERS = 192L * 1024 * 1024;
     static final long MAX_RELATIONS_JSON_TEXT_CHARACTERS = 32L * 1024 * 1024;
     static final long MAX_MODEL_METADATA_JSON_TEXT_CHARACTERS = 1L * 1024 * 1024;
     static final long MAX_QUALITY_REPORT_JSON_TEXT_CHARACTERS = 8L * 1024 * 1024;
-    static final long MAX_TOTAL_JSON_TEXT_CHARACTERS = 96L * 1024 * 1024;
+    static final long MAX_TOTAL_JSON_TEXT_CHARACTERS = 256L * 1024 * 1024;
     static final int MAX_COMPONENTS = 100_000;
     static final int MAX_PROPERTY_RECORDS = 100_000;
     static final int MAX_SPATIAL_NODES = 200_000;
@@ -642,7 +642,35 @@ public final class BimArtifactSemanticValidator {
     }
 
     private static String normalizeField(String fieldName) {
-        StringBuilder normalized = new StringBuilder(fieldName.length());
+        int length = fieldName.length();
+        boolean allAscii = true;
+        boolean alreadyNormalized = true;
+        for (int i = 0; i < length; i++) {
+            char ch = fieldName.charAt(i);
+            if (ch >= 128) {
+                allAscii = false;
+                break;
+            }
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) {
+                alreadyNormalized = false;
+            }
+        }
+        if (allAscii) {
+            if (alreadyNormalized) {
+                return fieldName;
+            }
+            StringBuilder normalized = new StringBuilder(length);
+            for (int i = 0; i < length; i++) {
+                char ch = fieldName.charAt(i);
+                if (ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9') {
+                    normalized.append(ch);
+                } else if (ch >= 'A' && ch <= 'Z') {
+                    normalized.append((char) (ch + ('a' - 'A')));
+                }
+            }
+            return normalized.toString();
+        }
+        StringBuilder normalized = new StringBuilder(length);
         fieldName.toLowerCase(Locale.ROOT).chars()
             .filter(Character::isLetterOrDigit)
             .forEach(normalized::appendCodePoint);
@@ -650,21 +678,76 @@ public final class BimArtifactSemanticValidator {
     }
 
     private static boolean sensitiveText(String value) {
-        String text = value.trim();
-        String lower = text.toLowerCase(Locale.ROOT);
-        return text.startsWith("/")
-            || text.startsWith("\\\\")
-            || WINDOWS_ABSOLUTE_PATH.matcher(text).matches()
-            || EMBEDDED_WINDOWS_ABSOLUTE_PATH.matcher(text).find()
-            || EMBEDDED_UNC_PATH.matcher(text).find()
-            || EMBEDDED_UNIX_ABSOLUTE_PATH.matcher(text).find()
-            || lower.contains("file://")
-            || lower.contains("s3://")
-            || lower.contains("minio://")
-            || lower.contains("nas://")
-            || lower.startsWith("bearer ")
-            || text.contains("-----BEGIN PRIVATE KEY-----")
-            || containsSensitiveHttpUrl(text);
+        int start = 0;
+        int end = value.length();
+        while (start < end && value.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && value.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        int length = end - start;
+        if (length == 0) {
+            return false;
+        }
+        char first = value.charAt(start);
+        if (first == '/') {
+            return true;
+        }
+        if (first == '\\' && length >= 2 && value.charAt(start + 1) == '\\') {
+            return true;
+        }
+        if ((first == 'b' || first == 'B')
+            && length >= 7
+            && value.regionMatches(true, start, "bearer ", 0, 7)) {
+            return true;
+        }
+        int slashCount = 0;
+        boolean hasBackslash = false;
+        boolean hasColon = false;
+        boolean hasDoubleDash = false;
+        for (int i = start; i < end; i++) {
+            char ch = value.charAt(i);
+            if (ch == '/') {
+                slashCount++;
+            } else if (ch == '\\') {
+                hasBackslash = true;
+            } else if (ch == ':') {
+                hasColon = true;
+            } else if (ch == '-' && i + 1 < end && value.charAt(i + 1) == '-') {
+                hasDoubleDash = true;
+            }
+        }
+        if (slashCount == 0 && !hasBackslash && !hasDoubleDash) {
+            return false;
+        }
+        String text = (start == 0 && end == value.length()) ? value : value.substring(start, end);
+        if (hasDoubleDash && text.contains("-----BEGIN PRIVATE KEY-----")) {
+            return true;
+        }
+        if (hasColon && (slashCount > 0 || hasBackslash)) {
+            if (WINDOWS_ABSOLUTE_PATH.matcher(text).matches()
+                || EMBEDDED_WINDOWS_ABSOLUTE_PATH.matcher(text).find()) {
+                return true;
+            }
+        }
+        if (hasBackslash && EMBEDDED_UNC_PATH.matcher(text).find()) {
+            return true;
+        }
+        if (slashCount >= 2 && EMBEDDED_UNIX_ABSOLUTE_PATH.matcher(text).find()) {
+            return true;
+        }
+        if (hasColon && slashCount >= 2) {
+            String lower = text.toLowerCase(Locale.ROOT);
+            if (lower.contains("file://")
+                || lower.contains("s3://")
+                || lower.contains("minio://")
+                || lower.contains("nas://")
+                || containsSensitiveHttpUrl(text)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean containsSensitiveHttpUrl(String text) {
