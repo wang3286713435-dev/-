@@ -2,8 +2,11 @@ package com.zhuoyu.delivery.collaboration.model;
 
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
+import com.zhuoyu.delivery.shared.exception.BusinessException;
+import org.springframework.http.HttpStatus;
 
 public interface CollaborationTemporaryPublicationGateway {
 
@@ -24,4 +27,12 @@ public interface CollaborationTemporaryPublicationGateway {
         String publicationId,
         RenewTemporaryPublicationRequest request
     );
+
+    default ReviewHandoffResponse issueReviewHandoff(long userId, long projectId) {
+        throw new BusinessException(
+            "BIM_LW_REVIEW_HANDOFF_UNAVAILABLE",
+            "当前环境未开启协同自动登录桥接。",
+            HttpStatus.SERVICE_UNAVAILABLE
+        );
+    }
 }

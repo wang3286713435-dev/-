@@ -75,12 +75,14 @@ export function createPublicShareReview(
     baseUrl?: string;
     fetchImpl?: typeof fetch;
     autoPromptGuest?: boolean;
+    handoffToken?: string;
   }
 ): PublicShareReviewHandle {
   const projectId = String(options.projectId || '').trim();
   const base = (options.baseUrl ?? '/api/public/bim-lw/model-preview/session/review').replace(/\/$/, '');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const autoPromptGuest = options.autoPromptGuest === true;
+  let pendingHandoffToken = options.handoffToken?.trim() || null;
   const win = doc.defaultView;
 
   const dialog = doc.querySelector<HTMLDialogElement>('#team-account-dialog');
@@ -141,8 +143,8 @@ export function createPublicShareReview(
       if (identityName) identityName.textContent = display;
       if (identityUsername) {
         identityUsername.textContent = display === user.username.trim()
-          ? '已登录 · 可同步共享视点'
-          : `账号：${user.username.trim()} · 可同步共享视点`;
+          ? '已登录'
+          : `账号：${user.username.trim()}`;
       }
       if (identityAvatar) {
         identityAvatar.textContent = Array.from(display)[0]?.toLocaleUpperCase() || 'U';
@@ -213,14 +215,10 @@ export function createPublicShareReview(
     return payload as unknown as T;
   }
 
-  function showDialog(message?: string): void {
+  function showDialog(message = ''): void {
     if (!dialog || disposed) return;
     if (notice) {
-      notice.textContent = message ?? (
-        state.status === 'guest'
-          ? '当前为游客浏览模式，无法同步共享视点；请登录后使用。'
-          : ''
-      );
+      notice.textContent = message;
     }
     if (!dialog.open) {
       try {
@@ -307,7 +305,7 @@ export function createPublicShareReview(
         await request('/logout', { method: 'POST' });
         ++generation;
         setUser(null);
-        if (notice) notice.textContent = '已切换为游客模式（不同步视点）';
+        if (notice) notice.textContent = '已退出登录';
       } catch (error) {
         if (notice) {
           notice.textContent = error instanceof Error && error.message
@@ -334,6 +332,25 @@ export function createPublicShareReview(
       const stamp = ++generation;
       emit({ ...state, status: 'checking' });
       try {
+        const handoff = pendingHandoffToken;
+        if (handoff) {
+          pendingHandoffToken = null;
+          try {
+            const handoffResult = await request<ReviewSessionPayload>('/handoff', {
+              method: 'POST',
+              body: { handoffToken: handoff },
+              signal
+            });
+            if (disposed || stamp !== generation) return state;
+            if (handoffResult?.user) {
+              setUser(handoffResult.user);
+              return state;
+            }
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            // Fall through to normal session check if handoff token expired.
+          }
+        }
         const result = await request<ReviewSessionPayload>('/session', { signal });
         if (disposed || stamp !== generation) return state;
         setUser(result?.user ?? null);

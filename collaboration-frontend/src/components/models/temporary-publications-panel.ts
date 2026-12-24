@@ -68,6 +68,22 @@ export function resolveSafePublicViewerUrl(rawUrl: string | null | undefined): S
   }
 }
 
+export function appendViewerHandoffToken(viewerUrl: string, handoffToken: string): string {
+  const token = handoffToken.trim();
+  if (!token) return viewerUrl;
+  try {
+    const parsed = new URL(viewerUrl);
+    const rawHash = parsed.hash.replace(/^#/, '');
+    if (!rawHash) return viewerUrl;
+    const shareToken = rawHash.split('&')[0];
+    if (!shareToken) return viewerUrl;
+    parsed.hash = `${shareToken}&handoff=${encodeURIComponent(token)}`;
+    return parsed.toString();
+  } catch {
+    return viewerUrl;
+  }
+}
+
 export function qrDownloadFileName(modelName: string, versionLabel: string, ext: 'svg' | 'png'): string {
   const cleanName = modelName.replace(/\.ifc$/i, '');
   const base = `${cleanName}-${versionLabel}`

@@ -75,4 +75,10 @@ public final class TemporaryModelPublicationDtos {
             this(projectId, expectedViewerBuildId, activeItems, inProgressItems, expiredItems, true, "");
         }
     }
+
+    public record ReviewHandoffResponse(
+        String handoffToken,
+        long expiresInSeconds
+    ) {
+    }
 }

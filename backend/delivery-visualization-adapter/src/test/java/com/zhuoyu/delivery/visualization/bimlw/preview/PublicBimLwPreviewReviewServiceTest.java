@@ -162,6 +162,32 @@ class PublicBimLwPreviewReviewServiceTest {
             .isInstanceOf(BusinessException.class);
     }
 
+    @Test
+    void issuesAndConsumesSingleUseCollabHandoffForAutoLogin() {
+        when(coreUsers.findById(1L)).thenReturn(Optional.of(new UserAccount(
+            1L, "admin", passwordEncoder.encode("admin-pass"), "系统管理员",
+            "ACTIVE", UserAccountType.COMPANY, null, null, NOW, 1L
+        )));
+
+        var handoff = service.issueCollabHandoff(1L, 844L);
+        assertThat(handoff.handoffToken()).isNotBlank();
+        assertThat(handoff.expiresInSeconds()).isEqualTo(60L);
+
+        var loggedIn = service.consumeCollabHandoff("preview-tok", null, handoff.handoffToken());
+        assertThat(loggedIn.state().user().username()).isEqualTo("admin");
+        assertThat(loggedIn.state().user().displayName()).isEqualTo("系统管理员");
+        assertThat(loggedIn.state().user().accountSource()).isEqualTo("CORE_USER");
+
+        // Single-use: replay must fail
+        assertThatThrownBy(() -> service.consumeCollabHandoff("preview-tok", null, handoff.handoffToken()))
+            .isInstanceOf(BusinessException.class);
+
+        // Wrong project handoff must fail
+        var otherProjectHandoff = service.issueCollabHandoff(1L, 999L);
+        assertThatThrownBy(() -> service.consumeCollabHandoff("preview-tok", null, otherProjectHandoff.handoffToken()))
+            .isInstanceOf(BusinessException.class);
+    }
+
     private static final class InMemoryReviewStore implements PublicBimLwPreviewReviewStore {
         final Map<String, GuestAccountRecord> guests = new LinkedHashMap<>();
         final Map<String, ReviewSessionRecord> sessions = new LinkedHashMap<>();

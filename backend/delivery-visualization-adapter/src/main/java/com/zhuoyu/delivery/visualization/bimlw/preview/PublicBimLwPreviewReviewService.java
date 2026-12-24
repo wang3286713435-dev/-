@@ -43,6 +43,7 @@ public class PublicBimLwPreviewReviewService {
     public static final String REVIEW_COOKIE_NAME = "__Host-zhuoyu-bim-review";
     private static final String MODULE = "visualization-adapter";
     private static final Duration REVIEW_SESSION_TTL = Duration.ofHours(24);
+    private static final Duration HANDOFF_TTL = Duration.ofSeconds(60);
     private static final Duration RATE_LIMIT_WINDOW = Duration.ofMinutes(10);
     private static final int MAX_LOGIN_ATTEMPTS = 12;
     private static final int MAX_VIEWPOINTS_PER_SHARE = 2000;
@@ -64,6 +65,7 @@ public class PublicBimLwPreviewReviewService {
     private final Clock clock;
     private final String dummyBcryptHash;
     private final ConcurrentHashMap<String, AttemptWindow> attempts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, HandoffGrant> handoffs = new ConcurrentHashMap<>();
 
     @Autowired
     public PublicBimLwPreviewReviewService(
@@ -158,6 +160,95 @@ public class PublicBimLwPreviewReviewService {
             access.share().shareHandle(),
             null,
             Map.of("username", principal.username(), "accountSource", principal.accountSource())
+        );
+        return new IssuedReviewLogin(
+            rawToken,
+            expiresAt,
+            new ReviewSessionState(String.valueOf(access.target().projectId()), toUserDto(session))
+        );
+    }
+
+    public IssuedReviewHandoff issueCollabHandoff(long userId, long projectId) {
+        UserAccount account = coreUsers.findById(userId)
+            .filter(user -> "ACTIVE".equalsIgnoreCase(user.status()))
+            .orElseThrow(() -> new BusinessException(
+                "CORE_AUTH_UNAUTHORIZED", "当前账号已失效，请重新登录。", HttpStatus.UNAUTHORIZED
+            ));
+        Instant now = clock.instant();
+        handoffs.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+        String rawHandoffToken = randomUrlToken();
+        String displayName = (account.displayName() == null || account.displayName().isBlank())
+            ? account.username()
+            : account.displayName().trim();
+        handoffs.put(
+            sha256Hex(rawHandoffToken),
+            new HandoffGrant(
+                account.id(),
+                projectId,
+                account.username(),
+                displayName,
+                now.plus(HANDOFF_TTL)
+            )
+        );
+        return new IssuedReviewHandoff(rawHandoffToken, HANDOFF_TTL.toSeconds());
+    }
+
+    @Transactional
+    public IssuedReviewLogin consumeCollabHandoff(
+        String previewSessionToken,
+        String existingReviewSessionToken,
+        String rawHandoffToken
+    ) {
+        SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+        if (rawHandoffToken == null || rawHandoffToken.isBlank() || rawHandoffToken.length() > 256) {
+            throw invalidHandoff();
+        }
+        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        handoffs.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+        HandoffGrant grant = handoffs.remove(sha256Hex(rawHandoffToken.trim()));
+        if (grant == null
+            || !grant.expiresAt().isAfter(now)
+            || grant.projectId() != access.target().projectId()) {
+            throw invalidHandoff();
+        }
+        UserAccount account = coreUsers.findById(grant.userId())
+            .filter(user -> "ACTIVE".equalsIgnoreCase(user.status()))
+            .orElseThrow(PublicBimLwPreviewReviewService::invalidHandoff);
+
+        store.deleteExpiredSessions(now);
+        if (existingReviewSessionToken != null && !existingReviewSessionToken.isBlank()) {
+            store.deleteSession(sha256Hex(existingReviewSessionToken.trim()));
+        }
+        String rawToken = randomUrlToken();
+        Instant expiresAt = min(
+            now.plus(REVIEW_SESSION_TTL),
+            access.share().expiresAt().truncatedTo(ChronoUnit.SECONDS)
+        );
+        if (!expiresAt.isAfter(now)) {
+            throw new BusinessException(
+                "BIM_LW_PREVIEW_SHARE_EXPIRED", "分享链接已失效。", HttpStatus.GONE
+            );
+        }
+        String displayName = (account.displayName() == null || account.displayName().isBlank())
+            ? account.username()
+            : account.displayName().trim();
+        ReviewSessionRecord session = new ReviewSessionRecord(
+            sha256Hex(rawToken),
+            "CORE_USER",
+            "core:" + account.id(),
+            account.username(),
+            displayName,
+            expiresAt
+        );
+        store.insertSession(session);
+        audit.record(
+            access.target().projectId(),
+            MODULE,
+            "bim_lw.preview.public.review.handoff",
+            "BIM_PREVIEW_SHARE",
+            access.share().shareHandle(),
+            account.id(),
+            Map.of("username", account.username())
         );
         return new IssuedReviewLogin(
             rawToken,
@@ -666,6 +757,12 @@ public class PublicBimLwPreviewReviewService {
         );
     }
 
+    private static BusinessException invalidHandoff() {
+        return new BusinessException(
+            "BIM_LW_REVIEW_HANDOFF_INVALID", "协同登录凭证已失效，请重新登录。", HttpStatus.UNAUTHORIZED
+        );
+    }
+
     private static BusinessException badRequest(String message) {
         return new BusinessException("BIM_LW_REVIEW_INVALID_REQUEST", message, HttpStatus.BAD_REQUEST);
     }
@@ -675,6 +772,21 @@ public class PublicBimLwPreviewReviewService {
     }
 
     private record AttemptWindow(Instant windowStart, int count) {
+    }
+
+    private record HandoffGrant(
+        long userId,
+        long projectId,
+        String username,
+        String displayName,
+        Instant expiresAt
+    ) {
+    }
+
+    public record IssuedReviewHandoff(String handoffToken, long expiresInSeconds) {
+    }
+
+    public record HandoffRequest(String handoffToken) {
     }
 
     private record AuthenticatedPrincipal(

@@ -2,11 +2,15 @@ import { computed, ref, shallowReactive, type Ref } from 'vue';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import {
   createTemporaryPublication,
+  issueTemporaryPublicationReviewHandoff,
   listTemporaryPublications,
   type TemporaryPublicationItem
 } from '@/api/temporary-publications';
 import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
-import { resolveSafePublicViewerUrl } from '@/components/models/temporary-publications-panel';
+import {
+  appendViewerHandoffToken,
+  resolveSafePublicViewerUrl
+} from '@/components/models/temporary-publications-panel';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type { FileBrowserFile } from '@/types/file-manager';
@@ -180,7 +184,23 @@ export function useTemporaryLightweight(options: {
       const resolved = resolveSafePublicViewerUrl(published.viewerUrl);
       if (resolved.ok) {
         options.browserError.value = null;
-        window.open(resolved.url, '_blank', 'noopener,noreferrer');
+        const projectId = options.getWorkspace().projectId;
+        const tab = window.open('about:blank', '_blank');
+        void issueTemporaryPublicationReviewHandoff(projectId)
+          .then((handoff) => appendViewerHandoffToken(resolved.url, handoff.handoffToken))
+          .catch(() => resolved.url)
+          .then((targetUrl) => {
+            if (tab && !tab.closed) {
+              try {
+                tab.opener = null;
+              } catch {
+                // Ignore readonly opener in restricted contexts.
+              }
+              tab.location.replace(targetUrl);
+            } else {
+              window.open(targetUrl, '_blank', 'noopener,noreferrer');
+            }
+          });
         options.statusMessage.value = `已在新标签页打开「${file.name}」轻量化模型预览。`;
         return true;
       }

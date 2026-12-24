@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService.
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.AuthorizeRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.CreateViewpointOutcome;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.CreateViewpointRequest;
+import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.HandoffRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.IssuedReviewLogin;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.LoginRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.ReviewAuthorization;
@@ -77,6 +78,34 @@ public class PublicBimLwPreviewReviewController {
             reviewSession,
             request == null ? null : request.username(),
             request == null ? null : request.password()
+        );
+        long maxAge = Math.max(0L, Duration.between(Instant.now(), issued.expiresAt()).toSeconds());
+        ResponseCookie cookie = ResponseCookie
+            .from(PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, issued.sessionToken())
+            .httpOnly(true)
+            .secure(true)
+            .sameSite("Lax")
+            .path("/")
+            .maxAge(Duration.ofSeconds(maxAge))
+            .build();
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.SET_COOKIE, cookie.toString())
+            .body(ApiResponse.success(issued.state()));
+    }
+
+    @PostMapping(ROOT + "/review/handoff")
+    public ResponseEntity<ApiResponse<ReviewSessionState>> handoff(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String previewSession,
+        @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
+        String reviewSession,
+        @RequestBody HandoffRequest request
+    ) {
+        IssuedReviewLogin issued = reviewService.consumeCollabHandoff(
+            previewSession,
+            reviewSession,
+            request == null ? null : request.handoffToken()
         );
         long maxAge = Math.max(0L, Duration.between(Instant.now(), issued.expiresAt()).toSeconds());
         ResponseCookie cookie = ResponseCookie
