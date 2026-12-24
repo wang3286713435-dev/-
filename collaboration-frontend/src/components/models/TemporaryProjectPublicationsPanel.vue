@@ -206,6 +206,7 @@ import { friendlyCollaborationError } from '@/api/collaboration';
 import {
   extendTemporaryPublication,
   formatRemainingValidity,
+  issueTemporaryPublicationReviewHandoff,
   listTemporaryPublications,
   republishTemporaryPublication,
   type TemporaryPublicationItem,
@@ -213,6 +214,7 @@ import {
 } from '@/api/temporary-publications';
 import TemporaryModelLightweightDialog from '@/components/files/TemporaryModelLightweightDialog.vue';
 import {
+  appendViewerHandoffToken,
   cosRetentionLabel,
   qrDownloadFileName,
   resolveSafePublicViewerUrl,
@@ -344,7 +346,22 @@ function openViewer(item: TemporaryPublicationItem): void {
     return;
   }
   errorMessage.value = null;
-  window.open(resolved.url, '_blank', 'noopener,noreferrer');
+  const tab = window.open('about:blank', '_blank');
+  void issueTemporaryPublicationReviewHandoff(props.projectId)
+    .then((handoff) => appendViewerHandoffToken(resolved.url, handoff.handoffToken))
+    .catch(() => resolved.url)
+    .then((targetUrl) => {
+      if (tab && !tab.closed) {
+        try {
+          tab.opener = null;
+        } catch {
+          // Ignore readonly opener in restricted contexts.
+        }
+        tab.location.replace(targetUrl);
+      } else {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    });
 }
 
 async function copyLink(item: TemporaryPublicationItem): Promise<void> {

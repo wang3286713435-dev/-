@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.Mem
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessContext;
@@ -63,6 +64,11 @@ public class CollaborationTemporaryPublicationService {
     ) {
         WorkspaceAccessContext actor = requireInternalMember(projectId, workspaceToken);
         return gateway.republish(actor.userId(), actor.projectId(), publicationId, request);
+    }
+
+    public ReviewHandoffResponse issueReviewHandoff(Long projectId, String workspaceToken) {
+        WorkspaceAccessContext actor = requireInternalMember(projectId, workspaceToken);
+        return gateway.issueReviewHandoff(actor.userId(), actor.projectId());
     }
 
     private WorkspaceAccessContext requireInternalMember(Long projectId, String workspaceToken) {

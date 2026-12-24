@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendViewerHandoffToken,
   cosRetentionLabel,
   qrDownloadFileName,
   resolveSafePublicViewerUrl,
   rewritePreviewUrlForIntranet,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
+import { parsePublicPreviewLaunch } from '@/lib/bim-viewer-v105';
 
 test('resolveSafePublicViewerUrl allows https and local dev urls but blocks javascript/http remotes', () => {
   assert.deepEqual(
@@ -61,4 +63,22 @@ test('rewritePreviewUrlForIntranet rewrites public preview links to active 192.1
     ),
     'https://other.example.com/custom-path#abc'
   );
+});
+
+test('appendViewerHandoffToken and parsePublicPreviewLaunch preserve shareToken and handoffToken in URL fragment', () => {
+  const base = 'https://viewer-preview.zhuoyusmart.top/public/model-preview#CTcd-QNzYgPQF5LgJHk5GuGIyfMEAoCrwHyn9Kzx4ao';
+  const withHandoff = appendViewerHandoffToken(base, 'handoff_abc123_XYZ');
+  assert.equal(
+    withHandoff,
+    'https://viewer-preview.zhuoyusmart.top/public/model-preview#CTcd-QNzYgPQF5LgJHk5GuGIyfMEAoCrwHyn9Kzx4ao&handoff=handoff_abc123_XYZ'
+  );
+  const parsed = parsePublicPreviewLaunch(new URL(withHandoff).hash);
+  assert.deepEqual(parsed, {
+    shareToken: 'CTcd-QNzYgPQF5LgJHk5GuGIyfMEAoCrwHyn9Kzx4ao',
+    handoffToken: 'handoff_abc123_XYZ'
+  });
+  const plain = parsePublicPreviewLaunch(new URL(base).hash);
+  assert.deepEqual(plain, {
+    shareToken: 'CTcd-QNzYgPQF5LgJHk5GuGIyfMEAoCrwHyn9Kzx4ao'
+  });
 });

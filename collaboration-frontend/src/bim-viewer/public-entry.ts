@@ -7,7 +7,7 @@ import {
 } from '@zhuoyu/bim-viewer-runtime/mount';
 import type { ReviewStore } from '@zhuoyu/bim-viewer-runtime/review-contract';
 import type { ProjectSingleViewerCapability } from '@/api/project-single-viewer-bootstrap';
-import { consumePublicPreviewToken } from '@/lib/bim-viewer-v105';
+import { consumePublicPreviewLaunch } from '@/lib/bim-viewer-v105';
 import { employeeViewerReleaseInput } from '@/lib/employee-viewer-release-input';
 import { createPublicShareReview, type PublicShareReviewHandle } from './public-review-adapter';
 import {
@@ -182,7 +182,8 @@ type ConnectPayload = {
 async function mountPublicToken(
   publicToken: string,
   port: MessagePort | null,
-  autoPromptGuest: boolean
+  autoPromptGuest: boolean,
+  handoffToken?: string
 ): Promise<void> {
   await disposeActive();
   const abort = new AbortController();
@@ -199,7 +200,8 @@ async function mountPublicToken(
     if (prepared.projectId && /^\d+$/.test(prepared.projectId)) {
       const reviewHandle = createPublicShareReview(document, {
         projectId: prepared.projectId,
-        autoPromptGuest
+        autoPromptGuest,
+        ...(handoffToken ? { handoffToken } : {})
       });
       activeReview = reviewHandle;
       reviewMountOption = {
@@ -289,10 +291,10 @@ async function handleConnect(port: MessagePort, payload: ConnectPayload): Promis
 }
 
 if (window.parent === window) {
-  // Direct top-level public share link (/public/model-preview#<token>)
-  const token = consumePublicPreviewToken(window.location, window.history);
-  if (token) {
-    void mountPublicToken(token, null, true);
+  // Direct top-level public share link (/public/model-preview#<token>[&handoff=<ticket>])
+  const launch = consumePublicPreviewLaunch(window.location, window.history);
+  if (launch) {
+    void mountPublicToken(launch.shareToken, null, true, launch.handoffToken);
   } else {
     renderBootstrapMessage('公开预览链接无效或已被浏览器清除，请重新复制完整分享链接打开。');
   }

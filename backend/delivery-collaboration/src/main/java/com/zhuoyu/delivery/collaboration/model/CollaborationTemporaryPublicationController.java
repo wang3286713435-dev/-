@@ -3,6 +3,7 @@ package com.zhuoyu.delivery.collaboration.model;
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
@@ -78,6 +79,15 @@ public class CollaborationTemporaryPublicationController {
         @Valid @RequestBody RenewTemporaryPublicationRequest request
     ) {
         return noStore(service.republish(projectId, publicationId, workspaceToken, request));
+    }
+
+    @PostMapping(BASE + "/review-handoff")
+    public ResponseEntity<ApiResponse<ReviewHandoffResponse>> reviewHandoff(
+        @PathVariable Long projectId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
+        String workspaceToken
+    ) {
+        return noStore(service.issueReviewHandoff(projectId, workspaceToken));
     }
 
     private static <T> ResponseEntity<ApiResponse<T>> noStore(T value) {

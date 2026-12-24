@@ -65,6 +65,28 @@ function optionalShareUrl(value: string | null): string | undefined {
   }
 }
 
+export type PublicPreviewLaunch = Readonly<{
+  shareToken: string;
+  handoffToken?: string;
+}>;
+
+export function parsePublicPreviewLaunch(fragment: string): PublicPreviewLaunch | null {
+  const raw = fragment.replace(/^#/, '');
+  if (!raw) return null;
+  const ampIndex = raw.indexOf('&');
+  if (ampIndex < 0) {
+    return OPAQUE.test(raw) ? { shareToken: raw } : null;
+  }
+  const shareToken = raw.slice(0, ampIndex);
+  if (!OPAQUE.test(shareToken)) return null;
+  const params = new URLSearchParams(raw.slice(ampIndex + 1));
+  const keys = [...params.keys()];
+  if (keys.length !== 1 || keys[0] !== 'handoff') return null;
+  const handoff = params.get('handoff') ?? '';
+  if (!OPAQUE.test(handoff)) return null;
+  return { shareToken, handoffToken: handoff };
+}
+
 export function parsePublicPreviewToken(fragment: string): string | null {
   const token = fragment.replace(/^#/, '');
   return OPAQUE.test(token) ? token : null;
@@ -72,6 +94,16 @@ export function parsePublicPreviewToken(fragment: string): string | null {
 
 type LocationLike = Pick<Location, 'hash' | 'pathname' | 'search'>;
 type HistoryLike = Pick<History, 'replaceState'>;
+
+export function consumePublicPreviewLaunch(
+  location: LocationLike,
+  history: HistoryLike
+): PublicPreviewLaunch | null {
+  const launch = parsePublicPreviewLaunch(location.hash);
+  if (!launch) return null;
+  history.replaceState(null, '', `${location.pathname}${location.search}`);
+  return launch;
+}
 
 export function consumePublicPreviewToken(
   location: LocationLike,

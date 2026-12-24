@@ -176,6 +176,34 @@ export async function republishTemporaryPublication(
   return parsed.data;
 }
 
+const ReviewHandoffResponseSchema = z.object({
+  handoffToken: z.string().min(16).max(256),
+  expiresInSeconds: z.number().int().positive()
+});
+
+export type ReviewHandoffResponse = z.infer<typeof ReviewHandoffResponseSchema>;
+
+export async function issueTemporaryPublicationReviewHandoff(
+  projectId: number,
+  signal?: AbortSignal,
+  fetcher?: typeof fetch
+): Promise<ReviewHandoffResponse> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/temporary-publications/review-handoff`,
+    {
+      method: 'POST',
+      signal
+    },
+    fetcher
+  );
+  const parsed = ReviewHandoffResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError('TEMP_PUBLICATION_HANDOFF_INVALID', '无法签发协同登录凭证');
+  }
+  return parsed.data;
+}
+
 export function formatRemainingValidity(
   expiresAt: string | null | undefined,
   nowMs = Date.now()

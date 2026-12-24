@@ -14,12 +14,9 @@
     <div id="app"></div>
     <dialog id="team-account-dialog" aria-labelledby="team-login-title">
       <header>
-        <h2 id="team-login-title">共享模型账号登录</h2>
+        <h2 id="team-login-title">登录</h2>
         <button type="button" data-close aria-label="关闭账号面板">关闭</button>
       </header>
-      <p class="team-dialog-hint" data-login-hint>
-        可使用公司平台账号或访客账号（如 zhuoyu-01）登录以同步团队共享视点；选择游客浏览则仅本地查看，无法同步视点。
-      </p>
       <form data-login-form>
         <label>
           账号
@@ -27,7 +24,7 @@
             name="username"
             required
             maxlength="64"
-            placeholder="输入账号或访客账号（如 zhuoyu-01）"
+            placeholder="请输入账号"
             autocomplete="username"
             autocapitalize="none"
             spellcheck="false"
@@ -45,9 +42,9 @@
           />
         </label>
         <div class="team-dialog-actions">
-          <button type="submit">登录并同步视点</button>
+          <button type="submit">登录</button>
           <button type="button" data-guest-continue class="team-guest-button">
-            游客浏览（不同步视点）
+            游客浏览
           </button>
         </div>
       </form>
