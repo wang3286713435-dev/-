@@ -95,6 +95,60 @@ test('model source versions remain fail-closed in the ordinary version uploader'
   );
 });
 
+test('temporary model grant allows uploading a new IFC version through the shared upload session', async () => {
+  const partOptions: unknown[] = [];
+  const port = {
+    prepareVersionUpload: async () => ({
+      sessionId: 'ufs_ifc_v2',
+      projectId: '503',
+      state: 'UPLOADING',
+      expiresAt: '2099-01-01T01:00:00Z',
+      entries: [{
+        entryOrdinal: 1,
+        requestedRelativePath: '',
+        originalName: '模型.ifc',
+        contentType: 'application/octet-stream',
+        state: 'UPLOADING',
+        sizeBytes: 4,
+        chunkSizeBytes: 4,
+        partCount: 1,
+        receivedPartNumbers: [],
+        targetDirectoryId: 'ldh_root'
+      }]
+    }),
+    uploadPart: async (
+      _w: unknown, _s: unknown, _o: unknown, _p: unknown, body: Blob,
+      _c: unknown, _t: unknown, _sig: unknown, _prog: unknown, opts: unknown
+    ) => {
+      partOptions.push(opts);
+      return { partNumber: 1, receivedBytes: body.size, idempotent: false, state: 'UPLOADING' };
+    },
+    finalizeUpload: async () => ({
+      entryOrdinal: 1,
+      requestedRelativePath: '',
+      originalName: '模型.ifc',
+      contentType: 'application/octet-stream',
+      state: 'AVAILABLE',
+      sizeBytes: 4,
+      chunkSizeBytes: 4,
+      partCount: 1,
+      receivedPartNumbers: [1],
+      targetDirectoryId: 'ldh_root'
+    })
+  } as unknown as UnifiedFileCommandPort;
+  const controller = new UnifiedFileVersionUploadController(port, { hashBlob: async () => 'hash-4' });
+  await controller.start(
+    workspace,
+    'lfh_model',
+    2,
+    new File(['data'], '模型.ifc', { type: 'application/octet-stream' }),
+    'ldh_root',
+    { projectId: 503, modelUploadFormats: ['IFC'] }
+  );
+  assert.equal(controller.state, 'AVAILABLE');
+  assert.deepEqual(partOptions, [{ requireOfficeRoute: true }]);
+});
+
 test('queued version append verifies the prepared destination before transferring bytes', async () => {
   let writes = 0;
   const port: Partial<UnifiedFileCommandPort> = {

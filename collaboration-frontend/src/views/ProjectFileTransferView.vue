@@ -56,6 +56,27 @@ watch(() => [authority.pageState.value === 'ready' ? authority.workspaceSession.
       }
     },
     canAppendDropVersions: (scope) => scope === workspace && canAppendDropVersions(),
+    async findDirectoryDuplicate(scope, draft, file) {
+      if (scope !== workspace || !isCurrent()) return null;
+      const query = normalizeFileBrowserQuery({
+        projectId: workspace.projectId,
+        directoryId: draft.browserDirectoryId === undefined ? draft.targetDirectoryId : draft.browserDirectoryId,
+        page: 1,
+        pageSize: 50,
+        keyword: file.name,
+        searchScope: 'CURRENT',
+        fileKind: ''
+      });
+      if (query.keyword !== file.name) return null;
+      const page = await authority.withWorkspaceOperation(async () => {
+        if (!isCurrent()) throw new Error('项目会话已变化，文件未发送。');
+        return validateFileBrowserPage(workspace, query, await readPort.readPage(workspace, query));
+      });
+      if (!isCurrent()) return null;
+      const match = page.files.find((item) => item.name === file.name && item.access.lifecycleState === 'ACTIVE');
+      const fileId = match?.access.identity.fileId;
+      return match && fileId ? { fileId, name: match.name } : null;
+    },
     async findDropVersion(scope, draft, file) {
       if (scope !== workspace || !isCurrent()) throw new Error('项目会话已变化，文件未发送。');
       const query = normalizeFileBrowserQuery({

@@ -317,6 +317,23 @@ class UnifiedFileQueryServiceTest {
         );
     }
 
+    @Test
+    void objectifiedActiveFileExposesVersionActionsWhenUserHasPermissions() {
+        when(projectRoles.findEffectivePermissions(PROJECT_ID, context.memberId())).thenReturn(
+            List.of(
+                new ProjectPermission("FILE", "UPLOAD_VERSION", DataScope.PROJECT),
+                new ProjectPermission("FILE", "SWITCH_CURRENT", DataScope.PROJECT)
+            )
+        );
+        when(gateway.detail(PROJECT_ID, "lfh_file")).thenReturn(detail(PROJECT_ID, "lfh_file"));
+
+        UnifiedFileDtos.FileDetail result = service.detail(PROJECT_ID, WORKSPACE_TOKEN, "lfh_file");
+
+        assertThat(result.access().allowedActions()).contains(
+            FileAction.UPLOAD_VERSION, FileAction.SWITCH_CURRENT
+        );
+    }
+
     private static UnifiedFileDtos.BrowserPage page(Long pageProjectId, Long itemProjectId) {
         return new UnifiedFileDtos.BrowserPage(
             pageProjectId.toString(),

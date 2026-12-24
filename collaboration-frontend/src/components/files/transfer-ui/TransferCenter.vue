@@ -70,9 +70,16 @@
               </div>
               <progress v-if="uploadPercent(item) !== null" :aria-label="`${item.name} 上传进度`" :value="uploadPercent(item)!" max="100" />
               <small v-if="item.detail" :class="{ 'has-error': item.status === 'FAILED' }">{{ item.detail }}</small>
-              <div v-if="item.canRetry || item.canCancel || item.fileId || item.canResolveConflict || item.status === 'TARGET_REQUIRES_CONFIRMATION'" class="transfer-center__actions">
+              <div v-if="item.canRetry || item.canCancel || item.canDismiss || item.conflictFileId || item.fileId || item.canResolveConflict || item.status === 'TARGET_REQUIRES_CONFIRMATION'" class="transfer-center__actions">
+                <button
+                  v-if="item.conflictFileId"
+                  type="button"
+                  class="transfer-center__action--highlight"
+                  @click="emit('highlightConflict', { fileId: item.conflictFileId, directoryId: item.targetDirectoryId, fileName: item.conflictFileName || item.name })"
+                >高亮重名文件</button>
                 <button v-if="item.canRetry" type="button" @click="emit('retryUpload', item.id)">{{ item.status === 'AWAITING_CONFIRMATION' ? '核对原上传' : '重试' }}</button>
                 <button v-if="item.canCancel" type="button" @click="emit('cancelUpload', item.id)">取消上传</button>
+                <button v-if="item.canDismiss" type="button" @click="emit('dismissUpload', item.id)">取消</button>
                 <button v-if="item.status === 'AVAILABLE' && item.fileId" type="button" @click="locate('locateUpload', item.fileId)">定位文件</button>
                 <template v-if="item.status === 'WAITING_FOR_CONFLICT' && item.canResolveConflict">
                   <button v-if="!item.skipOnly" type="button" @click="emit('resolveConflict', item.id, 'OVERWRITE')">作为新版本覆盖</button>
@@ -138,6 +145,8 @@ const emit = defineEmits<{
   readNotices: [];
   retryUpload: [id: string];
   cancelUpload: [id: string];
+  dismissUpload: [id: string];
+  highlightConflict: [payload: { fileId: string; directoryId?: string; fileName: string }];
   reconfirmUpload: [id: string];
   discardUpload: [id: string];
   locateUpload: [fileId: string];
@@ -363,5 +372,7 @@ onBeforeUnmount(() => {
   padding: 0 9px;
 }
 .transfer-center__actions button:hover { background: var(--zy-blue-soft); }
+.transfer-center__actions button.transfer-center__action--highlight { border-color: #d97706; background: #fffbeb; color: #b45309; }
+.transfer-center__actions button.transfer-center__action--highlight:hover { background: #fef3c7; }
 @media (prefers-reduced-motion: reduce) { .transfer-center__ring--pending .transfer-center__ring-value { animation: none; } }
 </style>

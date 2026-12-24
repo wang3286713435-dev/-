@@ -277,6 +277,7 @@ public class UnifiedFileQueryService {
                 && (access.availabilityReason() == FileAvailabilityReason.AVAILABLE
                     || access.availabilityReason() == FileAvailabilityReason.UNSUPPORTED_PREVIEW)) {
                 addApplicable(allowed, effective,
+                    FileAction.UPLOAD_VERSION, FileAction.SWITCH_CURRENT,
                     FileAction.RENAME, FileAction.MOVE, FileAction.COPY, FileAction.TRASH);
             }
         }

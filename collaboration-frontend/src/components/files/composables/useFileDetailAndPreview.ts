@@ -39,6 +39,7 @@ import {
   ProjectDownloadQueue
 } from '../transfer-download';
 import { UnifiedFileVersionUploadController } from '../upload/file-version-upload-controller';
+import type { TemporaryModelUploadGrant } from '../upload/file-upload-controller';
 
 export function useFileDetailAndPreview(options: {
   getWorkspace: () => ActiveCollaborationWorkspace;
@@ -48,6 +49,7 @@ export function useFileDetailAndPreview(options: {
   browserError: Ref<string | null>;
   onSessionInvalid: (message: string) => void;
   onRefreshBrowser: () => Promise<void>;
+  getModelUploadGrant?: () => TemporaryModelUploadGrant | null;
 }) {
   const selectedFile = ref<FileBrowserFile | null>(null);
   const detailDrawerOpen = ref(false);
@@ -511,19 +513,89 @@ export function useFileDetailAndPreview(options: {
   }
 
   async function uploadVersion(file: File): Promise<void> {
-    const fileId = selectedFile.value?.access.identity.fileId;
+    const target = selectedFile.value;
+    const fileId = target?.access.identity.fileId;
     const fileRowVersion = versionPage.value?.fileRowVersion;
-    if (!fileId || versionUploadController.running || !Number.isSafeInteger(fileRowVersion)) return;
+    if (!target || !fileId || versionUploadController.running || !Number.isSafeInteger(fileRowVersion)) return;
     versionError.value = null;
+    const extensionMismatch = modelExtensionMismatch(target, file);
+    if (extensionMismatch) {
+      versionError.value = extensionMismatch;
+      return;
+    }
     if (options.scopedTransfers.value?.uploads.isExecuting) {
       versionError.value = '有文件正在上传，请等待当前上传结束后再追加版本。';
       return;
     }
     try {
-      await versionUploadController.start(options.getWorkspace(), fileId, fileRowVersion!, file);
+      await versionUploadController.start(
+        options.getWorkspace(),
+        fileId,
+        fileRowVersion!,
+        file,
+        target.access.identity.directoryId ?? undefined,
+        options.getModelUploadGrant?.() ?? null
+      );
       await refreshSelectedFile(fileId);
+      if (options.isActive()) {
+        const isIfc = /\.ifc$/i.test(target.name.trim());
+        downloadStatusMessage.value = isIfc
+          ? `已将「${target.name}」更新为新版本。如需更新轻量化预览，可右键点击「模型轻量化」。`
+          : `已将「${target.name}」更新为新版本。`;
+      }
     } catch (error) {
       versionError.value = friendlyCollaborationError(error);
+    }
+  }
+
+  async function uploadVersionForFile(targetFile: FileBrowserFile, replacement: File): Promise<void> {
+    const fileId = targetFile.access.identity.fileId;
+    if (!fileId || versionUploadController.running) return;
+    options.browserError.value = null;
+    downloadStatusMessage.value = null;
+    const extensionMismatch = modelExtensionMismatch(targetFile, replacement);
+    if (extensionMismatch) {
+      options.browserError.value = extensionMismatch;
+      return;
+    }
+    if (options.scopedTransfers.value?.uploads.isExecuting) {
+      options.browserError.value = '有文件正在上传，请等待当前上传结束后再更新文件版本。';
+      return;
+    }
+    openFileDetail(targetFile);
+    versionError.value = null;
+    try {
+      const workspace = options.getWorkspace();
+      const loaded = versionPage.value?.fileId === fileId
+        ? versionPage.value
+        : await options.commandPort.readVersions(workspace, fileId);
+      if (!options.isActive() || workspace.projectId !== options.getWorkspace().projectId) return;
+      versionPage.value = loaded;
+      const expectedRowVersion = loaded.fileRowVersion;
+      if (!Number.isSafeInteger(expectedRowVersion)) {
+        throw new Error('无法确认当前文件版本号，请刷新列表后重试。');
+      }
+      await versionUploadController.start(
+        workspace,
+        fileId,
+        expectedRowVersion!,
+        replacement,
+        targetFile.access.identity.directoryId ?? undefined,
+        options.getModelUploadGrant?.() ?? null
+      );
+      await refreshSelectedFile(fileId);
+      if (options.isActive()) {
+        const isIfc = /\.ifc$/i.test(targetFile.name.trim());
+        downloadStatusMessage.value = isIfc
+          ? `已将「${targetFile.name}」更新为新版本。如需更新轻量化预览，可右键点击「模型轻量化」。`
+          : `已将「${targetFile.name}」更新为新版本。`;
+      }
+    } catch (error) {
+      const message = friendlyCollaborationError(error);
+      if (options.isActive()) {
+        versionError.value = message;
+        options.browserError.value = message;
+      }
     }
   }
 
@@ -592,10 +664,23 @@ export function useFileDetailAndPreview(options: {
     retryOfficePreview,
     switchVersion,
     uploadVersion,
+    uploadVersionForFile,
     resetForWorkspace,
     resetForProjectSwitch,
     dispose
   };
+}
+
+function modelExtensionMismatch(target: FileBrowserFile, replacement: File): string | null {
+  const isModel = target.fileKind === 'MODEL'
+    || /\.(?:ifc|obj|rvt|nwd|nwc|glb|gltf|fbx|stl)$/i.test(target.name.trim());
+  if (!isModel) return null;
+  const targetExt = target.name.trim().split('.').pop()?.toLowerCase() ?? '';
+  const nextExt = replacement.name.trim().split('.').pop()?.toLowerCase() ?? '';
+  if (targetExt !== nextExt) {
+    return `模型版本更新必须保持相同格式（当前为 .${targetExt}，所选为 .${nextExt || '未知'}）。`;
+  }
+  return null;
 }
 
 function openBlankPopup(): Window | null {

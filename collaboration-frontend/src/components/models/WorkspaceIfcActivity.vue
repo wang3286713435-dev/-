@@ -47,6 +47,8 @@
               :downloads="activeDownloadRows"
               @retry-upload="retryUpload"
               @cancel-upload="cancelLocalUpload"
+              @dismiss-upload="dismissUpload"
+              @highlight-conflict="highlightConflictFile"
               @reconfirm-upload="reconfirmUpload"
               @discard-upload="discardUpload"
               @locate-directory="locateDirectory"
@@ -260,13 +262,16 @@ const uploadRows = computed<TransferUploadRow[]>(() => (transfers.value?.uploads
     && item.state !== 'FAILED'
     && item.state !== 'SKIPPED'
     && item.state !== 'CANCELLED',
+  canDismiss: item.state === 'FAILED',
+  conflictFileId: item.conflictFileId ?? null,
+  conflictFileName: item.conflictFileName ?? null,
   targetDirectoryId: item.targetDirectoryId,
   canReconfirm: directoryBinding.value?.directory?.id === item.targetDirectoryId,
   canResolveConflict: item.state === 'WAITING_FOR_CONFLICT' && item.entryOrdinal !== null,
   skipOnly: item.skipOnly
 })));
-const activeUploadRows = computed(() => uploadRows.value.filter(isUploadPending));
-const completedUploadRows = computed(() => uploadRows.value.filter((row) => !isUploadPending(row)));
+const activeUploadRows = computed(() => uploadRows.value.filter((row) => isUploadPending(row) || row.status === 'FAILED'));
+const completedUploadRows = computed(() => uploadRows.value.filter((row) => !isUploadPending(row) && row.status !== 'FAILED'));
 
 const downloadRows = computed(() => transfers.value?.downloads.rows ?? []);
 const activeDownloadRows = computed(() => downloadRows.value.filter(({ status }) => status === 'PREPARING'));
@@ -298,7 +303,17 @@ watch([transfers, availableUploadIds], ([current, available], [previous, before]
 
 function retryUpload(id: string): void {
   const upload = transfers.value?.uploads.items.find((row) => row.id === id && row.canRetry);
-  if (upload) void transfers.value?.uploads.retry(upload.batchId);
+  if (!upload) return;
+  if (transfers.value?.uploads.retryItem?.(id)) return;
+  void transfers.value?.uploads.retry(upload.batchId);
+}
+
+function dismissUpload(id: string): void {
+  transfers.value?.uploads.dismiss?.(id);
+}
+
+function highlightConflictFile(payload: { fileId: string; directoryId?: string; fileName: string }): void {
+  directoryBinding.value?.highlightFile?.(payload);
 }
 
 function resolveConflict(id: string, action: UnifiedFileConflictAction): void {

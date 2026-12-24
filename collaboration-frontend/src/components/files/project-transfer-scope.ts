@@ -25,6 +25,7 @@ export type ProjectTransfers = {
 export type ProjectTransferDirectoryBinding = {
   directory: { id: string; rowVersion: number } | null;
   locateDirectory: (directoryId: string) => void;
+  highlightFile?: (target: { fileId: string; directoryId?: string; fileName: string }) => void;
 };
 
 export const projectTransferKey: InjectionKey<{

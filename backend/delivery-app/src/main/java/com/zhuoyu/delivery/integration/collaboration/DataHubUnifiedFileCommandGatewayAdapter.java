@@ -582,7 +582,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
             .findFile(projectId, current.internalFileId())
             .filter(ControlledNasRepository.FileRecord::objectStored)
             .orElseThrow(DataHubUnifiedFileCommandGatewayAdapter::resourceNotFound);
-        requireOrdinaryVersionFile(file);
+        requireVersionableFile(projectId, file);
         String namespace = directories.requireWorkspaceNamespace(projectId);
         FileDirectoryIdentityMode mode = identityMode(fileId);
         List<UnifiedFileCommandDtos.FileVersion> items = revisions
@@ -614,10 +614,12 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
             || request.declaredSizeBytes() <= 0) {
             throw invalidContext();
         }
-        FileTarget target = requireOrdinaryVersionFile(
+        FileTarget target = requireVersionableFile(
             projectId, fileId, request.expectedFileRowVersion()
         );
-        if (isModelUpload(target.record().originalName(), request.contentType())) {
+        if (isTemporaryProjectModelFile(projectId, target.record())) {
+            TemporaryModelUploadPolicy.requireSupportedStorageFormat(target.record().originalName());
+        } else if (isModelUpload(target.record().originalName(), request.contentType())) {
             throw modelVersionUploadRequired();
         }
         String directoryId = directories.uploadDirectoryHandle(
@@ -660,7 +662,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         ControlledNasRepository.FileRecord file = repository
             .findFileForUpdate(projectId, target.internalFileId())
             .orElseThrow(DataHubUnifiedFileCommandGatewayAdapter::resourceNotFound);
-        requireOrdinaryVersionFile(file);
+        requireVersionableFile(projectId, file);
         translate(() -> revisions.switchCurrentRevision(
             projectId,
             target.internalFileId(),
@@ -1434,7 +1436,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         return new FileTarget(detail, resolved, record);
     }
 
-    private FileTarget requireOrdinaryVersionFile(
+    private FileTarget requireVersionableFile(
         Long projectId,
         String fileId,
         Long expectedVersion
@@ -1444,7 +1446,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
         ControlledNasRepository.FileRecord record = repository
             .findFileForUpdate(projectId, resolved.internalFileId())
             .orElseThrow(DataHubUnifiedFileCommandGatewayAdapter::resourceNotFound);
-        requireOrdinaryVersionFile(record);
+        requireVersionableFile(projectId, record);
         UnifiedFileDtos.FileDetail detail = fileQueries.detail(projectId, fileId);
         if (detail == null || detail.access() == null
             || !"OBJECT_STORED".equals(detail.access().storageState())) {
@@ -1613,6 +1615,31 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
                 HttpStatus.UNPROCESSABLE_ENTITY
             );
         }
+    }
+
+    private void requireVersionableFile(
+        Long projectId,
+        ControlledNasRepository.FileRecord file
+    ) {
+        if (isTemporaryProjectModelFile(projectId, file)) {
+            return;
+        }
+        requireOrdinaryVersionFile(file);
+    }
+
+    private boolean isTemporaryProjectModelFile(
+        Long projectId,
+        ControlledNasRepository.FileRecord file
+    ) {
+        if (file == null || temporaryModelUploads == null || !temporaryModelUploads.isTemporary(projectId)) {
+            return false;
+        }
+        if (!"MODEL".equalsIgnoreCase(file.fileKind())
+            && !isModelUpload(file.originalName(), file.mimeType())) {
+            return false;
+        }
+        String extension = TemporaryModelUploadPolicy.extension(file.originalName());
+        return "ifc".equals(extension) || "obj".equals(extension);
     }
 
     private static void requireOrdinaryVersionFile(

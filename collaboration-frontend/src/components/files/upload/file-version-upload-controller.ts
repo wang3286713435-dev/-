@@ -4,6 +4,7 @@ import type { UnifiedFileUploadEntry } from '@zhuoyu/platform-contracts';
 
 import type { UnifiedFileCommandPort } from '@/api/unified-file-command-port';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
+import type { TemporaryModelUploadGrant } from './file-upload-controller';
 
 type VersionUploadOptions = {
   hashBlob?: (blob: Blob) => Promise<string>;
@@ -40,12 +41,20 @@ export class UnifiedFileVersionUploadController {
     fileId: string,
     expectedFileRowVersion: number,
     file: File,
-    expectedDirectoryId?: string
+    expectedDirectoryId?: string,
+    modelGrant?: TemporaryModelUploadGrant | null
   ): Promise<void> {
     if (this.running) return;
-    if (isModelSourceFile(file)) {
+    const extension = modelExtension(file);
+    const allowedTemporaryModel = Boolean(
+      modelGrant?.projectId === workspace.projectId
+      && ['IFC', 'OBJ'].includes(extension)
+      && modelGrant.modelUploadFormats.includes(extension)
+    );
+    if (isModelSourceFile(file) && !allowedTemporaryModel) {
       throw new Error('BIM 模型版本必须在模型预览中绑定模型身份后上传');
     }
+    const requireOfficeRoute = allowedTemporaryModel && extension === 'IFC';
     if (!fileId || !Number.isSafeInteger(expectedFileRowVersion)) {
       throw new Error('文件版本已失效，请刷新后重试');
     }
@@ -81,7 +90,7 @@ export class UnifiedFileVersionUploadController {
         throw new Error('版本上传会话与所选文件不一致，请核对。');
       }
       requireVersionDirectory(entry, expectedDirectoryId);
-      await this.transfer(workspace, session.sessionId, entry, file, generation, commit, expectedDirectoryId);
+      await this.transfer(workspace, session.sessionId, entry, file, generation, commit, expectedDirectoryId, requireOfficeRoute);
       if (!this.isCurrent(generation)) return;
       await this.pollUntilSettled(workspace, session.sessionId, generation, expectedDirectoryId);
     } catch (error) {
@@ -115,7 +124,8 @@ export class UnifiedFileVersionUploadController {
     file: File,
     generation: number,
     commit: VersionCommitObservation,
-    expectedDirectoryId?: string
+    expectedDirectoryId?: string,
+    requireOfficeRoute = false
   ): Promise<void> {
     this.state = 'UPLOADING';
     const received = new Set(entry.receivedPartNumbers);
@@ -136,7 +146,10 @@ export class UnifiedFileVersionUploadController {
         partNumber,
         body,
         checksum,
-        file.type || null
+        file.type || null,
+        undefined,
+        undefined,
+        ...(requireOfficeRoute ? [{ requireOfficeRoute: true }] : [])
       );
       if (!this.isCurrent(generation)) return;
       uploadedBytes += body.size;
@@ -176,7 +189,7 @@ export class UnifiedFileVersionUploadController {
       if (['FAILED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(this.state)) {
         throw new Error('新版本未通过文件安全检查');
       }
-      await this.wait(1000);
+      await this.wait(attempt < 10 ? 400 : 1000);
     }
     throw new Error('新版本仍在安全检查中，请稍后查看');
   }
@@ -214,6 +227,9 @@ function percent(uploaded: number, total: number): number {
 }
 
 function isModelSourceFile(file: File): boolean {
-  const extension = file.name.trim().toLowerCase().split('.').pop() ?? '';
-  return ['rvt', 'ifc', 'nwd', 'nwc'].includes(extension);
+  return ['RVT', 'IFC', 'NWD', 'NWC', 'OBJ', 'GLB', 'GLTF', 'FBX', 'STL'].includes(modelExtension(file));
+}
+
+function modelExtension(file: File): string {
+  return file.name.trim().split('.').pop()?.toUpperCase() ?? '';
 }

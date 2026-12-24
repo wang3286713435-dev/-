@@ -77,6 +77,50 @@ class ResumableUploadLedgerCommitServiceTest {
     }
 
     @Test
+    void temporaryProjectAllowsExplicitCreateRevisionOnExistingIfcModel() {
+        Instant now = Instant.parse("2026-08-09T12:00:00Z");
+        var policy = mock(TemporaryModelUploadPolicy.class);
+        when(policy.isTemporary(PROJECT_ID)).thenReturn(true);
+        service.setTemporaryModelUploads(policy);
+        var claim = new ResumableUploadSessionRepository.CommitClaim(
+            new ResumableUploadSessionRepository.FinalizationTarget(
+                SESSION_ID, PROJECT_ID, USER_ID, ENTRY_ID, DIRECTORY_ID, null,
+                "structure.ifc", "application/ifc", 11L, CHECKSUM, "OVERWRITE",
+                "CREATE_REVISION", 2L, "UPLOADING", "COMMITTING", 1,
+                32L * 1024L * 1024L, Instant.parse("2026-08-10T12:00:00Z")
+            ),
+            702L,
+            new StorageService.ObjectWriteResult(
+                "MINIO", "private", "objects/ab/" + "d".repeat(32), "etag", CHECKSUM,
+                "application/ifc", 11L, "e".repeat(64), Instant.parse("2026-08-09T12:00:00Z")
+            ),
+            92L
+        );
+        var existingModel = new ControlledNasRepository.FileRecord(
+            92L, "uuid-92", PROJECT_ID, "structure.ifc", "MODEL", "application/ifc", 11L,
+            null, "OBJECT_STORAGE", "交付/structure.ifc", DIRECTORY_ID, CHECKSUM,
+            null, null, "V1", "ACTIVE", 1L, 1L, CHECKSUM, 11L, "MINIO", 412L, 2L
+        );
+        when(projectAccess.requireAccessibleProject(USER_ID, PROJECT_ID)).thenReturn(project());
+        when(uploads.claimForCommit(PROJECT_ID, USER_ID, SESSION_ID, ENTRY_ID, now)).thenReturn(claim);
+        when(directoryResolver.resolveTargetDirectory(PROJECT_ID, DIRECTORY_ID, null, "structure.ifc", USER_ID)).thenReturn(directory());
+        when(files.findActiveFileByDirectoryAndName(PROJECT_ID, DIRECTORY_ID, "structure.ifc")).thenReturn(Optional.of(existingModel));
+        when(files.findFileForUpdate(PROJECT_ID, 92L)).thenReturn(Optional.of(existingModel));
+        when(files.insertActiveObjectVersion(eq(92L), eq(702L), eq("PENDING"), any(), eq(USER_ID))).thenReturn(214L);
+        when(revisions.finalizeRevision(any())).thenReturn(revision(414L, 92L, 2, "V2"));
+        when(events.record(anyString(), eq(PROJECT_ID), anyString(), anyString(), anyString(), eq(USER_ID),
+            anyString(), anyString(), anyString())).thenReturn(304L);
+        when(uploads.completeTemporaryIfcSource(claim, 92L, 414L, 214L, now)).thenReturn(true);
+        when(uploads.markAvailable(any(), eq(92L), eq(414L), eq(214L), eq(304L), eq(now))).thenReturn("AVAILABLE");
+
+        var result = service.commit(new ResumableUploadLedgerCommitService.CommitCommand(USER_ID, PROJECT_ID, SESSION_ID, ENTRY_ID, now));
+
+        assertThat(result.state()).isEqualTo("AVAILABLE");
+        verify(uploads).completeTemporaryIfcSource(claim, 92L, 414L, 214L, now);
+        verify(modelRouting).registerStoredSource(any());
+    }
+
+    @Test
     void makesAScannedNewFileVisibleOnlyAfterItsRevisionAndEventAreCommitted() {
         Instant now = Instant.parse("2026-08-09T12:00:00Z");
         when(projectAccess.requireAccessibleProject(USER_ID, PROJECT_ID)).thenReturn(project());
