@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.integration.collaboration.modelevents;
 
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityConfiguration;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelActivityGateway;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore;
 import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationRecord;
 import com.zhuoyu.delivery.visualization.bimlw.preview.TemporaryModelPublicationStore.PublicationStage;
@@ -129,10 +130,16 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
     private final NamedParameterJdbcTemplate jdbc;
     private final String cohortKey;
     private TemporaryModelPublicationStore publicationStore;
+    private BimLwLiveProgressTracker progressTracker;
 
     @Autowired(required = false)
     public void setPublicationStore(TemporaryModelPublicationStore publicationStore) {
         this.publicationStore = publicationStore;
+    }
+
+    @Autowired(required = false)
+    public void setProgressTracker(BimLwLiveProgressTracker progressTracker) {
+        this.progressTracker = progressTracker;
     }
 
     @Autowired
@@ -161,7 +168,7 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
                 if (pub.bimLwJobId() != null) {
                     coveredJobIds.add(pub.bimLwJobId());
                 }
-                combined.add(publicationItem(pub));
+                combined.add(publicationItem(pub, progressTracker));
             }
         }
 
@@ -402,6 +409,10 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
     }
 
     static Item publicationItem(PublicationRecord pub) {
+        return publicationItem(pub, null);
+    }
+
+    static Item publicationItem(PublicationRecord pub, BimLwLiveProgressTracker tracker) {
         String status = switch (pub.stage()) {
             case QUEUED -> "QUEUED";
             case CONVERTING, UPLOADING_COS, VERIFYING_VIEWER -> "RUNNING";
@@ -409,16 +420,30 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
             case FAILED -> "FAILED";
             case EXPIRED -> "CANCELLED";
         };
-        Integer progress = switch (pub.stage()) {
-            case QUEUED -> null;
-            case CONVERTING -> 35;
-            case UPLOADING_COS -> 70;
-            case VERIFYING_VIEWER -> 90;
-            case PUBLISHED -> 100;
-            case FAILED, EXPIRED -> null;
-        };
+        BimLwLiveProgressTracker.Snapshot live = null;
+        if (tracker != null) {
+            if (pub.stage() == PublicationStage.UPLOADING_COS || pub.stage() == PublicationStage.VERIFYING_VIEWER) {
+                live = tracker.getPublicationProgress(pub.publicationHandle()).orElse(null);
+            } else if ((pub.stage() == PublicationStage.QUEUED || pub.stage() == PublicationStage.CONVERTING)
+                && pub.bimLwJobId() != null) {
+                live = tracker.getJobProgress(pub.bimLwJobId()).orElse(null);
+            }
+        }
+        if (live != null && "QUEUED".equals(status)) {
+            status = "RUNNING";
+        }
+        Integer progress = live != null
+            ? live.percent()
+            : switch (pub.stage()) {
+                case QUEUED -> 5;
+                case CONVERTING -> 15;
+                case UPLOADING_COS -> 70;
+                case VERIFYING_VIEWER -> 96;
+                case PUBLISHED -> 100;
+                case FAILED, EXPIRED -> null;
+            };
         String stageTitle = switch (pub.stage()) {
-            case QUEUED -> pub.modelName() + "（等待轻量化）";
+            case QUEUED -> live != null ? pub.modelName() + "（本机轻量化中）" : pub.modelName() + "（等待轻量化）";
             case CONVERTING -> pub.modelName() + "（本机轻量化中）";
             case UPLOADING_COS -> pub.modelName() + "（上传 COS 中）";
             case VERIFYING_VIEWER -> pub.modelName() + "（校验 Viewer 版本）";
@@ -426,13 +451,18 @@ public class CollaborationModelActivity implements CollaborationModelActivityGat
             case FAILED -> pub.modelName() + "（发布失败）";
             case EXPIRED -> pub.modelName() + "（已过期）";
         };
-        String updated = Objects.requireNonNullElse(pub.updatedAt(), pub.createdAt()).toString();
+        String message = live != null && live.message() != null && !live.message().isBlank()
+            ? live.message()
+            : (pub.stageMessage() != null && !pub.stageMessage().isBlank() ? pub.stageMessage() : stageTitle);
+        Instant effectiveUpdated = live != null && live.updatedAt() != null
+            ? live.updatedAt()
+            : Objects.requireNonNullElse(pub.updatedAt(), pub.createdAt());
         return new Item(
             pub.publicationHandle(),
             status,
             stageTitle,
-            pub.stageMessage() != null && !pub.stageMessage().isBlank() ? pub.stageMessage() : stageTitle,
-            updated,
+            message,
+            effectiveUpdated.toString(),
             progress
         );
     }

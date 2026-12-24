@@ -642,7 +642,35 @@ public final class BimArtifactSemanticValidator {
     }
 
     private static String normalizeField(String fieldName) {
-        StringBuilder normalized = new StringBuilder(fieldName.length());
+        int length = fieldName.length();
+        boolean allAscii = true;
+        boolean alreadyNormalized = true;
+        for (int i = 0; i < length; i++) {
+            char ch = fieldName.charAt(i);
+            if (ch >= 128) {
+                allAscii = false;
+                break;
+            }
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) {
+                alreadyNormalized = false;
+            }
+        }
+        if (allAscii) {
+            if (alreadyNormalized) {
+                return fieldName;
+            }
+            StringBuilder normalized = new StringBuilder(length);
+            for (int i = 0; i < length; i++) {
+                char ch = fieldName.charAt(i);
+                if (ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9') {
+                    normalized.append(ch);
+                } else if (ch >= 'A' && ch <= 'Z') {
+                    normalized.append((char) (ch + ('a' - 'A')));
+                }
+            }
+            return normalized.toString();
+        }
+        StringBuilder normalized = new StringBuilder(length);
         fieldName.toLowerCase(Locale.ROOT).chars()
             .filter(Character::isLetterOrDigit)
             .forEach(normalized::appendCodePoint);
@@ -650,21 +678,76 @@ public final class BimArtifactSemanticValidator {
     }
 
     private static boolean sensitiveText(String value) {
-        String text = value.trim();
-        String lower = text.toLowerCase(Locale.ROOT);
-        return text.startsWith("/")
-            || text.startsWith("\\\\")
-            || WINDOWS_ABSOLUTE_PATH.matcher(text).matches()
-            || EMBEDDED_WINDOWS_ABSOLUTE_PATH.matcher(text).find()
-            || EMBEDDED_UNC_PATH.matcher(text).find()
-            || EMBEDDED_UNIX_ABSOLUTE_PATH.matcher(text).find()
-            || lower.contains("file://")
-            || lower.contains("s3://")
-            || lower.contains("minio://")
-            || lower.contains("nas://")
-            || lower.startsWith("bearer ")
-            || text.contains("-----BEGIN PRIVATE KEY-----")
-            || containsSensitiveHttpUrl(text);
+        int start = 0;
+        int end = value.length();
+        while (start < end && value.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && value.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        int length = end - start;
+        if (length == 0) {
+            return false;
+        }
+        char first = value.charAt(start);
+        if (first == '/') {
+            return true;
+        }
+        if (first == '\\' && length >= 2 && value.charAt(start + 1) == '\\') {
+            return true;
+        }
+        if ((first == 'b' || first == 'B')
+            && length >= 7
+            && value.regionMatches(true, start, "bearer ", 0, 7)) {
+            return true;
+        }
+        int slashCount = 0;
+        boolean hasBackslash = false;
+        boolean hasColon = false;
+        boolean hasDoubleDash = false;
+        for (int i = start; i < end; i++) {
+            char ch = value.charAt(i);
+            if (ch == '/') {
+                slashCount++;
+            } else if (ch == '\\') {
+                hasBackslash = true;
+            } else if (ch == ':') {
+                hasColon = true;
+            } else if (ch == '-' && i + 1 < end && value.charAt(i + 1) == '-') {
+                hasDoubleDash = true;
+            }
+        }
+        if (slashCount == 0 && !hasBackslash && !hasDoubleDash) {
+            return false;
+        }
+        String text = (start == 0 && end == value.length()) ? value : value.substring(start, end);
+        if (hasDoubleDash && text.contains("-----BEGIN PRIVATE KEY-----")) {
+            return true;
+        }
+        if (hasColon && (slashCount > 0 || hasBackslash)) {
+            if (WINDOWS_ABSOLUTE_PATH.matcher(text).matches()
+                || EMBEDDED_WINDOWS_ABSOLUTE_PATH.matcher(text).find()) {
+                return true;
+            }
+        }
+        if (hasBackslash && EMBEDDED_UNC_PATH.matcher(text).find()) {
+            return true;
+        }
+        if (slashCount >= 2 && EMBEDDED_UNIX_ABSOLUTE_PATH.matcher(text).find()) {
+            return true;
+        }
+        if (hasColon && slashCount >= 2) {
+            String lower = text.toLowerCase(Locale.ROOT);
+            if (lower.contains("file://")
+                || lower.contains("s3://")
+                || lower.contains("minio://")
+                || lower.contains("nas://")
+                || containsSensitiveHttpUrl(text)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean containsSensitiveHttpUrl(String text) {

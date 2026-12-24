@@ -36,7 +36,9 @@ const TemporaryPublicationItemSchema = z.object({
   active: z.boolean(),
   expired: z.boolean(),
   canExtend: z.boolean(),
-  canRepublish: z.boolean()
+  canRepublish: z.boolean(),
+  progressPercent: z.number().int().min(0).max(100).nullable().optional(),
+  progressDetail: z.string().max(512).nullable().optional()
 }).strict();
 
 const TemporaryPublicationListResponseSchema = z.object({

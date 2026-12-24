@@ -11,6 +11,7 @@ import com.zhuoyu.delivery.visualization.bimlw.artifact.VerifiedBimArtifactPacka
 import com.zhuoyu.delivery.visualization.bimlw.persistence.context.BimLwV2DesiredTarget;
 import com.zhuoyu.delivery.visualization.bimlw.platform.fragments.BimFragmentsProbeResultParser;
 import com.zhuoyu.delivery.visualization.bimlw.platform.fragments.RestrictedFragmentsProbeAdapter;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import com.zhuoyu.delivery.visualization.bimlw.source.BimSourceMaterializer;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -105,8 +106,16 @@ public final class MacIfcWorkerRuntime implements BimLwV2IfcWorkerRuntimePort {
             var stage = new MacIfcWorkerStage(site, command, marker, new UnixSystem().getUid(), journal);
             createDirectory(output);
             Path evidenceRoot = createDirectory(output.resolve("ifc-evidence-stage"));
+            long expectedEvidenceSeconds = Math.max(15L, local.sizeBytes() / (512L * 1024L));
+            BimLwLiveProgressTracker.reportCurrentJobTimedStage(
+                "EVIDENCE", 15, 44, expectedEvidenceSeconds, "正在解析模型构件与属性"
+            );
             stage.run("evidence", source, local.checksum(), local.sizeBytes(), null, evidenceRoot);
             Path candidateRoot = createDirectory(output.resolve("fragments-candidate-stage"));
+            long expectedCandidateSeconds = Math.max(10L, local.sizeBytes() / (2_500_000L));
+            BimLwLiveProgressTracker.reportCurrentJobTimedStage(
+                "CANDIDATE", 45, 58, expectedCandidateSeconds, "正在生成轻量化几何包"
+            );
             stage.run("candidate", source, local.checksum(), local.sizeBytes(), evidenceRoot.resolve("ifcopenshell"), candidateRoot);
             checkFile(source, local.sizeBytes(), local.checksum(), local.fileKey(), null, command);
             Path result = candidateRoot.resolve("candidate-package");
@@ -119,6 +128,7 @@ public final class MacIfcWorkerRuntime implements BimLwV2IfcWorkerRuntimePort {
             VerifiedArtifact fragments = verified.artifacts().stream().filter(a -> a.relativePath().equals("model.frag")).findFirst().orElseThrow();
             var nativeProbe = new RestrictedFragmentsProbeAdapter(invocation -> {
                 try {
+                    BimLwLiveProgressTracker.reportCurrentJobFixed("PROBE", 64, "正在校验轻量化几何包…");
                     createDirectory(invocation.outputRoot().resolve("probe-result"));
                     stage.run("probe", invocation.snapshotPath(), invocation.expectedSha256(),
                         invocation.expectedSizeBytes(), null, invocation.outputRoot());

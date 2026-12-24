@@ -21,6 +21,7 @@ import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJob
 import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2FilePreviewJobReader.JobSnapshot;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwCosArtifactPublisher;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwCosArtifactPublisher.PublishResult;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwViewerVersionVerifier;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwViewerVersionVerifier.VerificationResult;
@@ -75,6 +76,7 @@ public class TemporaryModelPublicationOrchestrator {
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditLogApplicationService audit;
     private final BimLwMacManualRoute macRoute;
+    private final BimLwLiveProgressTracker progressTracker;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
@@ -92,12 +94,14 @@ public class TemporaryModelPublicationOrchestrator {
         UnifiedFileOpaqueCodec fileCodec,
         NamedParameterJdbcTemplate jdbc,
         AuditLogApplicationService audit,
-        ObjectProvider<BimLwMacManualRoute> macRouteProvider
+        ObjectProvider<BimLwMacManualRoute> macRouteProvider,
+        ObjectProvider<BimLwLiveProgressTracker> progressTrackerProvider
     ) {
         this(
             temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
             viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit,
             macRouteProvider != null ? macRouteProvider.getIfAvailable() : null,
+            progressTrackerProvider != null ? progressTrackerProvider.getIfAvailable() : null,
             Clock.systemUTC()
         );
     }
@@ -119,7 +123,7 @@ public class TemporaryModelPublicationOrchestrator {
     ) {
         this(
             temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
-            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit, null, clock
+            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit, null, null, clock
         );
     }
 
@@ -139,6 +143,29 @@ public class TemporaryModelPublicationOrchestrator {
         BimLwMacManualRoute macRoute,
         Clock clock
     ) {
+        this(
+            temporaryProjects, sources, filePreviewService, jobs, cosPublisher,
+            viewerVerifier, previewShares, store, properties, fileCodec, jdbc, audit, macRoute, null, clock
+        );
+    }
+
+    TemporaryModelPublicationOrchestrator(
+        TemporaryModelUploadPolicy temporaryProjects,
+        DataHubBimLwV2FilePreviewSourceResolver sources,
+        BimLwV2FilePreviewApplicationService filePreviewService,
+        BimLwV2FilePreviewJobReader jobs,
+        BimLwCosArtifactPublisher cosPublisher,
+        BimLwViewerVersionVerifier viewerVerifier,
+        BimLwPreviewShareService previewShares,
+        TemporaryModelPublicationStore store,
+        TemporaryModelPublicationProperties properties,
+        UnifiedFileOpaqueCodec fileCodec,
+        NamedParameterJdbcTemplate jdbc,
+        AuditLogApplicationService audit,
+        BimLwMacManualRoute macRoute,
+        BimLwLiveProgressTracker progressTracker,
+        Clock clock
+    ) {
         this.temporaryProjects = Objects.requireNonNull(temporaryProjects);
         this.sources = Objects.requireNonNull(sources);
         this.filePreviewService = Objects.requireNonNull(filePreviewService);
@@ -152,6 +179,7 @@ public class TemporaryModelPublicationOrchestrator {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.audit = Objects.requireNonNull(audit);
         this.macRoute = macRoute;
+        this.progressTracker = progressTracker;
         this.clock = Objects.requireNonNull(clock);
     }
 
@@ -550,15 +578,44 @@ public class TemporaryModelPublicationOrchestrator {
             return;
         }
         try {
-            PublishResult result = cosPublisher.publish(
-                record.projectId(), record.artifactSetId(), record.artifactSetDigest()
-            );
+            if (progressTracker != null) {
+                progressTracker.recordPublicationProgress(
+                    record.publicationHandle(), "UPLOADING_COS", 70, "正在压缩并上传产物到 COS…"
+                );
+            }
+            String handle = record.publicationHandle();
+            PublishResult result = progressTracker == null
+                ? cosPublisher.publish(record.projectId(), record.artifactSetId(), record.artifactSetDigest())
+                : cosPublisher.publish(
+                    record.projectId(),
+                    record.artifactSetId(),
+                    record.artifactSetDigest(),
+                    (completedBytes, totalBytes, completedArtifacts, totalArtifacts) -> {
+                        int ratioPct = totalBytes > 0L
+                            ? (int) Math.min(100L, Math.round((completedBytes * 100.0) / totalBytes))
+                            : (totalArtifacts > 0 ? (completedArtifacts * 100) / totalArtifacts : 0);
+                        int overallPct = Math.min(95, 70 + (int) Math.round((ratioPct * 25.0) / 100.0));
+                        String detail = String.format(
+                            "正在压缩并上传产物到 COS（已完成 %d / %d 项，%d%%）…",
+                            completedArtifacts, totalArtifacts, ratioPct
+                        );
+                        progressTracker.recordPublicationProgress(handle, "UPLOADING_COS", overallPct, detail);
+                    }
+                );
+            if (progressTracker != null) {
+                progressTracker.recordPublicationProgress(
+                    record.publicationHandle(), "VERIFYING_VIEWER", 96, "COS 上传完成，正在校验 Viewer 版本…"
+                );
+            }
             store.markCosUploaded(
                 record.id(), record.rowVersion(), result.cosObjectPrefix(),
                 result.manifestJson(), clock.instant(),
                 "COS 上传完成，正在校验 Viewer 版本…"
             );
         } catch (BusinessException exception) {
+            if (progressTracker != null) {
+                progressTracker.clearPublication(record.publicationHandle());
+            }
             if (properties.isFallbackToLocalOnCosFailure()) {
                 LOG.warn("TEMP_MODEL_COS_FALLBACK_LOCAL handle={} code={}",
                     record.publicationHandle(), exception.getCode());
@@ -574,6 +631,9 @@ public class TemporaryModelPublicationOrchestrator {
                 exception.getMessage()
             );
         } catch (RuntimeException exception) {
+            if (progressTracker != null) {
+                progressTracker.clearPublication(record.publicationHandle());
+            }
             if (properties.isFallbackToLocalOnCosFailure()) {
                 LOG.warn("TEMP_MODEL_COS_FALLBACK_LOCAL handle={} err={}",
                     record.publicationHandle(), exception.getClass().getSimpleName());
@@ -592,8 +652,17 @@ public class TemporaryModelPublicationOrchestrator {
     }
 
     private void advanceViewerVerification(PublicationRecord record) {
+        if (progressTracker != null) {
+            progressTracker.recordPublicationProgress(
+                record.publicationHandle(), "VERIFYING_VIEWER", 97, "正在校验 Viewer 版本并签发预览链接…"
+            );
+        }
         VerificationResult verification = viewerVerifier.verify();
         if (!verification.verified()) {
+            if (progressTracker != null) {
+                progressTracker.clearPublication(record.publicationHandle());
+                progressTracker.clearJob(record.bimLwJobId());
+            }
             store.markFailed(
                 record.id(), record.rowVersion(),
                 verification.failureCode(), verification.message()
@@ -634,7 +703,15 @@ public class TemporaryModelPublicationOrchestrator {
             audit.record(record.projectId(), AUDIT_MODULE, "temp_publish.published", "TEMP_PUBLICATION",
                 record.publicationHandle(), record.createdBy(),
                 Map.of("viewerBuildId", verification.observedBuildId()));
+            if (progressTracker != null) {
+                progressTracker.clearPublication(record.publicationHandle());
+                progressTracker.clearJob(record.bimLwJobId());
+            }
         } catch (BusinessException exception) {
+            if (progressTracker != null) {
+                progressTracker.clearPublication(record.publicationHandle());
+                progressTracker.clearJob(record.bimLwJobId());
+            }
             store.markFailed(
                 record.id(), record.rowVersion(),
                 exception.getCode() != null ? exception.getCode() : "VIEWER_SHARE_FAILED",
@@ -666,6 +743,10 @@ public class TemporaryModelPublicationOrchestrator {
         String effectiveStage = pastExpiry ? PublicationStage.EXPIRED.name() : row.stage().name();
         boolean active = !pastExpiry && row.stage() == PublicationStage.PUBLISHED;
         boolean expired = pastExpiry || row.stage() == PublicationStage.EXPIRED;
+        String baseMessage = pastExpiry && row.stage() == PublicationStage.PUBLISHED
+            ? "预览链接已过期"
+            : row.stageMessage();
+        ResolvedProgress live = resolveLiveProgress(row, pastExpiry, baseMessage);
         return new TemporaryPublicationItem(
             row.publicationHandle(),
             Long.toString(row.projectId()),
@@ -674,7 +755,7 @@ public class TemporaryModelPublicationOrchestrator {
             row.modelName(),
             row.versionLabel(),
             effectiveStage,
-            pastExpiry && row.stage() == PublicationStage.PUBLISHED ? "预览链接已过期" : row.stageMessage(),
+            live.message(),
             row.failureCode(),
             row.expiryDays(),
             row.generateQr(),
@@ -690,8 +771,59 @@ public class TemporaryModelPublicationOrchestrator {
             active,
             expired,
             active || (expired && row.hasCosArtifacts()),
-            expired || row.stage() == PublicationStage.FAILED
+            expired || row.stage() == PublicationStage.FAILED,
+            live.percent(),
+            live.detail()
         );
+    }
+
+    private ResolvedProgress resolveLiveProgress(
+        PublicationRecord row,
+        boolean pastExpiry,
+        String fallbackMessage
+    ) {
+        if (pastExpiry || row.stage() == PublicationStage.EXPIRED || row.stage() == PublicationStage.FAILED) {
+            return new ResolvedProgress(null, fallbackMessage, null);
+        }
+        if (row.stage() == PublicationStage.PUBLISHED) {
+            return new ResolvedProgress(100, fallbackMessage, null);
+        }
+        if (progressTracker != null) {
+            if (row.stage() == PublicationStage.UPLOADING_COS || row.stage() == PublicationStage.VERIFYING_VIEWER) {
+                Optional<BimLwLiveProgressTracker.Snapshot> pubSnap =
+                    progressTracker.getPublicationProgress(row.publicationHandle());
+                if (pubSnap.isPresent()) {
+                    return new ResolvedProgress(
+                        pubSnap.get().percent(),
+                        pubSnap.get().message(),
+                        pubSnap.get().message()
+                    );
+                }
+            }
+            if ((row.stage() == PublicationStage.QUEUED || row.stage() == PublicationStage.CONVERTING)
+                && row.bimLwJobId() != null) {
+                Optional<BimLwLiveProgressTracker.Snapshot> jobSnap =
+                    progressTracker.getJobProgress(row.bimLwJobId());
+                if (jobSnap.isPresent()) {
+                    return new ResolvedProgress(
+                        jobSnap.get().percent(),
+                        jobSnap.get().message(),
+                        jobSnap.get().message()
+                    );
+                }
+            }
+        }
+        int fallbackPercent = switch (row.stage()) {
+            case QUEUED -> 5;
+            case CONVERTING -> 15;
+            case UPLOADING_COS -> 70;
+            case VERIFYING_VIEWER -> 96;
+            default -> 0;
+        };
+        return new ResolvedProgress(fallbackPercent, fallbackMessage, fallbackMessage);
+    }
+
+    private record ResolvedProgress(Integer percent, String message, String detail) {
     }
 
     private ReadyArtifactInfo findReadyArtifact(long projectId, Long modelId, long fileId, long revisionId) {

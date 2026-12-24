@@ -19,6 +19,7 @@ import com.zhuoyu.delivery.visualization.bimlw.persistence.BimLwV2PublicationRep
 import com.zhuoyu.delivery.visualization.bimlw.persistence.context.BimLwV2AttemptContextRepository;
 import com.zhuoyu.delivery.visualization.bimlw.port.ArtifactStorePort;
 import com.zhuoyu.delivery.visualization.bimlw.port.BimLwV2PublicationEvidenceGate;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import com.zhuoyu.delivery.visualization.bimlw.source.BimSourceMaterializer;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -89,9 +90,11 @@ class BimLwMacWorkerConfiguration {
         BimLwV2PublicationPreparationRepository preparation, ArtifactStorePort artifacts,
         ObjectificationReadPort sourceReads, ObjectProvider<ExactSourceGrantIssuer> grantIssuer,
         @Qualifier("bimLwMacLeaseScheduler") BimLwMacWorkerScheduler.LeaseScheduler heartbeat,
-        ObjectProvider<HealthEndpoint> health, LocalSite installation) {
+        ObjectProvider<HealthEndpoint> health, LocalSite installation,
+        ObjectProvider<BimLwLiveProgressTracker> progressTrackerProvider) {
         var site = installation.installed();
         if (site == null) return null;
+        var progressTracker = progressTrackerProvider.getIfAvailable();
         var sourceGrants = grantIssuer.getObject();
         boolean pool = env.getProperty(ROUTE + "audited-project-pool", Boolean.class, false);
         var scope = new BimLwMacPendingWorkRepository.Scope(pool ? 0L : env.getRequiredProperty(WORKER + "project-id", Long.class),
@@ -113,15 +116,34 @@ class BimLwMacWorkerConfiguration {
         var consumer = new BimLwMacScopedConsumer(scope, target.providerVersion(), leaseOwner,
             env.getProperty(WORKER + "lease-seconds", Integer.class, 180), site.attemptsRoot(), pending::next,
             site.hostGate()::requireAdmission, (work, start, attempts) -> {
-                var coordinator = new BimLwMacSingleClaimCoordinator(publication, site.hostGate()::requireSameHost,
-                    slots, (command, guard) -> new BimLwMacGuardedExecutionFactory(
-                        contextPort, lifecycle.forExactMac(work.identity(), guard),
-                        cleanup, sources, site.runtimeFactory(contextPort),
-                        candidate -> publisher.publishMac(new BimLwV2CandidatePublicationOrchestrator.Command(candidate.claim(),
-                            candidate.leaseOwner(), candidate.packageRoot(), candidate.fragmentsProbe(),
-                            candidate.ownershipProbe()::assertOwned), work.identity(), guard), heartbeat).execute(command, guard),
-                    site.terminal()::requireTerminalAndClean);
-                coordinator.run(work.identity(), start, work.fence(), attempts);
+                long jobId = work.identity().jobId();
+                if (progressTracker != null) {
+                    progressTracker.recordJobFixed(jobId, "CLAIMED", 6, "已领取任务，准备从 NAS 拉取源模型…");
+                }
+                try (var ignoredScope = BimLwLiveProgressTracker.bindCurrentJob(jobId, progressTracker)) {
+                    var coordinator = new BimLwMacSingleClaimCoordinator(publication, site.hostGate()::requireSameHost,
+                        slots, (command, guard) -> new BimLwMacGuardedExecutionFactory(
+                            contextPort, lifecycle.forExactMac(work.identity(), guard),
+                            cleanup, sources, site.runtimeFactory(contextPort),
+                            candidate -> {
+                                if (progressTracker != null) {
+                                    progressTracker.recordJobTimedStage(jobId, "VALIDATING", 59, 69, 25L, "正在校验轻量化产物并写入存储");
+                                }
+                                publisher.publishMac(new BimLwV2CandidatePublicationOrchestrator.Command(candidate.claim(),
+                                    candidate.leaseOwner(), candidate.packageRoot(), candidate.fragmentsProbe(),
+                                    candidate.ownershipProbe()::assertOwned), work.identity(), guard);
+                                if (progressTracker != null) {
+                                    progressTracker.recordJobFixed(jobId, "CONVERTED", 70, "本机轻量化已完成，准备上传 COS…");
+                                }
+                            }, heartbeat).execute(command, guard),
+                        site.terminal()::requireTerminalAndClean);
+                    coordinator.run(work.identity(), start, work.fence(), attempts);
+                } catch (RuntimeException failure) {
+                    if (progressTracker != null) {
+                        progressTracker.clearJob(jobId);
+                    }
+                    throw failure;
+                }
             });
         return new BimLwMacWorkerScheduler(() -> {
             var endpoint = health.getIfAvailable();

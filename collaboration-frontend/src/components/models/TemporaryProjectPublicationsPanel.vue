@@ -50,9 +50,26 @@
                 >{{ temporaryPublicationStageLabel(item.stage) }}</span>
               </div>
               <p class="temp-pub-row__meta">
-                {{ item.stageMessage || '正在处理…' }}
+                {{ item.progressDetail || item.stageMessage || '正在处理…' }}
                 <template v-if="item.failureCode">（错误码：{{ item.failureCode }}）</template>
               </p>
+              <div
+                v-if="item.stage !== 'FAILED'"
+                class="temp-pub-progress"
+                role="progressbar"
+                :aria-label="`${item.modelName} 轻量化进度`"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="progressPercentOf(item)"
+              >
+                <div class="temp-pub-progress__track">
+                  <span
+                    class="temp-pub-progress__fill"
+                    :style="{ width: `${progressPercentOf(item)}%` }"
+                  />
+                </div>
+                <strong class="temp-pub-progress__pct tabular-nums">{{ progressPercentOf(item) }}%</strong>
+              </div>
             </div>
             <div class="temp-pub-row__actions">
               <button
@@ -224,8 +241,22 @@ import { ApiError } from '@/lib/api';
 import { renderQrDataUrl, renderQrSvg } from '@/lib/qr-code';
 import { isWorkspaceSessionInvalid } from '@/lib/session';
 
-const IN_PROGRESS_POLL_MS = 10_000;
+const IN_PROGRESS_POLL_MS = 3_000;
 const COUNTDOWN_TICK_MS = 60_000;
+
+function progressPercentOf(item: TemporaryPublicationItem): number {
+  if (typeof item.progressPercent === 'number' && Number.isFinite(item.progressPercent)) {
+    return Math.max(0, Math.min(100, Math.round(item.progressPercent)));
+  }
+  switch (item.stage) {
+    case 'QUEUED': return 5;
+    case 'CONVERTING': return 15;
+    case 'UPLOADING_COS': return 70;
+    case 'VERIFYING_VIEWER': return 96;
+    case 'PUBLISHED': return 100;
+    default: return 0;
+  }
+}
 
 const props = defineProps<{
   projectId: number;
@@ -617,6 +648,37 @@ onBeforeUnmount(() => {
 .temp-pubs__worker-status--ready {
   background: #dcfce7;
   color: #166534;
+}
+
+.temp-pub-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.temp-pub-progress__track {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.temp-pub-progress__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+  transition: width 320ms ease;
+}
+
+.temp-pub-progress__pct {
+  flex: none;
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  color: #1d4ed8;
 }
 
 .temp-pubs__worker-status--warn {

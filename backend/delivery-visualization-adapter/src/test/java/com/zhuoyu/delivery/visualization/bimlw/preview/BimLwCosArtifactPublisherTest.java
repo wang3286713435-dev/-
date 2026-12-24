@@ -231,4 +231,68 @@ class BimLwCosArtifactPublisherTest {
         assertThat(publisher.signGet(" ", Duration.ofMinutes(1))).isEmpty();
         assertThat(publisher.signGet(fragRef, Duration.ZERO)).isEmpty();
     }
+
+    @Test
+    void publishCompressesLargeJsonArtifactsWithGzipAndReportsProgress() {
+        byte[] fragBytes = "frag-payload".getBytes();
+        String repeatedJson = "{\"records\":[" + "{\"name\":\"结构柱\",\"material\":\"C30\",\"floor\":\"F1\"},".repeat(80) + "{}]}";
+        byte[] propsBytes = repeatedJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(propsBytes.length).isGreaterThan(1024);
+
+        when(viewerStore.listArtifacts(ARTIFACT_SET)).thenReturn(List.of(
+            new BimLwV2ViewerStore.ArtifactRecord(11L, "v1", ViewerArtifactCode.FRAGMENTS_MODEL,
+                "application/octet-stream", fragBytes.length, "1".repeat(64)),
+            new BimLwV2ViewerStore.ArtifactRecord(12L, "v2", ViewerArtifactCode.PROPERTIES,
+                "application/json", propsBytes.length, "2".repeat(64))
+        ));
+        String fragRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/FRAGMENTS_MODEL";
+        String propsRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/PROPERTIES";
+        when(cloud.find(anyString())).thenReturn(Optional.empty());
+        when(cloud.initiateMultipart(fragRef, "application/octet-stream", "1".repeat(64), fragBytes.length))
+            .thenReturn(new CloudCacheGateway.MultipartUpload("up-frag"));
+        var fragPart = new CloudCacheGateway.UploadedPart(1, "etag-1", fragBytes.length);
+        when(cloud.uploadPart(eq(fragRef), eq("up-frag"), eq(1), any(), eq((long) fragBytes.length)))
+            .thenReturn(fragPart);
+        when(cloud.completeMultipart(fragRef, "up-frag", List.of(fragPart)))
+            .thenReturn(new CloudCacheGateway.CloudObject(fragRef, fragBytes.length, "application/octet-stream", "1".repeat(64)));
+        when(storage.openExactStoredObjectRange(eq(11L), anyString(), eq((long) fragBytes.length), anyString(), eq(0L), eq((long) fragBytes.length)))
+            .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(fragBytes), "application/octet-stream", fragBytes.length, 0L, fragBytes.length));
+        when(storage.openExactStoredObjectRange(eq(12L), anyString(), eq((long) propsBytes.length), anyString(), eq(0L), eq((long) propsBytes.length)))
+            .thenReturn(new StorageService.StoredRangeResource(new ByteArrayResource(propsBytes), "application/json", propsBytes.length, 0L, propsBytes.length));
+
+        java.util.concurrent.atomic.AtomicLong uploadedCompressedSize = new java.util.concurrent.atomic.AtomicLong(-1L);
+        when(cloud.putObject(eq(propsRef), eq("application/json"), eq("gzip"), eq("2".repeat(64)), any(), anyLong()))
+            .thenAnswer(invocation -> {
+                long size = invocation.getArgument(5);
+                uploadedCompressedSize.set(size);
+                return new CloudCacheGateway.CloudObject(propsRef, size, "application/json", "2".repeat(64), "gzip");
+            });
+
+        java.util.concurrent.atomic.AtomicLong lastCompletedBytes = new java.util.concurrent.atomic.AtomicLong(-1L);
+        java.util.concurrent.atomic.AtomicInteger lastCompletedCount = new java.util.concurrent.atomic.AtomicInteger(-1);
+        BimLwCosArtifactPublisher.PublishResult result = publisher.publish(
+            PROJECT, ARTIFACT_SET, DIGEST,
+            (doneBytes, totalBytes, doneCount, totalCount) -> {
+                lastCompletedBytes.set(doneBytes);
+                lastCompletedCount.set(doneCount);
+            }
+        );
+
+        assertThat(result.items()).extracting(BimLwCosArtifactPublisher.CosManifestItem::artifactCode)
+            .containsExactly("FRAGMENTS_MODEL", "PROPERTIES");
+        assertThat(uploadedCompressedSize.get()).isGreaterThan(0L).isLessThan(propsBytes.length / 4);
+        assertThat(lastCompletedBytes.get()).isEqualTo(fragBytes.length + propsBytes.length);
+        assertThat(lastCompletedCount.get()).isEqualTo(2);
+    }
+
+    @Test
+    void probeAndOpenRangeFallbackForGzipEncodedJsonObjects() {
+        String propsRef = "collab-prod/v1/temp-bim/505/" + DIGEST + "/PROPERTIES";
+        when(cloud.find(propsRef)).thenReturn(Optional.of(
+            new CloudCacheGateway.CloudObject(propsRef, 512L, "application/json", "2".repeat(64), "gzip")
+        ));
+
+        assertThat(publisher.probe(propsRef, "application/json", 4096L)).isEmpty();
+        assertThat(publisher.openRange(propsRef, "application/json", 4096L, 0L, 128L)).isEmpty();
+    }
 }

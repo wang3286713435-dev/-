@@ -5,6 +5,7 @@ import com.zhuoyu.delivery.datasteward.storage.port.ObjectificationReadPort;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2LocalAttemptCleanupPort;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2LocalAttemptLaunchFence;
 import com.zhuoyu.delivery.visualization.bimlw.application.execution.BimLwV2LocalAttemptRecoveryContract;
+import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwLiveProgressTracker;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -267,6 +268,7 @@ public final class BimSourceMaterializer {
             temporary,
             StandardOpenOption.WRITE
         )) {
+            BimLwLiveProgressTracker.reportCurrentJobMaterializing(0L, described.sizeBytes());
             while (written < described.sizeBytes()) {
                 ownershipCheckpoint.assertOwned();
                 long expectedLength = Math.min(
@@ -286,6 +288,7 @@ public final class BimSourceMaterializer {
                 }
                 ownershipCheckpoint.assertOwned();
                 written += expectedLength;
+                BimLwLiveProgressTracker.reportCurrentJobMaterializing(written, described.sizeBytes());
             }
         }
         return written;

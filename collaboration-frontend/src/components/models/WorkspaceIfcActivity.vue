@@ -101,12 +101,17 @@
                   <span>{{ rowStatusLabel(row) }}</span>
                 </div>
                 <p v-if="row.message && row.message !== row.title">{{ row.message }}</p>
-                <progress
-                  v-if="row.status === 'RUNNING' && row.progressPercent !== null"
-                  :aria-label="`${row.title}进度`"
-                  :value="row.progressPercent"
-                  max="100"
-                />
+                <div
+                  v-if="(row.status === 'RUNNING' || row.status === 'QUEUED') && row.progressPercent !== null"
+                  class="ifc-activity__progress"
+                >
+                  <progress
+                    :aria-label="`${row.title}进度`"
+                    :value="row.progressPercent"
+                    max="100"
+                  />
+                  <span class="ifc-activity__progress-pct tabular-nums">{{ row.progressPercent }}%</span>
+                </div>
                 <div
                   v-if="serverUploadSessionId(row) && transfers?.cancelUploadSession"
                   class="ifc-activity__row-actions"
@@ -474,7 +479,7 @@ function syncPolling() {
   }
   feed.setScope(current);
   void feed.refresh();
-  timer = window.setTimeout(syncPolling, totalActiveCount.value > 0 ? 8_000 : 25_000);
+  timer = window.setTimeout(syncPolling, totalActiveCount.value > 0 ? 3_000 : 25_000);
 }
 function refresh() {
   if ((scope.value?.canReadIfc || scope.value?.canReadFiles) && document.visibilityState !== 'hidden') {
@@ -567,6 +572,9 @@ onBeforeUnmount(() => {
 .ifc-activity__row-actions { display: flex; gap: 8px; margin-top: 4px; }
 .ifc-activity__row-actions button { min-height: 32px; padding: 0 10px; font-size: .8125rem; }
 .ifc-activity__list time { font-size: .75rem; color: var(--zy-muted, #64748b); }
+.ifc-activity__progress { display: flex; align-items: center; gap: 8px; }
+.ifc-activity__progress progress { flex: 1; width: auto; height: .4rem; accent-color: var(--zy-blue, #2563eb); }
+.ifc-activity__progress-pct { flex: none; min-width: 34px; text-align: right; font-size: .75rem; font-weight: 600; color: var(--zy-blue, #2563eb); }
 .ifc-activity progress { width: 100%; height: .4rem; accent-color: var(--zy-blue, #2563eb); }
 .ifc-activity-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
