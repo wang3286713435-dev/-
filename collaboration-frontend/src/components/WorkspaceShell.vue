@@ -188,10 +188,12 @@ const props = withDefaults(defineProps<{
 });
 const route = useRoute();
 const chatEnabled = import.meta.env.VITE_ENABLE_COLLAB_CHAT === 'true';
+const teamEnabled = import.meta.env.VITE_ENABLE_COLLAB_TEAM === 'true';
 const navigationGroups = computed(() => visibleWorkspaceNavigation(
   props.permissions,
   import.meta.env.VITE_ENABLE_BIM_LW_V2_VIEWER === 'true',
-  chatEnabled
+  chatEnabled,
+  teamEnabled
 ));
 const dataHubCatalogUrl = (
   import.meta.env.VITE_INTRANET_ONLY === 'true'
