@@ -30,7 +30,7 @@
     :can-forward="browser.controller.canForward"
     :loading="browser.controller.loading"
     :error-message="browser.browserError.value"
-    :status-message="detail.filePreviewStatus.value || detail.versionPreviewStatus.value || detail.downloadStatusMessage.value"
+    :status-message="highlightGuideMessage || detail.filePreviewStatus.value || detail.versionPreviewStatus.value || detail.downloadStatusMessage.value"
     :directory-drawer-open="browser.directoryDrawerOpen.value"
     :detail-drawer-open="detail.detailDrawerOpen.value"
     :can-create-directory="browser.canCreateDirectory.value"
@@ -48,6 +48,8 @@
     :version-error-message="detail.versionError.value"
     :model-preview-enabled="modelPreviewEnabled"
     :temporary-lightweight-enabled="tempLightweight.enabled.value"
+    :temporary-model-version-enabled="temporaryModelVersionEnabled"
+    :highlighted-file-id="highlightedFileId"
     @update:keyword-draft="browser.keywordDraft.value = $event"
     @update:file-kind="browser.fileKind.value = $event"
     @update:page-size="browser.run(() => browser.controller.setPageSize($event))"
@@ -68,6 +70,7 @@
     @preview="detail.previewFile"
     @open-model-preview="openModelPreview"
     @start-temporary-lightweight="tempLightweight.openDialog"
+    @update-version="promptUpdateFileVersion"
     @download="detail.downloadFile"
     @create-directory="commands.openCreateDirectory"
     @upload-files="enqueuePickedFiles"
@@ -150,6 +153,12 @@
     @close="tempLightweight.closeDialog"
     @confirm="tempLightweight.submit"
   />
+  <input
+    ref="quickVersionInputRef"
+    type="file"
+    hidden
+    @change="onQuickVersionFileSelected"
+  />
 </template>
 
 <script setup lang="ts">
@@ -187,6 +196,11 @@ const emit = defineEmits<{
 
 let active = true;
 const uploadStatus = ref('');
+const highlightedFileId = ref<string | null>(null);
+const highlightGuideMessage = ref<string | null>(null);
+const quickVersionInputRef = ref<HTMLInputElement | null>(null);
+const quickVersionTarget = ref<FileBrowserFile | null>(null);
+let highlightClearTimer: number | null = null;
 const transferScope = useProjectTransfers();
 const scopedTransfers = computed(() => transferScope?.transfers.value ?? null);
 const modelPreviewEnabled = computed(
@@ -202,6 +216,7 @@ const browser = useFileBrowserState({
   isActive: () => active,
   onSessionInvalid: (message) => emit('sessionInvalid', message),
   onBeforeDirectoryChange: () => {
+    clearFileHighlight();
     commands.clearBatchSelection();
     detail.closeDetail();
   },
@@ -219,8 +234,13 @@ const detail = useFileDetailAndPreview({
   isActive: () => active,
   browserError: browser.browserError,
   onSessionInvalid: (message) => emit('sessionInvalid', message),
-  onRefreshBrowser: () => browser.controller.refreshAll()
+  onRefreshBrowser: () => browser.controller.refreshAll(),
+  getModelUploadGrant: () => tempLightweight.grantFor(props.workspace)
 });
+
+const temporaryModelVersionEnabled = computed(() =>
+  Boolean(tempLightweight.grantFor(props.workspace))
+);
 
 const commands = useFileCommandsAndTrash({
   getWorkspace: () => props.workspace,
@@ -249,7 +269,8 @@ watch(browser.transferUploadDirectory, (directory) => {
   if (transferScope?.directoryBinding) {
     transferScope.directoryBinding.value = {
       directory,
-      locateDirectory: browser.locateTransferDirectory
+      locateDirectory: browser.locateTransferDirectory,
+      highlightFile: highlightConflictFile
     };
   }
 }, { immediate: true });
@@ -291,6 +312,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   active = false;
+  clearFileHighlight();
   document.removeEventListener('visibilitychange', browser.handleVisibilityChange);
   window.removeEventListener('collab:ifc-queue-changed', tempLightweight.onQueueChanged);
   if (transferScope?.directoryBinding) transferScope.directoryBinding.value = null;
@@ -361,6 +383,65 @@ function enqueuePickedFiles(files: File[]): void {
 
 function enqueueDroppedFiles(files: File[]): void {
   enqueueFiles(files, true);
+}
+
+function clearFileHighlight(): void {
+  if (highlightClearTimer !== null) {
+    window.clearTimeout(highlightClearTimer);
+    highlightClearTimer = null;
+  }
+  highlightedFileId.value = null;
+  highlightGuideMessage.value = null;
+}
+
+function highlightConflictFile(target: { fileId: string; directoryId?: string; fileName: string }): void {
+  clearFileHighlight();
+  const applyHighlight = () => {
+    if (!active) return;
+    highlightedFileId.value = target.fileId;
+    highlightGuideMessage.value = `已高亮当前目录同名文件「${target.fileName}」：请点击该行「更多（…）」或右键菜单中的「更新文件版本」进行迭代。`;
+    highlightClearTimer = window.setTimeout(() => {
+      if (highlightedFileId.value === target.fileId) {
+        clearFileHighlight();
+      }
+    }, 8_000);
+  };
+  const currentDirId = browser.controller.page.currentDirectoryAccess.identity.directoryId;
+  const needsNavigate = Boolean(
+    target.directoryId
+    && (browser.controller.query.keyword.trim() || currentDirId !== target.directoryId)
+  );
+  if (needsNavigate && target.directoryId) {
+    browser.keywordDraft.value = '';
+    browser.fileKind.value = '';
+    void browser.controller.locateDirectory(target.directoryId)
+      .then(applyHighlight)
+      .catch((error) => browser.handleBrowserError(error));
+    return;
+  }
+  applyHighlight();
+}
+
+function promptUpdateFileVersion(file: FileBrowserFile): void {
+  quickVersionTarget.value = file;
+  const input = quickVersionInputRef.value;
+  if (!input) return;
+  input.value = '';
+  const match = file.name.trim().match(/\.(ifc|obj)$/i);
+  input.accept = match ? `.${match[1]!.toLowerCase()}` : '';
+  input.click();
+}
+
+function onQuickVersionFileSelected(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const replacement = input.files?.[0];
+  const target = quickVersionTarget.value;
+  quickVersionTarget.value = null;
+  input.value = '';
+  if (target && replacement) {
+    clearFileHighlight();
+    void detail.uploadVersionForFile(target, replacement);
+  }
 }
 
 function rejectUpload(message: string): void {

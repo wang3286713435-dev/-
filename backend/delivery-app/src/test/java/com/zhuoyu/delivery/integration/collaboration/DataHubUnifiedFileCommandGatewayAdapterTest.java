@@ -423,6 +423,58 @@ class DataHubUnifiedFileCommandGatewayAdapterTest {
     }
 
     @Test
+    void temporaryProjectAllowsIfcModelVersionsPrepareAndSwitch() {
+        var policy = mock(com.zhuoyu.delivery.datasteward.stagedupload.TemporaryModelUploadPolicy.class);
+        when(policy.isTemporary(505L)).thenReturn(true);
+        adapter.setTemporaryModelUploads(policy);
+        String fileId = "lfh_8993e618-cbd8-4a0d-bbaf-d209029fd63b";
+        String namespace = "0123456789abcdef0123456789abcdef";
+        String directoryId = "ldh_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        UnifiedFileOpaqueCodec codec = new UnifiedFileOpaqueCodec();
+        String currentRev = codec.revisionHandle(namespace, 73342L, FileDirectoryIdentityMode.LEGACY_HYBRID);
+        String olderRev = codec.revisionHandle(namespace, 73341L, FileDirectoryIdentityMode.LEGACY_HYBRID);
+        var currentTarget = new UnifiedFileAccessTargetGateway.ResolvedTarget(
+            505L, fileId, currentRev, 18497L, 73342L
+        );
+        var olderTarget = new UnifiedFileAccessTargetGateway.ResolvedTarget(
+            505L, fileId, olderRev, 18497L, 73341L
+        );
+        when(directories.requireWorkspaceNamespace(505L)).thenReturn(namespace);
+        when(accessTargets.resolveCurrent(505L, fileId)).thenReturn(currentTarget);
+        when(accessTargets.resolveInternal(505L, 18497L, 73342L)).thenReturn(currentTarget);
+        when(accessTargets.resolveInternal(505L, 18497L, 73341L)).thenReturn(olderTarget);
+        when(accessTargets.resolveRevision(505L, fileId, olderRev)).thenReturn(olderTarget);
+        when(repository.findFile(505L, 18497L)).thenReturn(Optional.of(fileRecord(8L, 73342L)));
+        when(repository.findFileForUpdate(505L, 18497L)).thenReturn(Optional.of(fileRecord(8L, 73342L)));
+        when(revisions.listRevisions(505L, 18497L)).thenReturn(List.of(
+            revision(73342L, 2, "b"), revision(73341L, 1, "a")
+        ));
+        when(fileQueries.detail(505L, fileId)).thenReturn(documentDetail(fileId, "old.ifc", 8L));
+        when(directories.uploadDirectoryHandle(505L, 700L)).thenReturn(directoryId);
+        when(uploads.prepareVersion(any())).thenReturn(new ResumableUploadFacade.UploadSessionView(
+            "session-ifc-v2", "505", "OPEN", java.time.Instant.parse("2026-08-17T00:00:00Z"),
+            List.of(new ResumableUploadFacade.UploadEntryView(
+                1, "", "old.ifc", "application/ifc", "DECLARED", 1024L,
+                256L, 4, List.of(), directoryId
+            ))
+        ));
+        when(revisions.switchCurrentRevision(505L, 18497L, 73341L, 8L, 42L))
+            .thenReturn(revision(73341L, 1, "a"));
+
+        assertThat(adapter.versions(42L, 505L, fileId).currentRevisionId()).isEqualTo(currentRev);
+        assertThat(adapter.prepareVersionUpload(
+            42L, 505L, fileId, "temp-ifc-v2-key",
+            new UnifiedFileCommandDtos.PrepareVersionUploadRequest(
+                8L, "application/ifc", 1024L, "sha256:" + "c".repeat(64)
+            )
+        ).sessionId()).isEqualTo("session-ifc-v2");
+        assertThat(adapter.switchCurrentVersion(
+            42L, 505L, fileId, olderRev,
+            new UnifiedFileCommandDtos.SwitchCurrentVersionRequest(8L)
+        ).action()).isEqualTo(FileAction.SWITCH_CURRENT);
+    }
+
+    @Test
     void ordinaryUploadRejectsModelMimeEvenWhenTheExtensionIsDisguised() {
         UnifiedFileCommandDtos.PrepareUploadRequest request =
             new UnifiedFileCommandDtos.PrepareUploadRequest(List.of(

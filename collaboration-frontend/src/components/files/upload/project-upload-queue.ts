@@ -39,6 +39,17 @@ const UploadDraftSchema = z.object({
     .min(1).max(MAX_FILES_PER_BATCH)
 });
 
+export class DuplicateFileConflictError extends Error {
+  constructor(
+    message: string,
+    readonly conflictFileId: string,
+    readonly conflictFileName: string
+  ) {
+    super(message);
+    this.name = 'DuplicateFileConflictError';
+  }
+}
+
 export type ProjectUploadItem = {
   id: string;
   batchId: string;
@@ -53,6 +64,8 @@ export type ProjectUploadItem = {
   canRetry: boolean;
   skipOnly?: boolean;
   targetDirectoryId: string;
+  conflictFileId?: string | null;
+  conflictFileName?: string | null;
 };
 
 export type ProjectUploadNotice = {
@@ -78,6 +91,7 @@ type UploadQueueOptions = {
   onBatchReleased?: (result: ProjectUploadNotice & { sessionId: string | null }) => void;
   onDropSessionReleased?: (sessionId: string, state: ProjectUploadItem['state']) => Promise<void> | void;
   findDropVersion?: (workspace: ActiveCollaborationWorkspace, draft: Readonly<ProjectUploadDraft>, file: File) => Promise<DropVersionTarget | null>;
+  findDirectoryDuplicate?: (workspace: ActiveCollaborationWorkspace, draft: Readonly<ProjectUploadDraft>, file: File) => Promise<{ fileId: string; name: string } | null>;
   readDropVersionDetail?: (workspace: ActiveCollaborationWorkspace, fileId: string) => Promise<FileBrowserFile>;
   canAppendDropVersions?: (workspace: ActiveCollaborationWorkspace) => boolean;
 };
@@ -108,7 +122,10 @@ export function selectDropVersionTarget(page: FileBrowserPage, draft: Readonly<P
   const candidate = matches[0];
   if (!candidate) return null;
   if (/\.(?:ifc|obj|rvt|nwd|nwc)$/i.test(file.name.trim()) || candidate.fileKind === 'MODEL') {
-    throw new Error('已有同名模型。请在模型预览里核对模型身份后追加版本；原文件未更改。');
+    const fileId = candidate.access.identity.fileId;
+    const message = '已有同名模型。请在当前目录点击「高亮重名文件」，再通过「更多」中的「更新文件版本」迭代该模型；原文件未更改。';
+    if (fileId) throw new DuplicateFileConflictError(message, fileId, candidate.name);
+    throw new Error(message);
   }
   const { access } = candidate;
   const { fileId, revisionId, directoryId } = access.identity;
@@ -117,7 +134,9 @@ export function selectDropVersionTarget(page: FileBrowserPage, draft: Readonly<P
     || access.resourceType !== 'FILE' || access.lifecycleState !== 'ACTIVE' || directoryId !== browserDirectoryId
     || !access.allowedActions.includes('VIEW') || !fileId || !revisionId || typeof rowVersion !== 'number'
     || !Number.isSafeInteger(rowVersion) || rowVersion < 0) {
-    throw new Error('同名文件的归属、当前版本或追加权限未确认，原文件未更改。');
+    const message = '同名文件的归属、当前版本或追加权限未确认，原文件未更改。';
+    if (fileId) throw new DuplicateFileConflictError(message, fileId, candidate.name);
+    throw new Error(message);
   }
   return { fileId, revisionId, rowVersion };
 }
@@ -129,6 +148,7 @@ export class ProjectUploadQueue {
   private pending: Batch[] = [];
   private active: Batch | null = null;
   private history: ProjectUploadItem[][] = [];
+  private retryableFiles = new Map<string, { draft: ProjectUploadDraft; file: File }>();
   private pumping: Promise<void> | null = null;
   private disposed = false;
   private nextId = 0;
@@ -218,6 +238,7 @@ export class ProjectUploadQueue {
     this.active = null;
     this.pending = [];
     this.history = [];
+    this.retryableFiles.clear();
     this.noticeLog = [];
   }
 
@@ -279,11 +300,60 @@ export class ProjectUploadQueue {
     return true;
   }
 
+  retryItem(itemId: string): boolean {
+    if (!this.isCurrent()) return false;
+    const saved = this.retryableFiles.get(itemId);
+    if (!saved) return false;
+    this.retryableFiles.delete(itemId);
+    this.history = this.history
+      .map((group) => group.filter((row) => row.id !== itemId))
+      .filter((group) => group.length > 0);
+    if (this.active) {
+      this.active.retainedRows = this.active.retainedRows.filter((row) => row.id !== itemId);
+    }
+    const outcome = this.enqueue({
+      ...saved.draft,
+      files: [saved.file]
+    });
+    return outcome.ok;
+  }
+
+  dismiss(itemId: string): boolean {
+    if (!this.isCurrent()) return false;
+    let removed = false;
+    if (this.retryableFiles.delete(itemId)) removed = true;
+    const nextHistory = this.history
+      .map((group) => {
+        const filtered = group.filter((row) => row.id !== itemId);
+        if (filtered.length !== group.length) removed = true;
+        return filtered;
+      })
+      .filter((group) => group.length > 0);
+    this.history = nextHistory;
+    if (this.active) {
+      const nextRetained = this.active.retainedRows.filter((row) => row.id !== itemId);
+      if (nextRetained.length !== this.active.retainedRows.length) {
+        this.active.retainedRows = nextRetained;
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
   async retry(batchId: string): Promise<void> {
     const batch = this.active;
-    if (!this.isCurrent() || !batch || batch.id !== batchId || this.pumping) return;
-    if (!batch.controller || !this.batchItems(batch).some((item) => item.canRetry)) return;
-    await this.runAction(batch, (controller) => controller.retry());
+    if (this.isCurrent() && batch && batch.id === batchId && !this.pumping
+      && batch.controller && this.batchItems(batch).some((item) => item.canRetry)) {
+      await this.runAction(batch, (controller) => controller.retry());
+      return;
+    }
+    if (!this.isCurrent()) return;
+    const itemIds = [...this.retryableFiles.entries()]
+      .filter(([, entry]) => this.history.some((group) => group.some((row) => row.id === entry.file.name || (row.batchId === batchId && row.state === 'FAILED'))))
+      .map(([id]) => id);
+    const matching = [...this.retryableFiles.keys()].filter((id) => id.startsWith(`${batchId}:`));
+    const targets = matching.length > 0 ? matching : itemIds;
+    for (const id of targets) this.retryItem(id);
   }
 
   async resolveConflict(batchId: string, ordinal: number, action: UnifiedFileConflictAction): Promise<void> {
@@ -338,6 +408,45 @@ export class ProjectUploadQueue {
         await this.transferDropped(batch, workspace);
         return;
       }
+      let filesToUpload = [...batch.draft.files];
+      if (this.options.findDirectoryDuplicate) {
+        const uploadable: File[] = [];
+        for (let index = 0; index < filesToUpload.length; index += 1) {
+          const file = filesToUpload[index]!;
+          const isTopLevelInCurrentDir = !file.webkitRelativePath || !file.webkitRelativePath.includes('/');
+          const duplicate = isTopLevelInCurrentDir
+            ? await this.options.findDirectoryDuplicate(workspace, batch.draft, file)
+            : null;
+          if (!this.isCurrent() || this.active !== batch) return;
+          if (duplicate) {
+            const itemId = `${batch.id}:dup:${index}`;
+            this.retryableFiles.set(itemId, { draft: { ...batch.draft, workspace }, file });
+            batch.retainedRows = [...batch.retainedRows, {
+              id: itemId,
+              batchId: batch.id,
+              name: file.name,
+              sizeBytes: file.size,
+              relativePath: file.webkitRelativePath || '',
+              state: 'FAILED',
+              progress: 0,
+              errorMessage: `当前目录已存在同名文件「${duplicate.name}」，请点击「高亮重名文件」后，在「更多」中选择「更新文件版本」。`,
+              fileId: null,
+              entryOrdinal: null,
+              canRetry: true,
+              targetDirectoryId: batch.draft.targetDirectoryId,
+              conflictFileId: duplicate.fileId,
+              conflictFileName: duplicate.name
+            }];
+          } else {
+            uploadable.push(file);
+          }
+        }
+        filesToUpload = uploadable;
+      }
+      if (!filesToUpload.length) {
+        this.settle(batch);
+        return;
+      }
       const controller = shallowReactive(new UnifiedFileUploadController(this.options.port, {
         concurrency: 2,
         requireExactPreparedBinding: true,
@@ -345,7 +454,7 @@ export class ProjectUploadQueue {
       }));
       batch.controller = controller;
       await controller.start(workspace, batch.draft.targetDirectoryId, batch.draft.expectedTargetRowVersion,
-        [...batch.draft.files], batch.draft.modelGrant);
+        filesToUpload, batch.draft.modelGrant);
       if (this.isCurrent() && this.active === batch) this.settle(batch);
     } catch (error) {
       if (!this.isCurrent() || this.active !== batch || this.handleAuthorityError(error)) return;
@@ -395,9 +504,19 @@ export class ProjectUploadQueue {
         if (!this.isCurrent() || this.active !== batch || this.handleAuthorityError(error)) return;
         const wasStored = batch.dropVersion?.state === 'AVAILABLE';
         const uncertain = batch.dropVersion?.state === 'AWAITING_CONFIRMATION';
-        this.keepDropRow(batch, wasStored ? 'VERIFY_PENDING' : uncertain ? 'AWAITING_CONFIRMATION' : 'FAILED', wasStored
+        const conflict = error instanceof DuplicateFileConflictError ? error : null;
+        const nextState = wasStored ? 'VERIFY_PENDING' : uncertain ? 'AWAITING_CONFIRMATION' : 'FAILED';
+        const rowId = `${batch.id}:${batch.dropIndex}`;
+        if (nextState === 'FAILED') {
+          this.retryableFiles.set(rowId, { draft: { ...batch.draft, workspace }, file });
+        }
+        this.keepDropRow(batch, nextState, wasStored
           ? '已入库，待核对版本。请刷新列表，勿重复上传。' : uncertain
-            ? '原版本结果待核对。请刷新版本列表，勿重复上传。' : errorText(error), wasStored ? 100 : 0);
+            ? '原版本结果待核对。请刷新版本列表，勿重复上传。' : errorText(error), wasStored ? 100 : 0, {
+          canRetry: nextState === 'FAILED',
+          conflictFileId: conflict?.conflictFileId ?? null,
+          conflictFileName: conflict?.conflictFileName ?? null
+        });
         batch.controller?.detach();
         batch.controller = null;
         batch.dropVersion?.reset();
@@ -457,8 +576,20 @@ export class ProjectUploadQueue {
     return true;
   }
 
-  private keepDropRow(batch: Batch, state: ProjectUploadItem['state'], errorMessage: string | null, progress: number): void {
-    batch.retainedRows = [...batch.retainedRows, { ...this.dropItem(batch, batch.dropIndex), state, errorMessage, progress }];
+  private keepDropRow(
+    batch: Batch,
+    state: ProjectUploadItem['state'],
+    errorMessage: string | null,
+    progress: number,
+    extra: Partial<Pick<ProjectUploadItem, 'canRetry' | 'conflictFileId' | 'conflictFileName'>> = {}
+  ): void {
+    batch.retainedRows = [...batch.retainedRows, {
+      ...this.dropItem(batch, batch.dropIndex),
+      state,
+      errorMessage,
+      progress,
+      ...extra
+    }];
   }
 
   private dropItem(batch: Batch, index: number): ProjectUploadItem {
@@ -510,10 +641,13 @@ export class ProjectUploadQueue {
         targetDirectoryName: batch.draft.targetDirectoryName
       }].slice(-MAX_RECENT_BATCHES);
     }
-    // Keep a retryable session as the one active batch. Starting another would
-    // replace its recovery hint and make two sessions writable from this tab.
-    if (items.some((item) => item.canRetry)) {
-      batch.retainedRows = items.filter((item) => !item.canRetry);
+    // Keep a retryable server session as the one active batch. Pre-check/drop
+    // failures without a live controller are stored in history with retryableFiles
+    // so they never block uploading subsequent non-conflicting files.
+    const hasLiveRetryableController = Boolean(batch.controller?.sessionId)
+      && items.some((item) => item.canRetry && !this.retryableFiles.has(item.id));
+    if (hasLiveRetryableController) {
+      batch.retainedRows = items.filter((item) => !item.canRetry || this.retryableFiles.has(item.id));
       batch.controller?.releaseTerminalFiles();
       batch.draft = { ...batch.draft, files: [] };
       return;

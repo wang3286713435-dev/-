@@ -140,11 +140,14 @@
             :selected-keys="selectedKeys"
             :model-preview-enabled="modelPreviewEnabled"
             :temporary-lightweight-enabled="temporaryLightweightEnabled"
+            :temporary-model-version-enabled="temporaryModelVersionEnabled"
+            :highlighted-file-id="highlightedFileId"
             @open-directory="emit('openPageDirectory', $event)"
             @select-file="emit('selectFile', $event)"
             @preview="emit('preview', $event)"
             @open-model-preview="emit('openModelPreview', $event)"
             @start-temporary-lightweight="emit('startTemporaryLightweight', $event)"
+            @update-version="emit('updateVersion', $event)"
             @download="emit('download', $event)"
             @manage="(resource, action) => emit('manage', resource, action)"
             @toggle-selection="(resource, extendRange) => emit('toggleResourceSelection', resource, extendRange)"
@@ -176,6 +179,7 @@
         :version-upload-state="versionUploadState"
         :version-upload-progress="versionUploadProgress"
         :version-error-message="versionErrorMessage"
+        :temporary-model-version-enabled="temporaryModelVersionEnabled"
         @close="emit('closeDetail')"
         @thumbnail-error="emit('thumbnailError')"
         @preview="emit('preview', $event)"
@@ -227,6 +231,7 @@
         :version-upload-state="versionUploadState"
         :version-upload-progress="versionUploadProgress"
         :version-error-message="versionErrorMessage"
+        :temporary-model-version-enabled="temporaryModelVersionEnabled"
         @close="emit('closeDetail')"
         @thumbnail-error="emit('thumbnailError')"
         @preview="emit('preview', $event)"
@@ -329,6 +334,8 @@ const props = defineProps<{
   versionErrorMessage: string | null;
   modelPreviewEnabled: boolean;
   temporaryLightweightEnabled?: boolean;
+  temporaryModelVersionEnabled?: boolean;
+  highlightedFileId?: string | null;
 }>();
 
 const drawerOpen = computed(() =>
@@ -555,6 +562,7 @@ const emit = defineEmits<{
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   startTemporaryLightweight: [file: FileBrowserFile];
+  updateVersion: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];
   toggleSelectionMode: [];

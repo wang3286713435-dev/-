@@ -100,7 +100,9 @@ public class ResumableUploadLedgerCommitService {
                 .flatMap(value -> files.findFileForUpdate(command.projectId(), value.id()))
                 .filter(value -> Objects.equals(value.logicalDirectoryId(), directory.id()))
                 .filter(value -> Objects.equals(value.originalName(), claim.target().originalName()))
-                .filter(value -> !"MODEL".equalsIgnoreCase(value.fileKind()))
+                .filter(value -> !"MODEL".equalsIgnoreCase(value.fileKind())
+                    || (temporary && ("ifc".equals(TemporaryModelUploadPolicy.extension(value.originalName()))
+                        || "obj".equals(TemporaryModelUploadPolicy.extension(value.originalName())))))
                 .filter(value -> Objects.equals(
                     value.rowVersion(), claim.target().expectedTargetFileRowVersion()
                 ))

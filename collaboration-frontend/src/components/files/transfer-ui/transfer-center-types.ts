@@ -23,8 +23,11 @@ export interface TransferUploadRow {
   relativePath?: string;
   canRetry?: boolean;
   canCancel?: boolean;
+  canDismiss?: boolean;
   skipOnly?: boolean;
   fileId?: string;
+  conflictFileId?: string | null;
+  conflictFileName?: string | null;
   canResolveConflict?: boolean;
   targetDirectoryId?: string;
   canReconfirm?: boolean;

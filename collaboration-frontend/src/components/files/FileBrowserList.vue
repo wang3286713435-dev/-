@@ -86,12 +86,14 @@
       <li
         v-for="file in files"
         :key="file.access.identity.fileId ?? file.name"
+        :data-file-id="file.access.identity.fileId ?? undefined"
         class="file-browser-row"
         :class="{
           'has-selection': selectionMode,
           'is-batch-selected': isBatchSelected(file),
           'is-selected': activeResourceKey === resourceKey(file)
             || selectedKey === `file:${file.access.identity.fileId}`,
+          'is-conflict-highlighted': Boolean(highlightedFileId && file.access.identity.fileId === highlightedFileId),
           'is-unavailable': fileBrowserAvailability(file) === 'UNAVAILABLE'
         }"
         @click="highlightResource(file, $event)"
@@ -212,6 +214,8 @@ const props = defineProps<{
   selectedKeys: string[];
   modelPreviewEnabled: boolean;
   temporaryLightweightEnabled?: boolean;
+  temporaryModelVersionEnabled?: boolean;
+  highlightedFileId?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -220,6 +224,7 @@ const emit = defineEmits<{
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   startTemporaryLightweight: [file: FileBrowserFile];
+  updateVersion: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];
   toggleSelection: [
@@ -339,6 +344,29 @@ function canTemporaryLightweight(resource: BrowserResource): boolean {
     && isIfcModelPreviewCandidate(resource as FileBrowserFile);
 }
 
+function canUpdateFileVersion(file: FileBrowserFile): boolean {
+  if (fileBrowserAvailability(file) !== 'AVAILABLE' || !file.access.allowedActions.includes('UPLOAD_VERSION')) {
+    return false;
+  }
+  const isModel = file.fileKind === 'MODEL'
+    || /\.(?:ifc|obj|rvt|nwd|nwc|glb|gltf|fbx|stl)$/i.test(file.name.trim());
+  if (!isModel) return true;
+  return props.temporaryModelVersionEnabled === true && /\.(?:ifc|obj)$/i.test(file.name.trim());
+}
+
+watch(
+  () => props.highlightedFileId,
+  (fileId) => {
+    if (!fileId) return;
+    void nextTick(() => {
+      const target = listItemsRef.value?.querySelector<HTMLElement>(
+        `[data-file-id="${CSS.escape ? CSS.escape(fileId) : fileId.replace(/"/g, '\\"')}"]`
+      );
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
+  }
+);
+
 function buildMenuItems(resource: BrowserResource): FileContextMenuItem[] {
   const items: FileContextMenuItem[] = [];
   if (resource.access.resourceType === 'DIRECTORY') {
@@ -363,6 +391,9 @@ function buildMenuItems(resource: BrowserResource): FileContextMenuItem[] {
     items.push({ id: 'download', kind: 'DOWNLOAD', label: '下载' });
   }
   items.push({ id: 'details', kind: 'DETAILS', label: '详情' });
+  if (canUpdateFileVersion(file)) {
+    items.push({ id: 'update-version', kind: 'UPDATE_VERSION', label: '更新文件版本' });
+  }
   if (canTemporaryLightweight(file)) {
     items.push({ id: 'temporary-lightweight', kind: 'TEMPORARY_LIGHTWEIGHT', label: '模型轻量化' });
   }
@@ -458,6 +489,10 @@ function executeMenuItem(item: FileContextMenuItem): void {
   }
   if (item.kind === 'DETAILS' && resource.access.resourceType === 'FILE') {
     emit('selectFile', resource as FileBrowserFile);
+    return;
+  }
+  if (item.kind === 'UPDATE_VERSION' && resource.access.resourceType === 'FILE') {
+    emit('updateVersion', resource as FileBrowserFile);
     return;
   }
   if (item.kind === 'TEMPORARY_LIGHTWEIGHT' && resource.access.resourceType === 'FILE') {
@@ -743,8 +778,26 @@ function searchMatchLabel(file: FileBrowserFile): string {
 
 .file-browser-row:hover .file-row-more,
 .file-browser-row.is-selected .file-row-more,
+.file-browser-row.is-conflict-highlighted .file-row-more,
 .file-row-more:focus-visible {
   opacity: 1;
+}
+
+.file-browser-row.is-conflict-highlighted {
+  background: #fffbeb !important;
+  box-shadow: inset 0 0 0 2px #d97706, 0 0 0 4px rgba(217, 119, 6, 0.16);
+  animation: zy-conflict-pulse 1.6s ease-in-out 3;
+}
+
+.file-browser-row.is-conflict-highlighted .file-row-more {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #b45309;
+}
+
+@keyframes zy-conflict-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 2px #d97706, 0 0 0 2px rgba(217, 119, 6, 0.12); }
+  50% { box-shadow: inset 0 0 0 2px #b45309, 0 0 0 6px rgba(217, 119, 6, 0.28); }
 }
 
 .file-row-more:hover,

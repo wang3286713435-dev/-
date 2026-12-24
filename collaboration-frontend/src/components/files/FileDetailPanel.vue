@@ -141,8 +141,8 @@
         :download-preparing="revisionId => downloadPreparing?.(file!, revisionId) ?? false"
         :preview-revision="versionPreviewRevision"
         :can-preview="fileBrowserActions(file).includes('PREVIEW')"
-        :can-upload="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('UPLOAD_VERSION')"
-        :can-switch="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('SWITCH_CURRENT')"
+        :can-upload="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('UPLOAD_VERSION') && isEditableVersionTarget(file)"
+        :can-switch="fileBrowserAvailability(file) === 'AVAILABLE' && file.access.allowedActions.includes('SWITCH_CURRENT') && isEditableVersionTarget(file)"
         :upload-state="versionUploadState"
         :upload-progress="versionUploadProgress"
         :error-message="versionErrorMessage"
@@ -181,7 +181,7 @@ import {
 import { formatFileSize } from './file-list';
 import type { FileBrowserFile } from '@/types/file-manager';
 
-defineProps<{
+const props = defineProps<{
   workspace: ActiveCollaborationWorkspace;
   file: FileBrowserFile | null;
   thumbnailSrc: string | null;
@@ -195,7 +195,15 @@ defineProps<{
   versionUploadState: string;
   versionUploadProgress: number;
   versionErrorMessage: string | null;
+  temporaryModelVersionEnabled?: boolean;
 }>();
+
+function isEditableVersionTarget(file: FileBrowserFile): boolean {
+  const isModel = file.fileKind === 'MODEL'
+    || /\.(?:ifc|obj|rvt|nwd|nwc|glb|gltf|fbx|stl)$/i.test(file.name.trim());
+  if (!isModel) return true;
+  return props.temporaryModelVersionEnabled === true && /\.(?:ifc|obj)$/i.test(file.name.trim());
+}
 
 const emit = defineEmits<{
   selectRelated: [file: FileBrowserFile];

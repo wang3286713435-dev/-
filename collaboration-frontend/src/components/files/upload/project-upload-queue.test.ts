@@ -395,3 +395,57 @@ test('cancel aborts an active upload session and calls server cancel', async () 
   assert.deepEqual(actions, ['ufs_cancel_me:cancel']);
   assert.equal(queue.items[0]?.state, 'CANCELLED');
 });
+
+test('findDirectoryDuplicate blocks same-dir duplicates before upload while uploading non-duplicates and supporting retry/dismiss', async () => {
+  const uploaded: string[] = [];
+  let dupExists = true;
+  const port: Partial<UnifiedFileCommandPort> = {
+    prepareUpload: async (_scope, request) => {
+      for (const entry of request.entries) uploaded.push(entry.originalName);
+      return {
+        sessionId: 'ufs_non_dup', projectId: String(workspace.projectId), state: 'AVAILABLE',
+        expiresAt: '2099-08-16T00:15:00Z',
+        entries: request.entries.map((entry, idx) => ({
+          entryOrdinal: idx + 1, originalName: entry.originalName, requestedRelativePath: '', contentType: null,
+          state: 'AVAILABLE', sizeBytes: entry.declaredSizeBytes, targetDirectoryId: entry.targetDirectoryId,
+          chunkSizeBytes: 4, partCount: 1, receivedParts: [], receivedPartNumbers: [], declaredChecksum: null
+        }))
+      };
+    }
+  };
+  const queue = new ProjectUploadQueue({
+    port: port as UnifiedFileCommandPort,
+    validateTarget: async () => workspace,
+    findDirectoryDuplicate: async (_scope, _draft, file) =>
+      dupExists && file.name === 'dup.pdf' ? { fileId: 'lfh_dup_1', name: 'dup.pdf' } : null
+  });
+  const dupFile = new File(['abc'], 'dup.pdf', { type: 'application/pdf' });
+  const freshFile = new File(['def'], 'fresh.pdf', { type: 'application/pdf' });
+  const enqueued = queue.enqueue({ ...queueDraft('dup.pdf'), files: [dupFile, freshFile] });
+  assert.ok(enqueued.ok);
+  await queue.whenIdle();
+
+  assert.deepEqual(uploaded, ['fresh.pdf']);
+  const dupRow = queue.items.find((row) => row.name === 'dup.pdf');
+  assert.ok(dupRow);
+  assert.equal(dupRow.state, 'FAILED');
+  assert.equal(dupRow.conflictFileId, 'lfh_dup_1');
+  assert.equal(dupRow.canRetry, true);
+  assert.match(dupRow.errorMessage ?? '', /更新文件版本/);
+
+  // Other folder has no conflict -> retry succeeds once cleared
+  dupExists = false;
+  assert.equal(queue.retryItem(dupRow.id), true);
+  await queue.whenIdle();
+  assert.deepEqual(uploaded, ['fresh.pdf', 'dup.pdf']);
+
+  // Dismiss removes a failed row
+  dupExists = true;
+  const second = queue.enqueue({ ...queueDraft('dup.pdf'), files: [new File(['xyz'], 'dup.pdf')] });
+  assert.ok(second.ok);
+  await queue.whenIdle();
+  const secondDup = queue.items.find((row) => row.state === 'FAILED');
+  assert.ok(secondDup);
+  assert.equal(queue.dismiss(secondDup.id), true);
+  assert.equal(queue.items.some((row) => row.id === secondDup.id), false);
+});
