@@ -207,7 +207,13 @@ const legacyRefreshing = ref(false);
 let legacyInitialized = false;
 const loadError = ref('');
 const refreshing = ref(false);
-const ingestionProjects = ref<Array<{ projectId: number; projectName: string }>>([]);
+const ingestionProjects = ref<Array<{
+  projectId: number;
+  projectName: string;
+  assetSource?: string | null;
+  fileCount?: number | null;
+  totalSizeBytes?: number | null;
+}>>([]);
 const ingestionProjectsLoaded = ref(false);
 const ingestionProjectsError = ref('');
 
@@ -296,7 +302,13 @@ async function refresh() {
   refreshing.value = true;
   try {
     const projects = await fetchAssetProjects();
-    ingestionProjects.value = projects.map(project => ({ projectId: project.projectId, projectName: project.name }));
+    ingestionProjects.value = projects.map(project => ({
+      projectId: project.projectId,
+      projectName: project.name,
+      ...(project.assetSource ? { assetSource: project.assetSource } : {}),
+      ...(typeof project.fileCount === 'number' ? { fileCount: project.fileCount } : {}),
+      ...(typeof project.totalSizeBytes === 'number' ? { totalSizeBytes: project.totalSizeBytes } : {})
+    }));
     ingestionProjectsLoaded.value = true;
     ingestionProjectsError.value = '';
   } catch (error) {

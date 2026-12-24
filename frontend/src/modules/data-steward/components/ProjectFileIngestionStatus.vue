@@ -1,18 +1,49 @@
 <template>
   <section class="project-file-ingestion-status" aria-label="项目文件接入状态" :aria-busy="state.busy">
-    <ProjectIngestionProgress
-      v-if="state.snapshot"
-      :snapshot="state.snapshot"
-      :stale="state.stale"
-      :load-error="state.error"
-      :compact="compact"
-    >
-      <template #actions>
-        <el-button v-if="managed && state.currentRun?.canPause && !state.stale" size="small" :loading="acting" @click="changeRun('pause')">暂停接入</el-button>
-        <el-button v-if="managed && state.currentRun?.canRetry && !state.stale" size="small" :loading="acting" @click="changeRun('retry')">重试失败项</el-button>
+    <template v-if="state.snapshot">
+      <div
+        v-if="state.currentRun?.mode === 'RECONCILE' && typeof objectStoredFiles === 'number' && objectStoredFiles > 0"
+        class="project-file-ingestion-status__baseline"
+        role="status"
+      >
+        <strong>MinIO 对象存储基线正常</strong>
+        <span>已有 {{ formatCount(objectStoredFiles) }} 个文件已对象化并可正常读取；下方展示第 {{ state.currentRun.generation }} 轮 NAS 增量核对状态。</span>
+      </div>
+      <ProjectIngestionProgress
+        :snapshot="state.snapshot"
+        :stale="state.stale"
+        :load-error="state.error"
+        :compact="compact"
+      >
+        <template #actions>
+          <el-button v-if="managed && state.currentRun?.canPause && !state.stale" size="small" :loading="acting" @click="changeRun('pause')">暂停接入</el-button>
+          <el-button v-if="managed && state.currentRun?.canRetry && !state.stale" size="small" type="primary" plain :loading="acting" @click="changeRun('retry')">重试失败项</el-button>
+          <el-button text size="small" :loading="state.busy" @click.stop="refreshVisible(true)">刷新状态</el-button>
+        </template>
+      </ProjectIngestionProgress>
+    </template>
+    <template v-else-if="isDirectObjectStorage">
+      <header class="project-file-ingestion-status__header">
+        <div class="project-file-ingestion-status__direct-title">
+          <strong>对象存储直存</strong>
+          <el-tag type="success" size="small" effect="plain">已就绪 · 无需 NAS 接入</el-tag>
+        </div>
         <el-button text size="small" :loading="state.busy" @click.stop="refreshVisible(true)">刷新状态</el-button>
-      </template>
-    </ProjectIngestionProgress>
+      </header>
+      <div class="project-file-ingestion-status__direct-body" role="status">
+        <p>当前项目为临时协作项目，项目协同上传的文件会自动直存 MinIO 对象存储并实时可用，无需发起 NAS 文件夹接入任务。</p>
+        <dl v-if="directFileCount !== null || directTotalBytes !== null" class="project-file-ingestion-status__direct-stats">
+          <div v-if="directFileCount !== null">
+            <dt>已存入 MinIO</dt>
+            <dd>{{ formatCount(directFileCount) }} 个文件</dd>
+          </div>
+          <div v-if="directTotalBytes !== null">
+            <dt>对象存储占用</dt>
+            <dd>{{ formatBytes(directTotalBytes) }}</dd>
+          </div>
+        </dl>
+      </div>
+    </template>
     <template v-else>
       <header class="project-file-ingestion-status__header">
         <strong>文件接入</strong>
@@ -28,10 +59,14 @@
       </div>
     </template>
     <p v-if="actionError" role="alert">{{ actionError }}</p>
-    <section v-if="managed && state.projectHandle && state.canInitialize" aria-label="接入运行记录">
-      <h3>运行记录</h3>
-      <p>记录按加载时点显示，可刷新查看最新状态。</p>
-      <el-button text :loading="history.state.busy" @click="history.refresh">刷新记录</el-button>
+    <section v-if="managed && state.projectHandle && state.canInitialize" class="project-file-ingestion-status__history" aria-label="接入运行记录">
+      <header class="project-file-ingestion-status__history-head">
+        <div>
+          <h3>运行记录</h3>
+          <p>记录按加载时点显示，可刷新查看最新状态。</p>
+        </div>
+        <el-button text :loading="history.state.busy" @click="history.refresh">刷新记录</el-button>
+      </header>
       <p v-if="history.state.error" role="status">{{ history.state.error }}</p>
       <el-table :data="history.state.items" empty-text="暂无运行记录">
         <el-table-column prop="generation" label="轮次" width="75" />
@@ -46,13 +81,54 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { getCurrentNasInitializationRun, getNasInitializationHistory, pauseNasInitializationRun, retryFailedNasInitializationRun } from '../api/nasInitialization';
 import { createProjectFileIngestionStatus } from '../utils/projectFileIngestionStatus';
 import { createNasInitializationHistory } from '../utils/nasInitializationHistory';
 import ProjectIngestionProgress from './ProjectIngestionProgress.vue';
 
-const props = withDefaults(defineProps<{ projectId: number; compact?: boolean; managed?: boolean }>(), { compact: false, managed: false });
+const props = withDefaults(defineProps<{
+  projectId: number;
+  compact?: boolean;
+  managed?: boolean;
+  assetSource?: string | null;
+  fileCount?: number | null;
+  objectStoredFiles?: number | null;
+  totalSizeBytes?: number | null;
+}>(), {
+  compact: false,
+  managed: false,
+  assetSource: null,
+  fileCount: null,
+  objectStoredFiles: null,
+  totalSizeBytes: null
+});
+const isDirectObjectStorage = computed(() => (props.assetSource ?? '').toUpperCase() === 'TEMPORARY');
+const directFileCount = computed(() => {
+  if (typeof props.objectStoredFiles === 'number' && props.objectStoredFiles >= 0) return props.objectStoredFiles;
+  if (typeof props.fileCount === 'number' && props.fileCount >= 0) return props.fileCount;
+  return null;
+});
+const directTotalBytes = computed(() => (
+  typeof props.totalSizeBytes === 'number' && props.totalSizeBytes >= 0 ? props.totalSizeBytes : null
+));
+
+function formatCount(value: number): string {
+  return value.toLocaleString('zh-CN');
+}
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${formatCount(value)} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let scaled = value / 1024;
+  let index = 0;
+  while (scaled >= 1024 && index < units.length - 1) {
+    scaled /= 1024;
+    index += 1;
+  }
+  return `${scaled.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} ${units[index]}`;
+}
+
 const status = createProjectFileIngestionStatus({ fetch: getCurrentNasInitializationRun });
 const { state } = status;
 const history = createNasInitializationHistory({ list: getNasInitializationHistory });
@@ -140,6 +216,40 @@ onBeforeUnmount(() => {
 }
 .project-file-ingestion-status__header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .project-file-ingestion-status__header strong { font-size: 16px; }
+.project-file-ingestion-status__direct-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.project-file-ingestion-status__baseline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(0, 113, 227, 0.07);
+  border: 1px solid rgba(0, 113, 227, 0.16);
+}
+.project-file-ingestion-status__baseline strong { font-size: 13px; color: #0071e3; }
+.project-file-ingestion-status__baseline span { font-size: 13px; color: #1d1d1f; line-height: 1.5; }
+.project-file-ingestion-status__direct-body {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(52, 199, 89, 0.08);
+  border: 1px solid rgba(52, 199, 89, 0.22);
+}
+.project-file-ingestion-status__direct-body p { margin: 0; color: #1d1d1f; }
+.project-file-ingestion-status__direct-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+.project-file-ingestion-status__direct-stats > div { display: flex; flex-direction: column; gap: 2px; }
+.project-file-ingestion-status__direct-stats dt { font-size: 12px; color: var(--el-text-color-secondary); }
+.project-file-ingestion-status__direct-stats dd { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: #1f7a38; }
+.project-file-ingestion-status__history { margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(15, 23, 42, 0.08); }
+.project-file-ingestion-status__history-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.project-file-ingestion-status__history-head h3 { margin: 0; font-size: 15px; }
 .project-file-ingestion-status p { margin: 8px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; color: var(--el-text-color-secondary); }
 .project-file-ingestion-status__error { border: 1px solid var(--el-border-color); border-radius: var(--el-border-radius-base); padding: 10px 12px; background: var(--el-fill-color-light); }
 .project-file-ingestion-status__empty > span { display: inline-block; margin-top: 8px; font-size: 14px; }

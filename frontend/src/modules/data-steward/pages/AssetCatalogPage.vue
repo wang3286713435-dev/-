@@ -1105,6 +1105,9 @@ function writebackActionType(action: string) {
 }
 
 function governanceStage(project: AssetProject) {
+  if ((project.assetSource ?? '').toUpperCase() === 'TEMPORARY') {
+    return { key: 'DIRECT_OBJECT', label: 'MinIO 直存 · 临时项目' };
+  }
   if (project.onboardingStatus === 'GOVERNANCE_READY') return { key: 'DELIVERY', label: '交付闭环' };
   if (project.onboardingStatus === 'MASTERDATA_INITIALIZED') return { key: 'DELIVERY', label: '交付准备' };
   if (project.onboardingStatus === 'ASSETS_REGISTERED') return { key: 'MASTER_DATA', label: '主数据确认' };

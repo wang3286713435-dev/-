@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.datasteward.nas.initialization;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zhuoyu.delivery.datasteward.asset.application.NasAutoMountCoordinator;
 import com.zhuoyu.delivery.datasteward.asset.dto.AssetDtos.PathMappingResponse;
 import com.zhuoyu.delivery.datasteward.asset.repository.AssetPathMappingRepository;
 import com.zhuoyu.delivery.datasteward.maintenance.FileWorkGate;
@@ -19,6 +20,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.TransactionSystemException;
 
@@ -52,6 +54,15 @@ public final class NasProjectIntakeProcessor {
 
     private boolean continuousSync;
     void configureContinuousSync(boolean enabled){this.continuousSync=enabled;}
+
+    private NasAutoMountCoordinator autoMount;
+    void configureAutoMount(NasAutoMountCoordinator autoMount){this.autoMount=autoMount;}
+
+    private NasRemountRecovery remountRecovery;
+    private boolean remountContinuityEnabled;
+    void configureRemountContinuity(NasRemountRecovery remountRecovery,boolean enabled){
+        this.remountRecovery=remountRecovery;this.remountContinuityEnabled=enabled;
+    }
 
     public NasProjectIntakeProcessor(NasInitializationApplicationService initialization,NasInitializationRepository runs,
         NasIntakeInventoryRepository inventory,AssetPathMappingRepository mappings,NasProjectRootScanner scanner,
@@ -93,10 +104,13 @@ public final class NasProjectIntakeProcessor {
     private void process(NasInitializationLease initial) {
         var current=new java.util.concurrent.atomic.AtomicReference<>(initial);
         var diagnosticPhase=new java.util.concurrent.atomic.AtomicReference<NasInitializationPhase>();
+        var contextMapping=new java.util.concurrent.atomic.AtomicReference<PathMappingResponse>();
         try {
             var context=withPreflightLease(initial,(root,run)-> {
                 diagnosticPhase.set(run.phase());
-                return new Context(root,run.phase(),mappings.requireById(root.mappingId()));
+                var mapping=mappings.requireById(root.mappingId());
+                contextMapping.set(mapping);
+                return new Context(root,run.phase(),mapping);
             });
             long epoch=inventory.epoch(initial.runHandle());
             AdmittedRoot admitted=source(()->scanner.admitWorkerRoot(Path.of(context.mapping.nasPath()),context.root.identity(),
@@ -216,15 +230,46 @@ public final class NasProjectIntakeProcessor {
             String code=failure instanceof BusinessException business?business.getCode():"NAS_INTAKE_PROCESSING_FAILED";
             LOG.warn("NAS intake quantum stopped run={} code={} phase={} diagnostic={}",lease.runHandle(),code,
                 diagnosticPhase.get()==null?"CONTEXT":diagnosticPhase.get().name(),NasIntakeFailureDiagnostic.summarize(failure));
+            int delaySeconds=30;
+            if("NAS_INITIALIZATION_SOURCE_UNAVAILABLE".equals(code) && autoMount!=null && contextMapping.get()!=null) {
+                try {
+                    var mount=autoMount.ensureMounted(List.of(contextMapping.get()));
+                    LOG.info("NAS intake auto-mount attempt run={} outcome={} reachable={}",
+                        lease.runHandle(),mount.outcomeCode(),mount.reachable());
+                    delaySeconds=mount.reachable()?5:120;
+                } catch(RuntimeException mountFailure) {
+                    LOG.warn("NAS intake auto-mount helper failed run={} type={}",
+                        lease.runHandle(),mountFailure.getClass().getSimpleName());
+                    delaySeconds=120;
+                }
+            }
+            final int effectiveDelay=delaySeconds;
             boolean temporary=Set.of("NAS_INITIALIZATION_SOURCE_BUSY","NAS_INITIALIZATION_SOURCE_TIMEOUT","NAS_INITIALIZATION_SOURCE_UNAVAILABLE",
                 "NAS_INTAKE_SOURCE_UNAVAILABLE","NAS_METADATA_SOURCE_UNAVAILABLE","NAS_METADATA_TIMEOUT","NAS_METADATA_BUSY",
                 LEASE_CHECK_TIMEOUT,NasIntakeLeaseHeartbeat.RENEWAL_TIMEOUT).contains(code);
+            var markedFailed=new AtomicBoolean();
             try {withLease(lease,(root,run)->{
                 inventory.failure(lease.runHandle(),code,temporary);
-                if(temporary){runs.delay(lease,30);runs.yield(lease);}else runs.fail(lease);
+                if(temporary){runs.delay(lease,effectiveDelay);runs.yield(lease);}
+                else {runs.fail(lease);markedFailed.set(true);}
                 return null;
             });}
             catch(BusinessException fenced) { /* Pause, cancel, revocation or expiry wins; never mutate a newer owner. */ }
+            if(markedFailed.get() && remountContinuityEnabled && remountRecovery!=null
+                && "NAS_INITIALIZATION_SOURCE_CHANGED".equals(code)) {
+                try {
+                    var recovered=remountRecovery.recoverIfRemounted(
+                        lease.actorId(),lease.projectHandle(),lease.runHandle(),lease.rowVersion()+1);
+                    if(recovered!=null) {
+                        LOG.info("NAS intake remount auto-recovered priorRun={} nextRun={} generation={}",
+                            lease.runHandle(),recovered.runHandle(),recovered.generation());
+                    }
+                } catch(RuntimeException remountFailure) {
+                    LOG.warn("NAS intake remount auto-recovery declined run={} code={}",
+                        lease.runHandle(),
+                        remountFailure instanceof BusinessException business?business.getCode():remountFailure.getClass().getSimpleName());
+                }
+            }
         }
     }
 
@@ -354,7 +399,7 @@ public final class NasProjectIntakeProcessor {
                 return action.apply(root, run);
             });
         } catch (RuntimeException failure) {
-            if (!entered.get() && isApplicationQueryTimeout(failure)) {
+            if (!entered.get() && isTransientPreflightFailure(failure)) {
                 throw NasInitializationRepository.conflict(LEASE_CHECK_TIMEOUT);
             }
             throw failure;
@@ -366,6 +411,12 @@ public final class NasProjectIntakeProcessor {
         Throwable original = failure instanceof TransactionSystemException transaction
             ? transaction.getApplicationException() : failure;
         return original instanceof QueryTimeoutException;
+    }
+
+    private static boolean isTransientPreflightFailure(RuntimeException failure) {
+        Throwable original = failure instanceof TransactionSystemException transaction
+            ? transaction.getApplicationException() : failure;
+        return original instanceof QueryTimeoutException || original instanceof ConcurrencyFailureException;
     }
 
     private <T> T source(Callable<T> action) throws Exception {

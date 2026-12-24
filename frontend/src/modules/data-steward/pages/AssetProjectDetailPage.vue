@@ -240,9 +240,18 @@
         <el-button :disabled="!project?.canEnterCollaboration" :loading="collaborationLaunching" @click="openProjectCollaboration">进入项目协同</el-button>
       </section>
       <section v-else-if="workspaceViewKey === 'intake'" class="workspace-view workspace-panel">
-        <h2>接入与同步</h2>
-        <p>查看 NAS 文件清点、对象存储和校验进度。文件接入完成后，可在项目协同中浏览目录树。</p>
-        <ProjectFileIngestionStatus :project-id="projectId" managed />
+        <h2>{{ (project?.assetSource ?? '').toUpperCase() === 'TEMPORARY' ? '对象存储直存' : '接入与同步' }}</h2>
+        <p>{{ (project?.assetSource ?? '').toUpperCase() === 'TEMPORARY'
+          ? '临时协作项目上传的文件自动直存 MinIO 对象存储并实时可用，无需 NAS 文件夹接入。'
+          : '查看 NAS 文件清点、对象存储和校验进度。文件接入完成后，可在项目协同中浏览目录树。' }}</p>
+        <ProjectFileIngestionStatus
+          :project-id="projectId"
+          :asset-source="project?.assetSource ?? null"
+          :file-count="statistics?.fileCount ?? project?.fileCount ?? null"
+          :object-stored-files="storageInventory?.objectStoredFiles ?? null"
+          :total-size-bytes="statistics?.totalSizeBytes ?? project?.totalSizeBytes ?? null"
+          managed
+        />
       </section>
       <section v-else-if="workspaceViewKey === 'settings'" class="workspace-view workspace-panel">
         <h2>成员与设置</h2>
@@ -1698,6 +1707,8 @@ function ensureAllowedWorkspaceTab(value: string | null | undefined) {
 }
 
 function projectSourceLabel(row: AssetProject) {
+  if ((row.assetSource ?? '').toUpperCase() === 'TEMPORARY') return '临时项目（MinIO 直存）';
+  if ((row.assetSource ?? '').toUpperCase() === 'NAS_INITIALIZATION') return 'NAS 托管项目';
   if (row.projectCategory === 'REAL_NAS_PROJECT' || row.projectSource === 'REAL_NAS') return '真实 NAS 项目';
   if (row.projectCategory === 'TEST_PROJECT') return '测试项目';
   if (row.projectCategory === 'SAMPLE_TEMPLATE') return '样例/模板项目';

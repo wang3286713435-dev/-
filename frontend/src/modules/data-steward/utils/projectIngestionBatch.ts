@@ -2,7 +2,13 @@ import type { NasProjectCurrentRunBatch, NasProjectCurrentRunItem } from '../api
 import type { ProjectIngestionSnapshot } from './projectIngestionProgress';
 import { validateProjectFileIngestionSnapshot } from './projectFileIngestionStatus';
 
-export interface ProjectIngestionBatchProject { projectId: number; projectName: string }
+export interface ProjectIngestionBatchProject {
+  projectId: number;
+  projectName: string;
+  assetSource?: string | null;
+  fileCount?: number | null;
+  totalSizeBytes?: number | null;
+}
 export interface ProjectIngestionBatchRow extends ProjectIngestionBatchProject {
   item: NasProjectCurrentRunItem | null;
   snapshot: ProjectIngestionSnapshot | null;
@@ -90,7 +96,11 @@ export function createProjectIngestionBatch(port: ProjectIngestionBatchPort) {
   async function setProjects(value: ProjectIngestionBatchProject[]) {
     if (disposed) return;
     if (value.length === projects.length && value.every((project, index) =>
-      project.projectId === projects[index].projectId && project.projectName === projects[index].projectName)) return;
+      project.projectId === projects[index].projectId
+      && project.projectName === projects[index].projectName
+      && project.assetSource === projects[index].assetSource
+      && project.fileCount === projects[index].fileCount
+      && project.totalSizeBytes === projects[index].totalSizeBytes)) return;
     invalidate();
     const ids = new Set(value.map(project => project.projectId));
     if (ids.size !== value.length || value.some(project => !Number.isSafeInteger(project.projectId)

@@ -83,3 +83,19 @@ test('overview offers neither legacy worker mutations nor the disabled maintenan
   assert.match(source, /高级历史统计（旧任务）/);
   assert.match(source, /<ProjectIngestionBatchProgress/);
 });
+
+test('temporary projects pass assetSource and stored file counters through to batch progress', async () => {
+  const { page, mount } = harness({
+    async fetchAssetProjects() {
+      return [
+        { projectId: 842, name: '101-C塔', assetSource: 'NAS_INITIALIZATION', fileCount: 5784, totalSizeBytes: 1000 },
+        { projectId: 844, name: '福城南', assetSource: 'TEMPORARY', fileCount: 12, totalSizeBytes: 477519872 }
+      ];
+    }
+  });
+  await mount();
+  assert.deepEqual(page.ingestionProjects.value, [
+    { projectId: 842, projectName: '101-C塔', assetSource: 'NAS_INITIALIZATION', fileCount: 5784, totalSizeBytes: 1000 },
+    { projectId: 844, projectName: '福城南', assetSource: 'TEMPORARY', fileCount: 12, totalSizeBytes: 477519872 }
+  ]);
+});
