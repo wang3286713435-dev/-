@@ -52,6 +52,16 @@
         新建文件夹
       </button>
       <button
+        v-if="disciplines?.length"
+        class="toolbar-command"
+        type="button"
+        :disabled="!canCreateDirectory || loading"
+        title="在当前目录下创建标准专业子目录"
+        @click="emit('createPresetDirectories')"
+      >
+        创建专业目录
+      </button>
+      <button
         class="toolbar-command"
         type="button"
         :disabled="!canSelect || loading"
@@ -118,6 +128,17 @@
         </select>
       </label>
 
+      <label v-if="disciplines?.length" class="toolbar-field">
+        <span>专业</span>
+        <select v-model="disciplineFilterModel" aria-label="所属专业">
+          <option value="">全部专业</option>
+          <option value="__UNCLASSIFIED__">未分类</option>
+          <option v-for="disc in disciplines" :key="disc.code" :value="disc.code">
+            {{ disc.name }}
+          </option>
+        </select>
+      </label>
+
       <div class="toolbar-result-summary" role="status" aria-live="polite">
         <span>共 <strong class="tabular-nums">{{ total }}</strong> 项</span>
         <label>
@@ -136,12 +157,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 
+import type { DisciplineOption } from '@/api/file-classifications';
 import FileManagerIcon from './FileManagerIcon.vue';
 
 const props = defineProps<{
   keyword: string;
   fileKind: string;
   fileKinds: string[];
+  disciplines?: DisciplineOption[];
+  disciplineFilter?: string;
   pageSize: 25 | 50 | 100;
   total: number;
   loading: boolean;
@@ -155,11 +179,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:keyword': [value: string];
   'update:fileKind': [value: string];
+  'update:disciplineFilter': [value: string];
   'update:pageSize': [value: 25 | 50 | 100];
   search: [];
   refresh: [];
   openDirectories: [];
   createDirectory: [];
+  createPresetDirectories: [];
   uploadFiles: [files: File[]];
   openTrash: [];
   toggleSelection: [];
@@ -175,6 +201,10 @@ const keywordModel = computed({
 const fileKindModel = computed({
   get: () => props.fileKind,
   set: (value: string) => emit('update:fileKind', value)
+});
+const disciplineFilterModel = computed({
+  get: () => props.disciplineFilter ?? '',
+  set: (value: string) => emit('update:disciplineFilter', value)
 });
 const pageSizeModel = computed({
   get: () => props.pageSize,
@@ -360,7 +390,7 @@ function fileKindLabel(kind: string): string {
   display: grid;
   gap: 10px;
   grid-column: 1 / -1;
-  grid-template-columns: minmax(110px, 1fr) auto;
+  grid-template-columns: minmax(110px, auto) minmax(110px, auto) minmax(0, 1fr);
 }
 
 .toolbar-result-summary {

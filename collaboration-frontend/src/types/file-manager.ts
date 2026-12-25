@@ -34,6 +34,8 @@ export type FileBrowserFile = {
   currentRevisionNumber?: number | null;
   versionLabel?: string | null;
   disciplineCode?: string | null;
+  disciplineName?: string | null;
+  storeyLabel?: string | null;
   createdByName?: string | null;
   modifiedByName?: string | null;
   previewState?: string | null;

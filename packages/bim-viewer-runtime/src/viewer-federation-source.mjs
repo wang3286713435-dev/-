@@ -204,6 +204,11 @@ export async function readSampleFederation(fetchImpl=fetch,signal,{getAllowedAct
   }
   batchSignal.throwIfAborted();
   return Object.freeze({key:item.key,name:item.name,discipline:item.discipline,fileName:item.fileName,
+   ...(item.isReference===true?{isReference:true}:{}),
+   ...(typeof item.alignmentMode==='string'?{alignmentMode:item.alignmentMode}:{}),
+   ...(item.alignmentTransform&&typeof item.alignmentTransform==='object'?{alignmentTransform:Object.freeze({...item.alignmentTransform})}:{}),
+   ...(item.autoTransform&&typeof item.autoTransform==='object'?{autoTransform:Object.freeze({...item.autoTransform})}:{}),
+   ...(item.diagnostic&&typeof item.diagnostic==='object'?{diagnostic:Object.freeze({...item.diagnostic})}:{}),
    ...(frames?{sourceFrame:frames[catalog.members.indexOf(item)]}:{}),
    ...(systemMembershipError?{systemMembershipError}:{}),...(retrySystemMembership?{retrySystemMembership}:{}),
    geometryUnit:Object.freeze({...item.geometryUnit}),request,fetchArtifact,resourcePrefix:item.resourcePrefix});

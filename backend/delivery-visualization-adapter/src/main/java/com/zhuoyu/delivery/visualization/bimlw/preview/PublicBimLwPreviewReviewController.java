@@ -1,6 +1,9 @@
 package com.zhuoyu.delivery.visualization.bimlw.preview;
 
 import com.zhuoyu.delivery.shared.api.ApiResponse;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayPublicService;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.OverlayDtos.OverlayMemberDto;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.OverlayDtos.UpdateMemberAlignmentRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService.PublicViewerManifest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.AuthorizeRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.CreateViewpointOutcome;
@@ -14,6 +17,7 @@ import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewS
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.ViewpointListResponse;
 import java.time.Duration;
 import java.time.Instant;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -23,6 +27,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +43,7 @@ public class PublicBimLwPreviewReviewController {
 
     private final BimLwPreviewShareService shareService;
     private final PublicBimLwPreviewReviewService reviewService;
+    private BimOverlayPublicService overlayService;
 
     public PublicBimLwPreviewReviewController(
         BimLwPreviewShareService shareService,
@@ -47,12 +53,47 @@ public class PublicBimLwPreviewReviewController {
         this.reviewService = reviewService;
     }
 
+    @Autowired(required = false)
+    public void setOverlayService(BimOverlayPublicService overlayService) {
+        this.overlayService = overlayService;
+    }
+
     @GetMapping(ROOT + "/manifest")
-    public ResponseEntity<ApiResponse<PublicViewerManifest>> manifest(
+    public ResponseEntity<ApiResponse<?>> manifest(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
         String previewSession
     ) {
-        return noStore(shareService.manifest(previewSession));
+        if (overlayService != null) {
+            var overlayAccess = overlayService.findActiveOverlaySession(previewSession);
+            if (overlayAccess.isPresent()) {
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(ApiResponse.success(overlayService.buildPublicManifest(overlayAccess.get())));
+            }
+        }
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(ApiResponse.success(shareService.manifest(previewSession)));
+    }
+
+    @PatchMapping(ROOT + "/overlay/members/{memberKey}/alignment")
+    public ResponseEntity<ApiResponse<OverlayMemberDto>> saveOverlayAlignment(
+        @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
+        String previewSession,
+        @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
+        String reviewSession,
+        @PathVariable String memberKey,
+        @RequestBody UpdateMemberAlignmentRequest request
+    ) {
+        var user = reviewService.requireAuthenticatedSessionForOverlay(reviewSession);
+        if (overlayService == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+        String label = (user.displayName() != null && !user.displayName().isBlank())
+            ? user.displayName()
+            : user.username();
+        return noStore(overlayService.saveAlignmentFromPublicSession(
+            previewSession, memberKey, label, user.accountSource(), request
+        ));
     }
 
     @GetMapping(ROOT + "/review/session")

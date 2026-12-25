@@ -8,6 +8,9 @@ import com.zhuoyu.delivery.core.audit.application.AuditLogApplicationService;
 import com.zhuoyu.delivery.core.user.domain.UserAccount;
 import com.zhuoyu.delivery.core.user.repository.UserAccountRepository;
 import com.zhuoyu.delivery.shared.exception.BusinessException;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayPublicService;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayPublicService.OverlaySessionAccess;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayStore.OverlayViewpointRecord;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService.SessionAccess;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewStore.GuestAccountRecord;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewStore.ReviewSessionRecord;
@@ -66,6 +69,20 @@ public class PublicBimLwPreviewReviewService {
     private final String dummyBcryptHash;
     private final ConcurrentHashMap<String, AttemptWindow> attempts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, HandoffGrant> handoffs = new ConcurrentHashMap<>();
+    private BimOverlayPublicService overlayService;
+
+    @Autowired(required = false)
+    public void setOverlayService(BimOverlayPublicService overlayService) {
+        this.overlayService = overlayService;
+    }
+
+    private Optional<OverlaySessionAccess> findOverlayAccess(String previewSessionToken) {
+        return overlayService == null ? Optional.empty() : overlayService.findActiveOverlaySession(previewSessionToken);
+    }
+
+    public ReviewSessionRecord requireAuthenticatedSessionForOverlay(String reviewSessionToken) {
+        return requireReviewSession(reviewSessionToken);
+    }
 
     @Autowired
     public PublicBimLwPreviewReviewService(
@@ -102,6 +119,14 @@ public class PublicBimLwPreviewReviewService {
 
     @Transactional
     public ReviewSessionState currentSession(String previewSessionToken, String reviewSessionToken) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            Optional<ReviewSessionRecord> active = findActiveReviewSession(reviewSessionToken);
+            return new ReviewSessionState(
+                String.valueOf(overlayOpt.get().overlay().projectId()),
+                active.map(PublicBimLwPreviewReviewService::toUserDto).orElse(null)
+            );
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         Optional<ReviewSessionRecord> active = findActiveReviewSession(reviewSessionToken);
         return new ReviewSessionState(
@@ -117,13 +142,30 @@ public class PublicBimLwPreviewReviewService {
         String rawUsername,
         String rawPassword
     ) {
-        SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        long scopeId;
+        long projectId;
+        String shareHandle;
+        Instant shareExpiresAt;
+        if (overlayOpt.isPresent()) {
+            var o = overlayOpt.get().overlay();
+            scopeId = o.id();
+            projectId = o.projectId();
+            shareHandle = o.shareHandle();
+            shareExpiresAt = o.expiresAt();
+        } else {
+            SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+            scopeId = access.share().id();
+            projectId = access.target().projectId();
+            shareHandle = access.share().shareHandle();
+            shareExpiresAt = access.share().expiresAt();
+        }
         String username = rawUsername == null ? "" : rawUsername.trim();
         if (!USERNAME_PATTERN.matcher(username).matches()
             || rawPassword == null || rawPassword.isEmpty() || rawPassword.length() > 256) {
             throw invalidCredentials();
         }
-        String bucketKey = access.share().id() + ":" + username.toLowerCase();
+        String bucketKey = scopeId + ":" + username.toLowerCase();
         checkRateLimit(bucketKey);
 
         AuthenticatedPrincipal principal = authenticate(username, rawPassword)
@@ -137,7 +179,7 @@ public class PublicBimLwPreviewReviewService {
         }
 
         String rawToken = randomUrlToken();
-        Instant expiresAt = min(now.plus(REVIEW_SESSION_TTL), access.share().expiresAt().truncatedTo(ChronoUnit.SECONDS));
+        Instant expiresAt = min(now.plus(REVIEW_SESSION_TTL), shareExpiresAt.truncatedTo(ChronoUnit.SECONDS));
         if (!expiresAt.isAfter(now)) {
             throw new BusinessException(
                 "BIM_LW_PREVIEW_SHARE_EXPIRED", "分享链接已失效。", HttpStatus.GONE
@@ -153,18 +195,18 @@ public class PublicBimLwPreviewReviewService {
         );
         store.insertSession(session);
         audit.record(
-            access.target().projectId(),
+            projectId,
             MODULE,
             "bim_lw.preview.public.review.login",
             "BIM_PREVIEW_SHARE",
-            access.share().shareHandle(),
+            shareHandle,
             null,
             Map.of("username", principal.username(), "accountSource", principal.accountSource())
         );
         return new IssuedReviewLogin(
             rawToken,
             expiresAt,
-            new ReviewSessionState(String.valueOf(access.target().projectId()), toUserDto(session))
+            new ReviewSessionState(String.valueOf(projectId), toUserDto(session))
         );
     }
 
@@ -199,7 +241,21 @@ public class PublicBimLwPreviewReviewService {
         String existingReviewSessionToken,
         String rawHandoffToken
     ) {
-        SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        long projectId;
+        String shareHandle;
+        Instant shareExpiresAt;
+        if (overlayOpt.isPresent()) {
+            var o = overlayOpt.get().overlay();
+            projectId = o.projectId();
+            shareHandle = o.shareHandle();
+            shareExpiresAt = o.expiresAt();
+        } else {
+            SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+            projectId = access.target().projectId();
+            shareHandle = access.share().shareHandle();
+            shareExpiresAt = access.share().expiresAt();
+        }
         if (rawHandoffToken == null || rawHandoffToken.isBlank() || rawHandoffToken.length() > 256) {
             throw invalidHandoff();
         }
@@ -208,7 +264,7 @@ public class PublicBimLwPreviewReviewService {
         HandoffGrant grant = handoffs.remove(sha256Hex(rawHandoffToken.trim()));
         if (grant == null
             || !grant.expiresAt().isAfter(now)
-            || grant.projectId() != access.target().projectId()) {
+            || grant.projectId() != projectId) {
             throw invalidHandoff();
         }
         UserAccount account = coreUsers.findById(grant.userId())
@@ -222,7 +278,7 @@ public class PublicBimLwPreviewReviewService {
         String rawToken = randomUrlToken();
         Instant expiresAt = min(
             now.plus(REVIEW_SESSION_TTL),
-            access.share().expiresAt().truncatedTo(ChronoUnit.SECONDS)
+            shareExpiresAt.truncatedTo(ChronoUnit.SECONDS)
         );
         if (!expiresAt.isAfter(now)) {
             throw new BusinessException(
@@ -242,28 +298,31 @@ public class PublicBimLwPreviewReviewService {
         );
         store.insertSession(session);
         audit.record(
-            access.target().projectId(),
+            projectId,
             MODULE,
             "bim_lw.preview.public.review.handoff",
             "BIM_PREVIEW_SHARE",
-            access.share().shareHandle(),
+            shareHandle,
             account.id(),
             Map.of("username", account.username())
         );
         return new IssuedReviewLogin(
             rawToken,
             expiresAt,
-            new ReviewSessionState(String.valueOf(access.target().projectId()), toUserDto(session))
+            new ReviewSessionState(String.valueOf(projectId), toUserDto(session))
         );
     }
 
     @Transactional
     public ReviewSessionState logout(String previewSessionToken, String reviewSessionToken) {
-        SessionAccess access = shareService.requireActiveSession(previewSessionToken);
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        long projectId = overlayOpt.isPresent()
+            ? overlayOpt.get().overlay().projectId()
+            : shareService.requireActiveSession(previewSessionToken).target().projectId();
         if (reviewSessionToken != null && !reviewSessionToken.isBlank()) {
             store.deleteSession(sha256Hex(reviewSessionToken.trim()));
         }
-        return new ReviewSessionState(String.valueOf(access.target().projectId()), null);
+        return new ReviewSessionState(String.valueOf(projectId), null);
     }
 
     @Transactional
@@ -272,6 +331,24 @@ public class PublicBimLwPreviewReviewService {
         String reviewSessionToken,
         JsonNode bindingNode
     ) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            OverlaySessionAccess oAccess = overlayOpt.get();
+            ValidatedBinding validated = validateOverlayBinding(oAccess, bindingNode);
+            Optional<ReviewSessionRecord> activeUser = findActiveReviewSession(reviewSessionToken);
+            boolean loggedIn = activeUser.isPresent();
+            String username = loggedIn ? activeUser.get().username() : "visitor";
+            String principalKind = loggedIn && "CORE_USER".equals(activeUser.get().accountSource())
+                ? "INTERNAL" : "EXTERNAL";
+            Instant expiresAt = loggedIn ? activeUser.get().expiresAt() : oAccess.overlay().expiresAt();
+            ReviewCapabilities capabilities = new ReviewCapabilities(
+                true, true, false, loggedIn, false, false
+            );
+            return new ReviewAuthorization(
+                validated.projectId(), username, username, principalKind,
+                1, formatUtc(expiresAt), validated.digest(), capabilities
+            );
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         ReviewSessionRecord user = requireReviewSession(reviewSessionToken);
         ValidatedBinding validated = validateBinding(access, bindingNode);
@@ -305,6 +382,18 @@ public class PublicBimLwPreviewReviewService {
         int offset,
         int limit
     ) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            if (bindingDigest == null || !DIGEST_PATTERN.matcher(bindingDigest).matches()) {
+                throw badRequest("bindingDigest 格式无效");
+            }
+            int safeOffset = Math.max(0, offset);
+            int safeLimit = Math.min(100, Math.max(1, limit));
+            List<ReviewSummary> records = overlayService.listOverlayViewpoints(
+                overlayOpt.get().overlay().id(), bindingDigest, includeDeleted, safeOffset, safeLimit
+            ).stream().map(PublicBimLwPreviewReviewService::toOverlaySummary).toList();
+            return new ViewpointListResponse(records);
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         requireReviewSession(reviewSessionToken);
         if (bindingDigest == null || !DIGEST_PATTERN.matcher(bindingDigest).matches()) {
@@ -324,6 +413,16 @@ public class PublicBimLwPreviewReviewService {
         String reviewSessionToken,
         String id
     ) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            if (id == null || !VIEWPOINT_ID_PATTERN.matcher(id).matches()) {
+                throw notFound();
+            }
+            OverlayViewpointRecord record = overlayService.findOverlayViewpoint(
+                overlayOpt.get().overlay().id(), id
+            ).orElseThrow(PublicBimLwPreviewReviewService::notFound);
+            return toOverlayRecordDto(record);
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         requireReviewSession(reviewSessionToken);
         if (id == null || !VIEWPOINT_ID_PATTERN.matcher(id).matches()) {
@@ -341,6 +440,26 @@ public class PublicBimLwPreviewReviewService {
         CreateViewpointRequest request,
         String idempotencyKey
     ) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            OverlaySessionAccess oAccess = overlayOpt.get();
+            if (request == null || !"viewpoint".equals(request.kind())) {
+                throw badRequest("当前仅支持保存共享视点");
+            }
+            String name = normalizeName(request.name());
+            ValidatedBinding validated = validateOverlayBinding(oAccess, request.binding());
+            if (request.payload() == null || !request.payload().isObject()) {
+                throw badRequest("视点快照数据无效");
+            }
+            Optional<ReviewSessionRecord> activeUser = findActiveReviewSession(reviewSessionToken);
+            String username = activeUser.map(ReviewSessionRecord::username).orElse("visitor");
+            String displayName = activeUser.map(ReviewSessionRecord::displayName).orElse("分享访客");
+            OverlayViewpointRecord saved = overlayService.createOverlayViewpoint(
+                oAccess, username, displayName, name, validated.digest(),
+                validated.canonicalJson(), request.payload(), normalizeIdempotencyKey(idempotencyKey)
+            );
+            return new CreateViewpointOutcome(true, toOverlayRecordDto(saved));
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         ReviewSessionRecord user = requireReviewSession(reviewSessionToken);
         if (request == null || !"viewpoint".equals(request.kind())) {
@@ -428,6 +547,33 @@ public class PublicBimLwPreviewReviewService {
         String id,
         String ifMatchHeader
     ) {
+        Optional<OverlaySessionAccess> overlayOpt = findOverlayAccess(previewSessionToken);
+        if (overlayOpt.isPresent()) {
+            ReviewSessionRecord user = requireReviewSession(reviewSessionToken);
+            if (id == null || !VIEWPOINT_ID_PATTERN.matcher(id).matches()) {
+                throw notFound();
+            }
+            OverlayViewpointRecord existing = overlayService.findOverlayViewpoint(
+                overlayOpt.get().overlay().id(), id
+            ).orElseThrow(PublicBimLwPreviewReviewService::notFound);
+            boolean isCreator = existing.createdByUsername().equals(user.username());
+            boolean isCoreUser = "CORE_USER".equals(user.accountSource());
+            if (!isCreator && !isCoreUser) {
+                throw new BusinessException(
+                    "BIM_LW_REVIEW_FORBIDDEN", "仅创建者或项目成员可删除该视点。", HttpStatus.FORBIDDEN
+                );
+            }
+            long expectedVersion = parseIfMatch(ifMatchHeader, existing.version());
+            if (!overlayService.deleteOverlayViewpoint(overlayOpt.get().overlay().id(), id, expectedVersion, user.username())) {
+                throw new BusinessException(
+                    "BIM_LW_REVIEW_PRECONDITION_FAILED", "视点已被其他成员更新，请刷新后重试。",
+                    HttpStatus.PRECONDITION_FAILED
+                );
+            }
+            return toOverlayRecordDto(overlayService.findOverlayViewpoint(
+                overlayOpt.get().overlay().id(), id
+            ).orElseThrow());
+        }
         SessionAccess access = shareService.requireActiveSession(previewSessionToken);
         ReviewSessionRecord user = requireReviewSession(reviewSessionToken);
         if (id == null || !VIEWPOINT_ID_PATTERN.matcher(id).matches()) {
@@ -606,6 +752,53 @@ public class PublicBimLwPreviewReviewService {
         }
         String canonical = toCanonicalJson(bindingNode);
         return new ValidatedBinding(expectedProjectId, canonical, sha256Hex(canonical));
+    }
+
+    private ValidatedBinding validateOverlayBinding(OverlaySessionAccess access, JsonNode bindingNode) {
+        if (bindingNode == null || !bindingNode.isObject()) {
+            throw badRequest("缺少模型绑定信息");
+        }
+        String expectedProjectId = String.valueOf(access.overlay().projectId());
+        String actualProjectId = bindingNode.path("projectId").asText("");
+        if (!expectedProjectId.equals(actualProjectId)) {
+            throw new BusinessException(
+                "BIM_LW_REVIEW_PROJECT_MISMATCH", "模型项目绑定不匹配。", HttpStatus.FORBIDDEN
+            );
+        }
+        JsonNode sources = bindingNode.get("sources");
+        if (sources == null || !sources.isArray() || sources.isEmpty() || sources.size() > 12) {
+            throw new BusinessException(
+                "BIM_LW_REVIEW_SOURCE_INVALID", "叠图模型来源绑定无效。", HttpStatus.FORBIDDEN
+            );
+        }
+        String canonical = toCanonicalJson(bindingNode);
+        return new ValidatedBinding(expectedProjectId, canonical, sha256Hex(canonical));
+    }
+
+    private static ReviewSummary toOverlaySummary(OverlayViewpointRecord record) {
+        return new ReviewSummary(
+            record.id(), record.kind(), record.name(), record.version(),
+            record.createdByUsername(), record.updatedByUsername(),
+            formatUtc(record.createdAt()), formatUtc(record.updatedAt()),
+            record.deletedAt() == null ? null : formatUtc(record.deletedAt()),
+            false, String.valueOf(record.projectId()), record.bindingDigest()
+        );
+    }
+
+    private ReviewRecordDto toOverlayRecordDto(OverlayViewpointRecord record) {
+        try {
+            return new ReviewRecordDto(
+                record.id(), record.kind(), record.name(),
+                objectMapper.readTree(record.bindingJson()),
+                objectMapper.readTree(record.payloadJson()),
+                record.version(), record.createdByUsername(), record.updatedByUsername(),
+                formatUtc(record.createdAt()), formatUtc(record.updatedAt()),
+                record.deletedAt() == null ? null : formatUtc(record.deletedAt()),
+                false, String.valueOf(record.projectId()), record.bindingDigest()
+            );
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException("BIM_LW_REVIEW_CORRUPT", "视点数据解析失败", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
     }
 
     private ReviewRecordDto toRecordDto(ViewpointRecord record) {

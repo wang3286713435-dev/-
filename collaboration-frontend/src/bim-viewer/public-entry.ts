@@ -197,10 +197,13 @@ async function mountPublicToken(
     let reviewMountOption:
       | Readonly<{ projectId: string; store: ReviewStore; account?: ViewerReviewAccountHost }>
       | undefined;
+    let reviewHandle: PublicShareReviewHandle | null = null;
+    const isFederation = prepared.isFederation === true;
     if (prepared.projectId && /^\d+$/.test(prepared.projectId)) {
-      const reviewHandle = createPublicShareReview(document, {
+      reviewHandle = createPublicShareReview(document, {
         projectId: prepared.projectId,
-        autoPromptGuest,
+        autoPromptGuest: isFederation ? false : autoPromptGuest,
+        allowVisitorViewpoints: isFederation,
         ...(handoffToken ? { handoffToken } : {})
       });
       activeReview = reviewHandle;
@@ -208,15 +211,15 @@ async function mountPublicToken(
         projectId: reviewHandle.projectId,
         store: reviewHandle.store as unknown as ReviewStore,
         account: {
-          getState: () => reviewHandle.account.getState() as ReturnType<ViewerReviewAccountHost['getState']>,
+          getState: () => reviewHandle!.account.getState() as ReturnType<ViewerReviewAccountHost['getState']>,
           subscribe: (listener) =>
-            reviewHandle.account.subscribe((next) =>
+            reviewHandle!.account.subscribe((next) =>
               listener(next as ReturnType<ViewerReviewAccountHost['getState']>)
             ),
           check: async (opts) => {
-            await reviewHandle.account.check(opts);
+            await reviewHandle!.account.check(opts);
           },
-          open: (opts) => reviewHandle.account.open(opts)
+          open: (opts) => reviewHandle!.account.open(opts)
         }
       };
     }
@@ -226,9 +229,27 @@ async function mountPublicToken(
       title: prepared.title,
       workerPath: '/bim-viewer/fragments-worker.mjs',
       sampleFetch: prepared.sampleFetch,
+      ...(isFederation ? { sampleFederation: true } : {}),
       ...(prepared.geometryUnit ? { geometryUnit: prepared.geometryUnit } : {}),
       ...(prepared.accessValidity ? { accessValidity: prepared.accessValidity } : {}),
       ...(reviewMountOption ? { review: reviewMountOption } : {}),
+      ...(isFederation && reviewHandle
+        ? {
+            onSaveAlignment: async ({ modelKey, transform }) => {
+              await reviewHandle!.saveOverlayAlignment(modelKey, {
+                dx: transform.dx,
+                dy: transform.dy,
+                dz: transform.dz,
+                yawDeg: transform.yawDeg,
+                pivot: [...transform.pivot],
+                method: transform.method
+              });
+            },
+            onAlignmentLoginRequired: () => {
+              void reviewHandle!.account.open();
+            }
+          }
+        : {}),
       enableLevelOrbit: true,
       signal: abort.signal
     });

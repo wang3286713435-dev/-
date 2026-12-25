@@ -120,6 +120,17 @@
             </span>
             <span class="file-browser-name__text">
               <strong>{{ file.name }}</strong>
+              <span
+                v-if="file.disciplineName || file.disciplineCode || file.storeyLabel"
+                class="file-browser-badges"
+              >
+                <span
+                  v-if="file.disciplineName || file.disciplineCode"
+                  class="file-disc-pill"
+                  :data-tone="disciplineTone(file.disciplineCode)"
+                >{{ file.disciplineName || file.disciplineCode }}</span>
+                <span v-if="file.storeyLabel" class="file-storey-pill">{{ file.storeyLabel }}</span>
+              </span>
               <small
                 v-if="file.searchMatch && file.locationLabel"
                 class="file-browser-search-location"
@@ -186,6 +197,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FileAction } from '@zhuoyu/platform-contracts';
 import { animateStaggerReveal } from '@/lib/apple-motion';
 
+import { DISCIPLINE_TONE_MAP } from '@/api/file-classifications';
 import FileContextMenu, { type FileContextMenuItem } from './FileContextMenu.vue';
 import FileManagerIcon from './FileManagerIcon.vue';
 import FileScanIndicator from './FileScanIndicator.vue';
@@ -224,6 +236,7 @@ const emit = defineEmits<{
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   startTemporaryLightweight: [file: FileBrowserFile];
+  setDiscipline: [file: FileBrowserFile];
   updateVersion: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];
@@ -391,6 +404,7 @@ function buildMenuItems(resource: BrowserResource): FileContextMenuItem[] {
     items.push({ id: 'download', kind: 'DOWNLOAD', label: '下载' });
   }
   items.push({ id: 'details', kind: 'DETAILS', label: '详情' });
+  items.push({ id: 'set-discipline', kind: 'SET_DISCIPLINE', label: '设置专业' });
   if (canUpdateFileVersion(file)) {
     items.push({ id: 'update-version', kind: 'UPDATE_VERSION', label: '更新文件版本' });
   }
@@ -491,6 +505,10 @@ function executeMenuItem(item: FileContextMenuItem): void {
     emit('selectFile', resource as FileBrowserFile);
     return;
   }
+  if (item.kind === 'SET_DISCIPLINE' && resource.access.resourceType === 'FILE') {
+    emit('setDiscipline', resource as FileBrowserFile);
+    return;
+  }
   if (item.kind === 'UPDATE_VERSION' && resource.access.resourceType === 'FILE') {
     emit('updateVersion', resource as FileBrowserFile);
     return;
@@ -579,6 +597,11 @@ function fileKindLabel(kind: string): string {
     OTHER: '其他'
   };
   return labels[kind.toUpperCase()] ?? kind;
+}
+
+function disciplineTone(code: string | null | undefined): string {
+  if (!code) return 'slate';
+  return DISCIPLINE_TONE_MAP[code.toUpperCase()] ?? 'slate';
 }
 
 function searchMatchLabel(file: FileBrowserFile): string {
@@ -750,6 +773,17 @@ function searchMatchLabel(file: FileBrowserFile): string {
 
 .file-browser-search-location { color: #526377; }
 .file-browser-search-match { color: var(--zy-blue-dark); font-weight: 650; }
+.file-browser-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.file-disc-pill { background: #e2e8f0; border-radius: 999px; color: #334155; font-size: 10.5px; font-weight: 600; line-height: 1.4; padding: 1px 7px; }
+.file-disc-pill[data-tone='indigo'] { background: #e0e7ff; color: #3730a3; }
+.file-disc-pill[data-tone='blue'] { background: #dbeafe; color: #1e40af; }
+.file-disc-pill[data-tone='teal'] { background: #ccfbf1; color: #115e59; }
+.file-disc-pill[data-tone='cyan'] { background: #cffafe; color: #155e75; }
+.file-disc-pill[data-tone='amber'] { background: #fef3c7; color: #92400e; }
+.file-disc-pill[data-tone='red'] { background: #fee2e2; color: #991b1b; }
+.file-disc-pill[data-tone='purple'] { background: #f3e8ff; color: #6b21a8; }
+.file-disc-pill[data-tone='emerald'] { background: #d1fae5; color: #065f46; }
+.file-storey-pill { background: #f1f5f9; border-radius: 5px; color: #475569; font-size: 10.5px; font-weight: 500; line-height: 1.4; padding: 1px 6px; }
 .file-browser-fact { color: var(--zy-muted); font-size: 12px; min-width: 0; }
 .file-browser-fact--version { overflow-wrap: anywhere; }
 .file-browser-version-caption { display: none; }

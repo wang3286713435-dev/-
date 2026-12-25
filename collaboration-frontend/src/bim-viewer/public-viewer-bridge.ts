@@ -37,6 +37,38 @@ export type PublicViewerManifestResponse = Readonly<{
   artifacts: ReadonlyArray<PublicViewerManifestArtifact>;
 }>;
 
+export type PublicOverlayMemberManifest = Readonly<{
+  key: string;
+  name: string;
+  discipline: string;
+  disciplineCode?: string | null;
+  fileName: string;
+  modelId: string;
+  revisionId: string;
+  sourceSha256: string;
+  isReference: boolean;
+  visibleDefault: boolean;
+  alignmentMode: string;
+  alignmentTransform?: Record<string, unknown> | null;
+  autoTransform?: Record<string, unknown> | null;
+  diagnostic?: Record<string, unknown> | null;
+  geometryUnit?: PublicViewerGeometryUnit | null;
+  artifacts: ReadonlyArray<PublicViewerManifestArtifact>;
+}>;
+
+export type PublicOverlayManifestResponse = Readonly<{
+  mode: 'FEDERATION';
+  projectId: string;
+  overlayHandle: string;
+  shareHandle: string;
+  modelName: string;
+  versionLabel: string;
+  expiresAt: string;
+  serverNow?: string;
+  coordinateSystemKey: string;
+  members: ReadonlyArray<PublicOverlayMemberManifest>;
+}>;
+
 export type PreparedPublicUnifiedViewer = Readonly<{
   title: string;
   buildId: string;
@@ -45,6 +77,8 @@ export type PreparedPublicUnifiedViewer = Readonly<{
   sampleFetch: typeof fetch;
   geometryUnit?: PublicViewerGeometryUnit;
   accessValidity?: PublicUnifiedViewerAccessValidity;
+  isFederation?: boolean;
+  overlayHandle?: string;
 }>;
 
 export type PublicViewerGatewayLike = Readonly<{
@@ -394,12 +428,26 @@ export async function prepareFastPublicUnifiedViewer(
   if (!manifestRes.ok) {
     throw new Error('无法读取模型资源清单，请稍后重试');
   }
-  const manifestEnvelope = (await manifestRes.json()) as { data?: PublicViewerManifestResponse } | PublicViewerManifestResponse;
-  const manifestData: PublicViewerManifestResponse =
+  const manifestEnvelope = (await manifestRes.json()) as
+    | { data?: PublicViewerManifestResponse | PublicOverlayManifestResponse }
+    | PublicViewerManifestResponse
+    | PublicOverlayManifestResponse;
+  const rawManifest =
     'data' in manifestEnvelope && manifestEnvelope.data
       ? manifestEnvelope.data
-      : (manifestEnvelope as PublicViewerManifestResponse);
+      : (manifestEnvelope as PublicViewerManifestResponse | PublicOverlayManifestResponse);
   signal?.throwIfAborted();
+
+  if (
+    'mode' in rawManifest
+    && rawManifest.mode === 'FEDERATION'
+    && Array.isArray(rawManifest.members)
+    && rawManifest.members.length >= 2
+  ) {
+    return buildPreparedPublicFederation(rawManifest, fetcher, signal, options.nowMs);
+  }
+
+  const manifestData = rawManifest as PublicViewerManifestResponse;
 
   const byCode = new Map(manifestData.artifacts.map((item) => [item.artifactCode, item]));
   const fragmentItem = byCode.get('FRAGMENTS_MODEL');
@@ -537,6 +585,221 @@ export async function prepareFastPublicUnifiedViewer(
     projectId: manifestData.projectId,
     sampleFetch,
     ...(geometryUnit ? { geometryUnit } : {}),
+    ...(accessValidity ? { accessValidity } : {})
+  });
+}
+
+async function buildPreparedPublicFederation(
+  manifestData: PublicOverlayManifestResponse,
+  fetcher: typeof fetch,
+  signal: AbortSignal | undefined,
+  nowMs?: number
+): Promise<PreparedPublicUnifiedViewer> {
+  const fallbackSha = '0'.repeat(64);
+  const routes = new Map<
+    string,
+    { item?: PublicViewerManifestArtifact; fallback?: Uint8Array; contentType: string; required: boolean }
+  >();
+  const staticJson = new Map<string, Uint8Array>();
+  const catalogMembers: Array<Record<string, unknown>> = [];
+
+  for (const member of manifestData.members) {
+    const byCode = new Map(member.artifacts.map((item) => [item.artifactCode, item]));
+    const fragmentItem = byCode.get('FRAGMENTS_MODEL');
+    if (!fragmentItem || !Number.isSafeInteger(fragmentItem.sizeBytes) || fragmentItem.sizeBytes <= 0) {
+      throw new Error(`专业「${member.name}」没有可用的轻量化几何`);
+    }
+    const componentIndexItem = byCode.get('COMPONENT_INDEX');
+    const relationsItem = byCode.get('RELATIONS');
+    const propertiesItem = byCode.get('PROPERTIES');
+    const metadataItem = byCode.get('MODEL_METADATA');
+
+    const fragmentSha = isSha256Hex(member.geometryUnit?.fragmentSha256)
+      ? member.geometryUnit.fragmentSha256
+      : isSha256Hex(fragmentItem.checksum)
+        ? fragmentItem.checksum
+        : fallbackSha;
+    const sourceSha = isSha256Hex(member.sourceSha256) ? member.sourceSha256 : fragmentSha;
+    const componentIndexSha = isSha256Hex(componentIndexItem?.checksum)
+      ? componentIndexItem.checksum
+      : fallbackSha;
+    const relationsSha = isSha256Hex(relationsItem?.checksum)
+      ? relationsItem.checksum
+      : fallbackSha;
+    const propertiesSha = isSha256Hex(propertiesItem?.checksum)
+      ? propertiesItem.checksum
+      : fallbackSha;
+    const metadataSha = isSha256Hex(metadataItem?.checksum)
+      ? metadataItem.checksum
+      : fallbackSha;
+
+    const memberManifest = {
+      profile: 'BIM_VIEW',
+      publicationState: 'CANDIDATE_UNBOUND',
+      source: {
+        checksum: sourceSha,
+        sizeBytes: fragmentItem.sizeBytes,
+        ifcSchema: 'IFC4'
+      },
+      artifacts: [
+        { slot: 'FRAGMENTS_MODEL', path: 'model.frag', sizeBytes: fragmentItem.sizeBytes, checksum: fragmentSha },
+        {
+          slot: 'COMPONENT_INDEX',
+          path: 'component-index.json',
+          sizeBytes: componentIndexItem && componentIndexItem.sizeBytes > 0
+            ? componentIndexItem.sizeBytes
+            : MINIMAL_COMPONENT_INDEX.byteLength,
+          checksum: componentIndexSha
+        },
+        {
+          slot: 'RELATIONS',
+          path: 'relations.json',
+          sizeBytes: relationsItem && relationsItem.sizeBytes > 0
+            ? relationsItem.sizeBytes
+            : MINIMAL_RELATIONS.byteLength,
+          checksum: relationsSha
+        },
+        {
+          slot: 'PROPERTIES',
+          path: 'properties.json',
+          sizeBytes: propertiesItem && propertiesItem.sizeBytes > 0
+            ? propertiesItem.sizeBytes
+            : MINIMAL_PROPERTIES.byteLength,
+          checksum: propertiesSha
+        },
+        {
+          slot: 'MODEL_METADATA',
+          path: 'model-metadata.json',
+          sizeBytes: metadataItem && metadataItem.sizeBytes > 0
+            ? metadataItem.sizeBytes
+            : MINIMAL_MODEL_METADATA.byteLength,
+          checksum: metadataSha
+        }
+      ]
+    };
+    const memberManifestBytes = encoder.encode(JSON.stringify(memberManifest));
+    const memberManifestSha = await sha256HexBytes(memberManifestBytes);
+    signal?.throwIfAborted();
+
+    const resourcePrefix = `/models/${member.key}`;
+    staticJson.set(`${resourcePrefix}/assets/manifest.json`, memberManifestBytes);
+    routes.set(`${resourcePrefix}/assets/model.frag`, {
+      item: fragmentItem,
+      contentType: 'application/octet-stream',
+      required: true
+    });
+    routes.set(`${resourcePrefix}/assets/component-index.json`, {
+      item: componentIndexItem,
+      fallback: MINIMAL_COMPONENT_INDEX,
+      contentType: 'application/json',
+      required: false
+    });
+    routes.set(`${resourcePrefix}/assets/relations.json`, {
+      item: relationsItem,
+      fallback: MINIMAL_RELATIONS,
+      contentType: 'application/json',
+      required: false
+    });
+    routes.set(`${resourcePrefix}/assets/properties.json`, {
+      item: propertiesItem,
+      fallback: MINIMAL_PROPERTIES,
+      contentType: 'application/json',
+      required: false
+    });
+    routes.set(`${resourcePrefix}/assets/model-metadata.json`, {
+      item: metadataItem,
+      fallback: MINIMAL_MODEL_METADATA,
+      contentType: 'application/json',
+      required: false
+    });
+
+    const metersPerUnit =
+      member.geometryUnit
+      && Number.isFinite(member.geometryUnit.metersPerUnit)
+      && member.geometryUnit.metersPerUnit > 0
+        ? member.geometryUnit.metersPerUnit
+        : 1;
+
+    catalogMembers.push({
+      key: member.key,
+      name: member.name.slice(0, 128),
+      fileName: member.fileName.slice(0, 256),
+      discipline: (member.discipline || '模型').slice(0, 64),
+      resourcePrefix,
+      sourceSha256: sourceSha,
+      manifestSha256: memberManifestSha,
+      isReference: member.isReference === true,
+      alignmentMode: member.alignmentMode || 'AUTO_SHARED_COORDS',
+      ...(member.alignmentTransform ? { alignmentTransform: member.alignmentTransform } : {}),
+      ...(member.autoTransform ? { autoTransform: member.autoTransform } : {}),
+      ...(member.diagnostic ? { diagnostic: member.diagnostic } : {}),
+      geometryUnit: {
+        evidence: 'CONVERTER_GEOMETRY_FRAME',
+        symbol: member.geometryUnit?.symbol || 'm',
+        metersPerUnit,
+        fragmentSha256: fragmentSha
+      }
+    });
+  }
+
+  const federationCatalog = {
+    schemaVersion: 'bim-viewer-federation-preview/1',
+    publicationState: 'LOCAL_PREVIEW_ONLY',
+    coordinateSystemKey: (manifestData.coordinateSystemKey || 'platform-overlay').slice(0, 256),
+    members: catalogMembers
+  };
+  staticJson.set('/assets/federation.json', encoder.encode(JSON.stringify(federationCatalog)));
+
+  const sampleFetch: typeof fetch = async (input, init) => {
+    const reqSignal = init?.signal ?? signal;
+    reqSignal?.throwIfAborted();
+    const pathname = requestPathname(input);
+    const jsonBytes = staticJson.get(pathname);
+    if (jsonBytes) {
+      return toBytesResponse(jsonBytes, 'application/json');
+    }
+    const route = routes.get(pathname);
+    if (!route) {
+      return new Response('Not Found', { status: 404 });
+    }
+    if (!route.item || !Number.isSafeInteger(route.item.sizeBytes) || route.item.sizeBytes <= 0) {
+      if (route.fallback) {
+        return toBytesResponse(route.fallback, route.contentType);
+      }
+      return new Response('Not Found', { status: 404 });
+    }
+    try {
+      const response = await fetchPublicResourceStream(fetcher, route.item.resourceHandle, reqSignal);
+      if (!response.ok && !route.required && route.fallback) {
+        return toBytesResponse(route.fallback, route.contentType);
+      }
+      return response;
+    } catch (error) {
+      if (reqSignal?.aborted || route.required) throw error;
+      if (error instanceof Error && error.message === '模型查看会话已失效，请重新打开') {
+        throw error;
+      }
+      if (route.fallback) {
+        return toBytesResponse(route.fallback, route.contentType);
+      }
+      throw error;
+    }
+  };
+
+  const title = [manifestData.modelName, manifestData.versionLabel]
+    .filter((value) => typeof value === 'string' && value.trim().length > 0)
+    .join(' · ') || '多专业叠图预览';
+  const serverNowMs = manifestData.serverNow ? Date.parse(manifestData.serverNow) : NaN;
+  const effectiveNowMs = Number.isFinite(serverNowMs) ? serverNowMs : (nowMs ?? Date.now());
+  const accessValidity = buildAccessValidity(manifestData.expiresAt, effectiveNowMs);
+
+  return Object.freeze({
+    title,
+    buildId: employeeViewerReleaseInput.buildId,
+    projectId: manifestData.projectId,
+    sampleFetch,
+    isFederation: true,
+    overlayHandle: manifestData.overlayHandle,
     ...(accessValidity ? { accessValidity } : {})
   });
 }

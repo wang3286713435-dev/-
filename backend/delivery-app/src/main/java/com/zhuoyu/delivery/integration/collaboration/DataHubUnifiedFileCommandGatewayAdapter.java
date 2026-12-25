@@ -61,6 +61,7 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
 
     private TemporaryModelUploadPolicy temporaryModelUploads;
     private CollaborationUploadNotifications uploadNotifications;
+    private CollaborationFileClassificationGatewayAdapter fileClassification;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setTemporaryModelUploads(TemporaryModelUploadPolicy policy) {
@@ -70,6 +71,11 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setUploadNotifications(CollaborationUploadNotifications notifications) {
         this.uploadNotifications = notifications;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setFileClassification(CollaborationFileClassificationGatewayAdapter fileClassification) {
+        this.fileClassification = fileClassification;
     }
 
     public DataHubUnifiedFileCommandGatewayAdapter(
@@ -527,6 +533,9 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
                                                            ResumableUploadFacade.UploadEntryView entry) {
         if (uploadNotifications != null && "AVAILABLE".equals(entry.state())) {
             uploadNotifications.recordAvailable(userId, projectId, sessionId, entry.entryOrdinal());
+        }
+        if (fileClassification != null && "AVAILABLE".equals(entry.state())) {
+            fileClassification.autoClassifyUploadedFile(projectId, sessionId, entry.entryOrdinal(), entry.originalName());
         }
         return uploadEntry(entry);
     }

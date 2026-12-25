@@ -59,6 +59,8 @@
           :keyword="keywordDraft"
           :file-kind="query.fileKind"
           :file-kinds="page.fileKinds"
+          :disciplines="disciplines"
+          :discipline-filter="disciplineFilter"
           :page-size="query.pageSize"
           :total="page.total"
           :loading="loading"
@@ -69,11 +71,13 @@
           :selected-count="selectedKeys.length"
           @update:keyword="emit('update:keywordDraft', $event)"
           @update:file-kind="emit('update:fileKind', $event)"
+          @update:discipline-filter="emit('update:disciplineFilter', $event)"
           @update:page-size="emit('update:pageSize', $event)"
           @search="emit('search')"
           @refresh="emit('refresh')"
           @open-directories="emit('openDirectoryDrawer')"
           @create-directory="emit('createDirectory')"
+          @create-preset-directories="emit('createPresetDirectories')"
           @upload-files="emit('uploadFiles', $event)"
           @open-trash="emit('openTrash')"
           @toggle-selection="emit('toggleSelectionMode')"
@@ -82,11 +86,15 @@
         <FileSelectionToolbar
           v-if="selectionMode"
           :selected-count="selectedKeys.length"
+          :selected-ifc-count="selectedIfcCount"
+          :can-batch-classify="Boolean(disciplines?.length)"
           :common-actions="selectionActions"
           :busy="batchBusy"
           @select-page="emit('selectPage')"
           @clear="emit('clearSelection')"
           @batch="emit('batch', $event)"
+          @batch-classify="emit('batchClassify')"
+          @create-overlay="emit('createOverlay')"
         />
 
         <p v-if="errorMessage" class="file-manager-feedback" role="alert">
@@ -132,7 +140,7 @@
           <FileBrowserList
             v-else
             :directories="page.directories"
-            :files="page.files"
+            :files="displayFiles ?? page.files"
             :selected-key="selectedKey"
             :action-key="actionKey"
             :download-preparing="downloadPreparing"
@@ -147,6 +155,7 @@
             @preview="emit('preview', $event)"
             @open-model-preview="emit('openModelPreview', $event)"
             @start-temporary-lightweight="emit('startTemporaryLightweight', $event)"
+            @set-discipline="emit('setDiscipline', $event)"
             @update-version="emit('updateVersion', $event)"
             @download="emit('download', $event)"
             @manage="(resource, action) => emit('manage', resource, action)"
@@ -180,6 +189,8 @@
         :version-upload-progress="versionUploadProgress"
         :version-error-message="versionErrorMessage"
         :temporary-model-version-enabled="temporaryModelVersionEnabled"
+        :disciplines="disciplines"
+        :classification-busy="classificationBusy"
         @close="emit('closeDetail')"
         @thumbnail-error="emit('thumbnailError')"
         @preview="emit('preview', $event)"
@@ -189,6 +200,7 @@
         @preview-version="emit('previewVersion', $event)"
         @download-version="emit('downloadVersion', $event)"
         @switch-version="emit('switchVersion', $event)"
+        @update-classification="(file, payload) => emit('updateClassification', file, payload)"
       />
       </div>
     </div>
@@ -232,6 +244,8 @@
         :version-upload-progress="versionUploadProgress"
         :version-error-message="versionErrorMessage"
         :temporary-model-version-enabled="temporaryModelVersionEnabled"
+        :disciplines="disciplines"
+        :classification-busy="classificationBusy"
         @close="emit('closeDetail')"
         @thumbnail-error="emit('thumbnailError')"
         @preview="emit('preview', $event)"
@@ -241,6 +255,7 @@
         @preview-version="emit('previewVersion', $event)"
         @download-version="emit('downloadVersion', $event)"
         @switch-version="emit('switchVersion', $event)"
+        @update-classification="(file, payload) => emit('updateClassification', file, payload)"
       />
     </FileManagerDrawer>
     <div v-if="fileDropActive" ref="dropTargetRef" class="file-manager-drop-target" :class="{ 'is-refused': !canDrop }" role="status">
@@ -295,11 +310,17 @@ import type {
   FileBrowserPage
 } from '@/types/file-manager';
 
+import type { DisciplineOption } from '@/api/file-classifications';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 
 const props = defineProps<{
   workspace: ActiveCollaborationWorkspace;
   page: FileBrowserPage;
+  displayFiles?: FileBrowserFile[];
+  disciplines?: DisciplineOption[];
+  disciplineFilter?: string;
+  classificationBusy?: boolean;
+  selectedIfcCount?: number;
   query: FileBrowserQuery;
   keywordDraft: string;
   tree: FileDirectoryTree;
@@ -539,11 +560,13 @@ function storeDirectoryWidth(): void {
 const emit = defineEmits<{
   'update:keywordDraft': [value: string];
   'update:fileKind': [value: string];
+  'update:disciplineFilter': [value: string];
   'update:pageSize': [value: 25 | 50 | 100];
   search: [];
   refresh: [];
   openDirectoryDrawer: [];
   createDirectory: [];
+  createPresetDirectories: [];
   uploadFiles: [files: File[]];
   dropFiles: [files: File[]];
   dropRejected: [message: string];
@@ -562,6 +585,10 @@ const emit = defineEmits<{
   preview: [file: FileBrowserFile];
   openModelPreview: [file: FileBrowserFile];
   startTemporaryLightweight: [file: FileBrowserFile];
+  setDiscipline: [file: FileBrowserFile];
+  updateClassification: [file: FileBrowserFile, payload: { disciplineCode: string | null; storeyLabel: string | null }];
+  batchClassify: [];
+  createOverlay: [];
   updateVersion: [file: FileBrowserFile];
   download: [file: FileBrowserFile];
   manage: [resource: FileBrowserDirectory | FileBrowserFile, action: FileAction];

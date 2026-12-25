@@ -156,6 +156,27 @@ export interface RelationsPackage {
   relations: ComponentRelation[];
 }
 
+export interface CoordinateReferenceStorey {
+  globalId: string | null;
+  name: string | null;
+  elevationMeters: number | null;
+}
+
+export interface CoordinateReferenceBuilding {
+  globalId: string | null;
+  name: string | null;
+  matrixMeters?: number[];
+}
+
+export interface ModelCoordinateReference {
+  ifcSchema: string;
+  unitMetersPerUnit: number | null;
+  fragmentCoordinates?: number[];
+  fragmentCoordinationMatrix?: number[];
+  buildings: CoordinateReferenceBuilding[];
+  storeys: CoordinateReferenceStorey[];
+}
+
 export interface ModelMetadata {
   schemaVersion: "bim-lw-model-metadata/1";
   ifcSchema: string;
@@ -167,6 +188,7 @@ export interface ModelMetadata {
     minimum: [number, number, number];
     maximum: [number, number, number];
   };
+  coordinateReference?: ModelCoordinateReference;
 }
 
 export interface FragmentsInspection {
@@ -547,8 +569,18 @@ export function inspectFragments(
         || left.type.localeCompare(right.type),
     );
     const spatialRoot = model.getSpatialStructure() as RawSpatialNode;
+    const spatialTree = normalizeSpatialTree([spatialRoot], itemLookup);
     const geometry = geometrySummary(model, localIds);
     const metadata = model.getMetadata<{ schema?: string }>();
+    const detectedUnit = lengthUnit(allItemsData);
+    const ifcSchema = metadata.schema ?? "UNKNOWN";
+    const coordinateReference = extractCoordinateReference(
+      model,
+      ifcSchema,
+      detectedUnit,
+      spatialTree,
+      allItemsLookup,
+    );
 
     return {
       componentIndex: {
@@ -564,20 +596,123 @@ export function inspectFragments(
       properties,
       relations: {
         schemaVersion: "bim-lw-relations/1",
-        spatialTree: normalizeSpatialTree([spatialRoot], itemLookup),
+        spatialTree,
         relations,
       },
       modelMetadata: {
         schemaVersion: "bim-lw-model-metadata/1",
-        ifcSchema: metadata.schema ?? "UNKNOWN",
-        lengthUnit: lengthUnit(allItemsData),
+        ifcSchema,
+        lengthUnit: detectedUnit,
         componentCount: components.length,
         geometricComponentCount: localIds.length,
         triangleCount: geometry.triangleCount,
         bounds: geometry.bounds,
+        coordinateReference,
       },
     };
   } finally {
     model.dispose();
   }
+}
+
+function unitMetersPerUnit(unitName: string): number | null {
+  switch (unitName.trim().toUpperCase()) {
+    case "METRE":
+    case "METER":
+    case "M":
+      return 1.0;
+    case "MILLIMETRE":
+    case "MILLIMETER":
+    case "MM":
+      return 0.001;
+    case "CENTIMETRE":
+    case "CENTIMETER":
+    case "CM":
+      return 0.01;
+    case "FOOT":
+    case "FT":
+      return 0.3048;
+    case "INCH":
+    case "IN":
+      return 0.0254;
+    default:
+      return null;
+  }
+}
+
+function numericAttribute(data: ItemData | undefined, key: string): number | null {
+  if (!data) return null;
+  const entry = data[key];
+  const raw = entry && typeof entry === "object" && "value" in entry ? entry.value : entry;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+function extractCoordinateReference(
+  model: SingleThreadedFragmentsModel,
+  ifcSchema: string,
+  detectedLengthUnit: string,
+  spatialTree: readonly SpatialTreeNode[],
+  allItemsLookup: ReadonlyMap<number, ItemData>,
+): ModelCoordinateReference {
+  const unitFactor = unitMetersPerUnit(detectedLengthUnit);
+  const buildings: CoordinateReferenceBuilding[] = [];
+  const storeys: CoordinateReferenceStorey[] = [];
+  const stack: SpatialTreeNode[] = [...spatialTree];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    const item = allItemsLookup.get(node.localId);
+    if (node.ifcClass === "IfcBuilding") {
+      buildings.push({
+        globalId: node.sourceStableId,
+        name: node.name,
+      });
+    } else if (node.ifcClass === "IfcBuildingStorey") {
+      const rawElev = numericAttribute(item, "Elevation");
+      const elevationMeters =
+        rawElev !== null && unitFactor !== null ? rawElev * unitFactor : rawElev;
+      storeys.push({
+        globalId: node.sourceStableId,
+        name: node.name,
+        elevationMeters,
+      });
+    }
+    for (const child of node.children) {
+      stack.push(child);
+    }
+  }
+  storeys.sort((a, b) => (a.elevationMeters ?? 0) - (b.elevationMeters ?? 0));
+  let fragmentCoordinates: number[] | undefined;
+  let fragmentCoordinationMatrix: number[] | undefined;
+  try {
+    const coords = (model as unknown as { getCoordinates?: () => unknown }).getCoordinates?.();
+    if (Array.isArray(coords) || ArrayBuffer.isView(coords)) {
+      const arr = Array.from(coords as ArrayLike<number>).map(Number);
+      if (arr.length >= 3 && arr.every(Number.isFinite)) {
+        fragmentCoordinates = arr;
+      }
+    }
+  } catch {
+    // Optional metadata extraction never breaks inspection.
+  }
+  try {
+    const matrix = (model as unknown as { getCoordinationMatrix?: () => { elements?: ArrayLike<number> } })
+      .getCoordinationMatrix?.();
+    if (matrix?.elements) {
+      const arr = Array.from(matrix.elements).map(Number);
+      if (arr.length === 16 && arr.every(Number.isFinite)) {
+        fragmentCoordinationMatrix = arr;
+      }
+    }
+  } catch {
+    // Optional metadata extraction never breaks inspection.
+  }
+  return {
+    ifcSchema,
+    unitMetersPerUnit: unitFactor,
+    ...(fragmentCoordinates ? { fragmentCoordinates } : {}),
+    ...(fragmentCoordinationMatrix ? { fragmentCoordinationMatrix } : {}),
+    buildings,
+    storeys,
+  };
 }
