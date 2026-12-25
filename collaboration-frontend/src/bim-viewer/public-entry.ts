@@ -235,7 +235,20 @@ async function mountPublicToken(
       ...(reviewMountOption ? { review: reviewMountOption } : {}),
       ...(isFederation && reviewHandle
         ? {
-            onSaveAlignment: async ({ modelKey, transform }) => {
+            onSaveAlignment: async ({
+              modelKey,
+              transform
+            }: {
+              modelKey: string;
+              transform: {
+                dx: number;
+                dy: number;
+                dz: number;
+                yawDeg: number;
+                pivot: readonly [number, number, number];
+                method?: string;
+              };
+            }) => {
               await reviewHandle!.saveOverlayAlignment(modelKey, {
                 dx: transform.dx,
                 dy: transform.dy,

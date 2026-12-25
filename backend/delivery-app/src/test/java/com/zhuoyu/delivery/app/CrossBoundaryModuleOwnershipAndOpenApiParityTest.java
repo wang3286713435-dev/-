@@ -211,7 +211,7 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
                 .toList();
         }
         assertThat(versions).isNotEmpty();
-        assertThat(versions.getLast()).isEqualTo(125);
+        assertThat(versions.getLast()).isEqualTo(126);
 
         String v123 = Files.readString(
             migrationDir.resolve("V123__collab_activity_and_notification_indexes.sql"),
@@ -249,6 +249,23 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
             .contains("CREATE TABLE visualization_bim_lw_public_review_viewpoints");
         assertThat(v125.toUpperCase())
             .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "ALTER TABLE");
+
+        String v126 = Files.readString(
+            migrationDir.resolve("V126__model_overlay_and_file_discipline.sql"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(v126)
+            .contains("ADD COLUMN storey_label VARCHAR(128) NULL")
+            .contains("ADD KEY idx_data_file_project_storey (project_id, storey_label)")
+            .contains("ALGORITHM=INPLACE")
+            .contains("LOCK=NONE")
+            .contains("ADD COLUMN default_discipline VARCHAR(64) NULL")
+            .contains("CREATE TABLE visualization_model_overlays")
+            .contains("CREATE TABLE visualization_model_overlay_members")
+            .contains("CREATE TABLE visualization_model_overlay_sessions")
+            .contains("CREATE TABLE visualization_model_overlay_viewpoints");
+        assertThat(v126.toUpperCase())
+            .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "RENAME ");
     }
 
     private static void assertConditionalNegativeOrderChain(

@@ -18,6 +18,7 @@ import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessServ
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import java.util.Arrays;
 import java.util.List;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,6 +31,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@ConditionalOnProperty(
+    name = "delivery.collaboration.file-classification.enabled",
+    havingValue = "true",
+    matchIfMissing = true
+)
 public class CollaborationFileClassificationController {
 
     private static final String BASE = "/api/collaboration/projects/{projectId}/files-v2";

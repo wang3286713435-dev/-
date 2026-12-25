@@ -2,11 +2,15 @@
 -- visitor/team shared viewpoints on overlays, and file discipline/storey classification.
 
 ALTER TABLE data_file_resources
-    ADD COLUMN storey_label VARCHAR(128) NULL AFTER discipline,
-    ADD KEY idx_data_file_project_storey (project_id, storey_label);
+    ADD COLUMN storey_label VARCHAR(128) NULL;
+
+ALTER TABLE data_file_resources
+    ADD KEY idx_data_file_project_storey (project_id, storey_label),
+    ALGORITHM=INPLACE,
+    LOCK=NONE;
 
 ALTER TABLE data_nas_directory_records
-    ADD COLUMN default_discipline VARCHAR(64) NULL AFTER display_name;
+    ADD COLUMN default_discipline VARCHAR(64) NULL;
 
 CREATE TABLE visualization_model_overlays (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,

@@ -14,6 +14,7 @@ import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessCont
 import com.zhuoyu.delivery.collaboration.session.application.WorkspaceAccessService;
 import com.zhuoyu.delivery.shared.api.ApiResponse;
 import java.util.List;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -26,6 +27,11 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@ConditionalOnProperty(
+    name = "delivery.collaboration.model-overlay.enabled",
+    havingValue = "true",
+    matchIfMissing = true
+)
 public class CollaborationModelOverlayController {
 
     private static final String BASE = "/api/collaboration/projects/{projectId}/overlays";
