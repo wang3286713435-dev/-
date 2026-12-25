@@ -27,9 +27,52 @@
         </p>
       </div>
       <div class="temp-pubs__toolbar-actions">
-        <span v-if="data?.expectedViewerBuildId" class="temp-pubs__build">
-          目标 Viewer 版本：<code>{{ data.expectedViewerBuildId }}</code>
-        </span>
+        <div ref="settingsWrapRef" class="temp-pubs__settings-wrap">
+          <button
+            class="secondary-button"
+            type="button"
+            :aria-expanded="settingsOpen"
+            aria-haspopup="dialog"
+            @click="settingsOpen = !settingsOpen"
+          >
+            设置
+          </button>
+          <div
+            v-if="settingsOpen"
+            class="temp-pubs__settings-popover"
+            role="dialog"
+            aria-label="轻量化面板设置与版本信息"
+          >
+            <div class="temp-pubs__settings-head">
+              <strong>版本与引擎信息</strong>
+              <button
+                class="temp-pubs__settings-close"
+                type="button"
+                aria-label="关闭设置"
+                @click="settingsOpen = false"
+              >×</button>
+            </div>
+            <dl class="temp-pubs__settings-dl">
+              <div>
+                <dt>版本号</dt>
+                <dd><code>{{ data?.expectedViewerBuildId || '—' }}</code></dd>
+              </div>
+              <div>
+                <dt>引擎状态</dt>
+                <dd>{{ engineStatus.label }} · {{ engineStatus.detail }}</dd>
+              </div>
+            </dl>
+            <div v-if="verifiedVersionItems.length" class="temp-pubs__settings-trace">
+              <span class="temp-pubs__settings-trace-title">有效链接版本号追溯</span>
+              <ul>
+                <li v-for="entry in verifiedVersionItems" :key="entry.publicationId">
+                  <span class="temp-pubs__settings-trace-name" :title="entry.modelName">{{ entry.modelName }}</span>
+                  <code>{{ entry.verifiedViewerBuildId }}</code>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
         <button class="secondary-button" type="button" :disabled="loading" @click="refreshNow">
           {{ loading ? '刷新中…' : '刷新列表' }}
         </button>
@@ -143,11 +186,8 @@
                   到期：{{ formatDateTime(item.expiresAt) }}
                 </span>
               </div>
-              <p class="temp-pub-row__meta">
-                <span v-if="item.verifiedViewerBuildId">
-                  已校验 Viewer：<code>{{ item.verifiedViewerBuildId }}</code>
-                </span>
-                <span v-if="item.cosReady"> · COS 产物已就绪</span>
+              <p v-if="item.cosReady" class="temp-pub-row__meta">
+                <span>COS 产物已就绪 · 支持外网访问</span>
               </p>
             </div>
             <div class="temp-pub-row__actions temp-pub-row__actions--active" @dblclick.stop>
@@ -389,9 +429,15 @@ const dialogError = ref<string | null>(null);
 const deleteConfirmItem = ref<TemporaryPublicationItem | null>(null);
 const deletingId = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
+const settingsOpen = ref(false);
+const settingsWrapRef = ref<HTMLElement | null>(null);
 
 const engineStatus = computed(() =>
   resolveLightweightEngineStatus(data.value, errorMessage.value)
+);
+
+const verifiedVersionItems = computed(() =>
+  (data.value?.activeItems ?? []).filter((item) => Boolean(item.verifiedViewerBuildId))
 );
 
 let disposed = false;
@@ -795,14 +841,31 @@ watch(
     deleteConfirmItem.value = null;
     deleteError.value = null;
     deletingId.value = null;
+    settingsOpen.value = false;
     void loadList();
   },
   { immediate: true }
 );
 
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!settingsOpen.value) return;
+  const wrap = settingsWrapRef.value;
+  if (wrap && event.target instanceof Node && !wrap.contains(event.target)) {
+    settingsOpen.value = false;
+  }
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && settingsOpen.value) {
+    settingsOpen.value = false;
+  }
+}
+
 onMounted(() => {
   window.addEventListener('collab:ifc-queue-changed', onQueueChanged);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('pointerdown', onDocumentPointerDown);
+  document.addEventListener('keydown', onDocumentKeydown);
   tickTimer = window.setInterval(() => {
     nowMs.value = Date.now();
   }, COUNTDOWN_TICK_MS);
@@ -816,6 +879,8 @@ onBeforeUnmount(() => {
   if (copyTimer !== undefined) window.clearTimeout(copyTimer);
   window.removeEventListener('collab:ifc-queue-changed', onQueueChanged);
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  document.removeEventListener('pointerdown', onDocumentPointerDown);
+  document.removeEventListener('keydown', onDocumentKeydown);
 });
 </script>
 
@@ -987,13 +1052,129 @@ onBeforeUnmount(() => {
 .temp-pubs__toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
-.temp-pubs__build {
+.temp-pubs__settings-wrap {
+  position: relative;
+}
+
+.temp-pubs__settings-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 340px;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.temp-pubs__settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.temp-pubs__settings-close {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 18px;
+  line-height: 1;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.temp-pubs__settings-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.temp-pubs__settings-dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.temp-pubs__settings-dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.temp-pubs__settings-dl dt {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.temp-pubs__settings-dl dd {
+  margin: 0;
+  color: #0f172a;
+  word-break: break-all;
+}
+
+.temp-pubs__settings-dl code,
+.temp-pubs__settings-trace code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  font-size: 11.5px;
+  color: #1e293b;
+}
+
+.temp-pubs__settings-trace {
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.temp-pubs__settings-trace-title {
   font-size: 12px;
-  color: var(--text-muted, #475569);
+  font-weight: 600;
+  color: #475569;
+}
+
+.temp-pubs__settings-trace ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.temp-pubs__settings-trace li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.temp-pubs__settings-trace-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #334155;
 }
 
 .temp-pubs__notice {
