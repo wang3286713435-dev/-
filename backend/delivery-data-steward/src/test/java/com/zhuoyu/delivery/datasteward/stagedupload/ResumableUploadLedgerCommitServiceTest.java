@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -56,7 +57,7 @@ class ResumableUploadLedgerCommitServiceTest {
         when(directoryResolver.resolveTargetDirectory(PROJECT_ID, DIRECTORY_ID, null, "structure.ifc", USER_ID)).thenReturn(directory());
         when(files.findActiveFileByDirectoryAndName(PROJECT_ID, DIRECTORY_ID, "structure.ifc")).thenReturn(Optional.empty());
         when(files.insertObjectUploadedFile(anyString(), eq(PROJECT_ID), eq(DIRECTORY_ID), eq("structure.ifc"), eq("MODEL"),
-            eq("application/ifc"), eq(11L), anyString(), eq("交付/structure.ifc"), eq(CHECKSUM), eq("RESUMABLE_UPLOAD"), eq("V1"), eq(USER_ID)))
+            eq("application/ifc"), eq(11L), anyString(), eq("交付/structure.ifc"), eq(CHECKSUM), isNull(), eq("V1"), eq(USER_ID)))
             .thenReturn(92L);
         when(files.insertActiveObjectVersion(eq(92L), eq(702L), eq("V1"), any(), eq(USER_ID))).thenReturn(213L);
         when(revisions.finalizeRevision(any())).thenReturn(modelRevision());
@@ -132,7 +133,7 @@ class ResumableUploadLedgerCommitServiceTest {
         when(files.insertObjectUploadedFile(
             anyString(), eq(PROJECT_ID), eq(DIRECTORY_ID), eq("document.pdf"), eq("DOCUMENT"),
             eq("application/pdf"), eq(11L), anyString(), eq("交付/document.pdf"), eq(CHECKSUM),
-            eq("RESUMABLE_UPLOAD"), eq("V1"), eq(USER_ID)
+            isNull(), eq("V1"), eq(USER_ID)
         )).thenReturn(91L);
         when(files.insertActiveObjectVersion(eq(91L), eq(701L), eq("V1"), any(), eq(USER_ID)))
             .thenReturn(211L);
@@ -170,7 +171,7 @@ class ResumableUploadLedgerCommitServiceTest {
         when(files.insertObjectUploadedFile(
             anyString(), eq(PROJECT_ID), eq(DIRECTORY_ID), eq("structure.ifc"), eq("MODEL"),
             eq("application/ifc"), eq(11L), anyString(), eq("交付/structure.ifc"), eq(CHECKSUM),
-            eq("RESUMABLE_UPLOAD"), eq("V1"), eq(USER_ID)
+            isNull(), eq("V1"), eq(USER_ID)
         )).thenReturn(92L);
         when(files.insertActiveObjectVersion(eq(92L), eq(702L), eq("V1"), any(), eq(USER_ID)))
             .thenReturn(213L);

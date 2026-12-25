@@ -43,6 +43,15 @@
             <div class="temp-pub-row__main">
               <div class="temp-pub-row__title-line">
                 <strong>{{ item.modelName }}</strong>
+                <span
+                  v-if="disciplineLabelOf(item.fileId)"
+                  class="temp-pub-disc-pill"
+                  :data-tone="disciplineToneOf(item.fileId)"
+                >{{ disciplineLabelOf(item.fileId) }}</span>
+                <span v-else class="temp-pub-disc-pill temp-pub-disc-pill--unset">未设专业</span>
+                <span v-if="storeyLabelOf(item.fileId)" class="temp-pub-storey-pill">
+                  {{ storeyLabelOf(item.fileId) }}
+                </span>
                 <span class="temp-pub-badge">{{ item.versionLabel }}</span>
                 <span
                   class="temp-pub-badge"
@@ -98,6 +107,15 @@
             <div class="temp-pub-row__main">
               <div class="temp-pub-row__title-line">
                 <strong>{{ item.modelName }}</strong>
+                <span
+                  v-if="disciplineLabelOf(item.fileId)"
+                  class="temp-pub-disc-pill"
+                  :data-tone="disciplineToneOf(item.fileId)"
+                >{{ disciplineLabelOf(item.fileId) }}</span>
+                <span v-else class="temp-pub-disc-pill temp-pub-disc-pill--unset">未设专业</span>
+                <span v-if="storeyLabelOf(item.fileId)" class="temp-pub-storey-pill">
+                  {{ storeyLabelOf(item.fileId) }}
+                </span>
                 <span class="temp-pub-badge">{{ item.versionLabel }}</span>
                 <span
                   class="temp-pub-badge"
@@ -176,6 +194,15 @@
             <div class="temp-pub-row__main">
               <div class="temp-pub-row__title-line">
                 <strong>{{ item.modelName }}</strong>
+                <span
+                  v-if="disciplineLabelOf(item.fileId)"
+                  class="temp-pub-disc-pill"
+                  :data-tone="disciplineToneOf(item.fileId)"
+                >{{ disciplineLabelOf(item.fileId) }}</span>
+                <span v-else class="temp-pub-disc-pill temp-pub-disc-pill--unset">未设专业</span>
+                <span v-if="storeyLabelOf(item.fileId)" class="temp-pub-storey-pill">
+                  {{ storeyLabelOf(item.fileId) }}
+                </span>
                 <span class="temp-pub-badge">{{ item.versionLabel }}</span>
                 <span class="temp-pub-badge temp-pub-badge--expired">已过期</span>
                 <span v-if="item.expiresAt" class="temp-pub-row__expiry-at">
@@ -220,6 +247,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { friendlyCollaborationError } from '@/api/collaboration';
+import {
+  DISCIPLINE_TONE_MAP,
+  readFileClassifications,
+  type FileClassificationItem
+} from '@/api/file-classifications';
 import {
   extendTemporaryPublication,
   formatRemainingValidity,
@@ -267,6 +299,7 @@ const emit = defineEmits<{
 }>();
 
 const data = ref<TemporaryPublicationListResponse | null>(null);
+const classificationMap = ref<Record<string, FileClassificationItem>>({});
 const loading = ref(false);
 const errorMessage = ref<string | null>(null);
 const noticeMessage = ref<string | null>(null);
@@ -321,6 +354,7 @@ async function loadList(options: { silent?: boolean } = {}): Promise<void> {
     data.value = response;
     nowMs.value = Date.now();
     schedulePollIfNeeded();
+    void hydrateClassifications(requestedProjectId, response, generation, controller.signal);
   } catch (error) {
     if (controller.signal.aborted || disposed || generation !== loadGeneration || props.projectId !== requestedProjectId) {
       return;
@@ -340,6 +374,53 @@ async function loadList(options: { silent?: boolean } = {}): Promise<void> {
 
 function refreshNow(): void {
   void loadList();
+}
+
+async function hydrateClassifications(
+  requestedProjectId: number,
+  response: TemporaryPublicationListResponse,
+  generation: number,
+  signal: AbortSignal
+): Promise<void> {
+  const fileIds = Array.from(
+    new Set(
+      [...response.inProgressItems, ...response.activeItems, ...response.expiredItems]
+        .map((item) => item.fileId)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  if (!fileIds.length) return;
+  try {
+    const snapshot = await readFileClassifications({ projectId: requestedProjectId }, fileIds, [], signal);
+    if (disposed || generation !== loadGeneration || props.projectId !== requestedProjectId) return;
+    const next: Record<string, FileClassificationItem> = {};
+    for (const [fid, item] of snapshot.files.entries()) {
+      next[fid] = item;
+    }
+    classificationMap.value = next;
+  } catch {
+    // Non-fatal metadata enrichment.
+  }
+}
+
+function disciplineLabelOf(fileId: string): string | null {
+  const info = classificationMap.value[fileId];
+  if (!info) return null;
+  const code = info.disciplineCode?.trim().toUpperCase();
+  if (code === 'RESUMABLE_UPLOAD') return null;
+  const name = info.disciplineName?.trim();
+  if (name && name.toUpperCase() !== 'RESUMABLE_UPLOAD') return name;
+  return code || null;
+}
+
+function disciplineToneOf(fileId: string): string {
+  const code = classificationMap.value[fileId]?.disciplineCode;
+  if (!code) return 'slate';
+  return DISCIPLINE_TONE_MAP[code.toUpperCase()] ?? 'slate';
+}
+
+function storeyLabelOf(fileId: string): string | null {
+  return classificationMap.value[fileId]?.storeyLabel?.trim() || null;
 }
 
 function validityOf(item: TemporaryPublicationItem) {
@@ -832,6 +913,44 @@ onBeforeUnmount(() => {
 
 .temp-pub-badge--expired {
   background: #e2e8f0;
+  color: #475569;
+}
+
+.temp-pub-disc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.temp-pub-disc-pill[data-tone='indigo'] { background: #e0e7ff; color: #3730a3; }
+.temp-pub-disc-pill[data-tone='blue'] { background: #dbeafe; color: #1e40af; }
+.temp-pub-disc-pill[data-tone='teal'] { background: #ccfbf1; color: #115e59; }
+.temp-pub-disc-pill[data-tone='cyan'] { background: #cffafe; color: #155e75; }
+.temp-pub-disc-pill[data-tone='amber'] { background: #fef3c7; color: #92400e; }
+.temp-pub-disc-pill[data-tone='red'] { background: #fee2e2; color: #991b1b; }
+.temp-pub-disc-pill[data-tone='purple'] { background: #f3e8ff; color: #6b21a8; }
+.temp-pub-disc-pill[data-tone='emerald'] { background: #d1fae5; color: #065f46; }
+
+.temp-pub-disc-pill--unset {
+  background: #f1f5f9;
+  border: 1px dashed #cbd5e1;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.temp-pub-storey-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: #f1f5f9;
   color: #475569;
 }
 

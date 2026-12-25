@@ -497,8 +497,11 @@ function onOverlayCreated(detailOverlay: OverlayDetail): void {
 }
 
 watch(
-  () => browser.controller.page.files,
-  (files) => {
+  () => [
+    browser.controller.page.files,
+    browser.controller.page.files.map((f) => f.access.identity.fileId ?? '').join(',')
+  ] as const,
+  ([files]) => {
     void hydrateClassifications(props.workspace, files);
   },
   { immediate: true }

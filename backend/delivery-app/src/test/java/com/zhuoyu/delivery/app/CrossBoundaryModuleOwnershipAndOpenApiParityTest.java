@@ -211,7 +211,7 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
                 .toList();
         }
         assertThat(versions).isNotEmpty();
-        assertThat(versions.getLast()).isEqualTo(126);
+        assertThat(versions.getLast()).isEqualTo(127);
 
         String v123 = Files.readString(
             migrationDir.resolve("V123__collab_activity_and_notification_indexes.sql"),
@@ -266,6 +266,16 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
             .contains("CREATE TABLE visualization_model_overlay_viewpoints");
         assertThat(v126.toUpperCase())
             .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "RENAME ");
+
+        String v127 = Files.readString(
+            migrationDir.resolve("V127__clean_resumable_upload_discipline_placeholder.sql"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(v127)
+            .contains("UPDATE data_file_resources")
+            .contains("RESUMABLE_UPLOAD");
+        assertThat(v127.toUpperCase())
+            .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "RENAME ", "ALTER TABLE");
     }
 
     private static void assertConditionalNegativeOrderChain(
