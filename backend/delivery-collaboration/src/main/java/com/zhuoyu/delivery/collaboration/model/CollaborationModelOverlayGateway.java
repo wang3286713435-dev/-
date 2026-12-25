@@ -7,6 +7,16 @@ public interface CollaborationModelOverlayGateway {
 
     List<OverlaySummaryDto> listOverlays(long projectId);
 
+    List<OverlayCandidateDto> listCandidates(long projectId);
+
+    List<OverlayJobDto> listOverlayJobs(long projectId);
+
+    OverlayJobSubmissionDto submitOverlayJob(long userId, long projectId, CreateOverlayInput request);
+
+    OverlayJobDto retryOverlayJob(long userId, long projectId, String jobHandle);
+
+    void cancelOverlayJob(long userId, long projectId, String jobHandle);
+
     OverlayDetailDto getOverlay(long projectId, String overlayHandle);
 
     OverlayDetailDto createOverlay(long userId, long projectId, CreateOverlayInput request);
@@ -139,6 +149,61 @@ public interface CollaborationModelOverlayGateway {
     record ReviewHandoffDto(
         String handoffToken,
         long expiresInSeconds
+    ) {
+    }
+
+    record OverlayCandidateDto(
+        String fileId,
+        String name,
+        String directoryPath,
+        String versionLabel,
+        long sizeBytes,
+        String disciplineCode,
+        String disciplineName,
+        String storeyLabel,
+        String lightweightState,
+        boolean cosReady,
+        Integer progressPercent,
+        String stageMessage,
+        Instant updatedAt
+    ) {
+    }
+
+    record OverlayJobMemberStatusDto(
+        String fileId,
+        String name,
+        String disciplineCode,
+        String disciplineName,
+        String lightweightState,
+        int progressPercent,
+        String stageMessage
+    ) {
+    }
+
+    record OverlayJobDto(
+        String jobHandle,
+        String projectId,
+        String name,
+        String storeyLabel,
+        String workspaceMode,
+        String status,
+        int totalMemberCount,
+        int readyMemberCount,
+        int progressPercent,
+        String stageMessage,
+        String failureCode,
+        String failureMessage,
+        String overlayHandle,
+        List<OverlayJobMemberStatusDto> members,
+        Instant createdAt,
+        Instant updatedAt
+    ) {
+    }
+
+    record OverlayJobSubmissionDto(
+        String mode,
+        OverlayDetailDto overlay,
+        OverlayJobDto job
     ) {
     }
 }

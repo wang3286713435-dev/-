@@ -211,7 +211,7 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
                 .toList();
         }
         assertThat(versions).isNotEmpty();
-        assertThat(versions.getLast()).isEqualTo(127);
+        assertThat(versions.getLast()).isEqualTo(128);
 
         String v123 = Files.readString(
             migrationDir.resolve("V123__collab_activity_and_notification_indexes.sql"),
@@ -275,6 +275,18 @@ class CrossBoundaryModuleOwnershipAndOpenApiParityTest {
             .contains("UPDATE data_file_resources")
             .contains("RESUMABLE_UPLOAD");
         assertThat(v127.toUpperCase())
+            .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "RENAME ", "ALTER TABLE");
+
+        String v128 = Files.readString(
+            migrationDir.resolve("V128__model_overlay_auto_orchestration_jobs.sql"),
+            StandardCharsets.UTF_8
+        );
+        assertThat(v128)
+            .contains("CREATE TABLE visualization_model_overlay_jobs")
+            .contains("job_handle")
+            .contains("file_handles_json")
+            .contains("overlay_handle");
+        assertThat(v128.toUpperCase())
             .doesNotContain("DROP TABLE", "DROP COLUMN", "DROP INDEX", "TRUNCATE", "MODIFY COLUMN", "RENAME ", "ALTER TABLE");
     }
 

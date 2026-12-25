@@ -91,9 +91,64 @@ const HandoffSchema = z.object({
   expiresInSeconds: z.number().int().positive()
 });
 
+const OverlayCandidateSchema = z.object({
+  fileId: z.string().min(1),
+  name: z.string().min(1),
+  directoryPath: z.string().optional().default(''),
+  versionLabel: z.string().min(1),
+  sizeBytes: z.number().nonnegative().default(0),
+  disciplineCode: z.string().nullable().optional(),
+  disciplineName: z.string().nullable().optional(),
+  storeyLabel: z.string().nullable().optional(),
+  lightweightState: z.enum(['READY', 'IN_PROGRESS', 'FAILED', 'NOT_LIGHTWEIGHTED']),
+  cosReady: z.boolean().default(false),
+  progressPercent: z.number().int().min(0).max(100).nullable().optional(),
+  stageMessage: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional()
+});
+
+const OverlayJobMemberStatusSchema = z.object({
+  fileId: z.string().min(1),
+  name: z.string().min(1),
+  disciplineCode: z.string().nullable().optional(),
+  disciplineName: z.string().nullable().optional(),
+  lightweightState: z.string().min(1),
+  progressPercent: z.number().int().min(0).max(100).default(0),
+  stageMessage: z.string().nullable().optional()
+});
+
+const OverlayJobSchema = z.object({
+  jobHandle: z.string().min(1),
+  projectId: z.string().min(1),
+  name: z.string().min(1),
+  storeyLabel: z.string().nullable().optional(),
+  workspaceMode: z.enum(['TEMPORARY', 'FORMAL']),
+  status: z.enum(['PREPARING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED']),
+  totalMemberCount: z.number().int(),
+  readyMemberCount: z.number().int(),
+  progressPercent: z.number().int().min(0).max(100),
+  stageMessage: z.string().nullable().optional(),
+  failureCode: z.string().nullable().optional(),
+  failureMessage: z.string().nullable().optional(),
+  overlayHandle: z.string().nullable().optional(),
+  members: z.array(OverlayJobMemberStatusSchema).default([]),
+  createdAt: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional()
+});
+
+const OverlayJobSubmissionSchema = z.object({
+  mode: z.enum(['IMMEDIATE', 'QUEUED']),
+  overlay: OverlayDetailSchema.nullable().optional(),
+  job: OverlayJobSchema.nullable().optional()
+});
+
 export type OverlaySummary = z.infer<typeof OverlaySummarySchema>;
 export type OverlayDetail = z.infer<typeof OverlayDetailSchema>;
 export type OverlayMember = z.infer<typeof OverlayMemberSchema>;
+export type OverlayCandidateItem = z.infer<typeof OverlayCandidateSchema>;
+export type OverlayJobMemberStatus = z.infer<typeof OverlayJobMemberStatusSchema>;
+export type OverlayJob = z.infer<typeof OverlayJobSchema>;
+export type OverlayJobSubmission = z.infer<typeof OverlayJobSubmissionSchema>;
 
 export type CreateOverlayInput = {
   name: string;
@@ -127,6 +182,101 @@ export async function listProjectOverlays(
     throw new ApiError('OVERLAY_RESPONSE_INVALID', '叠图列表响应无效');
   }
   return parsed.data;
+}
+
+export async function listOverlayCandidates(
+  projectId: number,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<OverlayCandidateItem[]> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/overlays/candidates`,
+    { method: 'GET', signal },
+    fetcher
+  );
+  const parsed = z.array(OverlayCandidateSchema).safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError('OVERLAY_CANDIDATES_INVALID', '可选叠图模型列表响应无效');
+  }
+  return parsed.data;
+}
+
+export async function listOverlayJobs(
+  projectId: number,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<OverlayJob[]> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/overlays/jobs`,
+    { method: 'GET', signal },
+    fetcher
+  );
+  const parsed = z.array(OverlayJobSchema).safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError('OVERLAY_JOBS_INVALID', '叠图编排任务列表响应无效');
+  }
+  return parsed.data;
+}
+
+export async function submitOverlayJob(
+  projectId: number,
+  input: CreateOverlayInput,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<OverlayJobSubmission> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/overlays/jobs`,
+    {
+      method: 'POST',
+      body: {
+        name: input.name.trim(),
+        storeyLabel: input.storeyLabel?.trim() || null,
+        fileIds: input.fileIds,
+        referenceFileId: input.referenceFileId || null,
+        expiryDays: input.expiryDays ?? 14,
+        generateQr: input.generateQr ?? true
+      }
+    },
+    fetcher
+  );
+  const parsed = OverlayJobSubmissionSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError('OVERLAY_JOB_RESPONSE_INVALID', '提交叠图编排任务响应无效');
+  }
+  return parsed.data;
+}
+
+export async function retryOverlayJob(
+  projectId: number,
+  jobHandle: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<OverlayJob> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/overlays/jobs/${encodeURIComponent(jobHandle)}:retry`,
+    { method: 'POST', body: {} },
+    fetcher
+  );
+  const parsed = OverlayJobSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError('OVERLAY_JOB_RESPONSE_INVALID', '重试叠图编排任务响应无效');
+  }
+  return parsed.data;
+}
+
+export async function cancelOverlayJob(
+  projectId: number,
+  jobHandle: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<void> {
+  const id = requireProjectId(projectId);
+  await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/overlays/jobs/${encodeURIComponent(jobHandle)}`,
+    { method: 'DELETE' },
+    fetcher
+  );
 }
 
 export async function createProjectOverlay(

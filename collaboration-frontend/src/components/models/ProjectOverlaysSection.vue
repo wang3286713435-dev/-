@@ -18,6 +18,79 @@
     <p v-if="noticeMessage" class="project-overlays__notice" role="status">{{ noticeMessage }}</p>
     <p v-if="errorMessage" class="project-overlays__error" role="alert">{{ errorMessage }}</p>
 
+    <section v-if="jobs.length" class="overlay-jobs" aria-label="自动编排中的叠图任务">
+      <h3 class="overlay-jobs__title">自动编排中 / 待处理（{{ jobs.length }}）</h3>
+      <ul class="project-overlays__list">
+        <li
+          v-for="job in jobs"
+          :key="job.jobHandle"
+          class="overlay-job-row"
+          :class="{ 'overlay-job-row--failed': job.status === 'FAILED' }"
+        >
+          <div class="overlay-job-row__main">
+            <div class="overlay-row__title-line">
+              <strong :title="job.name">{{ job.name }}</strong>
+              <span v-if="job.storeyLabel" class="overlay-badge overlay-badge--storey">{{ job.storeyLabel }}</span>
+              <span
+                class="overlay-badge"
+                :class="job.status === 'FAILED' ? 'overlay-badge--expired' : 'overlay-badge--manual'"
+              >
+                {{ job.status === 'FAILED'
+                  ? '编排失败'
+                  : (job.status === 'FINALIZING' ? '正在生成叠图' : `自动轻量化中 ${job.readyMemberCount}/${job.totalMemberCount}`) }}
+              </span>
+            </div>
+            <p class="overlay-row__meta">
+              {{ job.failureMessage || job.stageMessage || '正在等待轻量化完成后自动生成叠图…' }}
+            </p>
+            <div
+              v-if="job.status !== 'FAILED'"
+              class="overlay-job-progress"
+              role="progressbar"
+              :aria-label="`${job.name} 编排进度`"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-valuenow="job.progressPercent"
+            >
+              <div class="overlay-job-progress__track">
+                <span class="overlay-job-progress__fill" :style="{ width: `${job.progressPercent}%` }" />
+              </div>
+              <strong class="overlay-job-progress__pct tabular-nums">{{ job.progressPercent }}%</strong>
+            </div>
+            <ul v-if="job.members.length" class="overlay-job-members">
+              <li
+                v-for="m in job.members"
+                :key="m.fileId"
+                class="overlay-job-member"
+                :title="`${m.name}${m.stageMessage ? ` · ${m.stageMessage}` : ''}`"
+              >
+                <span v-if="m.disciplineName" class="overlay-job-member__disc">{{ m.disciplineName }}</span>
+                <span class="overlay-job-member__name">{{ m.name }}</span>
+                <span class="overlay-job-member__state" :data-state="m.lightweightState">
+                  {{ jobMemberStateLabel(m) }}
+                </span>
+              </li>
+            </ul>
+          </div>
+          <div class="overlay-row__actions">
+            <button
+              v-if="job.status === 'FAILED'"
+              class="primary-button"
+              type="button"
+              :disabled="busyHandle === job.jobHandle"
+              @click="retryJob(job)"
+            >重试</button>
+            <button
+              class="secondary-button overlay-row__danger"
+              type="button"
+              :disabled="busyHandle === job.jobHandle"
+              @click="dismissJob(job)"
+            >{{ job.status === 'FAILED' ? '移除' : '取消' }}</button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <ul v-if="items.length" class="project-overlays__list">
       <li
         v-for="item in items"
@@ -109,7 +182,7 @@
       </li>
     </ul>
 
-    <p v-else-if="!loading" class="project-overlays__empty" role="status">
+    <p v-else-if="!loading && jobs.length === 0" class="project-overlays__empty" role="status">
       暂无多专业叠图方案。点击右上角「新建叠图」，或在「项目文件」中多选 2–12 个 IFC 文件一键发起叠图。
     </p>
 
@@ -120,6 +193,7 @@
       :is-temporary="isTemporary"
       @close="createOpen = false"
       @created="onCreated"
+      @queued="onQueued"
     />
   </section>
 </template>
@@ -128,12 +202,17 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import {
+  cancelOverlayJob,
   deleteProjectOverlay,
   extendProjectOverlay,
   issueOverlayReviewHandoff,
+  listOverlayJobs,
   listProjectOverlays,
   overlayAlignmentLabel,
+  retryOverlayJob,
   type OverlayDetail,
+  type OverlayJob,
+  type OverlayJobMemberStatus,
   type OverlaySummary
 } from '@/api/project-overlays';
 import { formatRemainingValidity } from '@/api/temporary-publications';
@@ -158,6 +237,7 @@ const emit = defineEmits<{
 }>();
 
 const items = ref<OverlaySummary[]>([]);
+const jobs = ref<OverlayJob[]>([]);
 const loading = ref(false);
 const errorMessage = ref<string | null>(null);
 const noticeMessage = ref<string | null>(null);
@@ -170,6 +250,65 @@ const nowMs = ref(Date.now());
 let disposed = false;
 let copyTimer: number | undefined;
 let tickTimer: number | undefined;
+let jobPollTimer: number | undefined;
+let knownPreparingJobHandles = new Set<string>();
+
+function jobMemberStateLabel(member: OverlayJobMemberStatus): string {
+  switch (member.lightweightState) {
+    case 'READY': return '已就绪';
+    case 'IN_PROGRESS': return `轻量化 ${member.progressPercent}%`;
+    case 'FAILED': return '轻量化失败';
+    case 'MISSING': return '源文件缺失';
+    default: return '等待排队';
+  }
+}
+
+function stopJobPoll(): void {
+  if (jobPollTimer !== undefined) {
+    window.clearTimeout(jobPollTimer);
+    jobPollTimer = undefined;
+  }
+}
+
+function scheduleJobPollIfNeeded(): void {
+  stopJobPoll();
+  if (disposed || document.visibilityState === 'hidden') return;
+  const hasActiveJob = jobs.value.some((j) => j.status === 'PREPARING' || j.status === 'FINALIZING');
+  if (!hasActiveJob) return;
+  jobPollTimer = window.setTimeout(() => {
+    void pollJobsSilently();
+  }, 3_000);
+}
+
+async function pollJobsSilently(): Promise<void> {
+  if (disposed || !Number.isSafeInteger(props.projectId) || props.projectId <= 0) return;
+  try {
+    const nextJobs = await listOverlayJobs(props.projectId);
+    if (disposed) return;
+    const activeNow = new Set(
+      nextJobs.filter((j) => j.status === 'PREPARING' || j.status === 'FINALIZING').map((j) => j.jobHandle)
+    );
+    const failedNow = new Set(nextJobs.filter((j) => j.status === 'FAILED').map((j) => j.jobHandle));
+    let completedAny = false;
+    for (const prevHandle of knownPreparingJobHandles) {
+      if (!activeNow.has(prevHandle) && !failedNow.has(prevHandle)) {
+        completedAny = true;
+      }
+    }
+    knownPreparingJobHandles = activeNow;
+    jobs.value = nextJobs;
+    if (completedAny) {
+      const list = await listProjectOverlays(props.projectId);
+      if (!disposed) {
+        items.value = list;
+        noticeMessage.value = '自动轻量化编排已完成，新的多专业叠图链接已生成。';
+      }
+    }
+    scheduleJobPollIfNeeded();
+  } catch {
+    scheduleJobPollIfNeeded();
+  }
+}
 
 function alignmentInfo(mode: string) {
   return overlayAlignmentLabel(mode);
@@ -204,10 +343,18 @@ async function loadList(): Promise<void> {
   loading.value = true;
   errorMessage.value = null;
   try {
-    const list = await listProjectOverlays(props.projectId);
+    const [list, nextJobs] = await Promise.all([
+      listProjectOverlays(props.projectId),
+      listOverlayJobs(props.projectId).catch(() => [] as OverlayJob[])
+    ]);
     if (disposed) return;
     items.value = list;
+    jobs.value = nextJobs;
+    knownPreparingJobHandles = new Set(
+      nextJobs.filter((j) => j.status === 'PREPARING' || j.status === 'FINALIZING').map((j) => j.jobHandle)
+    );
     nowMs.value = Date.now();
+    scheduleJobPollIfNeeded();
   } catch (error) {
     if (disposed) return;
     const message = friendlyCollaborationError(error);
@@ -372,8 +519,44 @@ function onCreated(detail: OverlayDetail): void {
   void loadList();
 }
 
+function onQueued(job: OverlayJob): void {
+  createOpen.value = false;
+  noticeMessage.value = `已启动「${job.name}」自动轻量化编排（${job.readyMemberCount}/${job.totalMemberCount} 就绪），全部完成后将自动生成叠图链接。`;
+  void loadList();
+}
+
+async function retryJob(job: OverlayJob): Promise<void> {
+  busyHandle.value = job.jobHandle;
+  errorMessage.value = null;
+  try {
+    await retryOverlayJob(props.projectId, job.jobHandle);
+    noticeMessage.value = `已重新启动「${job.name}」自动轻量化编排。`;
+    await loadList();
+  } catch (error) {
+    errorMessage.value = friendlyCollaborationError(error);
+  } finally {
+    busyHandle.value = null;
+  }
+}
+
+async function dismissJob(job: OverlayJob): Promise<void> {
+  busyHandle.value = job.jobHandle;
+  errorMessage.value = null;
+  try {
+    await cancelOverlayJob(props.projectId, job.jobHandle);
+    noticeMessage.value = `已移除叠图编排任务「${job.name}」。`;
+    await loadList();
+  } catch (error) {
+    errorMessage.value = friendlyCollaborationError(error);
+  } finally {
+    busyHandle.value = null;
+  }
+}
+
 watch(() => props.projectId, () => {
   qrOpenId.value = null;
+  stopJobPoll();
+  knownPreparingJobHandles = new Set();
   void loadList();
 }, { immediate: true });
 
@@ -383,6 +566,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  stopJobPoll();
   if (copyTimer !== undefined) window.clearTimeout(copyTimer);
   if (tickTimer !== undefined) window.clearInterval(tickTimer);
 });
@@ -557,4 +741,116 @@ defineExpose({
   padding: 18px 14px;
   text-align: center;
 }
+
+.overlay-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.overlay-jobs__title {
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.overlay-job-row {
+  align-items: flex-start;
+  background: #f8fbff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 12px 14px;
+}
+
+.overlay-job-row--failed {
+  background: #fffafa;
+  border-color: #fecaca;
+}
+
+.overlay-job-row__main {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+}
+
+.overlay-job-progress {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  max-width: 420px;
+}
+
+.overlay-job-progress__track {
+  background: #e2e8f0;
+  border-radius: 999px;
+  flex: 1;
+  height: 7px;
+  overflow: hidden;
+}
+
+.overlay-job-progress__fill {
+  background: linear-gradient(90deg, #0071e3, #38bdf8);
+  border-radius: 999px;
+  display: block;
+  height: 100%;
+  transition: width 260ms ease;
+}
+
+.overlay-job-progress__pct {
+  color: #1e40af;
+  font-size: 12px;
+}
+
+.overlay-job-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.overlay-job-member {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  display: inline-flex;
+  font-size: 11.5px;
+  gap: 6px;
+  max-width: 320px;
+  padding: 3px 8px;
+}
+
+.overlay-job-member__disc {
+  background: #eef2ff;
+  border-radius: 999px;
+  color: #3730a3;
+  flex: none;
+  font-weight: 600;
+  padding: 0 6px;
+}
+
+.overlay-job-member__name {
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overlay-job-member__state {
+  color: #475569;
+  flex: none;
+  font-weight: 600;
+}
+.overlay-job-member__state[data-state='READY'] { color: #15803d; }
+.overlay-job-member__state[data-state='IN_PROGRESS'] { color: #1d4ed8; }
+.overlay-job-member__state[data-state='FAILED'] { color: #b91c1c; }
 </style>

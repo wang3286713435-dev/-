@@ -185,6 +185,7 @@
     :preselected-file-ids="selectedIfcFileIds"
     @close="overlayDialogOpen = false"
     @created="onOverlayCreated"
+    @queued="onOverlayQueued"
   />
   <input
     ref="quickVersionInputRef"
@@ -208,7 +209,7 @@ import {
   type DisciplineOption,
   type FileClassificationItem
 } from '@/api/file-classifications';
-import type { OverlayDetail } from '@/api/project-overlays';
+import type { OverlayDetail, OverlayJob } from '@/api/project-overlays';
 import { createUnifiedFileCommandPort } from '@/api/unified-file-command-port';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type { FileBrowserFile } from '@/types/file-manager';
@@ -494,6 +495,14 @@ function onOverlayCreated(detailOverlay: OverlayDetail): void {
   overlayDialogOpen.value = false;
   commands.clearBatchSelection();
   showClassificationNotice(`已创建叠图「${detailOverlay.name}」，可前往「轻量化模型」查看或打开。`);
+}
+
+function onOverlayQueued(job: OverlayJob): void {
+  overlayDialogOpen.value = false;
+  commands.clearBatchSelection();
+  showClassificationNotice(
+    `已启动「${job.name}」自动轻量化编排（${job.readyMemberCount}/${job.totalMemberCount} 就绪），完成后将在「轻量化模型」自动生成叠图链接。`
+  );
 }
 
 watch(
