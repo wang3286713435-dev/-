@@ -22,6 +22,7 @@ public class PublicBimLwPreviewReviewSecurityConfiguration {
     @Bean(name = "publicBimLwPreviewReviewSecurityMatcher")
     RequestMatcher publicBimLwPreviewReviewSecurityMatcher() {
         return new OrRequestMatcher(
+            new AntPathRequestMatcher(BASE + "/bootstrap", "POST"),
             new AntPathRequestMatcher(BASE + "/manifest", "GET"),
             new AntPathRequestMatcher(BASE + "/overlay/**", "GET"),
             new AntPathRequestMatcher(BASE + "/overlay/**", "PATCH"),

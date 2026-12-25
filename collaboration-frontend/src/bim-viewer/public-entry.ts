@@ -204,7 +204,8 @@ async function mountPublicToken(
         projectId: prepared.projectId,
         autoPromptGuest: isFederation ? false : autoPromptGuest,
         allowVisitorViewpoints: isFederation,
-        ...(handoffToken ? { handoffToken } : {})
+        ...(handoffToken ? { handoffToken } : {}),
+        ...(prepared.previewSessionToken ? { previewSessionToken: prepared.previewSessionToken } : {})
       });
       activeReview = reviewHandle;
       reviewMountOption = {

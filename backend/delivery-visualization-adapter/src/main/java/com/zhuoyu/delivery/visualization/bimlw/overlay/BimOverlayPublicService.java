@@ -388,7 +388,8 @@ public class BimOverlayPublicService {
                     a.artifactCode().name(),
                     a.contentType(),
                     a.sizeBytes(),
-                    a.checksum()
+                    a.checksum(),
+                    resolveOverlayArtifactDirectUrl(access, member, a.artifactCode()).map(URI::toString).orElse(null)
                 )).toList();
             String fragmentChecksum = artifacts.stream()
                 .filter(a -> ViewerArtifactCode.FRAGMENTS_MODEL.name().equals(a.artifactCode()))
@@ -436,10 +437,12 @@ public class BimOverlayPublicService {
         );
     }
 
-    @Transactional(readOnly = true)
-    public Optional<URI> resolveOverlayCosRedirect(OverlaySessionAccess access, String resourceHandle) {
-        OverlayArtifactMatch match = findArtifactMatch(access, resourceHandle);
-        if (match == null || cosArtifactMirror == null || access.overlay().expiresAt() == null) {
+    private Optional<URI> resolveOverlayArtifactDirectUrl(
+        OverlaySessionAccess access,
+        OverlayMemberRecord member,
+        ViewerArtifactCode artifactCode
+    ) {
+        if (cosArtifactMirror == null || access.overlay().expiresAt() == null) {
             return Optional.empty();
         }
         Duration remaining = Duration.between(clock.instant(), access.overlay().expiresAt());
@@ -449,9 +452,18 @@ public class BimOverlayPublicService {
         Duration ttl = remaining.compareTo(MAX_COS_REDIRECT_TTL) > 0 ? MAX_COS_REDIRECT_TTL : remaining;
         return cosArtifactMirror.resolveCosObjectRef(
             access.overlay().projectId(),
-            match.member().artifactSetDigest(),
-            match.artifact().artifactCode()
+            member.artifactSetDigest(),
+            artifactCode
         ).flatMap(ref -> cosArtifactMirror.signGet(ref, ttl));
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<URI> resolveOverlayCosRedirect(OverlaySessionAccess access, String resourceHandle) {
+        OverlayArtifactMatch match = findArtifactMatch(access, resourceHandle);
+        if (match == null) {
+            return Optional.empty();
+        }
+        return resolveOverlayArtifactDirectUrl(access, match.member(), match.artifact().artifactCode());
     }
 
     @Transactional(readOnly = true)

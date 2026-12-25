@@ -90,6 +90,7 @@ export function createPublicShareReview(
     autoPromptGuest?: boolean;
     allowVisitorViewpoints?: boolean;
     handoffToken?: string;
+    previewSessionToken?: string;
   }
 ): PublicShareReviewHandle {
   const projectId = String(options.projectId || '').trim();
@@ -98,6 +99,7 @@ export function createPublicShareReview(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const autoPromptGuest = options.autoPromptGuest === true;
   const allowVisitorViewpoints = options.allowVisitorViewpoints === true;
+  const previewSessionToken = options.previewSessionToken?.trim() || null;
   let pendingHandoffToken = options.handoffToken?.trim() || null;
   const win = doc.defaultView;
 
@@ -181,6 +183,9 @@ export function createPublicShareReview(
   ): Promise<T> {
     const method = init.method ?? 'GET';
     const headers: Record<string, string> = { Accept: 'application/json' };
+    if (previewSessionToken) {
+      headers['X-Bim-Preview-Session'] = previewSessionToken;
+    }
     if (init.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
@@ -462,7 +467,8 @@ export function createPublicShareReview(
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
-          Accept: 'application/json'
+          Accept: 'application/json',
+          ...(previewSessionToken ? { 'X-Bim-Preview-Session': previewSessionToken } : {})
         },
         body: JSON.stringify(payload),
         signal

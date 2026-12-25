@@ -81,6 +81,7 @@ public class PublicBimLwPreviewController {
             return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .header(BimLwPreviewShareService.SESSION_HEADER_NAME, overlayExchange.sessionToken())
                 .body(ApiResponse.success(context));
         }
         var exchange = service.exchange(request.shareToken());
@@ -98,6 +99,7 @@ public class PublicBimLwPreviewController {
         return ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .header(HttpHeaders.SET_COOKIE, cookie.toString())
+            .header(BimLwPreviewShareService.SESSION_HEADER_NAME, exchange.sessionToken())
             .body(ApiResponse.success(exchange.context()));
     }
 
@@ -105,32 +107,38 @@ public class PublicBimLwPreviewController {
     @Operation(operationId = "readPublicBimLwPreviewContext")
     public ResponseEntity<ApiResponse<PublicViewerContext>> context(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession
     ) {
-        return noStore(service.context(session));
+        return noStore(service.context(effectiveSession(headerSession, cookieSession)));
     }
 
     @GetMapping(ROOT + "/session/resources")
     @Operation(operationId = "listPublicBimLwPreviewResources")
     public ResponseEntity<ApiResponse<PublicViewerResourceCatalog>> resources(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession
     ) {
-        return noStore(service.resources(session));
+        return noStore(service.resources(effectiveSession(headerSession, cookieSession)));
     }
 
     @GetMapping(ROOT + "/session/components")
     @Operation(operationId = "listPublicBimLwPreviewComponents")
     public ResponseEntity<ApiResponse<PreviewComponentPage>> components(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session,
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession,
         @RequestParam(required = false) String parentComponentRef,
         @RequestParam(required = false) String search,
         @RequestParam(defaultValue = "100") int pageSize,
         @RequestParam(required = false) String cursor
     ) {
         return noStore(service.components(
-            session, parentComponentRef, search, pageSize, cursor
+            effectiveSession(headerSession, cookieSession), parentComponentRef, search, pageSize, cursor
         ));
     }
 
@@ -138,21 +146,35 @@ public class PublicBimLwPreviewController {
     @Operation(operationId = "readPublicBimLwPreviewComponentProperties")
     public ResponseEntity<ApiResponse<PreviewComponentProperties>> properties(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session,
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession,
         @PathVariable String componentRef
     ) {
-        return noStore(service.properties(session, componentRef));
+        return noStore(service.properties(effectiveSession(headerSession, cookieSession), componentRef));
+    }
+
+    ResponseEntity<Resource> content(
+        String session,
+        String resourceHandle,
+        String range,
+        String delivery
+    ) {
+        return content(session, null, resourceHandle, range, delivery);
     }
 
     @GetMapping(ROOT + "/session/resources/{resourceHandle}/content")
     @Operation(operationId = "readPublicBimLwPreviewResource")
     public ResponseEntity<Resource> content(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session,
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession,
         @PathVariable String resourceHandle,
         @RequestHeader(name = HttpHeaders.RANGE, required = false) String range,
         @RequestParam(name = "delivery", required = false) String delivery
     ) {
+        String session = effectiveSession(headerSession, cookieSession);
         boolean localOnly = "local".equalsIgnoreCase(delivery);
         if (overlayService != null) {
             var overlaySession = overlayService.findActiveOverlaySession(session);
@@ -199,9 +221,12 @@ public class PublicBimLwPreviewController {
     @Operation(operationId = "headPublicBimLwPreviewResource")
     public ResponseEntity<Void> head(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String session,
+        String cookieSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerSession,
         @PathVariable String resourceHandle
     ) {
+        String session = effectiveSession(headerSession, cookieSession);
         if (overlayService != null) {
             var overlaySession = overlayService.findActiveOverlaySession(session);
             if (overlaySession.isPresent()) {
@@ -213,6 +238,13 @@ public class PublicBimLwPreviewController {
         return BimLwV2ViewerHttpResponse.head(
             service.probeResource(session, resourceHandle)
         );
+    }
+
+    private static String effectiveSession(String headerSession, String cookieSession) {
+        if (headerSession != null && !headerSession.isBlank()) {
+            return headerSession.trim();
+        }
+        return cookieSession;
     }
 
     private static <T> ResponseEntity<ApiResponse<T>> noStore(T value) {

@@ -5,6 +5,7 @@ import {
   consumePublicPreviewToken,
   parseEmployeeViewerFragment,
   parseOpaqueRouteId,
+  parsePublicPreviewLaunch,
   parsePublicPreviewToken
 } from './bim-viewer-v105';
 
@@ -43,6 +44,25 @@ test('public preview accepts only one raw token without query-style ambiguity', 
   assert.equal(parsePublicPreviewToken('#public-share-token'), 'public-share-token');
   assert.equal(parsePublicPreviewToken('#token=public-share-token'), null);
   assert.equal(parsePublicPreviewToken('#one&two'), null);
+});
+
+test('public preview accepts URL-safe Base64 shareToken and handoffToken starting with underscore or dash', () => {
+  assert.deepEqual(
+    parsePublicPreviewLaunch('#bCDI9JaQcF8mhCZVB2yNZrqp5YjseCtYpYCjULuAMYs&handoff=_GRQXfHKE3ZDMLpWZtudIv2cJfKjf_FMB7qwE9n8TkQ'),
+    {
+      shareToken: 'bCDI9JaQcF8mhCZVB2yNZrqp5YjseCtYpYCjULuAMYs',
+      handoffToken: '_GRQXfHKE3ZDMLpWZtudIv2cJfKjf_FMB7qwE9n8TkQ'
+    }
+  );
+  assert.deepEqual(
+    parsePublicPreviewLaunch('#-shareToken123&handoff=-handoff456'),
+    {
+      shareToken: '-shareToken123',
+      handoffToken: '-handoff456'
+    }
+  );
+  assert.equal(parsePublicPreviewToken('#_shareToken123'), '_shareToken123');
+  assert.equal(parsePublicPreviewLaunch('#../evil'), null);
 });
 
 test('public token is removed from the address before any model resource is read', () => {
