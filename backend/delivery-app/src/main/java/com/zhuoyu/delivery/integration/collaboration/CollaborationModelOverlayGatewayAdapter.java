@@ -314,9 +314,15 @@ public class CollaborationModelOverlayGatewayAdapter implements CollaborationMod
         Object orig = rows.getFirst().get("original_name");
         Object disc = rows.getFirst().get("discipline");
         Object storey = rows.getFirst().get("storey_label");
+        String normalizedDisc = disc == null || disc.toString().isBlank()
+            ? null
+            : disc.toString().trim().toUpperCase(Locale.ROOT);
+        if ("RESUMABLE_UPLOAD".equals(normalizedDisc)) {
+            normalizedDisc = null;
+        }
         return new FileMeta(
             orig == null || orig.toString().isBlank() ? null : orig.toString().trim(),
-            disc == null || disc.toString().isBlank() ? null : disc.toString().trim().toUpperCase(Locale.ROOT),
+            normalizedDisc,
             storey == null || storey.toString().isBlank() ? null : storey.toString().trim()
         );
     }

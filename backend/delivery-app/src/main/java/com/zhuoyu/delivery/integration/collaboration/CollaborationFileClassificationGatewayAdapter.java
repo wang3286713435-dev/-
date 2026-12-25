@@ -36,6 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CollaborationFileClassificationGatewayAdapter implements CollaborationFileClassificationGateway {
 
     private static final Logger LOG = LoggerFactory.getLogger(CollaborationFileClassificationGatewayAdapter.class);
+    private static final Set<String> LEGACY_DISCIPLINE_PLACEHOLDERS = Set.of("RESUMABLE_UPLOAD");
     private static final Map<String, String> PRESET_FOLDER_NAMES = new LinkedHashMap<>();
     static {
         PRESET_FOLDER_NAMES.put("ARCHITECTURE", "01-建筑");
@@ -106,7 +107,7 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
                     .addValue("uuids", assetUuids));
                 for (Map<String, Object> row : rows) {
                     String uuid = stringValue(row.get("asset_uuid"));
-                    String code = normalizeOptional(row.get("discipline"));
+                    String code = normalizeDisciplineCode(row.get("discipline"));
                     String storey = normalizeOptional(row.get("storey_label"));
                     String handle = uuidToHandle.getOrDefault(uuid, codec.fileHandle(uuid, workspace.identityMode()));
                     fileItems.add(new FileClassificationItem(
@@ -163,7 +164,7 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
                 SELECT asset_uuid
                 FROM data_file_resources
                 WHERE project_id = :projectId
-                  AND (discipline IS NULL OR TRIM(discipline) = '')
+                  AND (discipline IS NULL OR TRIM(discipline) = '' OR UPPER(TRIM(discipline)) = 'RESUMABLE_UPLOAD')
                   AND deleted = 0
                   AND delete_token = 0
                 LIMIT 500
@@ -442,10 +443,12 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
             }
             Map<String, Object> row = rows.getFirst();
             long fileId = ((Number) row.get("file_id")).longValue();
-            String existingDiscipline = normalizeOptional(row.get("discipline"));
+            String rawDiscipline = normalizeOptional(row.get("discipline"));
+            String existingDiscipline = normalizeDisciplineCode(rawDiscipline);
+            boolean hadLegacyPlaceholder = rawDiscipline != null && existingDiscipline == null;
             String existingStorey = normalizeOptional(row.get("storey_label"));
             String dirName = stringValue(row.get("directory_name"));
-            String dirDefault = normalizeOptional(row.get("directory_default_discipline"));
+            String dirDefault = normalizeDisciplineCode(row.get("directory_default_discipline"));
 
             String resolvedDiscipline = existingDiscipline != null
                 ? existingDiscipline
@@ -455,12 +458,19 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
                 : FileDisciplineClassifier.inferStoreyLabel(fileName)
                     .or(() -> FileDisciplineClassifier.inferStoreyLabel(dirName))
                     .orElse(null);
-            if ((resolvedDiscipline != null && !resolvedDiscipline.equals(existingDiscipline))
+            if (hadLegacyPlaceholder
+                || (resolvedDiscipline != null && !resolvedDiscipline.equals(existingDiscipline))
                 || (resolvedStorey != null && !resolvedStorey.equals(existingStorey))) {
                 jdbc.update("""
                     UPDATE data_file_resources
-                    SET discipline = COALESCE(discipline, :discipline),
-                        storey_label = COALESCE(storey_label, :storeyLabel)
+                    SET discipline = CASE
+                            WHEN discipline IS NULL
+                              OR TRIM(discipline) = ''
+                              OR UPPER(TRIM(discipline)) = 'RESUMABLE_UPLOAD'
+                            THEN :discipline
+                            ELSE discipline
+                        END,
+                        storey_label = COALESCE(NULLIF(TRIM(storey_label), ''), :storeyLabel)
                     WHERE id = :fileId AND project_id = :projectId
                     """, new MapSqlParameterSource()
                     .addValue("discipline", resolvedDiscipline)
@@ -549,6 +559,15 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
         }
         String text = raw.toString().trim();
         return text.isEmpty() ? null : text;
+    }
+
+    static String normalizeDisciplineCode(Object raw) {
+        String text = normalizeOptional(raw);
+        if (text == null) {
+            return null;
+        }
+        String upper = text.toUpperCase(Locale.ROOT);
+        return LEGACY_DISCIPLINE_PLACEHOLDERS.contains(upper) ? null : upper;
     }
 
     private static String normalizeStorey(String raw) {

@@ -150,7 +150,7 @@ public class ResumableUploadLedgerCommitService {
                 "object://asset/" + assetUuid,
                 logicalFilePath(directory.relativePath(), claim.target().originalName()),
                 claim.object().checksum(),
-                "RESUMABLE_UPLOAD",
+                null,
                 "V1",
                 command.userId()
             );

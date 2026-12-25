@@ -121,14 +121,18 @@
             <span class="file-browser-name__text">
               <strong>{{ file.name }}</strong>
               <span
-                v-if="file.disciplineName || file.disciplineCode || file.storeyLabel"
+                v-if="visibleDisciplineLabel(file) || file.storeyLabel || file.fileKind === 'MODEL'"
                 class="file-browser-badges"
               >
                 <span
-                  v-if="file.disciplineName || file.disciplineCode"
+                  v-if="visibleDisciplineLabel(file)"
                   class="file-disc-pill"
                   :data-tone="disciplineTone(file.disciplineCode)"
-                >{{ file.disciplineName || file.disciplineCode }}</span>
+                >{{ visibleDisciplineLabel(file) }}</span>
+                <span
+                  v-else-if="file.fileKind === 'MODEL'"
+                  class="file-disc-pill file-disc-pill--unset"
+                >未设专业</span>
                 <span v-if="file.storeyLabel" class="file-storey-pill">{{ file.storeyLabel }}</span>
               </span>
               <small
@@ -599,6 +603,14 @@ function fileKindLabel(kind: string): string {
   return labels[kind.toUpperCase()] ?? kind;
 }
 
+function visibleDisciplineLabel(file: FileBrowserFile): string | null {
+  const code = file.disciplineCode?.trim().toUpperCase();
+  if (code === 'RESUMABLE_UPLOAD') return null;
+  const name = file.disciplineName?.trim();
+  if (name && name.toUpperCase() !== 'RESUMABLE_UPLOAD') return name;
+  return code || null;
+}
+
 function disciplineTone(code: string | null | undefined): string {
   if (!code) return 'slate';
   return DISCIPLINE_TONE_MAP[code.toUpperCase()] ?? 'slate';
@@ -774,7 +786,8 @@ function searchMatchLabel(file: FileBrowserFile): string {
 .file-browser-search-location { color: #526377; }
 .file-browser-search-match { color: var(--zy-blue-dark); font-weight: 650; }
 .file-browser-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
-.file-disc-pill { background: #e2e8f0; border-radius: 999px; color: #334155; font-size: 10.5px; font-weight: 600; line-height: 1.4; padding: 1px 7px; }
+.file-disc-pill { background: #e2e8f0; border-radius: 999px; color: #334155; font-size: 11px; font-weight: 600; line-height: 1.45; padding: 1px 8px; }
+.file-disc-pill--unset { background: #f1f5f9; border: 1px dashed #cbd5e1; color: #64748b; font-weight: 500; }
 .file-disc-pill[data-tone='indigo'] { background: #e0e7ff; color: #3730a3; }
 .file-disc-pill[data-tone='blue'] { background: #dbeafe; color: #1e40af; }
 .file-disc-pill[data-tone='teal'] { background: #ccfbf1; color: #115e59; }
