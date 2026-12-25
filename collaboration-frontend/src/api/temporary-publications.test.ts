@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTemporaryPublication,
+  deleteTemporaryPublication,
   extendTemporaryPublication,
   formatRemainingValidity,
   listTemporaryPublications,
@@ -81,6 +82,26 @@ test('temporary publication API clients validate inputs and decode valid respons
   assert.equal(requests[1]!.url, '/api/collaboration/projects/505/temporary-publications');
   assert.equal(requests[2]!.url, '/api/collaboration/projects/505/temporary-publications/tpub_1:extend');
   assert.equal(requests[3]!.url, '/api/collaboration/projects/505/temporary-publications/tpub_1:republish');
+});
+
+test('deleteTemporaryPublication sends DELETE and validates cleanup response', async () => {
+  let calledUrl = '';
+  let calledMethod = '';
+  const fetcher: typeof fetch = async (input, init) => {
+    calledUrl = String(input);
+    calledMethod = init?.method ?? 'GET';
+    return jsonOk({
+      publicationId: 'tpub_1',
+      shareRevoked: true,
+      cosCleaned: true,
+      message: '已删除轻量化链接并清理 COS 产物，释放存储空间'
+    });
+  };
+  const result = await deleteTemporaryPublication(505, 'tpub_1', fetcher);
+  assert.equal(calledUrl, '/api/collaboration/projects/505/temporary-publications/tpub_1');
+  assert.equal(calledMethod, 'DELETE');
+  assert.equal(result.cosCleaned, true);
+  assert.equal(result.shareRevoked, true);
 });
 
 test('listTemporaryPublications parses worker availability status fields when present', async () => {

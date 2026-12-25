@@ -1412,17 +1412,30 @@ public class DataHubUnifiedFileCommandGatewayAdapter implements UnifiedFileComma
 
     private DirectoryTarget requireDirectory(Long projectId, String handle, Long expectedVersion) {
         Long directoryId;
+        boolean healedLegacyMode = false;
         try {
             directoryId = directories.requireUploadDirectoryId(projectId, handle);
         } catch (BusinessException exception) {
-            throw resourceNotFound();
+            int repaired = directories.repairLegacyObjectPrimaryDirectories(projectId);
+            if (repaired <= 0) {
+                throw resourceNotFound();
+            }
+            try {
+                directoryId = directories.requireUploadDirectoryId(projectId, handle);
+                healedLegacyMode = true;
+            } catch (BusinessException retryException) {
+                throw resourceNotFound();
+            }
         }
         directories.lockDirectory(projectId, directoryId);
         LogicalDirectoryRepository.LogicalDirectoryRecord record = directories
             .findById(projectId, directoryId)
             .filter(LogicalDirectoryRepository.LogicalDirectoryRecord::active)
             .orElseThrow(DataHubUnifiedFileCommandGatewayAdapter::resourceNotFound);
-        requireVersion(expectedVersion, record.rowVersion());
+        if (!(healedLegacyMode && expectedVersion != null && expectedVersion >= 0
+            && record.rowVersion() == expectedVersion + 1)) {
+            requireVersion(expectedVersion, record.rowVersion());
+        }
         return new DirectoryTarget(handle, record);
     }
 

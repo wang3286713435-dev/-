@@ -11,6 +11,7 @@ import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.DeleteTemporaryPublicationResult;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
@@ -53,6 +54,8 @@ class CollaborationTemporaryPublicationControllerTest {
         var renewReq = new RenewTemporaryPublicationRequest(30, false);
         when(gateway.extend(81L, 505L, "tpub_1", renewReq)).thenReturn(item);
         when(gateway.republish(81L, 505L, "tpub_1", renewReq)).thenReturn(item);
+        var deleteRes = new DeleteTemporaryPublicationResult("tpub_1", true, true, "已删除");
+        when(gateway.delete(81L, 505L, "tpub_1")).thenReturn(deleteRes);
 
         var actualList = controller.list(505L, "ws-tok").getBody().data();
         assertThat(actualList).isSameAs(listResp);
@@ -61,11 +64,13 @@ class CollaborationTemporaryPublicationControllerTest {
         assertThat(controller.create(505L, "ws-tok", createReq).getBody().data()).isSameAs(item);
         assertThat(controller.extend(505L, "tpub_1", "ws-tok", renewReq).getBody().data()).isSameAs(item);
         assertThat(controller.republish(505L, "tpub_1", "ws-tok", renewReq).getBody().data()).isSameAs(item);
+        assertThat(controller.delete(505L, "tpub_1", "ws-tok").getBody().data()).isSameAs(deleteRes);
 
         verify(gateway).list(81L, 505L);
         verify(gateway).create(81L, 505L, createReq);
         verify(gateway).extend(81L, 505L, "tpub_1", renewReq);
         verify(gateway).republish(81L, 505L, "tpub_1", renewReq);
+        verify(gateway).delete(81L, 505L, "tpub_1");
     }
 
     @Test

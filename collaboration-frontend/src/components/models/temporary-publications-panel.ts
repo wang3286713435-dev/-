@@ -1,5 +1,60 @@
-import type { TemporaryPublicationItem, TemporaryPublicationStage } from '@/api/temporary-publications';
+import type {
+  TemporaryPublicationItem,
+  TemporaryPublicationListResponse,
+  TemporaryPublicationStage
+} from '@/api/temporary-publications';
 import { isLocalIntranetOrigin } from '@/api/office-upload';
+
+export type LightweightEngineStatusKind = 'idle' | 'running' | 'error';
+
+export type LightweightEngineStatus = {
+  kind: LightweightEngineStatusKind;
+  label: '休眠' | '轻量化运行中' | '异常';
+  detail: string;
+};
+
+export function resolveLightweightEngineStatus(
+  data: Pick<TemporaryPublicationListResponse, 'workerAvailable' | 'workerStatusMessage' | 'inProgressItems'> | null,
+  loadError?: string | null
+): LightweightEngineStatus {
+  if (loadError) {
+    return {
+      kind: 'error',
+      label: '异常',
+      detail: loadError
+    };
+  }
+  if (!data) {
+    return {
+      kind: 'idle',
+      label: '休眠',
+      detail: '正在检测本机轻量化引擎状态…'
+    };
+  }
+  const activeCount = data.inProgressItems.filter((item) => item.stage !== 'FAILED').length;
+  if (data.workerAvailable === false) {
+    return {
+      kind: 'error',
+      label: '异常',
+      detail: data.workerStatusMessage?.trim() || '本机轻量化引擎未就绪，请检查本机 Worker 或 Docker 服务状态。'
+    };
+  }
+  const warmingUp = Boolean(data.workerStatusMessage?.includes('预热'));
+  if (activeCount > 0 || warmingUp) {
+    return {
+      kind: 'running',
+      label: '轻量化运行中',
+      detail: activeCount > 0
+        ? `当前有 ${activeCount} 个模型正在轻量化转换或上传 COS。`
+        : (data.workerStatusMessage?.trim() || '本机轻量化引擎预热中，任务可正常排队。')
+    };
+  }
+  return {
+    kind: 'idle',
+    label: '休眠',
+    detail: '本机轻量化引擎运行正常，当前处于待机休眠状态，随时可响应转换任务。'
+  };
+}
 
 export type SafeViewerOpenResult =
   | { ok: true; url: string }

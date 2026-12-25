@@ -88,6 +88,41 @@ class CollaborationFileClassificationGatewayAdapterTest {
         assertThat(paramsCaptor.getValue().getValue("fileId")).isEqualTo(149885L);
     }
 
+    @Test
+    void createPresetDisciplineDirectoriesInsertsLogicalObjectModeAndHealsLegacyRows() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        AssetDisciplineRepository disciplines = mock(AssetDisciplineRepository.class);
+        UnifiedFileOpaqueCodec codec = new UnifiedFileOpaqueCodec();
+        var adapter = new CollaborationFileClassificationGatewayAdapter(jdbc, disciplines, codec);
+
+        when(jdbc.queryForList(anyString(), any(MapSqlParameterSource.class))).thenReturn(
+            List.of(Map.of("root_directory_id", 10L, "storage_mode", "OBJECT_PRIMARY"))
+        );
+        when(disciplines.listByProject(844L)).thenReturn(List.of(
+            new DisciplineResponse(1L, "ARCHITECTURE", "建筑", null, "BUILTIN", 1),
+            new DisciplineResponse(2L, "STRUCTURE", "结构", null, "BUILTIN", 2)
+        ));
+        when(jdbc.queryForObject(anyString(), any(MapSqlParameterSource.class), any(Class.class)))
+            .thenReturn(0, 1);
+
+        var result = adapter.createPresetDisciplineDirectories(
+            42L,
+            844L,
+            new com.zhuoyu.delivery.collaboration.file.CollaborationFileClassificationDtos.CreatePresetDisciplineDirectoriesRequest(
+                null,
+                List.of("ARCHITECTURE", "STRUCTURE")
+            )
+        );
+
+        assertThat(result.createdDirectoryNames()).containsExactly("01-建筑");
+        assertThat(result.existingDirectoryNames()).containsExactly("02-结构");
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbc, org.mockito.Mockito.times(2)).update(sqlCaptor.capture(), any(MapSqlParameterSource.class));
+        assertThat(sqlCaptor.getAllValues().get(0)).contains("'LOGICAL_OBJECT'").doesNotContain("'OBJECT_PRIMARY'");
+        assertThat(sqlCaptor.getAllValues().get(1)).contains("WHEN directory_mode = 'OBJECT_PRIMARY' THEN 'LOGICAL_OBJECT'");
+    }
+
     private static Map<String, Object> row(Object... kv) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i < kv.length; i += 2) {

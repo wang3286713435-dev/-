@@ -350,6 +350,46 @@ class DataHubUnifiedFileCommandGatewayAdapterTest {
     }
 
     @Test
+    void trashDirectorySelfHealsLegacyObjectPrimaryPresetDirectoryAndAcceptsTriggerRowVersionBump() {
+        String directoryHandle = "cdh_" + "a".repeat(64);
+        when(directories.requireUploadDirectoryId(505L, directoryHandle))
+            .thenThrow(new BusinessException("UPLOAD_TARGET_DIRECTORY_INVALID", "invalid", HttpStatus.CONFLICT))
+            .thenReturn(702L);
+        when(directories.repairLegacyObjectPrimaryDirectories(505L)).thenReturn(6);
+        when(directories.findById(505L, 702L)).thenReturn(java.util.Optional.of(
+            new LogicalDirectoryRepository.LogicalDirectoryRecord(
+                702L, 505L, 700L, "01-建筑", "01-建筑", "", 1,
+                "LOGICAL_OBJECT", false, "ACTIVE", 1L
+            )
+        ));
+        when(nas.quarantineDirectory(any(), any(), any())).thenReturn(
+            new ControlledNasDtos.NasOperationResponse(
+                3L, 505L, "DIRECTORY_QUARANTINE", "DIRECTORY", 702L, null, 702L,
+                99L, "SUCCEEDED", "01-建筑", "01-建筑", null,
+                "ok", "trace", java.time.Instant.EPOCH
+            )
+        );
+        when(repository.findQuarantineRecord(505L, 99L)).thenReturn(java.util.Optional.of(
+            new ControlledNasRepository.QuarantineRecord(
+                99L, 505L, "DIRECTORY", null, 702L, "01-建筑", "logical-trash/abc",
+                "01-建筑", "QUARANTINED", null, java.time.Instant.EPOCH, 42L, 0L
+            )
+        ));
+        when(directories.requireWorkspaceNamespace(505L)).thenReturn("0123456789abcdef0123456789abcdef");
+
+        UnifiedFileCommandDtos.CommandResult result = adapter.trashDirectory(
+            42L,
+            505L,
+            directoryHandle,
+            new UnifiedFileCommandDtos.TrashRequest(null, 0L)
+        );
+
+        assertThat(result.action()).isEqualTo(FileAction.TRASH);
+        verify(directories).repairLegacyObjectPrimaryDirectories(505L);
+        verify(nas).quarantineDirectory(any(), any(), any());
+    }
+
+    @Test
     void ordinaryUploadRejectsIfcBeforeDirectoryOrUploadSessionCreation() {
         UnifiedFileCommandDtos.PrepareUploadRequest request =
             new UnifiedFileCommandDtos.PrepareUploadRequest(List.of(

@@ -1,6 +1,7 @@
 package com.zhuoyu.delivery.app.bimlw;
 
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.DeleteTemporaryPublicationResult;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationListResponse;
@@ -451,6 +452,65 @@ public class TemporaryModelPublicationOrchestrator {
             throw conflict();
         }
         return toDto(requireRecord(projectId, publicationHandle), false);
+    }
+
+    public DeleteTemporaryPublicationResult delete(long userId, long projectId, String publicationHandle) {
+        requireTemporaryProject(projectId);
+        PublicationRecord current = requireRecord(projectId, publicationHandle);
+        if (current.stage() == PublicationStage.UPLOADING_COS
+            || current.stage() == PublicationStage.VERIFYING_VIEWER) {
+            throw new BusinessException(
+                "TEMP_PUBLICATION_BUSY",
+                "正在上传或校验 COS 产物，请等待完成后再删除",
+                HttpStatus.CONFLICT
+            );
+        }
+        boolean shareRevoked = false;
+        if (current.shareHandle() != null && !current.shareHandle().isBlank()) {
+            try {
+                previewShares.revoke(userId, projectId, current.shareHandle());
+                shareRevoked = true;
+            } catch (BusinessException ignored) {
+                // Share may already be revoked, expired, or removed.
+            }
+        }
+        boolean cosCleaned = false;
+        boolean cosSharedByOther = false;
+        if (current.hasCosArtifacts()) {
+            if (store.hasOtherActiveCosReference(projectId, current.artifactSetDigest(), current.id())) {
+                cosSharedByOther = true;
+            } else {
+                try {
+                    cosPublisher.deletePublishedArtifacts(current.cosManifestJson());
+                    cosCleaned = true;
+                } catch (RuntimeException failure) {
+                    LOG.warn("TEMP_MODEL_DELETE_COS_CLEANUP_FAILED handle={} err={}",
+                        publicationHandle, failure.getClass().getSimpleName());
+                    throw new BusinessException(
+                        "TEMP_PUBLICATION_COS_DELETE_FAILED",
+                        "清理 COS 产物失败，链接未删除，请稍后重试",
+                        HttpStatus.SERVICE_UNAVAILABLE
+                    );
+                }
+            }
+        }
+        if (progressTracker != null) {
+            progressTracker.clearPublication(publicationHandle);
+        }
+        if (!store.deleteById(current.id(), projectId, current.rowVersion())) {
+            throw conflict();
+        }
+        audit.record(projectId, AUDIT_MODULE, "temp_publish.delete", "TEMP_PUBLICATION",
+            publicationHandle, userId, Map.of("cosCleaned", cosCleaned, "shareRevoked", shareRevoked));
+        String message;
+        if (cosCleaned) {
+            message = "已删除轻量化链接并清理 COS 产物，释放存储空间";
+        } else if (cosSharedByOther) {
+            message = "已删除轻量化链接（同版本 COS 产物仍被其他有效链接引用，已保留）";
+        } else {
+            message = "已删除轻量化记录";
+        }
+        return new DeleteTemporaryPublicationResult(publicationHandle, shareRevoked, cosCleaned, message);
     }
 
     public void advancePending() {

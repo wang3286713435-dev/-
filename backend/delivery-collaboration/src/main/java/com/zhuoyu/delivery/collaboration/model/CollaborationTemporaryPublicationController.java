@@ -2,6 +2,7 @@ package com.zhuoyu.delivery.collaboration.model;
 
 import com.zhuoyu.delivery.collaboration.controller.CollaborationController;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.DeleteTemporaryPublicationResult;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
@@ -12,6 +13,7 @@ import jakarta.validation.Valid;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -88,6 +90,17 @@ public class CollaborationTemporaryPublicationController {
         String workspaceToken
     ) {
         return noStore(service.issueReviewHandoff(projectId, workspaceToken));
+    }
+
+    @DeleteMapping(BASE + "/{publicationId}")
+    @Operation(operationId = "deleteCollaborationTemporaryModelPublication")
+    public ResponseEntity<ApiResponse<DeleteTemporaryPublicationResult>> delete(
+        @PathVariable Long projectId,
+        @PathVariable String publicationId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false)
+        String workspaceToken
+    ) {
+        return noStore(service.delete(projectId, publicationId, workspaceToken));
     }
 
     private static <T> ResponseEntity<ApiResponse<T>> noStore(T value) {

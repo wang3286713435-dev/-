@@ -116,4 +116,12 @@ public final class TemporaryModelPublicationDtos {
         long expiresInSeconds
     ) {
     }
+
+    public record DeleteTemporaryPublicationResult(
+        String publicationId,
+        boolean shareRevoked,
+        boolean cosCleaned,
+        String message
+    ) {
+    }
 }

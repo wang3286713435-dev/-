@@ -3,6 +3,7 @@ import type {
   FileAction,
   UnifiedFileBatchCommandResult,
   UnifiedFileFileTask,
+  UnifiedFileResourceAccess,
   UnifiedFileTrashEntry
 } from '@zhuoyu/platform-contracts';
 
@@ -268,6 +269,46 @@ export function useFileCommandsAndTrash(options: {
     }
   }
 
+  async function moveFilesDirect(payload: {
+    files: FileBrowserFile[];
+    targetDirectoryId: string | null;
+    targetDirectoryName?: string;
+    targetAccess?: UnifiedFileResourceAccess;
+  }): Promise<{ movedCount: number; firstFileName: string } | null> {
+    if (commandBusy.value || batchBusy.value || payload.files.length === 0) return null;
+    const generation = ++commandGeneration;
+    const workspace = options.getWorkspace();
+    const projectId = workspace.projectId;
+    const target = payload.targetAccess ?? requireDirectoryAccess(payload.targetDirectoryId);
+    const targetDirectoryId = requireDirectoryId(target);
+    const targetRowVersion = requireRowVersion(target.rowVersion);
+    commandBusy.value = true;
+    try {
+      let movedCount = 0;
+      let firstFileName = '';
+      for (const file of payload.files) {
+        const fileId = file.access.identity.fileId;
+        if (!fileId) continue;
+        const rowVersion = requireRowVersion(file.access.rowVersion);
+        await options.commandPort.moveFile(workspace, fileId, {
+          targetDirectoryId,
+          expectedRowVersion: rowVersion,
+          expectedTargetRowVersion: targetRowVersion
+        });
+        if (!firstFileName) firstFileName = file.name;
+        movedCount += 1;
+      }
+      if (!isCommandCurrent(generation, projectId) || movedCount === 0) return null;
+      commandBusy.value = false;
+      clearBatchSelection();
+      options.onResetDetail();
+      await options.onRefreshBrowser();
+      return { movedCount, firstFileName };
+    } finally {
+      if (isCommandCurrent(generation, projectId)) commandBusy.value = false;
+    }
+  }
+
   function openBatchCommand(action: FileBatchAction): void {
     if (batchBusy.value || selectedResources.value.length === 0 || !selectionActions.value.includes(action)) return;
     batchAction.value = action;
@@ -452,6 +493,7 @@ export function useFileCommandsAndTrash(options: {
     selectCommandTarget,
     closeCommand,
     executeCommand,
+    moveFilesDirect,
     openBatchCommand,
     selectBatchTarget,
     closeBatchCommand,

@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectMembership.MemberType;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.DeleteTemporaryPublicationResult;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
@@ -69,6 +70,15 @@ public class CollaborationTemporaryPublicationService {
     public ReviewHandoffResponse issueReviewHandoff(Long projectId, String workspaceToken) {
         WorkspaceAccessContext actor = requireInternalMember(projectId, workspaceToken);
         return gateway.issueReviewHandoff(actor.userId(), actor.projectId());
+    }
+
+    public DeleteTemporaryPublicationResult delete(
+        Long projectId,
+        String publicationId,
+        String workspaceToken
+    ) {
+        WorkspaceAccessContext actor = requireInternalMember(projectId, workspaceToken);
+        return gateway.delete(actor.userId(), actor.projectId(), publicationId);
     }
 
     private WorkspaceAccessContext requireInternalMember(Long projectId, String workspaceToken) {

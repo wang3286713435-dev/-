@@ -279,6 +279,73 @@ class TemporaryModelPublicationOrchestratorTest {
         );
     }
 
+    @Test
+    void deleteRevokesShareCleansUnreferencedCosAndRemovesRecord() {
+        String handle = "tmppub_" + "a".repeat(32);
+        String manifest = "[{\"artifactCode\":\"FRAGMENTS_MODEL\",\"objectRef\":\"temp-bim/505/f\"}]";
+        PublicationRecord published = new PublicationRecord(
+            7L, handle, 505L, 1001L, 2001L, 3001L, 74L,
+            "tower.ifc", "v2", 11L, 91L, DIGEST,
+            "bmshare_0123456789abcdef0123456789abcdef", 7, true,
+            PublicationStage.PUBLISHED, "已发布", null,
+            "collab/v1/temp-bim/505/" + DIGEST, manifest, NOW, NOW.plusSeconds(86400), null,
+            BUILD_ID, BUILD_ID, NOW, "https://viewer.zhuoyusmart.top/public/model-preview#tok",
+            NOW.plusSeconds(86400), 81L, 3L, NOW, NOW
+        );
+        when(store.findByHandle(505L, handle)).thenReturn(Optional.of(published));
+        when(store.hasOtherActiveCosReference(505L, DIGEST, 7L)).thenReturn(false);
+        when(store.deleteById(7L, 505L, 3L)).thenReturn(true);
+
+        var result = orchestrator.delete(81L, 505L, handle);
+
+        assertThat(result.publicationId()).isEqualTo(handle);
+        assertThat(result.shareRevoked()).isTrue();
+        assertThat(result.cosCleaned()).isTrue();
+        verify(previewShares).revoke(81L, 505L, "bmshare_0123456789abcdef0123456789abcdef");
+        verify(cosPublisher).deletePublishedArtifacts(manifest);
+        verify(store).deleteById(7L, 505L, 3L);
+    }
+
+    @Test
+    void deletePreservesCosWhenAnotherPublicationSharesSameDigest() {
+        String handle = "tmppub_" + "b".repeat(32);
+        String manifest = "[{\"artifactCode\":\"FRAGMENTS_MODEL\",\"objectRef\":\"temp-bim/505/f\"}]";
+        PublicationRecord published = new PublicationRecord(
+            8L, handle, 505L, 1001L, 2001L, 3001L, 74L,
+            "tower.ifc", "v2", 11L, 91L, DIGEST,
+            null, 7, true, PublicationStage.PUBLISHED, "已发布", null,
+            "collab/v1/temp-bim/505/" + DIGEST, manifest, NOW, NOW.plusSeconds(86400), null,
+            BUILD_ID, BUILD_ID, NOW, null, NOW.plusSeconds(86400), 81L, 2L, NOW, NOW
+        );
+        when(store.findByHandle(505L, handle)).thenReturn(Optional.of(published));
+        when(store.hasOtherActiveCosReference(505L, DIGEST, 8L)).thenReturn(true);
+        when(store.deleteById(8L, 505L, 2L)).thenReturn(true);
+
+        var result = orchestrator.delete(81L, 505L, handle);
+
+        assertThat(result.cosCleaned()).isFalse();
+        org.mockito.Mockito.verify(cosPublisher, org.mockito.Mockito.never()).deletePublishedArtifacts(anyString());
+        verify(store).deleteById(8L, 505L, 2L);
+    }
+
+    @Test
+    void deleteRejectsPublicationCurrentlyUploadingToCos() {
+        String handle = "tmppub_" + "c".repeat(32);
+        PublicationRecord uploading = new PublicationRecord(
+            9L, handle, 505L, 1001L, 2001L, 3001L, 74L,
+            "tower.ifc", "v2", 11L, 91L, DIGEST,
+            null, 7, true, PublicationStage.UPLOADING_COS, "上传中", null,
+            null, null, null, null, null,
+            BUILD_ID, null, null, null, null, 81L, 1L, NOW, NOW
+        );
+        when(store.findByHandle(505L, handle)).thenReturn(Optional.of(uploading));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> orchestrator.delete(81L, 505L, handle))
+            .isInstanceOf(com.zhuoyu.delivery.shared.exception.BusinessException.class)
+            .extracting(ex -> ((com.zhuoyu.delivery.shared.exception.BusinessException) ex).getCode())
+            .isEqualTo("TEMP_PUBLICATION_BUSY");
+    }
+
     private static PublicationRecord record(
         PublicationStage stage,
         Long artifactSetId,
