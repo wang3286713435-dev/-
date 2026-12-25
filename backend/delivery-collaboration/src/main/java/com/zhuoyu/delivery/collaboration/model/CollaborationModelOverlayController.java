@@ -5,7 +5,10 @@ import com.zhuoyu.delivery.collaboration.membership.domain.DataScope;
 import com.zhuoyu.delivery.collaboration.membership.domain.ProjectPermission;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.CreateOverlayInput;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.ExtendOverlayInput;
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlayCandidateDto;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlayDetailDto;
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlayJobDto;
+import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlayJobSubmissionDto;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlayMemberDto;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.OverlaySummaryDto;
 import com.zhuoyu.delivery.collaboration.model.CollaborationModelOverlayGateway.ReviewHandoffDto;
@@ -56,6 +59,55 @@ public class CollaborationModelOverlayController {
     ) {
         workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
         return noStore(gateway.listOverlays(projectId));
+    }
+
+    @GetMapping(BASE + "/candidates")
+    public ResponseEntity<ApiResponse<List<OverlayCandidateDto>>> listCandidates(
+        @PathVariable Long projectId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String token
+    ) {
+        workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
+        return noStore(gateway.listCandidates(projectId));
+    }
+
+    @GetMapping(BASE + "/jobs")
+    public ResponseEntity<ApiResponse<List<OverlayJobDto>>> listJobs(
+        @PathVariable Long projectId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String token
+    ) {
+        workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
+        return noStore(gateway.listOverlayJobs(projectId));
+    }
+
+    @PostMapping(BASE + "/jobs")
+    public ResponseEntity<ApiResponse<OverlayJobSubmissionDto>> submitJob(
+        @PathVariable Long projectId,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String token,
+        @RequestBody CreateOverlayInput request
+    ) {
+        WorkspaceAccessContext context = workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
+        return noStore(gateway.submitOverlayJob(context.userId(), projectId, request));
+    }
+
+    @PostMapping(BASE + "/jobs/{jobHandle}:retry")
+    public ResponseEntity<ApiResponse<OverlayJobDto>> retryJob(
+        @PathVariable Long projectId,
+        @PathVariable String jobHandle,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String token
+    ) {
+        WorkspaceAccessContext context = workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
+        return noStore(gateway.retryOverlayJob(context.userId(), projectId, jobHandle));
+    }
+
+    @DeleteMapping(BASE + "/jobs/{jobHandle}")
+    public ResponseEntity<ApiResponse<Void>> cancelJob(
+        @PathVariable Long projectId,
+        @PathVariable String jobHandle,
+        @RequestHeader(name = CollaborationController.SESSION_HEADER, required = false) String token
+    ) {
+        WorkspaceAccessContext context = workspaceAccess.requireAccess(projectId, token, BIM_VIEW);
+        gateway.cancelOverlayJob(context.userId(), projectId, jobHandle);
+        return noStore(null);
     }
 
     @GetMapping(BASE + "/{overlayHandle}")

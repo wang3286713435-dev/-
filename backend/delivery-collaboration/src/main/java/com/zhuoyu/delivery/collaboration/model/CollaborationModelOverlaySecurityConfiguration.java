@@ -29,6 +29,11 @@ public class CollaborationModelOverlaySecurityConfiguration {
         return new OrRequestMatcher(
             new AntPathRequestMatcher(BASE, "GET"),
             new AntPathRequestMatcher(BASE, "POST"),
+            new AntPathRequestMatcher(BASE + "/candidates", "GET"),
+            new AntPathRequestMatcher(BASE + "/jobs", "GET"),
+            new AntPathRequestMatcher(BASE + "/jobs", "POST"),
+            new AntPathRequestMatcher(BASE + "/jobs/*", "POST"),
+            new AntPathRequestMatcher(BASE + "/jobs/*", "DELETE"),
             new AntPathRequestMatcher(BASE + "/*", "GET"),
             new AntPathRequestMatcher(BASE + "/*", "POST"),
             new AntPathRequestMatcher(BASE + "/*", "DELETE"),
