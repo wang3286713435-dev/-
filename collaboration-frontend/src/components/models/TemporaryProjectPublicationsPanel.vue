@@ -1,18 +1,29 @@
 <template>
   <section class="temp-pubs" aria-label="临时项目轻量化模型" :aria-busy="loading">
     <div class="temp-pubs__toolbar">
-      <div>
-        <h2>临时项目轻量化模型</h2>
+      <div class="temp-pubs__heading-block">
+        <div class="temp-pubs__title-row">
+          <h2>临时项目轻量化模型</h2>
+          <span
+            class="temp-pubs__engine-dot-wrap"
+            tabindex="0"
+            role="status"
+            :aria-label="`轻量化引擎状态：${engineStatus.label}。${engineStatus.detail}`"
+            :title="`${engineStatus.label}：${engineStatus.detail}`"
+          >
+            <span
+              class="temp-pubs__engine-dot"
+              :class="`temp-pubs__engine-dot--${engineStatus.kind}`"
+              aria-hidden="true"
+            />
+            <span class="temp-pubs__engine-tooltip" role="tooltip">
+              <strong>{{ engineStatus.label }}</strong>
+              <span>{{ engineStatus.detail }}</span>
+            </span>
+          </span>
+        </div>
         <p class="temp-pubs__hint">
           上传与本机轻量化全程走内网高速流转；产生产物后自动上传 COS 并生成支持外网访问的 Viewer 分享链接与 QR 码，双击有效模型可直接打开预览。
-        </p>
-        <p
-          v-if="data?.workerStatusMessage"
-          class="temp-pubs__worker-status"
-          :class="data.workerAvailable === false ? 'temp-pubs__worker-status--warn' : 'temp-pubs__worker-status--ready'"
-          role="status"
-        >
-          {{ data.workerStatusMessage }}
         </p>
       </div>
       <div class="temp-pubs__toolbar-actions">
@@ -80,13 +91,20 @@
                 <strong class="temp-pub-progress__pct tabular-nums">{{ progressPercentOf(item) }}%</strong>
               </div>
             </div>
-            <div class="temp-pub-row__actions">
+            <div class="temp-pub-row__actions temp-pub-row__actions--compact">
               <button
                 v-if="item.canRepublish"
-                class="secondary-button"
+                class="secondary-button temp-pub-btn"
                 type="button"
                 @click="openDialog(item, 'republish')"
               >重新发布</button>
+              <button
+                v-if="item.stage === 'FAILED'"
+                class="temp-pub-btn temp-pub-btn--danger"
+                type="button"
+                :disabled="deletingId === item.publicationId"
+                @click="requestDelete(item)"
+              >{{ deletingId === item.publicationId ? '删除中…' : '删除' }}</button>
             </div>
           </li>
         </ul>
@@ -99,14 +117,13 @@
             v-for="item in data.activeItems"
             :key="item.publicationId"
             class="temp-pub-row temp-pub-row--active"
-            title="双击在新标签页打开公开 Viewer 预览"
             tabindex="0"
             @dblclick="openViewer(item)"
             @keydown.enter.self="openViewer(item)"
           >
-            <div class="temp-pub-row__main">
+            <div class="temp-pub-row__main" title="双击在新标签页打开公开 Viewer 预览">
               <div class="temp-pub-row__title-line">
-                <strong>{{ item.modelName }}</strong>
+                <strong class="temp-pub-row__name">{{ item.modelName }}</strong>
                 <span
                   v-if="disciplineLabelOf(item.fileId)"
                   class="temp-pub-disc-pill"
@@ -133,24 +150,33 @@
                 <span v-if="item.cosReady"> · COS 产物已就绪</span>
               </p>
             </div>
-            <div class="temp-pub-row__actions" @dblclick.stop>
-              <button class="primary-button" type="button" @click="openViewer(item)">打开预览</button>
-              <button class="secondary-button" type="button" @click="copyLink(item)">
-                {{ copiedId === item.publicationId ? '已复制链接' : '复制链接' }}
+            <div class="temp-pub-row__actions temp-pub-row__actions--active" @dblclick.stop>
+              <button class="primary-button temp-pub-btn" type="button" @click="openViewer(item)">打开预览</button>
+              <button class="secondary-button temp-pub-btn" type="button" @click="copyLink(item)">
+                {{ copiedId === item.publicationId ? '已复制' : '复制链接' }}
               </button>
               <button
                 v-if="item.generateQr"
-                class="secondary-button"
+                class="secondary-button temp-pub-btn"
                 type="button"
                 :aria-expanded="qrOpenId === item.publicationId"
                 @click="toggleQr(item.publicationId)"
-              >{{ qrOpenId === item.publicationId ? '收起 QR 码' : 'QR 码' }}</button>
+              >{{ qrOpenId === item.publicationId ? '收起 QR' : 'QR 码' }}</button>
+              <span v-else class="temp-pub-btn-placeholder" aria-hidden="true" />
               <button
                 v-if="item.canExtend"
-                class="secondary-button"
+                class="secondary-button temp-pub-btn"
                 type="button"
                 @click="openDialog(item, 'extend')"
               >延长有效期</button>
+              <span v-else class="temp-pub-btn-placeholder" aria-hidden="true" />
+              <button
+                class="temp-pub-btn temp-pub-btn--danger"
+                type="button"
+                :disabled="deletingId === item.publicationId"
+                title="删除此分享链接并清理对应 COS 空间"
+                @click="requestDelete(item)"
+              >{{ deletingId === item.publicationId ? '删除中…' : '删除' }}</button>
             </div>
 
             <div
@@ -216,13 +242,20 @@
                 </template>
               </p>
             </div>
-            <div class="temp-pub-row__actions">
+            <div class="temp-pub-row__actions temp-pub-row__actions--compact">
               <button
                 v-if="item.canRepublish"
-                class="secondary-button"
+                class="secondary-button temp-pub-btn"
                 type="button"
                 @click="openDialog(item, 'republish')"
               >续期 / 重新发布</button>
+              <button
+                class="temp-pub-btn temp-pub-btn--danger"
+                type="button"
+                :disabled="deletingId === item.publicationId"
+                title="删除此过期记录并立即清理对应 COS 空间"
+                @click="requestDelete(item)"
+              >{{ deletingId === item.publicationId ? '删除中…' : '删除' }}</button>
             </div>
           </li>
         </ul>
@@ -241,11 +274,48 @@
       @close="closeDialog"
       @confirm="submitDialog"
     />
+
+    <div
+      v-if="deleteConfirmItem"
+      class="temp-pub-modal-backdrop"
+      role="presentation"
+      @click.self="cancelDelete"
+    >
+      <div
+        class="temp-pub-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="temp-pub-delete-title"
+      >
+        <h3 id="temp-pub-delete-title">删除轻量化链接并释放 COS 空间</h3>
+        <p class="temp-pub-modal__body">
+          确定删除「<strong>{{ deleteConfirmItem.modelName }}</strong>（{{ deleteConfirmItem.versionLabel }}）」的轻量化分享链接吗？
+        </p>
+        <p class="temp-pub-modal__note">
+          删除后原公开预览链接与二维码将立即失效，并同步清理 COS 中对应的轻量化产物以释放云端空间（不影响项目文件中的原始 IFC 模型）。
+        </p>
+        <p v-if="deleteError" class="temp-pubs__error" role="alert">{{ deleteError }}</p>
+        <div class="temp-pub-modal__actions">
+          <button
+            class="secondary-button"
+            type="button"
+            :disabled="Boolean(deletingId)"
+            @click="cancelDelete"
+          >取消</button>
+          <button
+            class="temp-pub-btn temp-pub-btn--danger-solid"
+            type="button"
+            :disabled="Boolean(deletingId)"
+            @click="confirmDelete"
+          >{{ deletingId ? '正在删除并清理 COS…' : '确认删除' }}</button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import {
   DISCIPLINE_TONE_MAP,
@@ -253,6 +323,7 @@ import {
   type FileClassificationItem
 } from '@/api/file-classifications';
 import {
+  deleteTemporaryPublication,
   extendTemporaryPublication,
   formatRemainingValidity,
   issueTemporaryPublicationReviewHandoff,
@@ -266,6 +337,7 @@ import {
   appendViewerHandoffToken,
   cosRetentionLabel,
   qrDownloadFileName,
+  resolveLightweightEngineStatus,
   resolveSafePublicViewerUrl,
   temporaryPublicationStageLabel
 } from './temporary-publications-panel';
@@ -313,6 +385,14 @@ const dialogState = ref<{
 } | null>(null);
 const dialogSubmitting = ref(false);
 const dialogError = ref<string | null>(null);
+
+const deleteConfirmItem = ref<TemporaryPublicationItem | null>(null);
+const deletingId = ref<string | null>(null);
+const deleteError = ref<string | null>(null);
+
+const engineStatus = computed(() =>
+  resolveLightweightEngineStatus(data.value, errorMessage.value)
+);
 
 let disposed = false;
 let loadGeneration = 0;
@@ -636,6 +716,56 @@ async function submitDialog(payload: { expiryDays: number; generateQr: boolean }
   }
 }
 
+function requestDelete(item: TemporaryPublicationItem): void {
+  if (deletingId.value) return;
+  deleteError.value = null;
+  deleteConfirmItem.value = item;
+}
+
+function cancelDelete(): void {
+  if (deletingId.value) return;
+  deleteConfirmItem.value = null;
+  deleteError.value = null;
+}
+
+async function confirmDelete(): Promise<void> {
+  const item = deleteConfirmItem.value;
+  if (!item || deletingId.value) return;
+  const requestedProjectId = props.projectId;
+  deletingId.value = item.publicationId;
+  deleteError.value = null;
+  try {
+    const result = await deleteTemporaryPublication(requestedProjectId, item.publicationId);
+    if (disposed || props.projectId !== requestedProjectId) return;
+    if (qrOpenId.value === item.publicationId) {
+      qrOpenId.value = null;
+    }
+    deleteConfirmItem.value = null;
+    noticeMessage.value = result.message || `已删除「${item.modelName}」轻量化链接。`;
+    window.dispatchEvent(new CustomEvent('collab:ifc-queue-changed', {
+      detail: { projectId: requestedProjectId }
+    }));
+    await loadList({ silent: true });
+  } catch (error) {
+    if (disposed || props.projectId !== requestedProjectId) return;
+    const message = friendlyCollaborationError(error);
+    if (isWorkspaceSessionInvalid(error)) {
+      deleteConfirmItem.value = null;
+      emit('sessionInvalid', message);
+      return;
+    }
+    if (error instanceof ApiError && error.code === 'TEMP_PUBLICATION_NOT_FOUND') {
+      deleteConfirmItem.value = null;
+      noticeMessage.value = '该轻量化记录已不存在，已刷新列表。';
+      void loadList({ silent: true });
+      return;
+    }
+    deleteError.value = message;
+  } finally {
+    deletingId.value = null;
+  }
+}
+
 function onQueueChanged(event: Event): void {
   const detail = (event as CustomEvent<{ projectId?: number }>).detail;
   if (!detail?.projectId || detail.projectId === props.projectId) {
@@ -662,6 +792,9 @@ watch(
     qrOpenId.value = null;
     dialogState.value = null;
     dialogError.value = null;
+    deleteConfirmItem.value = null;
+    deleteError.value = null;
+    deletingId.value = null;
     void loadList();
   },
   { immediate: true }
@@ -697,38 +830,122 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 14px;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 14px 16px;
   border: 1px solid var(--border-subtle, #e2e8f0);
   border-radius: 10px;
   background: var(--surface-panel, #f8fafc);
 }
 
+.temp-pubs__heading-block {
+  min-width: 240px;
+  flex: 1 1 360px;
+}
+
+.temp-pubs__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
 .temp-pubs__toolbar h2 {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 16px;
+}
+
+.temp-pubs__engine-dot-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  cursor: help;
+  outline: none;
+}
+
+.temp-pubs__engine-dot-wrap:focus-visible {
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
+}
+
+.temp-pubs__engine-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  display: block;
+}
+
+.temp-pubs__engine-dot--idle {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+}
+
+.temp-pubs__engine-dot--running {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+  animation: temp-pub-dot-pulse 1.6s ease-in-out infinite;
+}
+
+.temp-pubs__engine-dot--error {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
+}
+
+@keyframes temp-pub-dot-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.08);
+  }
+}
+
+.temp-pubs__engine-tooltip {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 8px);
+  transform: translateX(-50%) translateY(-2px);
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 140ms ease;
+  z-index: 40;
+}
+
+.temp-pubs__engine-tooltip strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.temp-pubs__engine-tooltip span {
+  color: #cbd5e1;
+}
+
+.temp-pubs__engine-dot-wrap:hover .temp-pubs__engine-tooltip,
+.temp-pubs__engine-dot-wrap:focus-visible .temp-pubs__engine-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 .temp-pubs__hint {
   margin: 0;
   font-size: 13px;
   color: var(--text-muted, #64748b);
-}
-
-.temp-pubs__worker-status {
-  display: inline-flex;
-  align-items: center;
-  margin: 8px 0 0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.temp-pubs__worker-status--ready {
-  background: #dcfce7;
-  color: #166534;
 }
 
 .temp-pub-progress {
@@ -819,15 +1036,16 @@ onBeforeUnmount(() => {
 }
 
 .temp-pub-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  column-gap: 16px;
+  row-gap: 10px;
+  padding: 13px 16px;
   border: 1px solid var(--border-subtle, #e2e8f0);
   border-radius: 10px;
   background: #ffffff;
+  transition: border-color 150ms ease, background-color 150ms ease;
 }
 
 .temp-pub-row--active {
@@ -845,40 +1063,145 @@ onBeforeUnmount(() => {
 }
 
 .temp-pub-row--expired {
-  opacity: 0.62;
+  opacity: 0.72;
   background: #f8fafc;
   color: #64748b;
-  filter: grayscale(0.6);
 }
 
 .temp-pub-row__main {
-  min-width: 240px;
-  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .temp-pub-row__title-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+}
+
+.temp-pub-row__name {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 
 .temp-pub-row__expiry-at {
   font-size: 12px;
   color: #64748b;
+  white-space: nowrap;
 }
 
 .temp-pub-row__meta {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   font-size: 12px;
   color: #64748b;
+  line-height: 1.45;
 }
 
 .temp-pub-row__actions {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.temp-pub-row__actions--active {
+  display: grid;
+  grid-template-columns: 88px 88px 76px 96px 64px;
   align-items: center;
   gap: 8px;
+}
+
+.temp-pub-row__actions--compact {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.temp-pub-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  width: 100%;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+.temp-pub-row__actions--compact .temp-pub-btn {
+  width: auto;
+  min-width: 64px;
+  padding: 0 12px;
+}
+
+.temp-pub-btn-placeholder {
+  display: block;
+  height: 34px;
+}
+
+.temp-pub-btn--danger {
+  border: 1px solid #fecaca;
+  background: #ffffff;
+  color: #dc2626;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.temp-pub-btn--danger:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #f87171;
+  color: #b91c1c;
+}
+
+.temp-pub-btn--danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.temp-pub-btn--danger-solid {
+  border: 1px solid #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+  width: auto;
+  padding: 0 14px;
+}
+
+.temp-pub-btn--danger-solid:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.temp-pub-btn--danger-solid:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 960px) {
+  .temp-pub-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .temp-pub-row__actions--active {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .temp-pub-row__actions--active .temp-pub-btn {
+    width: auto;
+    padding: 0 12px;
+  }
+
+  .temp-pub-btn-placeholder {
+    display: none;
+  }
 }
 
 .temp-pub-badge {
@@ -955,7 +1278,7 @@ onBeforeUnmount(() => {
 }
 
 .temp-pub-qr {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -989,5 +1312,57 @@ onBeforeUnmount(() => {
   color: #64748b;
   font-size: 13px;
   text-align: center;
+}
+
+.temp-pub-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+.temp-pub-modal {
+  width: 100%;
+  max-width: 440px;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.temp-pub-modal h3 {
+  margin: 0;
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.temp-pub-modal__body {
+  margin: 0;
+  font-size: 14px;
+  color: #1e293b;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.temp-pub-modal__note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.temp-pub-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
 }
 </style>

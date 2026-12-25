@@ -18,7 +18,10 @@
     >
       <button
         class="directory-root"
-        :class="{ 'is-active': activeDirectoryId === null }"
+        :class="{
+          'is-active': activeDirectoryId === null,
+          'is-drop-target': dropTargetKey === 'root'
+        }"
         type="button"
         role="treeitem"
         aria-level="1"
@@ -27,6 +30,10 @@
         @focus="focusedDirectoryId = null"
         @keydown="handleTreeKeydown($event, null)"
         @click="emit('openRoot')"
+        @dragenter="onTreeDragOver(null, $event)"
+        @dragover="onTreeDragOver(null, $event)"
+        @dragleave="onTreeDragLeave('root', $event)"
+        @drop="onTreeDrop(null, '项目文件', $event)"
       >
         <FileManagerIcon name="folder-open" />
         <span>项目文件</span>
@@ -58,7 +65,10 @@
 
             <button
               class="directory-open"
-              :class="{ 'is-active': activeDirectoryId === row.directoryId }"
+              :class="{
+                'is-active': activeDirectoryId === row.directoryId,
+                'is-drop-target': dropTargetKey === row.directoryId
+              }"
               type="button"
               role="treeitem"
               :aria-level="row.depth + 2"
@@ -71,6 +81,10 @@
               @keydown="handleTreeKeydown($event, row)"
               @click="emit('open', row)"
               @dblclick="handleDirectoryDoubleClick(row)"
+              @dragenter="onTreeDragOver(row.directoryId, $event)"
+              @dragover="onTreeDragOver(row.directoryId, $event)"
+              @dragleave="onTreeDragLeave(row.directoryId, $event)"
+              @drop="onTreeDrop(row.directoryId, row.name, $event)"
             >
               <FileManagerIcon
                 :name="activeDirectoryId === row.directoryId
@@ -94,6 +108,10 @@ import { computed, ref, watch } from 'vue';
 
 import FileManagerIcon from './FileManagerIcon.vue';
 import {
+  canDropFilesIntoDirectory,
+  isInternalFileMoveDrag
+} from './file-drag-move';
+import {
   visibleFileDirectories,
   type FileDirectoryNode,
   type FileDirectoryTree,
@@ -105,12 +123,15 @@ const props = defineProps<{
   activeDirectoryId: string | null;
   expandedDirectoryIds: string[];
   loadingDirectoryIds: string[];
+  draggingFileCount?: number;
+  isSearching?: boolean;
 }>();
 
 const emit = defineEmits<{
   expand: [directory: FileDirectoryNode];
   open: [directory: FileDirectoryNode];
   openRoot: [];
+  dropMoveToDirectory: [payload: { targetDirectoryId: string | null; targetDirectoryName: string }];
 }>();
 
 const rows = computed(() =>
@@ -122,6 +143,47 @@ const rows = computed(() =>
 
 const treeRef = ref<HTMLElement | null>(null);
 const focusedDirectoryId = ref<string | null>(props.activeDirectoryId);
+const dropTargetKey = ref<string | null>(null);
+
+watch(
+  () => props.draggingFileCount ?? 0,
+  (count) => {
+    if (count <= 0) dropTargetKey.value = null;
+  }
+);
+
+function onTreeDragOver(targetDirectoryId: string | null, event: DragEvent): void {
+  const dragCount = props.draggingFileCount ?? 0;
+  if (!isInternalFileMoveDrag(event.dataTransfer, dragCount)) return;
+  if (!canDropFilesIntoDirectory(dragCount || 1, targetDirectoryId, props.activeDirectoryId, Boolean(props.isSearching))) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  dropTargetKey.value = targetDirectoryId ?? 'root';
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function onTreeDragLeave(key: string, event: DragEvent): void {
+  if (dropTargetKey.value !== key) return;
+  const target = event.currentTarget;
+  if (target instanceof HTMLElement && event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) {
+    return;
+  }
+  dropTargetKey.value = null;
+}
+
+function onTreeDrop(targetDirectoryId: string | null, targetDirectoryName: string, event: DragEvent): void {
+  const dragCount = props.draggingFileCount ?? 0;
+  if (!isInternalFileMoveDrag(event.dataTransfer, dragCount)) return;
+  if (!canDropFilesIntoDirectory(dragCount || 1, targetDirectoryId, props.activeDirectoryId, Boolean(props.isSearching))) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  dropTargetKey.value = null;
+  emit('dropMoveToDirectory', { targetDirectoryId, targetDirectoryName });
+}
 
 watch(
   [() => props.activeDirectoryId, rows],
@@ -290,6 +352,14 @@ function handleTreeKeydown(
 
 .directory-root.is-active,
 .directory-open.is-active {
+  font-weight: 650;
+}
+
+.directory-root.is-drop-target,
+.directory-open.is-drop-target {
+  background: rgba(0, 113, 227, 0.16);
+  box-shadow: inset 0 0 0 2px var(--zy-blue);
+  color: var(--zy-blue-dark);
   font-weight: 650;
 }
 

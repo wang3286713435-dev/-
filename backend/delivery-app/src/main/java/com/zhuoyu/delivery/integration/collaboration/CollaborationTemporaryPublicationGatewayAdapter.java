@@ -4,6 +4,7 @@ import com.zhuoyu.delivery.app.bimlw.TemporaryModelPublicationOrchestrator;
 import com.zhuoyu.delivery.app.bimlw.TemporaryModelPublicationScheduler;
 import com.zhuoyu.delivery.collaboration.model.CollaborationTemporaryPublicationGateway;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.CreateTemporaryPublicationRequest;
+import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.DeleteTemporaryPublicationResult;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.RenewTemporaryPublicationRequest;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.ReviewHandoffResponse;
 import com.zhuoyu.delivery.collaboration.model.TemporaryModelPublicationDtos.TemporaryPublicationItem;
@@ -82,5 +83,14 @@ public class CollaborationTemporaryPublicationGatewayAdapter
         }
         var issued = reviewService.issueCollabHandoff(userId, projectId);
         return new ReviewHandoffResponse(issued.handoffToken(), issued.expiresInSeconds());
+    }
+
+    @Override
+    public DeleteTemporaryPublicationResult delete(
+        long userId,
+        long projectId,
+        String publicationId
+    ) {
+        return orchestrator.delete(userId, projectId, publicationId);
     }
 }

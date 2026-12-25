@@ -85,6 +85,18 @@ public interface TemporaryModelPublicationStore {
         String artifactCode
     );
 
+    default boolean hasOtherActiveCosReference(
+        long projectId,
+        String artifactSetDigest,
+        long excludePublicationId
+    ) {
+        return false;
+    }
+
+    default boolean deleteById(long id, long projectId, long expectedRowVersion) {
+        return false;
+    }
+
     enum PublicationStage {
         QUEUED,
         CONVERTING,

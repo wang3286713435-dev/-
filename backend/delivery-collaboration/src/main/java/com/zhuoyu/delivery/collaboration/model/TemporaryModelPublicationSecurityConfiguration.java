@@ -29,7 +29,8 @@ public class TemporaryModelPublicationSecurityConfiguration {
         return new OrRequestMatcher(
             new AntPathRequestMatcher(BASE, "GET"),
             new AntPathRequestMatcher(BASE, "POST"),
-            new AntPathRequestMatcher(BASE + "/*", "POST")
+            new AntPathRequestMatcher(BASE + "/*", "POST"),
+            new AntPathRequestMatcher(BASE + "/*", "DELETE")
         );
     }
 

@@ -4,6 +4,7 @@ import {
   appendViewerHandoffToken,
   cosRetentionLabel,
   qrDownloadFileName,
+  resolveLightweightEngineStatus,
   resolveSafePublicViewerUrl,
   rewritePreviewUrlForIntranet,
   temporaryPublicationStageLabel
@@ -81,4 +82,48 @@ test('appendViewerHandoffToken and parsePublicPreviewLaunch preserve shareToken 
   assert.deepEqual(plain, {
     shareToken: 'CTcd-QNzYgPQF5LgJHk5GuGIyfMEAoCrwHyn9Kzx4ao'
   });
+});
+
+test('resolveLightweightEngineStatus maps worker & queue states into idle/running/error dots', () => {
+  const idle = resolveLightweightEngineStatus({
+    workerAvailable: true,
+    workerStatusMessage: '本机轻量化引擎运行中（内网高速转换 → 自动上传 COS 外网访问）',
+    inProgressItems: []
+  });
+  assert.equal(idle.kind, 'idle');
+  assert.equal(idle.label, '休眠');
+
+  const running = resolveLightweightEngineStatus({
+    workerAvailable: true,
+    workerStatusMessage: '本机轻量化引擎运行中',
+    inProgressItems: [{ stage: 'CONVERTING' } as never]
+  });
+  assert.equal(running.kind, 'running');
+  assert.equal(running.label, '轻量化运行中');
+  assert.match(running.detail, /1 个模型/);
+
+  const warming = resolveLightweightEngineStatus({
+    workerAvailable: true,
+    workerStatusMessage: '本机轻量化引擎预热中',
+    inProgressItems: []
+  });
+  assert.equal(warming.kind, 'running');
+  assert.equal(warming.label, '轻量化运行中');
+
+  const failedOnlyIdle = resolveLightweightEngineStatus({
+    workerAvailable: true,
+    workerStatusMessage: '本机轻量化引擎运行中',
+    inProgressItems: [{ stage: 'FAILED' } as never]
+  });
+  assert.equal(failedOnlyIdle.kind, 'idle');
+  assert.equal(failedOnlyIdle.label, '休眠');
+
+  const error = resolveLightweightEngineStatus({
+    workerAvailable: false,
+    workerStatusMessage: '本机轻量化引擎未就绪',
+    inProgressItems: []
+  });
+  assert.equal(error.kind, 'error');
+  assert.equal(error.label, '异常');
+  assert.match(error.detail, /未就绪/);
 });

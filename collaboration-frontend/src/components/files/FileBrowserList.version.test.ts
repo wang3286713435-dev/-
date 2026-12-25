@@ -7,6 +7,7 @@ import { compileScript, parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 import * as appleMotion from '../../lib/apple-motion';
 import * as resources from './file-browser-resource';
+import * as dragMove from './file-drag-move';
 import * as sizes from './file-list';
 import * as modelPreview from './file-model-preview-eligibility';
 
@@ -27,6 +28,7 @@ function loadList(): vue.Component {
     './FileManagerIcon.vue': { default: emptyComponent },
     './FileScanIndicator.vue': { default: emptyComponent },
     './file-browser-resource': resources,
+    './file-drag-move': dragMove,
     './file-list': sizes,
     './file-model-preview-eligibility': modelPreview,
     '@/api/file-classifications': { DISCIPLINE_TONE_MAP: {} },

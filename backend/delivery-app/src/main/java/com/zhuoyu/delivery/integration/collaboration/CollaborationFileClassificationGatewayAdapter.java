@@ -374,7 +374,11 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
                 existing.add(folderName);
                 jdbc.update("""
                     UPDATE data_nas_directory_records
-                    SET default_discipline = COALESCE(default_discipline, :code)
+                    SET default_discipline = COALESCE(default_discipline, :code),
+                        directory_mode = CASE
+                            WHEN directory_mode = 'OBJECT_PRIMARY' THEN 'LOGICAL_OBJECT'
+                            ELSE directory_mode
+                        END
                     WHERE project_id = :projectId
                       AND relative_path_hash = SHA2(:relativePath, 256)
                       AND deleted = 0
@@ -391,7 +395,7 @@ public class CollaborationFileClassificationGatewayAdapter implements Collaborat
                         created_by, updated_by
                     ) VALUES (
                         :projectId, :parentId, :relativePath, :displayName, :defaultDiscipline,
-                        :parentPath, :sortOrder, 'OBJECT_PRIMARY', 0, 'ACTIVE',
+                        :parentPath, :sortOrder, 'LOGICAL_OBJECT', 0, 'ACTIVE',
                         :userId, :userId
                     )
                     """, new MapSqlParameterSource()

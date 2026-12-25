@@ -87,6 +87,7 @@
     @upload-files="enqueuePickedFiles"
     @drop-files="enqueueDroppedFiles"
     @drop-rejected="rejectUpload"
+    @move-dropped-files="handleMoveDroppedFiles"
     @open-trash="commands.openTrash"
     @manage="commands.openCommand"
     @page="browser.changePage"
@@ -197,7 +198,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { UnifiedFileFileTask } from '@zhuoyu/platform-contracts';
+import type { UnifiedFileFileTask, UnifiedFileResourceAccess } from '@zhuoyu/platform-contracts';
 
 import { friendlyCollaborationError } from '@/api/collaboration';
 import {
@@ -486,6 +487,26 @@ async function createPresetDirectories(): Promise<void> {
         : '标准专业目录已存在，无需重复创建。'
     );
     await browser.controller.refreshAll();
+  } catch (error) {
+    browser.browserError.value = friendlyCollaborationError(error);
+  }
+}
+
+async function handleMoveDroppedFiles(payload: {
+  files: FileBrowserFile[];
+  targetDirectoryId: string | null;
+  targetDirectoryName: string;
+  targetAccess?: UnifiedFileResourceAccess;
+}): Promise<void> {
+  try {
+    const moved = await commands.moveFilesDirect(payload);
+    if (!moved) return;
+    const targetLabel = payload.targetDirectoryName || '目标目录';
+    showClassificationNotice(
+      moved.movedCount === 1
+        ? `已将「${moved.firstFileName}」移入「${targetLabel}」。`
+        : `已将 ${moved.movedCount} 个文件移入「${targetLabel}」。`
+    );
   } catch (error) {
     browser.browserError.value = friendlyCollaborationError(error);
   }

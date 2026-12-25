@@ -331,6 +331,23 @@ public class LogicalDirectoryRepository {
         return matches.getFirst();
     }
 
+    /**
+     * Repairs legacy preset-discipline directories erroneously inserted with
+     * {@code directory_mode = 'OBJECT_PRIMARY'} instead of {@code 'LOGICAL_OBJECT'}.
+     */
+    public int repairLegacyObjectPrimaryDirectories(Long projectId) {
+        if (projectId == null || projectId <= 0) {
+            return 0;
+        }
+        return jdbcTemplate.update("""
+            UPDATE data_nas_directory_records
+            SET directory_mode = 'LOGICAL_OBJECT'
+            WHERE project_id = :projectId
+              AND directory_mode = 'OBJECT_PRIMARY'
+              AND deleted = 0
+            """, new MapSqlParameterSource("projectId", projectId));
+    }
+
     public String uploadDirectoryHandle(Long projectId, Long directoryId) {
         List<UploadDirectoryHandleRow> rows = jdbcTemplate.query("""
             SELECT workspace.namespace_key, workspace.storage_mode,

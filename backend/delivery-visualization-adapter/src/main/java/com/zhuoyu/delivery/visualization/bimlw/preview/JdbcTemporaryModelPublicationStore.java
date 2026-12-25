@@ -406,6 +406,46 @@ public class JdbcTemporaryModelPublicationStore implements TemporaryModelPublica
         }
     }
 
+    @Override
+    public boolean hasOtherActiveCosReference(
+        long projectId,
+        String artifactSetDigest,
+        long excludePublicationId
+    ) {
+        if (artifactSetDigest == null || artifactSetDigest.isBlank()) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(1)
+            FROM visualization_temp_model_publications
+            WHERE project_id = :projectId
+              AND artifact_set_digest = :digest
+              AND id <> :excludeId
+              AND cos_uploaded_at IS NOT NULL
+              AND cos_cleaned_at IS NULL
+              AND cos_manifest_json IS NOT NULL
+              AND stage IN ('PUBLISHED', 'VERIFYING_VIEWER', 'UPLOADING_COS', 'EXPIRED')
+            """, new MapSqlParameterSource()
+            .addValue("projectId", projectId)
+            .addValue("digest", artifactSetDigest)
+            .addValue("excludeId", excludePublicationId), Integer.class);
+        return count != null && count > 0;
+    }
+
+    @Override
+    public boolean deleteById(long id, long projectId, long expectedRowVersion) {
+        int deleted = jdbc.update("""
+            DELETE FROM visualization_temp_model_publications
+            WHERE id = :id
+              AND project_id = :projectId
+              AND row_version = :rowVersion
+            """, new MapSqlParameterSource()
+            .addValue("id", id)
+            .addValue("projectId", projectId)
+            .addValue("rowVersion", expectedRowVersion));
+        return deleted == 1;
+    }
+
     private Optional<PublicationRecord> findById(long id) {
         return jdbc.query("SELECT " + COLUMNS + """
             FROM visualization_temp_model_publications

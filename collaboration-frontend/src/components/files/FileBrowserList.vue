@@ -25,11 +25,19 @@
           'has-selection': selectionMode,
           'is-batch-selected': isBatchSelected(directory),
           'is-selected': activeResourceKey === resourceKey(directory)
-            || selectedKey === `directory:${directory.access.identity.directoryId}`
+            || selectedKey === `directory:${directory.access.identity.directoryId}`,
+          'is-drop-target': Boolean(
+            dropTargetDirectoryId
+            && directory.access.identity.directoryId === dropTargetDirectoryId
+          )
         }"
         @click="highlightResource(directory, $event)"
         @dblclick="activateResource(directory)"
         @contextmenu.prevent="openContextMenu(directory, $event)"
+        @dragenter="onDirectoryDragEnter(directory, $event)"
+        @dragover="onDirectoryDragOver(directory, $event)"
+        @dragleave="onDirectoryDragLeave(directory, $event)"
+        @drop="onDirectoryDrop(directory, $event)"
       >
         <label v-if="selectionMode" class="file-browser-select" @click.stop>
           <span class="sr-only">选择目录 {{ directory.name }}</span>
@@ -87,6 +95,7 @@
         v-for="file in files"
         :key="file.access.identity.fileId ?? file.name"
         :data-file-id="file.access.identity.fileId ?? undefined"
+        :draggable="canDragFileForMove(file)"
         class="file-browser-row"
         :class="{
           'has-selection': selectionMode,
@@ -94,11 +103,18 @@
           'is-selected': activeResourceKey === resourceKey(file)
             || selectedKey === `file:${file.access.identity.fileId}`,
           'is-conflict-highlighted': Boolean(highlightedFileId && file.access.identity.fileId === highlightedFileId),
+          'is-draggable': canDragFileForMove(file),
+          'is-dragging': Boolean(
+            file.access.identity.fileId
+            && draggingFileIds?.includes(file.access.identity.fileId)
+          ),
           'is-unavailable': fileBrowserAvailability(file) === 'UNAVAILABLE'
         }"
         @click="highlightResource(file, $event)"
         @dblclick="activateResource(file)"
         @contextmenu.prevent="openContextMenu(file, $event)"
+        @dragstart="onFileDragStart(file, $event)"
+        @dragend="onFileDragEnd"
       >
         <label v-if="selectionMode" class="file-browser-select" @click.stop>
           <span class="sr-only">选择文件 {{ file.name }}</span>
@@ -198,13 +214,19 @@
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { FileAction } from '@zhuoyu/platform-contracts';
+import type { FileAction, UnifiedFileResourceAccess } from '@zhuoyu/platform-contracts';
 import { animateStaggerReveal } from '@/lib/apple-motion';
 
 import { DISCIPLINE_TONE_MAP } from '@/api/file-classifications';
 import FileContextMenu, { type FileContextMenuItem } from './FileContextMenu.vue';
 import FileManagerIcon from './FileManagerIcon.vue';
 import FileScanIndicator from './FileScanIndicator.vue';
+import {
+  INTERNAL_FILE_MOVE_MIME,
+  canDragFileForMove,
+  isInternalFileMoveDrag,
+  resolveDraggedFiles
+} from './file-drag-move';
 import {
   fileBrowserActions,
   fileBrowserAvailability,
@@ -232,6 +254,7 @@ const props = defineProps<{
   temporaryLightweightEnabled?: boolean;
   temporaryModelVersionEnabled?: boolean;
   highlightedFileId?: string | null;
+  draggingFileIds?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -248,6 +271,13 @@ const emit = defineEmits<{
     resource: FileBrowserDirectory | FileBrowserFile,
     extendRange: boolean
   ];
+  fileDragStart: [files: FileBrowserFile[]];
+  fileDragEnd: [];
+  dropMoveFiles: [payload: {
+    targetDirectoryId: string;
+    targetDirectoryName: string;
+    targetAccess: UnifiedFileResourceAccess;
+  }];
 }>();
 
 type BrowserResource = FileBrowserDirectory | FileBrowserFile;
@@ -263,8 +293,84 @@ interface FileContextMenuState {
 const listItemsRef = ref<HTMLElement | null>(null);
 const activeResourceKey = ref<string | null>(null);
 const contextMenu = ref<FileContextMenuState | null>(null);
+const dropTargetDirectoryId = ref<string | null>(null);
 let contextMenuOpener: HTMLElement | null = null;
 let stopListMotion: (() => void) | null = null;
+
+function onFileDragStart(file: FileBrowserFile, event: DragEvent): void {
+  const dragged = resolveDraggedFiles(file, props.files, props.selectionMode, props.selectedKeys);
+  if (!dragged.length) {
+    event.preventDefault();
+    return;
+  }
+  const ids = dragged
+    .map((item) => item.access.identity.fileId)
+    .filter((id): id is string => Boolean(id));
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData(INTERNAL_FILE_MOVE_MIME, JSON.stringify(ids));
+    event.dataTransfer.setData(
+      'text/plain',
+      dragged.length > 1 ? `${dragged.length} 个文件` : file.name
+    );
+  }
+  closeContextMenu(false);
+  emit('fileDragStart', dragged);
+}
+
+function onFileDragEnd(): void {
+  dropTargetDirectoryId.value = null;
+  emit('fileDragEnd');
+}
+
+function onDirectoryDragEnter(directory: FileBrowserDirectory, event: DragEvent): void {
+  const directoryId = directory.access.identity.directoryId;
+  if (!directoryId || !isInternalFileMoveDrag(event.dataTransfer, props.draggingFileIds?.length ?? 0)) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  dropTargetDirectoryId.value = directoryId;
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function onDirectoryDragOver(directory: FileBrowserDirectory, event: DragEvent): void {
+  const directoryId = directory.access.identity.directoryId;
+  if (!directoryId || !isInternalFileMoveDrag(event.dataTransfer, props.draggingFileIds?.length ?? 0)) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (dropTargetDirectoryId.value !== directoryId) {
+    dropTargetDirectoryId.value = directoryId;
+  }
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function onDirectoryDragLeave(directory: FileBrowserDirectory, event: DragEvent): void {
+  const directoryId = directory.access.identity.directoryId;
+  if (!directoryId || dropTargetDirectoryId.value !== directoryId) return;
+  const target = event.currentTarget;
+  if (target instanceof HTMLElement && event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) {
+    return;
+  }
+  dropTargetDirectoryId.value = null;
+}
+
+function onDirectoryDrop(directory: FileBrowserDirectory, event: DragEvent): void {
+  const directoryId = directory.access.identity.directoryId;
+  if (!directoryId || !isInternalFileMoveDrag(event.dataTransfer, props.draggingFileIds?.length ?? 0)) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  dropTargetDirectoryId.value = null;
+  emit('dropMoveFiles', {
+    targetDirectoryId: directoryId,
+    targetDirectoryName: directory.name,
+    targetAccess: directory.access
+  });
+}
 
 function revealRows(): void {
   stopListMotion?.();
@@ -699,6 +805,21 @@ function searchMatchLabel(file: FileBrowserFile): string {
 .file-browser-row.is-unavailable {
   background: #f7f8fa;
   color: var(--zy-muted);
+}
+
+.file-browser-row.is-draggable {
+  cursor: grab;
+}
+
+.file-browser-row.is-dragging {
+  cursor: grabbing;
+  opacity: 0.45;
+}
+
+.file-browser-row--directory.is-drop-target {
+  background: rgba(0, 113, 227, 0.12) !important;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px var(--zy-blue);
 }
 
 .file-browser-select {

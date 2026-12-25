@@ -123,6 +123,7 @@ export class FileBrowserController {
       if (!this.requestGate.isCurrent(request)) return;
       this.page = page;
       this.directoryAccess.set(page.location.directoryId, page.currentDirectoryAccess);
+      this.rememberDirectoryEntries(page.directories);
       this.syncCurrentHistoryLocation(page);
       accepted = page;
     } catch (error) {

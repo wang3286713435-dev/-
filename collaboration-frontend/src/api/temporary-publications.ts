@@ -183,7 +183,33 @@ const ReviewHandoffResponseSchema = z.object({
   expiresInSeconds: z.number().int().positive()
 });
 
+const DeleteTemporaryPublicationResultSchema = z.object({
+  publicationId: z.string().min(1).max(128),
+  shareRevoked: z.boolean(),
+  cosCleaned: z.boolean(),
+  message: z.string().max(512)
+});
+
 export type ReviewHandoffResponse = z.infer<typeof ReviewHandoffResponseSchema>;
+export type DeleteTemporaryPublicationResult = z.infer<typeof DeleteTemporaryPublicationResultSchema>;
+
+export async function deleteTemporaryPublication(
+  projectId: number,
+  publicationId: string,
+  fetcher: typeof fetch = globalThis.fetch
+): Promise<DeleteTemporaryPublicationResult> {
+  const id = requireProjectId(projectId);
+  const raw = await collaborationRequest<unknown>(
+    `/api/collaboration/projects/${encodeURIComponent(id)}/temporary-publications/${encodeURIComponent(publicationId)}`,
+    { method: 'DELETE' },
+    fetcher
+  );
+  const parsed = DeleteTemporaryPublicationResultSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.publicationId !== publicationId) {
+    throw new ApiError('TEMP_PUBLICATION_RESPONSE_INVALID', '删除轻量化链接响应无效');
+  }
+  return parsed.data;
+}
 
 export async function issueTemporaryPublicationReviewHandoff(
   projectId: number,

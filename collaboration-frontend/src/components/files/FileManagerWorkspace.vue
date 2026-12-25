@@ -21,9 +21,12 @@
         :active-directory-id="query.directoryId"
         :expanded-directory-ids="expandedDirectoryIds"
         :loading-directory-ids="loadingDirectoryIds"
+        :dragging-file-count="draggingFiles.length"
+        :is-searching="Boolean(query.keyword)"
         @expand="emit('expandDirectory', $event)"
         @open="emit('openTreeDirectory', $event)"
         @open-root="emit('openRoot')"
+        @drop-move-to-directory="handleTreeDropMove"
       />
 
       <div
@@ -150,6 +153,7 @@
             :temporary-lightweight-enabled="temporaryLightweightEnabled"
             :temporary-model-version-enabled="temporaryModelVersionEnabled"
             :highlighted-file-id="highlightedFileId"
+            :dragging-file-ids="draggingFileIds"
             @open-directory="emit('openPageDirectory', $event)"
             @select-file="emit('selectFile', $event)"
             @preview="emit('preview', $event)"
@@ -160,6 +164,9 @@
             @download="emit('download', $event)"
             @manage="(resource, action) => emit('manage', resource, action)"
             @toggle-selection="(resource, extendRange) => emit('toggleResourceSelection', resource, extendRange)"
+            @file-drag-start="handleFileDragStart"
+            @file-drag-end="handleFileDragEnd"
+            @drop-move-files="handleListDropMove"
           />
         </div>
 
@@ -216,9 +223,12 @@
         :active-directory-id="query.directoryId"
         :expanded-directory-ids="expandedDirectoryIds"
         :loading-directory-ids="loadingDirectoryIds"
+        :dragging-file-count="draggingFiles.length"
+        :is-searching="Boolean(query.keyword)"
         @expand="emit('expandDirectory', $event)"
         @open="emit('openTreeDirectory', $event)"
         @open-root="emit('openRoot')"
+        @drop-move-to-directory="handleTreeDropMove"
       />
     </FileManagerDrawer>
 
@@ -279,7 +289,8 @@ import { animatePopoverEnter, animateSideSheetEnter } from '@/lib/apple-motion';
 import type {
   FileAction,
   UnifiedFileFileVersion,
-  UnifiedFileFileVersionPage
+  UnifiedFileFileVersionPage,
+  UnifiedFileResourceAccess
 } from '@zhuoyu/platform-contracts';
 
 import FileBreadcrumbs from './FileBreadcrumbs.vue';
@@ -418,6 +429,50 @@ function dropWorkspaceFiles(event: DragEvent): void {
 }
 
 const DIRECTORY_WIDTH_STORAGE_KEY = 'zhuoyu.collab.fileManager.directoryWidth';
+const draggingFiles = ref<FileBrowserFile[]>([]);
+const draggingFileIds = computed(() =>
+  draggingFiles.value
+    .map((file) => file.access.identity.fileId)
+    .filter((id): id is string => Boolean(id))
+);
+
+function handleFileDragStart(files: FileBrowserFile[]): void {
+  draggingFiles.value = files;
+}
+
+function handleFileDragEnd(): void {
+  draggingFiles.value = [];
+}
+
+function handleListDropMove(payload: {
+  targetDirectoryId: string;
+  targetDirectoryName: string;
+  targetAccess: UnifiedFileResourceAccess;
+}): void {
+  const files = draggingFiles.value;
+  draggingFiles.value = [];
+  if (!files.length) return;
+  emit('moveDroppedFiles', {
+    files,
+    targetDirectoryId: payload.targetDirectoryId,
+    targetDirectoryName: payload.targetDirectoryName,
+    targetAccess: payload.targetAccess
+  });
+}
+
+function handleTreeDropMove(payload: {
+  targetDirectoryId: string | null;
+  targetDirectoryName: string;
+}): void {
+  const files = draggingFiles.value;
+  draggingFiles.value = [];
+  if (!files.length) return;
+  emit('moveDroppedFiles', {
+    files,
+    targetDirectoryId: payload.targetDirectoryId,
+    targetDirectoryName: payload.targetDirectoryName
+  });
+}
 const layoutRef = ref<HTMLElement | null>(null);
 const detailPaneRef = ref<HTMLElement | null>(null);
 const dropTargetRef = ref<HTMLElement | null>(null);
@@ -570,6 +625,12 @@ const emit = defineEmits<{
   uploadFiles: [files: File[]];
   dropFiles: [files: File[]];
   dropRejected: [message: string];
+  moveDroppedFiles: [payload: {
+    files: FileBrowserFile[];
+    targetDirectoryId: string | null;
+    targetDirectoryName: string;
+    targetAccess?: UnifiedFileResourceAccess;
+  }];
   openTrash: [];
   closeDirectoryDrawer: [];
   closeDetail: [];
