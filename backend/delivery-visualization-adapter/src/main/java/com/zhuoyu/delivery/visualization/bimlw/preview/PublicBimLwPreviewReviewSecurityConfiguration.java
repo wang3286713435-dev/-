@@ -23,6 +23,8 @@ public class PublicBimLwPreviewReviewSecurityConfiguration {
     RequestMatcher publicBimLwPreviewReviewSecurityMatcher() {
         return new OrRequestMatcher(
             new AntPathRequestMatcher(BASE + "/manifest", "GET"),
+            new AntPathRequestMatcher(BASE + "/overlay/**", "GET"),
+            new AntPathRequestMatcher(BASE + "/overlay/**", "PATCH"),
             new AntPathRequestMatcher(BASE + "/review/**", "GET"),
             new AntPathRequestMatcher(BASE + "/review/**", "POST"),
             new AntPathRequestMatcher(BASE + "/review/**", "DELETE")

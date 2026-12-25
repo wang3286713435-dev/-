@@ -113,6 +113,9 @@ export interface ViewerState {
 }
 export type ViewerCommand = (
   | { type: 'model.visibility'; modelKey:string; visible:boolean }
+  | { type: 'alignment.set'; modelKey:string; transform:Readonly<{dx:number;dy:number;dz:number;yawDeg:number;pivot?:readonly [number,number,number];method?:string}> }
+  | { type: 'alignment.reset'; modelKey:string }
+  | { type: 'alignment.mode'; active:boolean; modelKey?:string }
   | { type: 'tool.activate'; kind: ComponentToolKind }
   | { type: 'tool.close'; id: string }
   | { type: 'section.add'; kind: 'x' | 'y' | 'z' | 'box' | 'line' }
@@ -181,6 +184,10 @@ export function mountViewer(options?: {
   accessValidity?: ViewerAccessValidity;
   /** Host owns the real project session; external shares do not grant team writes. */
   review?: Readonly<{projectId:string;store:ReviewStore;account?:ViewerReviewAccountHost}>;
+  /** Optional persistence hook for Manual Alignment Studio changes. */
+  onSaveAlignment?: (input: Readonly<{ modelKey: string; transform: Readonly<{ dx: number; dy: number; dz: number; yawDeg: number; pivot: readonly [number, number, number]; method: string }> }>) => Promise<void>;
+  /** Optional login trigger when saving alignment requires authentication. */
+  onAlignmentLoginRequired?: () => void;
   /** Host aborts on revision replacement, route exit or permission revocation. */
   signal?: AbortSignal;
 }): ViewerHandle;

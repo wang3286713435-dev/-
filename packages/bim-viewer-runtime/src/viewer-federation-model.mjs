@@ -206,6 +206,7 @@ export async function createFederatedModel({members,modelId='viewer-federation',
    baseModel.object.visible=entry.enabled;next.object.visible=entry.enabled;epoch++;bindEntry(entry);viewUpdated.trigger({modelId,modelKey:key,rebound:true});
   },
   setMemberVisible(key,value){assertLive();const entry=entries.get(key);if(!entry||typeof value!=='boolean')throw new TypeError('Known member and boolean visibility required');entry.enabled=value;epoch++;entry.baseModel.object.visible=value;entry.renderModel.object.visible=value;viewUpdated.trigger({modelId,modelKey:key});},
+  refreshBounds(){assertLive();object.updateWorldMatrix(true,true);originalBounds.makeEmpty();for(const entry of entries.values())originalBounds.union(entry.baseModel.box);epoch++;viewUpdated.trigger({modelId,aligned:true});return originalBounds.clone();},
   dispose(){if(disposed)return;disposed=true;epoch++;for(const entry of entries.values())entry.cleanups.splice(0).forEach(fn=>fn());viewUpdated.clear();Object.values(tileEvents).forEach(value=>value.clear());object.removeFromParent();},
  });
  return facade;

@@ -14,10 +14,15 @@
   <FileManagerWorkspace
     :workspace="workspace"
     :page="browser.controller.page"
+    :display-files="displayFiles"
+    :disciplines="disciplines"
+    :discipline-filter="disciplineFilter"
+    :classification-busy="classificationBusy"
+    :selected-ifc-count="selectedIfcFileIds.length"
     :query="browser.controller.query"
     :keyword-draft="browser.keywordDraft.value"
     :tree="browser.controller.tree"
-    :selected-file="detail.selectedFile.value"
+    :selected-file="decoratedSelectedFile"
     :thumbnail-src="detail.thumbnailSrc.value"
     :thumbnail-loading="detail.thumbnailLoading.value"
     :selected-key="detail.selectedKey.value"
@@ -30,7 +35,7 @@
     :can-forward="browser.controller.canForward"
     :loading="browser.controller.loading"
     :error-message="browser.browserError.value"
-    :status-message="highlightGuideMessage || detail.filePreviewStatus.value || detail.versionPreviewStatus.value || detail.downloadStatusMessage.value"
+    :status-message="classificationNotice || highlightGuideMessage || detail.filePreviewStatus.value || detail.versionPreviewStatus.value || detail.downloadStatusMessage.value"
     :directory-drawer-open="browser.directoryDrawerOpen.value"
     :detail-drawer-open="detail.detailDrawerOpen.value"
     :can-create-directory="browser.canCreateDirectory.value"
@@ -52,6 +57,7 @@
     :highlighted-file-id="highlightedFileId"
     @update:keyword-draft="browser.keywordDraft.value = $event"
     @update:file-kind="browser.fileKind.value = $event"
+    @update:discipline-filter="disciplineFilter = $event"
     @update:page-size="browser.run(() => browser.controller.setPageSize($event))"
     @search="browser.runSearch"
     @refresh="browser.run(() => browser.controller.loadPage())"
@@ -70,9 +76,14 @@
     @preview="detail.previewFile"
     @open-model-preview="openModelPreview"
     @start-temporary-lightweight="tempLightweight.openDialog"
+    @set-discipline="openSingleDisciplineDialog"
+    @update-classification="saveInlineClassification"
+    @batch-classify="openBatchDisciplineDialog"
+    @create-overlay="overlayDialogOpen = true"
     @update-version="promptUpdateFileVersion"
     @download="detail.downloadFile"
     @create-directory="commands.openCreateDirectory"
+    @create-preset-directories="createPresetDirectories"
     @upload-files="enqueuePickedFiles"
     @drop-files="enqueueDroppedFiles"
     @drop-rejected="rejectUpload"
@@ -153,6 +164,28 @@
     @close="tempLightweight.closeDialog"
     @confirm="tempLightweight.submit"
   />
+  <FileDisciplineDialog
+    v-if="disciplineDialog"
+    :title="disciplineDialog.mode === 'batch' ? '批量设置专业' : `设置专业：${disciplineDialog.fileName}`"
+    :target-count="disciplineDialog.fileIds.length"
+    :disciplines="disciplines"
+    :initial-discipline-code="disciplineDialog.initialDisciplineCode"
+    :initial-storey-label="disciplineDialog.initialStoreyLabel"
+    :allow-storey-toggle="disciplineDialog.mode === 'batch'"
+    :busy="classificationBusy"
+    :error-message="disciplineDialogError"
+    @close="disciplineDialog = null"
+    @submit="submitDisciplineDialog"
+  />
+  <OverlayCreateDialog
+    v-if="overlayDialogOpen"
+    :project-id="workspace.projectId"
+    :workspace="workspace"
+    :is-temporary="Boolean(tempLightweight.grantFor(workspace))"
+    :preselected-file-ids="selectedIfcFileIds"
+    @close="overlayDialogOpen = false"
+    @created="onOverlayCreated"
+  />
   <input
     ref="quickVersionInputRef"
     type="file"
@@ -165,12 +198,25 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { UnifiedFileFileTask } from '@zhuoyu/platform-contracts';
 
+import { friendlyCollaborationError } from '@/api/collaboration';
+import {
+  batchUpdateFileClassification,
+  createPresetDisciplineDirectories,
+  readFileClassifications,
+  readProjectDisciplines,
+  updateFileClassification,
+  type DisciplineOption,
+  type FileClassificationItem
+} from '@/api/file-classifications';
+import type { OverlayDetail } from '@/api/project-overlays';
 import { createUnifiedFileCommandPort } from '@/api/unified-file-command-port';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import type { FileBrowserFile } from '@/types/file-manager';
+import OverlayCreateDialog from '@/components/models/OverlayCreateDialog.vue';
 import FileBatchCommandDialog from './FileBatchCommandDialog.vue';
 import FileBatchResultDialog from './FileBatchResultDialog.vue';
 import FileCommandDialog from './FileCommandDialog.vue';
+import FileDisciplineDialog from './FileDisciplineDialog.vue';
 import FileManagerWorkspace from './FileManagerWorkspace.vue';
 import FileTrashDrawer from './FileTrashDrawer.vue';
 import TemporaryModelLightweightDialog from './TemporaryModelLightweightDialog.vue';
@@ -242,6 +288,222 @@ const temporaryModelVersionEnabled = computed(() =>
   Boolean(tempLightweight.grantFor(props.workspace))
 );
 
+// --- File discipline classification & multi-select overlay ---
+const disciplines = ref<DisciplineOption[]>([]);
+const disciplineFilter = ref('');
+const classificationMap = ref<Record<string, FileClassificationItem>>({});
+const classificationBusy = ref(false);
+const classificationNotice = ref<string | null>(null);
+const disciplineDialog = ref<{
+  mode: 'single' | 'batch';
+  fileIds: string[];
+  fileName: string;
+  initialDisciplineCode: string | null;
+  initialStoreyLabel: string | null;
+} | null>(null);
+const disciplineDialogError = ref<string | null>(null);
+const overlayDialogOpen = ref(false);
+let classificationLoadGen = 0;
+
+function decorateFile(file: FileBrowserFile): FileBrowserFile {
+  const fid = file.access.identity.fileId;
+  const info = fid ? classificationMap.value[fid] : undefined;
+  if (!info) return file;
+  return {
+    ...file,
+    disciplineCode: info.disciplineCode ?? file.disciplineCode ?? null,
+    disciplineName: info.disciplineName ?? file.disciplineName ?? null,
+    storeyLabel: info.storeyLabel ?? file.storeyLabel ?? null
+  };
+}
+
+const decoratedFiles = computed<FileBrowserFile[]>(() =>
+  browser.controller.page.files.map(decorateFile)
+);
+
+const displayFiles = computed<FileBrowserFile[]>(() => {
+  const filter = disciplineFilter.value;
+  if (!filter) return decoratedFiles.value;
+  if (filter === '__UNCLASSIFIED__') {
+    return decoratedFiles.value.filter((f) => !f.disciplineCode);
+  }
+  return decoratedFiles.value.filter((f) => f.disciplineCode === filter);
+});
+
+const decoratedSelectedFile = computed<FileBrowserFile | null>(() =>
+  detail.selectedFile.value ? decorateFile(detail.selectedFile.value) : null
+);
+
+const selectedIfcFileIds = computed<string[]>(() => {
+  const keySet = new Set(commands.selectedKeys.value);
+  return decoratedFiles.value
+    .filter((f) => {
+      const fid = f.access.identity.fileId;
+      return fid && keySet.has(`file:${fid}`) && /\.ifc$/i.test(f.name);
+    })
+    .map((f) => f.access.identity.fileId!)
+    .slice(0, 12);
+});
+
+async function loadDisciplines(workspace: ActiveCollaborationWorkspace): Promise<void> {
+  try {
+    const list = await readProjectDisciplines(workspace);
+    if (active && props.workspace.projectId === workspace.projectId) {
+      disciplines.value = list;
+    }
+  } catch {
+    if (active) disciplines.value = [];
+  }
+}
+
+async function hydrateClassifications(workspace: ActiveCollaborationWorkspace, files: FileBrowserFile[]): Promise<void> {
+  const fileIds = files.map((f) => f.access.identity.fileId).filter((id): id is string => Boolean(id));
+  if (!fileIds.length) return;
+  const gen = ++classificationLoadGen;
+  try {
+    const snapshot = await readFileClassifications(workspace, fileIds);
+    if (!active || gen !== classificationLoadGen || props.workspace.projectId !== workspace.projectId) return;
+    const next = { ...classificationMap.value };
+    for (const [fid, item] of snapshot.files.entries()) {
+      next[fid] = item;
+    }
+    classificationMap.value = next;
+  } catch {
+    // Non-fatal metadata enrichment.
+  }
+}
+
+function showClassificationNotice(message: string): void {
+  classificationNotice.value = message;
+  window.setTimeout(() => {
+    if (classificationNotice.value === message) classificationNotice.value = null;
+  }, 4500);
+}
+
+function openSingleDisciplineDialog(file: FileBrowserFile): void {
+  const fid = file.access.identity.fileId;
+  if (!fid) return;
+  const current = decorateFile(file);
+  disciplineDialogError.value = null;
+  disciplineDialog.value = {
+    mode: 'single',
+    fileIds: [fid],
+    fileName: file.name,
+    initialDisciplineCode: current.disciplineCode ?? null,
+    initialStoreyLabel: current.storeyLabel ?? null
+  };
+}
+
+function openBatchDisciplineDialog(): void {
+  const keySet = new Set(commands.selectedKeys.value);
+  const fileIds = browser.controller.page.files
+    .map((f) => f.access.identity.fileId)
+    .filter((fid): fid is string => Boolean(fid && keySet.has(`file:${fid}`)));
+  if (!fileIds.length) return;
+  disciplineDialogError.value = null;
+  disciplineDialog.value = {
+    mode: 'batch',
+    fileIds,
+    fileName: '',
+    initialDisciplineCode: null,
+    initialStoreyLabel: null
+  };
+}
+
+async function saveInlineClassification(
+  file: FileBrowserFile,
+  payload: { disciplineCode: string | null; storeyLabel: string | null }
+): Promise<void> {
+  const fid = file.access.identity.fileId;
+  if (!fid || classificationBusy.value) return;
+  classificationBusy.value = true;
+  try {
+    const updated = await updateFileClassification(props.workspace, fid, payload);
+    classificationMap.value = { ...classificationMap.value, [fid]: updated };
+    showClassificationNotice(`已更新「${file.name}」的专业分类。`);
+  } catch (error) {
+    browser.browserError.value = friendlyCollaborationError(error);
+  } finally {
+    classificationBusy.value = false;
+  }
+}
+
+async function submitDisciplineDialog(payload: {
+  disciplineCode: string | null;
+  storeyLabel: string | null;
+  updateStorey: boolean;
+}): Promise<void> {
+  const state = disciplineDialog.value;
+  if (!state || classificationBusy.value) return;
+  classificationBusy.value = true;
+  disciplineDialogError.value = null;
+  try {
+    if (state.mode === 'single') {
+      const fid = state.fileIds[0]!;
+      const updated = await updateFileClassification(props.workspace, fid, {
+        disciplineCode: payload.disciplineCode,
+        storeyLabel: payload.storeyLabel
+      });
+      classificationMap.value = { ...classificationMap.value, [fid]: updated };
+      showClassificationNotice(`已更新「${state.fileName}」的专业分类。`);
+    } else {
+      const res = await batchUpdateFileClassification(props.workspace, {
+        fileIds: state.fileIds,
+        disciplineCode: payload.disciplineCode,
+        storeyLabel: payload.storeyLabel,
+        updateStorey: payload.updateStorey
+      });
+      const next = { ...classificationMap.value };
+      for (const fid of state.fileIds) {
+        next[fid] = {
+          fileId: fid,
+          disciplineCode: res.disciplineCode,
+          disciplineName: res.disciplineName,
+          storeyLabel: payload.updateStorey ? payload.storeyLabel : (next[fid]?.storeyLabel ?? null)
+        };
+      }
+      classificationMap.value = next;
+      showClassificationNotice(`已批量更新 ${res.updatedCount} 个文件的专业分类。`);
+    }
+    disciplineDialog.value = null;
+  } catch (error) {
+    disciplineDialogError.value = friendlyCollaborationError(error);
+  } finally {
+    classificationBusy.value = false;
+  }
+}
+
+async function createPresetDirectories(): Promise<void> {
+  try {
+    const res = await createPresetDisciplineDirectories(
+      props.workspace,
+      browser.controller.page.location.directoryId
+    );
+    showClassificationNotice(
+      res.createdDirectoryNames.length
+        ? `已创建 ${res.createdDirectoryNames.length} 个标准专业目录。`
+        : '标准专业目录已存在，无需重复创建。'
+    );
+    await browser.controller.refreshAll();
+  } catch (error) {
+    browser.browserError.value = friendlyCollaborationError(error);
+  }
+}
+
+function onOverlayCreated(detailOverlay: OverlayDetail): void {
+  overlayDialogOpen.value = false;
+  commands.clearBatchSelection();
+  showClassificationNotice(`已创建叠图「${detailOverlay.name}」，可前往「轻量化模型」查看或打开。`);
+}
+
+watch(
+  () => browser.controller.page.files,
+  (files) => {
+    void hydrateClassifications(props.workspace, files);
+  },
+  { immediate: true }
+);
+
 const commands = useFileCommandsAndTrash({
   getWorkspace: () => props.workspace,
   commandPort,
@@ -290,6 +552,16 @@ watch(
     uploadStatus.value = '';
     detail.resetForWorkspace();
     void tempLightweight.resetAndLoadForWorkspace(workspace);
+  },
+  { immediate: true, flush: 'sync' }
+);
+
+watch(
+  () => props.workspace.projectId,
+  () => {
+    classificationMap.value = {};
+    disciplineFilter.value = '';
+    void loadDisciplines(props.workspace);
   },
   { immediate: true, flush: 'sync' }
 );

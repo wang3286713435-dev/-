@@ -4,6 +4,7 @@ import {readInspectionArtifact} from './viewer-inspection-artifact.mjs';
 import {createViewerTreeSourceLoader} from './viewer-tree-source-loader.mjs';
 import {readSamplePropertySummary,applySampleSummary} from './viewer-sample-properties.mjs';
 import {buildingFrameTranslation} from './viewer-building-frame.mjs';
+import {applyMemberAlignmentToObject, createIdentityAlignmentTransform, normalizeAlignmentTransform} from './viewer-federation-alignment.mjs';
 import {validateEngineeringClassificationEvidence} from './viewer-engineering-classification.mjs';
 import {validateViewerIfcSystemMembership} from './viewer-ifc-system-membership.mjs';
 import {describeViewerLoadError, fetchViewerArtifact, viewerLoadFailure} from './viewer-load-recovery.mjs';
@@ -157,6 +158,15 @@ export async function loadFederationMember({member,fragments,camera,signal,model
    const offset=buildingFrameTranslation(member.sourceFrame,{sourceSha256:request.snapshotChecksum,fragmentSha256:request.fragmentSha256});
    rawModel.object.position.x+=offset[0];rawModel.object.position.y+=offset[1];rawModel.object.position.z+=offset[2];
   }
+  const basePlacement=Object.freeze({
+   position:Object.freeze(rawModel.object.position.toArray()),
+   quaternion:Object.freeze(rawModel.object.quaternion?.toArray?.()??[0,0,0,1]),
+  });
+  let appliedTransform=null;
+  if(member.alignmentTransform&&typeof member.alignmentTransform==='object'){
+   appliedTransform=normalizeAlignmentTransform(member.alignmentTransform,member.alignmentMode??'MANUAL');
+   applyMemberAlignmentToObject(rawModel.object,basePlacement,appliedTransform);
+  }
   rawModel.object.updateWorldMatrix(true,false);
   const [ids,coordinates,matrix]=await Promise.all([rawModel.getItemsIdsWithGeometry(),rawModel.getCoordinates(),rawModel.getCoordinationMatrix()]);
   signal?.throwIfAborted();
@@ -174,6 +184,8 @@ export async function loadFederationMember({member,fragments,camera,signal,model
    }
   }
   const result={...member,...data,model:rawModel,geometryIds,engineeringClassification,
+   basePlacement,
+   alignmentTransform:appliedTransform??createIdentityAlignmentTransform(member.alignmentMode??'AUTO_SHARED_COORDS'),
    ...(systemMembershipError?{systemMembershipError}:{}),
    coordinates:[...coordinates],coordinationMatrix:[...matrix.elements],placement:rawModel.object.position.toArray()};
   if(Array.isArray(geometryIds))loadedCoverage.set(result,{model:rawModel,object:rawModel.object,key:member.key,request:result.request,ids:geometryIds});
@@ -185,9 +197,10 @@ export async function loadFederationMember({member,fragments,camera,signal,model
  }
 }
 
-/** Automatic SDK coordination restores translations only. Refuse incompatible
- * rotation/projective frames rather than silently superimposing wrong geometry. */
-export function validateFederationCoordinates({members,baseCoordinates}){
+/** Automatic SDK coordination restores translations only. When allowManualAlignmentFallback
+ * is enabled (platform overlays), incompatible rotations or large offsets degrade safely to
+ * NEEDS_MANUAL_ALIGNMENT so users can still inspect and align models in the studio. */
+export function validateFederationCoordinates({members,baseCoordinates,allowManualAlignmentFallback=false}){
  const position=value=>{
   const values=Array.isArray(value)?value:ArrayBuffer.isView(value)?Array.from(value):null;
   if(!values||![3,9].includes(values.length)||!values.every(Number.isFinite))return null;
@@ -197,19 +210,40 @@ export function validateFederationCoordinates({members,baseCoordinates}){
  };
  const basePosition=position(baseCoordinates);
  if(!Array.isArray(members)||!members.length||!basePosition)throw new Error('叠图参考坐标无效');
+ const hasPlatformAlignment=allowManualAlignmentFallback||members.some(m=>typeof m.alignmentMode==='string');
  const first=members[0].coordinationMatrix,linear=[0,1,2,4,5,6,8,9,10];
+ let anyNeedsManual=false,anyManual=false;
+ const memberStates=[];
  for(const member of members){
   const m=member.coordinationMatrix,c=position(member.coordinates),p=member.placement;
-  if(!Array.isArray(m)||m.length!==16||!m.every(Number.isFinite)||Math.abs(m[15]-1)>1e-10||[3,7,11].some(i=>Math.abs(m[i])>1e-10)
-    ||linear.some(i=>Math.abs(m[i]-first[i])>1e-10)||!Array.isArray(c)||c.length!==3||!c.every(Number.isFinite)
-    ||!Array.isArray(p)||p.length!==3||!p.every(Number.isFinite))throw new Error('专业坐标旋转不一致，需要核对共享坐标后再叠合');
-  for(let axis=0;axis<3;axis++){
-   const extra=buildingFrameTranslation(member.sourceFrame),expected=basePosition[axis]-c[axis]+extra[axis],tol=Number.EPSILON*256*Math.max(1,Math.abs(expected),Math.abs(basePosition[axis]),Math.abs(c[axis]));
-   if(Math.abs(p[axis]-expected)>tol)throw new Error('专业共享坐标恢复不一致，已停止叠合');
+  const declaredMode=member.alignmentMode;
+  if(declaredMode==='NEEDS_MANUAL_ALIGNMENT')anyNeedsManual=true;
+  if(declaredMode==='MANUAL_ALIGNED')anyManual=true;
+  const rotationOk=Array.isArray(m)&&m.length===16&&m.every(Number.isFinite)&&Math.abs(m[15]-1)<=1e-10
+   &&![3,7,11].some(i=>Math.abs(m[i])>1e-10)&&!linear.some(i=>Math.abs(m[i]-first[i])>1e-10)
+   &&Array.isArray(c)&&c.length===3&&c.every(Number.isFinite)&&Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);
+  if(!rotationOk){
+   if(!hasPlatformAlignment)throw new Error('专业坐标旋转不一致，需要核对共享坐标后再叠合');
+   if(declaredMode!=='MANUAL_ALIGNED')anyNeedsManual=true;
+  }else if(!hasPlatformAlignment){
+   for(let axis=0;axis<3;axis++){
+    const extra=buildingFrameTranslation(member.sourceFrame),expected=basePosition[axis]-c[axis]+extra[axis],tol=Number.EPSILON*256*Math.max(1,Math.abs(expected),Math.abs(basePosition[axis]),Math.abs(c[axis]));
+    if(Math.abs(p[axis]-expected)>tol)throw new Error('专业共享坐标恢复不一致，已停止叠合');
+   }
   }
+  memberStates.push(Object.freeze({
+   key:member.key,
+   alignmentMode:declaredMode??(rotationOk?'AUTO_SHARED_COORDS':'NEEDS_MANUAL_ALIGNMENT'),
+   alignmentTransform:member.alignmentTransform??createIdentityAlignmentTransform(),
+   coordinates:Object.freeze([...member.coordinates]),
+   placement:Object.freeze([...member.placement]),
+   coordinationMatrix:Object.freeze([...member.coordinationMatrix]),
+   buildingFrameTranslation:Object.freeze(buildingFrameTranslation(member.sourceFrame)),
+  }));
  }
  const bound=members.every(m=>m.unitBinding?.status==='BOUND'),factors=new Set(members.filter(m=>m.unitBinding?.unit).map(m=>m.unitBinding.unit.metersPerUnit));
- if(factors.size>1)throw new Error('专业最终几何单位不同，需要转换坐标后再叠合');
- return Object.freeze({status:bound?'COORDINATED':'SOURCE_COORDINATES_UNCALIBRATED',baseCoordinates:Object.freeze(basePosition),baseCoordinateRecord:Object.freeze(Array.from(baseCoordinates)),
-  members:Object.freeze(members.map(member=>Object.freeze({key:member.key,coordinates:Object.freeze([...member.coordinates]),placement:Object.freeze([...member.placement]),coordinationMatrix:Object.freeze([...member.coordinationMatrix]),buildingFrameTranslation:Object.freeze(buildingFrameTranslation(member.sourceFrame))})))});
+ if(factors.size>1&&!hasPlatformAlignment)throw new Error('专业最终几何单位不同，需要转换坐标后再叠合');
+ const status=anyNeedsManual?'NEEDS_MANUAL_ALIGNMENT':anyManual?'MANUAL_ALIGNED':bound?'COORDINATED':'SOURCE_COORDINATES_UNCALIBRATED';
+ return Object.freeze({status,baseCoordinates:Object.freeze(basePosition),baseCoordinateRecord:Object.freeze(Array.from(baseCoordinates)),
+  members:Object.freeze(memberStates)});
 }

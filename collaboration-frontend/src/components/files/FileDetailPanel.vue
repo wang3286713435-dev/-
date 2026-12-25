@@ -59,9 +59,28 @@
           <dt>当前版本</dt>
           <dd>{{ file.versionLabel }}</dd>
         </div>
-        <div v-if="file.disciplineCode">
-          <dt>专业</dt>
-          <dd>{{ file.disciplineCode }}</dd>
+        <div>
+          <dt>所属专业 / 楼层</dt>
+          <dd v-if="disciplines?.length" class="file-detail-classification">
+            <select v-model="draftDiscipline" aria-label="选择专业">
+              <option value="">未分类</option>
+              <option v-for="d in disciplines" :key="d.code" :value="d.code">{{ d.name }}</option>
+            </select>
+            <input
+              v-model="draftStorey"
+              type="text"
+              maxlength="128"
+              placeholder="楼层标签（可选）"
+              aria-label="楼层标签"
+            />
+            <button
+              class="secondary-button file-detail-classification__save"
+              type="button"
+              :disabled="classificationBusy"
+              @click="saveClassification"
+            >{{ classificationBusy ? '保存中…' : '保存' }}</button>
+          </dd>
+          <dd v-else>{{ file.disciplineName || file.disciplineCode || '未分类' }}</dd>
         </div>
         <div v-if="file.locationLabel">
           <dt>所在目录</dt>
@@ -162,6 +181,8 @@
 </template>
 
 <script setup lang="ts">
+import { ref, watch } from 'vue';
+import type { DisciplineOption } from '@/api/file-classifications';
 import FileRelationsPanel from './FileRelationsPanel.vue';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
 import FileScanIndicator from './FileScanIndicator.vue';
@@ -196,7 +217,29 @@ const props = defineProps<{
   versionUploadProgress: number;
   versionErrorMessage: string | null;
   temporaryModelVersionEnabled?: boolean;
+  disciplines?: DisciplineOption[];
+  classificationBusy?: boolean;
 }>();
+
+const draftDiscipline = ref(props.file?.disciplineCode ?? '');
+const draftStorey = ref(props.file?.storeyLabel ?? '');
+
+watch(
+  () => [props.file?.access.identity.fileId, props.file?.disciplineCode, props.file?.storeyLabel] as const,
+  () => {
+    draftDiscipline.value = props.file?.disciplineCode ?? '';
+    draftStorey.value = props.file?.storeyLabel ?? '';
+  },
+  { immediate: true }
+);
+
+function saveClassification(): void {
+  if (!props.file || props.classificationBusy) return;
+  emit('updateClassification', props.file, {
+    disciplineCode: draftDiscipline.value.trim() || null,
+    storeyLabel: draftStorey.value.trim() || null
+  });
+}
 
 function isEditableVersionTarget(file: FileBrowserFile): boolean {
   const isModel = file.fileKind === 'MODEL'
@@ -216,6 +259,7 @@ const emit = defineEmits<{
   previewVersion: [version: UnifiedFileFileVersion];
   downloadVersion: [version: UnifiedFileFileVersion];
   switchVersion: [version: UnifiedFileFileVersion];
+  updateClassification: [file: FileBrowserFile, payload: { disciplineCode: string | null; storeyLabel: string | null }];
 }>();
 
 function availabilityLabel(file: FileBrowserFile): string {
@@ -418,6 +462,28 @@ function formatDate(value: string | null): string {
   font-size: 13px;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.file-detail-classification {
+  display: grid;
+  gap: 6px;
+}
+
+.file-detail-classification select,
+.file-detail-classification input {
+  background: #ffffff;
+  border: 1px solid var(--zy-line-strong);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12.5px;
+  min-height: 34px;
+  padding: 0 8px;
+}
+
+.file-detail-classification__save {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 12px;
 }
 
 .file-detail-actions {

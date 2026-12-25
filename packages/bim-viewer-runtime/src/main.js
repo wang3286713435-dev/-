@@ -97,6 +97,9 @@ import { createFederatedExplosionController } from './viewer-federation-explosio
 import { createInteractiveExplosionController } from './viewer-interactive-explosion.mjs';
 import { createFederatedComponentData, projectFederatedDetail } from './viewer-federation-data.mjs';
 import { createViewerFederationPanel } from './viewer-federation-panel.mjs';
+import { createViewerAlignmentStudio } from './viewer-alignment-studio.mjs';
+import { applyMemberAlignmentToObject, createIdentityAlignmentTransform, normalizeAlignmentTransform } from './viewer-federation-alignment.mjs';
+import './viewer-alignment-studio.css';
 import { createFederatedPropertiesRouter } from './viewer-federation-properties.mjs';
 import { createViewerSectionTools } from './viewer-section-tools.mjs';
 import { clearViewerOrbitInertia } from './viewer-orbit-inertia.mjs';
@@ -132,7 +135,7 @@ import {createViewerRoamWarmup} from './viewer-roam-warmup.mjs';
 import {createViewerRoamMinimap} from './viewer-roam-minimap.mjs';
 import './viewer-roam-minimap.css';
 
-export function mountViewer({ mode = 'session', title = '模型预览', workerPath = '/bim-viewer/fragments-worker.mjs', sampleSidecars, sampleFederation = false, sampleFederationSystemOverlay = false, sampleFetch, sampleAllowedActions, geometryUnit, accessValidity, review, enableLevelOrbit = true, employeeTreeDiagnostics = false, employeeSingleModelPropertiesDeadline = false, employeeFederatedPropertiesDeadline = false, signal } = {}) {
+export function mountViewer({ mode = 'session', title = '模型预览', workerPath = '/bim-viewer/fragments-worker.mjs', sampleSidecars, sampleFederation = false, sampleFederationSystemOverlay = false, sampleFetch, sampleAllowedActions, geometryUnit, accessValidity, review, onSaveAlignment, onAlignmentLoginRequired, enableLevelOrbit = true, employeeTreeDiagnostics = false, employeeSingleModelPropertiesDeadline = false, employeeFederatedPropertiesDeadline = false, signal } = {}) {
 signal?.throwIfAborted();
 if (mode !== 'session' && mode !== 'sample') throw new Error('Viewer 模式不受支持');
 const isSample = mode === 'sample';
@@ -342,6 +345,7 @@ const pickDurations = [];
 let activeViewerRequest = null;
 let federatedModel = null, federationPanel = null, federationAlignment = null, federatedProperties = null;
 let federationMembers = [], federationRetrying = false, federationWarningDismissed = false, federationWarningBanner = null;
+let alignmentStudio = null, alignmentBanner = null, alignmentBannerDismissed = false, alignmentContrastActive = false;
 const federationStates = new Map();
 const federationSystemRetries = new Set();
 let fragmentsWorkerUrl = null;
@@ -546,10 +550,14 @@ function federationModelStates() {
   if(!activeViewerRequest?.federation)return Object.freeze([]);
   const loaded=new Map(federatedModel?.getMembers().map(member=>[member.key,member])??[]);
   const partials=new Map(federationMembers.map(member=>[member.key,member.systemMembershipError]));
+  const loadedEntries=new Map(federationMembers.map(member=>[member.key,member]));
   return Object.freeze(activeViewerRequest.federation.members.map(member=>{
-    const state=federationStates.get(member.key)??{status:'loading'},raw=loaded.get(member.key);
+    const state=federationStates.get(member.key)??{status:'loading'},raw=loaded.get(member.key),entry=loadedEntries.get(member.key);
     return Object.freeze({key:member.key,name:member.name,discipline:member.discipline,fileName:member.fileName,
       revisionId:member.request.revisionId,status:state.status,visible:raw?.visible??true,geometryCount:raw?.geometryCount??0,
+      isReference:member.isReference===true,
+      alignmentMode:entry?.alignmentMode??member.alignmentMode??'AUTO_SHARED_COORDS',
+      alignmentTransform:entry?.alignmentTransform??member.alignmentTransform??createIdentityAlignmentTransform(),
       byteLength:member.request.fragmentSizeBytes??0,...(state.error?{error:state.error}:{}),...(state.progress?{progress:state.progress}:{}),
       ...(state.errorCode?{errorCode:state.errorCode}:{}),...(state.errorReason?{errorReason:state.errorReason}:{}),
       ...(state.status==='failed'?{canRetry:state.canRetry!==false}:{}),
@@ -2573,6 +2581,7 @@ async function selectAt(event, focus = false, validatedRoamTap = false) {
     selectionGuard.invalidate();
     return;
   }
+  if (alignmentStudio?.isPicking() && await alignmentStudio.handleCanvasClick(event)) return;
   if (reviewMeasurements && await reviewMeasurements.handleTap(event)) return;
   beginComponentAction();
   const startedAt = performance.now();
@@ -2709,10 +2718,197 @@ async function retryFailedFederationMembers() {
   syncFederationPartialWarning();
   return allSucceeded;
 }
+function ensureAlignmentStudio() {
+  if (alignmentStudio) return alignmentStudio;
+  alignmentStudio = createViewerAlignmentStudio({
+    container: wrap,
+    document,
+    getMembers: () => federationMembers.map(item => ({
+      key: item.key,
+      name: item.name,
+      discipline: item.discipline,
+      isReference: item.isReference === true || federationMembers[0] === item,
+    })),
+    getReferenceBounds: () => {
+      const ref = federationMembers.find(m => m.isReference === true) ?? federationMembers[0];
+      return ref?.model?.box ? ref.model.box.clone() : null;
+    },
+    getMemberBounds: (key) => {
+      const target = federationMembers.find(m => m.key === key);
+      return target?.model?.box ? target.model.box.clone() : null;
+    },
+    getMemberTransform: (key) => {
+      const target = federationMembers.find(m => m.key === key);
+      return target?.alignmentTransform ?? createIdentityAlignmentTransform();
+    },
+    getMemberBasePlacement: (key) => {
+      const target = federationMembers.find(m => m.key === key);
+      return target?.basePlacement ?? { position: [0, 0, 0], quaternion: [0, 0, 0, 1] };
+    },
+    applyTransform: (key, transform) => applyFederationMemberAlignment(key, transform),
+    setContrastMode: (active, targetKey) => applyAlignmentContrast(active, targetKey),
+    fitView: () => resetView(),
+    pickMemberPoint: (event, memberKey) => pickFederationMemberPoint(event, memberKey),
+    saveAlignment: typeof onSaveAlignment === 'function'
+      ? async ({ modelKey, transform }) => {
+          await onSaveAlignment({ modelKey, transform });
+          const member = federationMembers.find(m => m.key === modelKey);
+          if (member) {
+            member.alignmentMode = 'MANUAL_ALIGNED';
+            member.alignmentTransform = normalizeAlignmentTransform(transform, 'MANUAL');
+          }
+          federationAlignment = validateFederationCoordinates({
+            members: federationMembers,
+            baseCoordinates: fragments.baseCoordinates,
+            allowManualAlignmentFallback: true,
+          });
+          syncAlignmentBanner();
+          syncFederationPanel();
+          emitViewerState();
+        }
+      : null,
+    onLoginRequired: typeof onAlignmentLoginRequired === 'function' ? onAlignmentLoginRequired : null,
+  });
+  return alignmentStudio;
+}
+function openAlignmentStudio(memberKey = null) {
+  if (!federatedModel || federationMembers.length < 2) return false;
+  if (explosion > 0) {
+    status.textContent = '请先将构件展开归零后再进行手动对齐';
+    return false;
+  }
+  const studio = ensureAlignmentStudio();
+  studio.open(memberKey);
+  if (alignmentBanner) alignmentBanner.hidden = true;
+  return true;
+}
+async function applyFederationMemberAlignment(key, transform) {
+  if (!federatedModel || federationRetrying) return false;
+  if (explosion > 0) {
+    status.textContent = '请先将构件展开归零后再调整对齐';
+    return false;
+  }
+  const member = federationMembers.find(item => item.key === key);
+  if (!member) return false;
+  const normalized = normalizeAlignmentTransform(transform, transform?.method ?? 'MANUAL');
+  const basePlacement = member.basePlacement ?? { position: member.model.object.position.toArray(), quaternion: member.model.object.quaternion.toArray() };
+  applyMemberAlignmentToObject(member.model.object, basePlacement, normalized);
+  member.alignmentTransform = normalized;
+  member.placement = member.model.object.position.toArray();
+  member.alignmentMode = normalized.method === 'AUTO_SHARED_COORDS' ? 'AUTO_SHARED_COORDS' : 'MANUAL_ALIGNED';
+  federatedModel.refreshBounds?.();
+  clearSectionContours();
+  displayVersion++;
+  await fragmentsRefresh.force();
+  modelDiagonal = model.box.getSize(new THREE.Vector3()).length();
+  scheduleSectionAppearance();
+  syncDynamicCameraClipping(true);
+  renderLoop.request();
+  syncFederationPanel();
+  emitViewerState();
+  return true;
+}
+async function applyAlignmentContrast(active, targetKey) {
+  if (!federatedModel || (!active && !alignmentContrastActive)) return;
+  alignmentContrastActive = Boolean(active);
+  try {
+    if (!active) {
+      for (const m of federationMembers) {
+        if (m.geometryIds?.length) {
+          await m.model.resetOpacity?.(m.geometryIds);
+          await m.model.resetColor?.(m.geometryIds);
+        }
+      }
+      await applyPaletteToModel();
+      await fragmentsRefresh.force();
+      renderLoop.request();
+      return;
+    }
+    const highlightColor = new THREE.Color('#2563EB');
+    for (const m of federationMembers) {
+      if (!m.geometryIds?.length) continue;
+      if (m.key === targetKey) {
+        await m.model.resetOpacity?.(m.geometryIds);
+        await m.model.setColor?.(m.geometryIds, highlightColor);
+      } else {
+        await m.model.resetColor?.(m.geometryIds);
+        await m.model.setOpacity?.(m.geometryIds, 0.38);
+      }
+    }
+    await fragmentsRefresh.force();
+    renderLoop.request();
+  } catch {
+    // Non-fatal visual enhancement.
+  }
+}
+async function pickFederationMemberPoint(event, memberKey) {
+  const member = federationMembers.find(m => m.key === memberKey);
+  if (!member?.model) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const mouse = new THREE.Vector2(event.clientX - rect.left, event.clientY - rect.top);
+  try {
+    if (typeof member.model.raycastWithSnapping === 'function') {
+      const snaps = await member.model.raycastWithSnapping({
+        camera, mouse, dom: renderer.domElement, snappingClasses: [0, 1, 2],
+      });
+      const firstSnap = Array.isArray(snaps) ? snaps[0] : null;
+      if (firstSnap?.point && [firstSnap.point.x, firstSnap.point.y, firstSnap.point.z].every(Number.isFinite)) {
+        return [firstSnap.point.x, firstSnap.point.y, firstSnap.point.z];
+      }
+    }
+  } catch {
+    // Fall back to standard raycast.
+  }
+  try {
+    const hit = await member.model.raycast({ camera, mouse, dom: renderer.domElement });
+    if (hit?.point && [hit.point.x, hit.point.y, hit.point.z].every(Number.isFinite)) {
+      return [hit.point.x, hit.point.y, hit.point.z];
+    }
+  } catch {
+    // Return null if miss.
+  }
+  return null;
+}
+function syncAlignmentBanner() {
+  const needs = federationAlignment?.status === 'NEEDS_MANUAL_ALIGNMENT';
+  if (!needs || alignmentBannerDismissed || alignmentStudio?.isOpen()) {
+    if (alignmentBanner) alignmentBanner.hidden = true;
+    return;
+  }
+  if (!alignmentBanner) {
+    const bar = document.createElement('div');
+    bar.id = 'alignment-needs-banner';
+    bar.className = 'viewer-alignment-banner';
+    bar.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = '检测到专业模型坐标未自动重合，已为你加载全部模型';
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.textContent = '手动对齐';
+    go.addEventListener('click', () => {
+      const firstNeeds = federationMembers.find(m => m.alignmentMode === 'NEEDS_MANUAL_ALIGNMENT' && !m.isReference);
+      openAlignmentStudio(firstNeeds?.key ?? null);
+    });
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.textContent = '稍后';
+    dismiss.style.background = 'rgba(146,64,14,0.16)';
+    dismiss.style.color = '#92400e';
+    dismiss.addEventListener('click', () => {
+      alignmentBannerDismissed = true;
+      bar.hidden = true;
+    });
+    bar.append(text, go, dismiss);
+    wrap.append(bar);
+    alignmentBanner = bar;
+  }
+  alignmentBanner.hidden = false;
+}
 function ensureFederationPanel() {
   if(federationPanel)return;
   federationPanel=createViewerFederationPanel({root,toolbar:viewerToolbar,document,
     onVisibility:setFederationVisibility,onRetry:retryFederationMember,onRetrySystem:retryFederationSystems,
+    onOpenAlignment:(key)=>openAlignmentStudio(key),
     onShowAll:async()=>{for(const item of federatedModel?.getMembers()??[])if(!item.visible)await setFederationVisibility(item.key,true);}});
 }
 async function initFederationModels(definition) {
@@ -2782,9 +2978,9 @@ async function initFederationModels(definition) {
   });
   assertActive();
   if(!federationMembers.length)throw new AggregateError(failures,'所有专业均未加载成功');
-  federationAlignment=validateFederationCoordinates({members:federationMembers,baseCoordinates:fragments.baseCoordinates});
+  federationAlignment=validateFederationCoordinates({members:federationMembers,baseCoordinates:fragments.baseCoordinates,allowManualAlignmentFallback:true});
   federatedModel=await createFederatedModel({fragments,members:federationMembers,modelId:'viewer-federation-root'});
-  updateFederationMetadata();syncFederationPanel();
+  updateFederationMetadata();syncFederationPanel();syncAlignmentBanner();
   return federatedModel;
 }
 function setFederationMemberFailure(key,error) {
@@ -3622,7 +3818,7 @@ async function releaseModel() {
   verifiedMaterialOpacity = null; engineeringClassification = null;
   selectionGuard.invalidate();
   if (model) scene.remove(model.object);
-  federatedModel?.dispose();federatedModel=null;federationMembers=[];federationStates.clear();federationAlignment=null;federationRetrying=false;federationWarningDismissed=false;syncFederationPanel();syncFederationPartialWarning();
+  federatedModel?.dispose();federatedModel=null;federationMembers=[];federationStates.clear();federationAlignment=null;federationRetrying=false;federationWarningDismissed=false;alignmentStudio?.dispose();alignmentStudio=null;alignmentBanner?.remove();alignmentBanner=null;alignmentBannerDismissed=false;alignmentContrastActive=false;syncFederationPanel();syncFederationPartialWarning();
   model = null;
   const previous = fragments; fragments = null;
   await previous?.dispose().catch(() => {});
@@ -3753,6 +3949,9 @@ async function execute(command) {
   if(command.type==='roam.speed')return roamControls.setSpeed(command.metersPerSecond);
   roamControls?.exit({restoreFocus:false});
   if(command.type==='model.visibility')return setFederationVisibility(command.modelKey,command.visible);
+  if(command.type==='alignment.set')return applyFederationMemberAlignment(command.modelKey,command.transform);
+  if(command.type==='alignment.reset')return applyFederationMemberAlignment(command.modelKey,createIdentityAlignmentTransform('AUTO_SHARED_COORDS'));
+  if(command.type==='alignment.mode')return command.active?openAlignmentStudio(command.modelKey??null):(alignmentStudio?.close(),true);
   if(command.type==='tool.activate')return dispatchToolCommand({type:command.kind});
   if(command.type==='tool.close')return dispatchToolCommand({type:'close',id:command.id});
   if(command.type==='section.add')return command.kind==='line'?startLineSection():addSection(command.kind);

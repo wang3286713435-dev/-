@@ -34,6 +34,7 @@ export type FileContextMenuItem =
   | { id: 'download'; kind: 'DOWNLOAD'; label: string; danger?: false }
   | { id: 'details'; kind: 'DETAILS'; label: string; danger?: false }
   | { id: 'update-version'; kind: 'UPDATE_VERSION'; label: string; danger?: false }
+  | { id: 'set-discipline'; kind: 'SET_DISCIPLINE'; label: string; danger?: false }
   | { id: 'temporary-lightweight'; kind: 'TEMPORARY_LIGHTWEIGHT'; label: string; danger?: false }
   | { id: string; kind: 'MANAGE'; action: FileAction; label: string; danger?: boolean };
 

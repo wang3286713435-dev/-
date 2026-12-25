@@ -6,6 +6,8 @@ import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PreviewCompone
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicExchangeRequest;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerContext;
 import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicViewerResourceCatalog;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.ReadinessLevel;
+import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayPublicService;
 import com.zhuoyu.delivery.visualization.bimlw.viewer.BimLwV2ViewerHttpResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
@@ -13,6 +15,8 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -38,9 +42,15 @@ public class PublicBimLwPreviewController {
     private static final String ROOT = "/api/public/bim-lw/model-preview";
 
     private final BimLwPreviewShareService service;
+    private BimOverlayPublicService overlayService;
 
     public PublicBimLwPreviewController(BimLwPreviewShareService service) {
         this.service = service;
+    }
+
+    @Autowired(required = false)
+    public void setOverlayService(BimOverlayPublicService overlayService) {
+        this.overlayService = overlayService;
     }
 
     @PostMapping(ROOT + "/shares:exchange")
@@ -48,6 +58,31 @@ public class PublicBimLwPreviewController {
     public ResponseEntity<ApiResponse<PublicViewerContext>> exchange(
         @Valid @RequestBody PublicExchangeRequest request
     ) {
+        if (overlayService != null && BimOverlayPublicService.isOverlayShareToken(request.shareToken())) {
+            var overlayExchange = overlayService.tryExchangeOverlayToken(request.shareToken()).orElseThrow();
+            long maxAge = Math.max(0L, Duration.between(
+                Instant.now(), overlayExchange.expiresAt()
+            ).toSeconds());
+            ResponseCookie cookie = ResponseCookie
+                .from(BimLwPreviewShareService.COOKIE_NAME, overlayExchange.sessionToken())
+                .httpOnly(true)
+                .secure(true)
+                .sameSite("Lax")
+                .path("/")
+                .maxAge(Duration.ofSeconds(maxAge))
+                .build();
+            PublicViewerContext context = new PublicViewerContext(
+                overlayExchange.overlay().name(),
+                overlayExchange.overlay().storeyLabel() != null ? overlayExchange.overlay().storeyLabel() : "多专业叠图",
+                overlayExchange.expiresAt(),
+                ReadinessLevel.INTERACTIVE_READY,
+                Set.of()
+            );
+            return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                .body(ApiResponse.success(context));
+        }
         var exchange = service.exchange(request.shareToken());
         long maxAge = Math.max(0L, Duration.between(
             Instant.now(), exchange.sessionExpiresAt()
@@ -119,6 +154,27 @@ public class PublicBimLwPreviewController {
         @RequestParam(name = "delivery", required = false) String delivery
     ) {
         boolean localOnly = "local".equalsIgnoreCase(delivery);
+        if (overlayService != null) {
+            var overlaySession = overlayService.findActiveOverlaySession(session);
+            if (overlaySession.isPresent()) {
+                var access = overlaySession.get();
+                if (!localOnly && (range == null || range.isBlank())) {
+                    Optional<URI> redirect = overlayService.resolveOverlayCosRedirect(access, resourceHandle);
+                    if (redirect.isPresent()) {
+                        return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT)
+                            .location(redirect.get())
+                            .cacheControl(CacheControl.noStore())
+                            .header("Referrer-Policy", "no-referrer")
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("X-Robots-Tag", "noindex, nofollow, noarchive")
+                            .build();
+                    }
+                }
+                return BimLwV2ViewerHttpResponse.content(
+                    overlayService.openOverlayResource(access, resourceHandle, range, !localOnly)
+                );
+            }
+        }
         if (!localOnly && (range == null || range.isBlank())) {
             Optional<URI> redirect = service.resolveCosRedirect(session, resourceHandle);
             if (redirect.isPresent()) {
@@ -146,6 +202,14 @@ public class PublicBimLwPreviewController {
         String session,
         @PathVariable String resourceHandle
     ) {
+        if (overlayService != null) {
+            var overlaySession = overlayService.findActiveOverlaySession(session);
+            if (overlaySession.isPresent()) {
+                return BimLwV2ViewerHttpResponse.head(
+                    overlayService.probeOverlayResource(overlaySession.get(), resourceHandle)
+                );
+            }
+        }
         return BimLwV2ViewerHttpResponse.head(
             service.probeResource(session, resourceHandle)
         );

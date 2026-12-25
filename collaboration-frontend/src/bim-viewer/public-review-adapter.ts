@@ -30,6 +30,19 @@ export interface PublicShareReviewHandle {
     create: (input: unknown, options?: { signal?: AbortSignal; idempotencyKey?: string }) => Promise<unknown>;
     delete: (id: string, options?: { signal?: AbortSignal; expectedVersion?: number }) => Promise<unknown>;
   };
+  saveOverlayAlignment: (
+    memberKey: string,
+    payload: {
+      dx: number;
+      dy: number;
+      dz: number;
+      yawDeg: number;
+      pivot?: number[];
+      method?: string;
+      resetToAuto?: boolean;
+    },
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>;
   dispose: () => void;
 }
 
@@ -75,13 +88,16 @@ export function createPublicShareReview(
     baseUrl?: string;
     fetchImpl?: typeof fetch;
     autoPromptGuest?: boolean;
+    allowVisitorViewpoints?: boolean;
     handoffToken?: string;
   }
 ): PublicShareReviewHandle {
   const projectId = String(options.projectId || '').trim();
   const base = (options.baseUrl ?? '/api/public/bim-lw/model-preview/session/review').replace(/\/$/, '');
+  const overlaySessionBase = base.replace(/\/review$/, '');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const autoPromptGuest = options.autoPromptGuest === true;
+  const allowVisitorViewpoints = options.allowVisitorViewpoints === true;
   let pendingHandoffToken = options.handoffToken?.trim() || null;
   const win = doc.defaultView;
 
@@ -132,7 +148,7 @@ export function createPublicShareReview(
       : {
           status: 'guest',
           projectId,
-          projectAccess: 'unknown'
+          projectAccess: allowVisitorViewpoints ? 'allowed' : 'unknown'
         };
     if (loginForm) loginForm.hidden = loggedIn;
     if (loginHint) loginHint.hidden = loggedIn;
@@ -425,10 +441,56 @@ export function createPublicShareReview(
     }
   };
 
+  async function saveOverlayAlignment(
+    memberKey: string,
+    payload: {
+      dx: number;
+      dy: number;
+      dz: number;
+      yawDeg: number;
+      pivot?: number[];
+      method?: string;
+      resetToAuto?: boolean;
+    },
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<unknown> {
+    const response = await fetchImpl(
+      `${overlaySessionBase}/overlay/members/${encodeURIComponent(memberKey)}/alignment`,
+      {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify(payload),
+        signal
+      }
+    );
+    let body: ReviewApiEnvelope<unknown> | null = null;
+    try {
+      body = (await response.json()) as ReviewApiEnvelope<unknown>;
+    } catch {
+      body = null;
+    }
+    if (!response.ok) {
+      const message = body?.message?.trim()
+        || (response.status === 401
+          ? '请先登录团队账号后再保存对齐参数'
+          : response.status === 403
+            ? '当前账号无权保存对齐参数'
+            : `保存对齐参数失败（${response.status}）`);
+      throw Object.assign(new Error(message), { status: response.status });
+    }
+    return body && Object.prototype.hasOwnProperty.call(body, 'data') ? body.data : body;
+  }
+
   return {
     projectId,
     account,
     store,
+    saveOverlayAlignment,
     dispose() {
       disposed = true;
       closeDialog();

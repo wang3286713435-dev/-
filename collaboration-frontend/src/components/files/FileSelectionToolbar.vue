@@ -10,6 +10,19 @@
       <button v-if="commonActions.includes('MOVE')" type="button" :disabled="busy" @click="emit('batch', 'MOVE')">批量移动</button>
       <button v-if="commonActions.includes('COPY')" type="button" :disabled="busy" @click="emit('batch', 'COPY')">批量复制</button>
       <button v-if="commonActions.includes('TRASH')" type="button" :disabled="busy" @click="emit('batch', 'TRASH')">移入回收站</button>
+      <button
+        v-if="canBatchClassify && selectedCount > 0"
+        type="button"
+        :disabled="busy"
+        @click="emit('batchClassify')"
+      >批量设置专业</button>
+      <button
+        v-if="(selectedIfcCount ?? 0) >= 2 && (selectedIfcCount ?? 0) <= 12"
+        class="is-primary"
+        type="button"
+        :disabled="busy"
+        @click="emit('createOverlay')"
+      >多专业叠图（{{ selectedIfcCount }}）</button>
       <button v-if="commonActions.includes('ZIP')" class="is-primary" type="button" :disabled="busy" @click="emit('batch', 'ZIP')">打包 ZIP</button>
     </div>
   </section>
@@ -20,6 +33,8 @@ import type { FileBatchAction } from './file-selection-state';
 
 defineProps<{
   selectedCount: number;
+  selectedIfcCount?: number;
+  canBatchClassify?: boolean;
   commonActions: FileBatchAction[];
   busy: boolean;
 }>();
@@ -28,6 +43,8 @@ const emit = defineEmits<{
   selectPage: [];
   clear: [];
   batch: [action: FileBatchAction];
+  batchClassify: [];
+  createOverlay: [];
 }>();
 </script>
 

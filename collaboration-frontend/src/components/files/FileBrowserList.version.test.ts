@@ -29,6 +29,7 @@ function loadList(): vue.Component {
     './file-browser-resource': resources,
     './file-list': sizes,
     './file-model-preview-eligibility': modelPreview,
+    '@/api/file-classifications': { DISCIPLINE_TONE_MAP: {} },
     '@/lib/apple-motion': appleMotion
   };
   const localRequire = (name: string) => {

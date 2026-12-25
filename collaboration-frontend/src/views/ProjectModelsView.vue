@@ -9,13 +9,6 @@
     <section class="workspace-view project-models-view" :aria-busy="pageState === 'loading'">
       <header class="page-heading">
         <h1>轻量化模型</h1>
-        <button
-          v-if="overlayWorkspace && overlayReceiver && !isTemporaryWorkspace"
-          class="secondary-button"
-          type="button"
-          :aria-expanded="overlayOpen"
-          @click="overlayOpen = !overlayOpen"
-        >{{ overlayOpen ? '收起多模型叠图' : '多模型叠图' }}</button>
       </header>
 
       <div v-if="pageState === 'loading'" class="inline-state" role="status">正在读取项目模型…</div>
@@ -66,10 +59,11 @@
           @load-more="loadMoreInventory"
           @preview="modelActivation.activate"
         />
-        <ProjectOverlayWorkspace
-          v-if="overlayOpen && overlayWorkspace && overlayReceiver"
-          :workspace="overlayWorkspace"
-          :attested-receiver="overlayReceiver"
+        <ProjectOverlaysSection
+          :project-id="projectId"
+          :workspace="workspaceSession"
+          :is-temporary="isTemporaryWorkspace"
+          @session-invalid="expireWorkspace"
         />
       </template>
     </section>
@@ -84,22 +78,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { friendlyCollaborationError } from '@/api/collaboration';
 import { openFileModelPreview } from '@/api/file-model-preview';
 import { readProjectModelFileInventory } from '@/api/project-model-file-inventory';
 import { createTemporaryWorkspaceApi } from '@/api/temporary-workspaces';
 import ProjectModelFilesInventory from '@/components/models/ProjectModelFilesInventory.vue';
+import ProjectOverlaysSection from '@/components/models/ProjectOverlaysSection.vue';
 import TemporaryProjectPublicationsPanel from '@/components/models/TemporaryProjectPublicationsPanel.vue';
-import { useProjectOverlayReceiver } from '@/components/models/project-overlay-receiver';
 import { createProjectModelFileActivation } from '@/components/models/project-model-file-activation';
 import { createProjectModelFileInventoryController } from '@/components/models/project-model-file-inventory-controller';
 import { useProjectTransfers } from '@/components/files/project-transfer-scope';
 import WorkspaceShell from '@/components/WorkspaceShell.vue';
 import { useProjectWorkspace } from '@/composables/useProjectWorkspace';
 import { ApiError } from '@/lib/api';
-import { readReleasedEmployeeViewer } from '@/lib/employee-viewer-release';
 import { hasProjectPermission } from '@/lib/project-roles';
 import { clearActiveProjectSession, isWorkspaceSessionInvalid } from '@/lib/session';
 import type { ActiveCollaborationWorkspace } from '@/types/collaboration';
@@ -181,21 +174,9 @@ const modelActivation = createProjectModelFileActivation({
 });
 const modelQueueNotice = modelActivation.notice;
 
-const ProjectOverlayWorkspace = defineAsyncComponent(() => import('@/components/models/ProjectOverlayWorkspace.vue'));
-const overlayOpen = ref(false);
-const overlayWorkspace = computed(() => {
-  const session = workspaceSession.value;
-  return canViewModels.value && pageState.value === 'ready'
-    && context.value?.projectId === projectId.value && session?.projectId === projectId.value
-    && Date.parse(session.expiresAt) > Date.now() ? session : null;
-});
-const overlayReceiver = useProjectOverlayReceiver(computed(() => overlayWorkspace.value
-  ? readReleasedEmployeeViewer(overlayWorkspace.value.projectId, 'overlay') : null));
-
 watch(
   () => [pageState.value, projectId.value, context.value?.projectId, workspaceSession.value, canViewModels.value] as const,
   () => {
-    overlayOpen.value = false;
     resetInventory();
     if (pageState.value === 'ready') void openInventory();
   },

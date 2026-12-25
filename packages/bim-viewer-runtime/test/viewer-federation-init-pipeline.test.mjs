@@ -16,7 +16,7 @@ test('shared Viewer initialization wires bounded preparation to ordered SDK load
   runOrderedFederationPipeline,
   prepareFederationMember:async({member,onProgress})=>{started.push(member.key);await gates.get(member.key).promise;onProgress?.({loaded:4,total:4});return{sourceBytes:new ArrayBuffer(4)};},
   loadFederationMember:async({member,prepared,onStage})=>{loaded.push(member.key);onStage?.({phase:'parsing'});return{...member,...prepared,sourceBytes:prepared?.sourceBytes??new ArrayBuffer(4)};},
-  validateFederationCoordinates:()=>({status:'COORDINATED'}),createFederatedModel:async({members})=>({members}),updateFederationMetadata(){},
+  validateFederationCoordinates:()=>({status:'COORDINATED'}),createFederatedModel:async({members})=>({members}),updateFederationMetadata(){},syncAlignmentBanner(){},
  });
  const start=source.indexOf('async function initFederationModels('),end=source.indexOf('\nasync function setFederationVisibility(',start);
  vm.runInContext(source.slice(start,end)+'\nglobalThis.initialize=initFederationModels;',context);

@@ -56,7 +56,8 @@ export function createViewerReviewAccount({container,document=container.ownerDoc
  function scheduleExpiry(stamp){clearExpiry();const delay=Math.min(2_147_483_647,Math.max(0,Date.parse(authorization.expiresAt)-Date.now()));expiryTimer=clock.setTimeout(()=>expire(stamp),delay);}
  function authorize(){
   const value=state();
-  if(value.status!=='authenticated'||value.projectAccess!=='allowed'||!binding||value.projectId!==String(binding.projectId)){
+  const hasProjectAccess=(value.status==='authenticated'||value.status==='guest')&&value.projectAccess==='allowed'&&Boolean(binding)&&value.projectId===String(binding.projectId);
+  if(!hasProjectAccess){
    if(value.status==='authenticated'&&value.projectAccess==='denied')problem='当前账号没有此项目权限';
    const reason=value.status==='authenticated'&&value.projectAccess==='denied'?problem:loginRequired;
    if(authorization||authorizationJob||allowed)revoke(reason);else access(false,reason);render();return;
@@ -68,7 +69,7 @@ export function createViewerReviewAccount({container,document=container.ownerDoc
   const signal=AbortSignal.any([job.signal,lifetime.signal]);
   void Promise.resolve().then(()=>{signal.throwIfAborted();return store.authorize(fixedBinding,{signal});}).then(raw=>{
    if(disposed||signal.aborted||stamp!==generation||fixedKey!==bindingKey)throw abortError();
-   const current=state();if(current.status!=='authenticated'||current.projectAccess!=='allowed'||current.projectId!==String(fixedBinding.projectId))throw abortError();
+   const current=state();if((current.status!=='authenticated'&&current.status!=='guest')||current.projectAccess!=='allowed'||current.projectId!==String(fixedBinding.projectId))throw abortError();
    const verified=validateReviewAuthorization(raw,{expectedProjectId:String(fixedBinding.projectId)});
    if(!verified.capabilities.read||Date.parse(verified.expiresAt)<=Date.now())throw new Error('当前账号未获此模型的有效项目授权');
    authorization=verified;authorizationJob=null;problem='';access(true);scheduleExpiry(stamp);render();
