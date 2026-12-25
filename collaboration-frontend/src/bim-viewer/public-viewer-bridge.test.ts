@@ -227,8 +227,9 @@ test('prepareFastPublicUnifiedViewer builds manifest from /session/manifest with
     metersPerUnit: 1,
     fragmentSha256: fragSha
   });
-  // Must NOT pre-fetch geometry or properties before mountViewer
+  // Must NOT pre-fetch geometry or properties before mountViewer (falls back when /session/bootstrap returns 404)
   assert.deepEqual(fetchedUrls, [
+    '/api/public/bim-lw/model-preview/session/bootstrap',
     '/api/public/bim-lw/model-preview/shares:exchange',
     '/api/public/bim-lw/model-preview/session/manifest'
   ]);
@@ -245,4 +246,89 @@ test('prepareFastPublicUnifiedViewer builds manifest from /session/manifest with
   assert.equal(fragRes.status, 200);
   assert.equal((await fragRes.arrayBuffer()).byteLength, 5);
   assert.equal(fetchedUrls.some((u) => u.includes('/h_frag/content')), true);
+});
+
+test('prepareFastPublicUnifiedViewer uses 1-shot /session/bootstrap, direct COS url, and per-tab X-Bim-Preview-Session fallback', async () => {
+  const fragSha = 'c'.repeat(64);
+  const idxSha = 'd'.repeat(64);
+  const directFragUrl = 'https://cos.example.myqcloud.com/bim/frag.bin?q-signature=abc';
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.endsWith('/session/bootstrap')) {
+      return new Response(
+        JSON.stringify({
+          code: 'OK',
+          data: {
+            sessionToken: 'tab_sess_alpha',
+            manifest: {
+              projectId: '844',
+              shareHandle: 'bmshare_' + '2'.repeat(64),
+              modelName: 'FastModel.ifc',
+              versionLabel: 'V1',
+              expiresAt: '2026-12-29T00:00:00Z',
+              serverNow: '2026-12-25T10:00:00Z',
+              artifacts: [
+                {
+                  resourceHandle: 'h_frag',
+                  artifactCode: 'FRAGMENTS_MODEL',
+                  contentType: 'application/octet-stream',
+                  sizeBytes: 4,
+                  checksum: fragSha,
+                  directUrl: directFragUrl
+                },
+                {
+                  resourceHandle: 'h_idx',
+                  artifactCode: 'COMPONENT_INDEX',
+                  contentType: 'application/json',
+                  sizeBytes: 2,
+                  checksum: idxSha,
+                  directUrl: null
+                }
+              ]
+            }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url === directFragUrl) {
+      return new Response(new Uint8Array([9, 8, 7, 6]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '4' }
+      });
+    }
+    if (url.includes('/h_idx/content')) {
+      return new Response('{}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': '2' }
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const prepared = await prepareFastPublicUnifiedViewer('tok_bootstrap_1', { fetcher });
+  assert.equal(prepared.previewSessionToken, 'tab_sess_alpha');
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    ['/api/public/bim-lw/model-preview/session/bootstrap']
+  );
+
+  const fragRes = await prepared.sampleFetch('/assets/model.frag');
+  assert.equal(fragRes.status, 200);
+  assert.equal((await fragRes.arrayBuffer()).byteLength, 4);
+  const directCall = calls.find((c) => c.url === directFragUrl);
+  assert.ok(directCall);
+  assert.equal(directCall.init?.credentials, 'omit');
+  assert.equal(directCall.init?.headers, undefined);
+
+  const idxRes = await prepared.sampleFetch('/assets/component-index.json');
+  assert.equal(idxRes.status, 200);
+  const fallbackCall = calls.find((c) => c.url.includes('/h_idx/content'));
+  assert.ok(fallbackCall);
+  assert.equal(
+    (fallbackCall.init?.headers as Record<string, string>)?.['X-Bim-Preview-Session'],
+    'tab_sess_alpha'
+  );
 });

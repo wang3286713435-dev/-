@@ -1,9 +1,11 @@
 package com.zhuoyu.delivery.visualization.bimlw.preview;
 
 import com.zhuoyu.delivery.shared.api.ApiResponse;
+import com.zhuoyu.delivery.shared.contract.bimlw.BimLwPreviewDtos.PublicExchangeRequest;
 import com.zhuoyu.delivery.visualization.bimlw.overlay.BimOverlayPublicService;
 import com.zhuoyu.delivery.visualization.bimlw.overlay.OverlayDtos.OverlayMemberDto;
 import com.zhuoyu.delivery.visualization.bimlw.overlay.OverlayDtos.UpdateMemberAlignmentRequest;
+import jakarta.validation.Valid;
 import com.zhuoyu.delivery.visualization.bimlw.preview.BimLwPreviewShareService.PublicViewerManifest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.AuthorizeRequest;
 import com.zhuoyu.delivery.visualization.bimlw.preview.PublicBimLwPreviewReviewService.CreateViewpointOutcome;
@@ -58,11 +60,29 @@ public class PublicBimLwPreviewReviewController {
         this.overlayService = overlayService;
     }
 
+    @PostMapping(ROOT + "/bootstrap")
+    public ResponseEntity<ApiResponse<PublicPreviewBootstrapResponse>> bootstrap(
+        @Valid @RequestBody PublicExchangeRequest request
+    ) {
+        if (overlayService != null && BimOverlayPublicService.isOverlayShareToken(request.shareToken())) {
+            var overlayExchange = overlayService.tryExchangeOverlayToken(request.shareToken()).orElseThrow();
+            var overlayAccess = overlayService.findActiveOverlaySession(overlayExchange.sessionToken()).orElseThrow();
+            var manifest = overlayService.buildPublicManifest(overlayAccess);
+            return bootstrapResponse(overlayExchange.sessionToken(), overlayExchange.expiresAt(), manifest);
+        }
+        var exchange = shareService.exchange(request.shareToken());
+        var manifest = shareService.manifest(exchange.sessionToken());
+        return bootstrapResponse(exchange.sessionToken(), exchange.sessionExpiresAt(), manifest);
+    }
+
     @GetMapping(ROOT + "/manifest")
     public ResponseEntity<ApiResponse<?>> manifest(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession
     ) {
+        String previewSession = effectivePreviewSession(headerPreviewSession, cookiePreviewSession);
         if (overlayService != null) {
             var overlayAccess = overlayService.findActiveOverlaySession(previewSession);
             if (overlayAccess.isPresent()) {
@@ -78,12 +98,15 @@ public class PublicBimLwPreviewReviewController {
     @PatchMapping(ROOT + "/overlay/members/{memberKey}/alignment")
     public ResponseEntity<ApiResponse<OverlayMemberDto>> saveOverlayAlignment(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @PathVariable String memberKey,
         @RequestBody UpdateMemberAlignmentRequest request
     ) {
+        String previewSession = effectivePreviewSession(headerPreviewSession, cookiePreviewSession);
         var user = reviewService.requireAuthenticatedSessionForOverlay(reviewSession);
         if (overlayService == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
@@ -99,23 +122,29 @@ public class PublicBimLwPreviewReviewController {
     @GetMapping(ROOT + "/review/session")
     public ResponseEntity<ApiResponse<ReviewSessionState>> reviewSession(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession
     ) {
-        return noStore(reviewService.currentSession(previewSession, reviewSession));
+        return noStore(reviewService.currentSession(
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession), reviewSession
+        ));
     }
 
     @PostMapping(ROOT + "/review/login")
     public ResponseEntity<ApiResponse<ReviewSessionState>> login(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @RequestBody LoginRequest request
     ) {
         IssuedReviewLogin issued = reviewService.login(
-            previewSession,
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession),
             reviewSession,
             request == null ? null : request.username(),
             request == null ? null : request.password()
@@ -138,13 +167,15 @@ public class PublicBimLwPreviewReviewController {
     @PostMapping(ROOT + "/review/handoff")
     public ResponseEntity<ApiResponse<ReviewSessionState>> handoff(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @RequestBody HandoffRequest request
     ) {
         IssuedReviewLogin issued = reviewService.consumeCollabHandoff(
-            previewSession,
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession),
             reviewSession,
             request == null ? null : request.handoffToken()
         );
@@ -166,11 +197,15 @@ public class PublicBimLwPreviewReviewController {
     @PostMapping(ROOT + "/review/logout")
     public ResponseEntity<ApiResponse<ReviewSessionState>> logout(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession
     ) {
-        ReviewSessionState state = reviewService.logout(previewSession, reviewSession);
+        ReviewSessionState state = reviewService.logout(
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession), reviewSession
+        );
         ResponseCookie clearCookie = ResponseCookie
             .from(PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, "")
             .httpOnly(true)
@@ -188,20 +223,26 @@ public class PublicBimLwPreviewReviewController {
     @PostMapping(ROOT + "/review/authorize")
     public ResponseEntity<ApiResponse<ReviewAuthorization>> authorize(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @RequestBody AuthorizeRequest request
     ) {
         return noStore(reviewService.authorize(
-            previewSession, reviewSession, request == null ? null : request.binding()
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession),
+            reviewSession,
+            request == null ? null : request.binding()
         ));
     }
 
     @GetMapping(ROOT + "/review/viewpoints")
     public ResponseEntity<ApiResponse<ViewpointListResponse>> listViewpoints(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @RequestParam String bindingDigest,
@@ -210,32 +251,40 @@ public class PublicBimLwPreviewReviewController {
         @RequestParam(defaultValue = "5") int limit
     ) {
         return noStore(reviewService.listViewpoints(
-            previewSession, reviewSession, bindingDigest, includeDeleted, offset, limit
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession),
+            reviewSession, bindingDigest, includeDeleted, offset, limit
         ));
     }
 
     @GetMapping(ROOT + "/review/viewpoints/{id}")
     public ResponseEntity<ApiResponse<ReviewRecordDto>> getViewpoint(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @PathVariable String id
     ) {
-        return noStore(reviewService.getViewpoint(previewSession, reviewSession, id));
+        return noStore(reviewService.getViewpoint(
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession), reviewSession, id
+        ));
     }
 
     @PostMapping(ROOT + "/review/viewpoints")
     public ResponseEntity<ApiResponse<ReviewRecordDto>> createViewpoint(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
         @RequestBody CreateViewpointRequest request
     ) {
         CreateViewpointOutcome outcome = reviewService.createViewpoint(
-            previewSession, reviewSession, request, idempotencyKey
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession),
+            reviewSession, request, idempotencyKey
         );
         return ResponseEntity.status(outcome.created() ? HttpStatus.CREATED : HttpStatus.OK)
             .cacheControl(CacheControl.noStore())
@@ -245,13 +294,51 @@ public class PublicBimLwPreviewReviewController {
     @DeleteMapping(ROOT + "/review/viewpoints/{id}")
     public ResponseEntity<ApiResponse<ReviewRecordDto>> deleteViewpoint(
         @CookieValue(name = BimLwPreviewShareService.COOKIE_NAME, required = false)
-        String previewSession,
+        String cookiePreviewSession,
+        @RequestHeader(name = BimLwPreviewShareService.SESSION_HEADER_NAME, required = false)
+        String headerPreviewSession,
         @CookieValue(name = PublicBimLwPreviewReviewService.REVIEW_COOKIE_NAME, required = false)
         String reviewSession,
         @PathVariable String id,
         @RequestHeader(name = HttpHeaders.IF_MATCH, required = false) String ifMatch
     ) {
-        return noStore(reviewService.deleteViewpoint(previewSession, reviewSession, id, ifMatch));
+        return noStore(reviewService.deleteViewpoint(
+            effectivePreviewSession(headerPreviewSession, cookiePreviewSession), reviewSession, id, ifMatch
+        ));
+    }
+
+    private static ResponseEntity<ApiResponse<PublicPreviewBootstrapResponse>> bootstrapResponse(
+        String sessionToken,
+        Instant expiresAt,
+        Object manifest
+    ) {
+        long maxAge = Math.max(0L, Duration.between(Instant.now(), expiresAt).toSeconds());
+        ResponseCookie cookie = ResponseCookie
+            .from(BimLwPreviewShareService.COOKIE_NAME, sessionToken)
+            .httpOnly(true)
+            .secure(true)
+            .sameSite("Lax")
+            .path("/")
+            .maxAge(Duration.ofSeconds(maxAge))
+            .build();
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.SET_COOKIE, cookie.toString())
+            .header(BimLwPreviewShareService.SESSION_HEADER_NAME, sessionToken)
+            .body(ApiResponse.success(new PublicPreviewBootstrapResponse(sessionToken, manifest)));
+    }
+
+    private static String effectivePreviewSession(String headerSession, String cookieSession) {
+        if (headerSession != null && !headerSession.isBlank()) {
+            return headerSession.trim();
+        }
+        return cookieSession;
+    }
+
+    public record PublicPreviewBootstrapResponse(
+        String sessionToken,
+        Object manifest
+    ) {
     }
 
     private static <T> ResponseEntity<ApiResponse<T>> noStore(T value) {

@@ -62,6 +62,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class BimLwPreviewShareService {
 
     public static final String COOKIE_NAME = "__Host-zhuoyu-bim-preview";
+    public static final String SESSION_HEADER_NAME = "X-Bim-Preview-Session";
     private static final String MODULE = "visualization-adapter";
     private static final String VIEW_PERMISSION = "BIM:VIEW_LIGHTWEIGHT:PROJECT";
     private static final String PROJECT_MANAGE_PERMISSION = "TEAM:MANAGE:PROJECT";
@@ -335,7 +336,8 @@ public class BimLwPreviewShareService {
                 artifact.artifactCode().name(),
                 artifact.contentType(),
                 artifact.sizeBytes(),
-                artifact.checksum()
+                artifact.checksum(),
+                resolveCosDirectUrl(access, artifact).map(URI::toString).orElse(null)
             ))
             .toList();
         String fragmentChecksum = artifacts.stream()
@@ -448,10 +450,10 @@ public class BimLwPreviewShareService {
         return new PreviewComponentProperties(component.componentRef(), component.name(), groups);
     }
 
-    @Transactional
-    public Optional<URI> resolveCosRedirect(String sessionToken, String resourceHandle) {
-        SessionAccess access = requireSession(sessionToken);
-        BimLwV2ViewerStore.ArtifactRecord artifact = requirePublicResourceArtifact(access, resourceHandle);
+    private Optional<URI> resolveCosDirectUrl(
+        SessionAccess access,
+        BimLwV2ViewerStore.ArtifactRecord artifact
+    ) {
         if (cosArtifactMirror == null || access.share().expiresAt() == null) {
             return Optional.empty();
         }
@@ -462,9 +464,16 @@ public class BimLwPreviewShareService {
         Duration ttl = remaining.compareTo(MAX_COS_REDIRECT_TTL) > 0
             ? MAX_COS_REDIRECT_TTL
             : remaining;
-        Optional<URI> signed = cosArtifactMirror.resolveCosObjectRef(
+        return cosArtifactMirror.resolveCosObjectRef(
             access.target().projectId(), access.target().artifactSetDigest(), artifact.artifactCode()
         ).flatMap(ref -> cosArtifactMirror.signGet(ref, ttl));
+    }
+
+    @Transactional
+    public Optional<URI> resolveCosRedirect(String sessionToken, String resourceHandle) {
+        SessionAccess access = requireSession(sessionToken);
+        BimLwV2ViewerStore.ArtifactRecord artifact = requirePublicResourceArtifact(access, resourceHandle);
+        Optional<URI> signed = resolveCosDirectUrl(access, artifact);
         signed.ifPresent(uri -> auditRead(access, "bim_lw.preview.public.resource.redirect", Map.of(
             "artifactCode", artifact.artifactCode().name(),
             "source", "cos"
@@ -969,8 +978,18 @@ public class BimLwPreviewShareService {
         String artifactCode,
         String contentType,
         long sizeBytes,
-        String checksum
+        String checksum,
+        String directUrl
     ) {
+        public PublicViewerManifestArtifact(
+            String resourceHandle,
+            String artifactCode,
+            String contentType,
+            long sizeBytes,
+            String checksum
+        ) {
+            this(resourceHandle, artifactCode, contentType, sizeBytes, checksum, null);
+        }
     }
 
     public record PublicViewerGeometryUnit(

@@ -57,4 +57,16 @@ class PublicBimLwPreviewControllerTest {
         verify(service, never()).resolveCosRedirect("sess-1", "res_1");
         verify(service).openResource("sess-1", "res_1", null, false);
     }
+
+    @Test
+    void contentPrefersPerTabPreviewSessionHeaderOverOverwrittenCookie() {
+        URI cosUri = URI.create("https://bucket-123.cos.ap-guangzhou.myqcloud.com/collab/v1/temp-bim/tab1");
+        when(service.resolveCosRedirect("tab-1-session", "res_tab1")).thenReturn(Optional.of(cosUri));
+
+        var response = controller.content("tab-2-cookie-overwritten", "tab-1-session", "res_tab1", null, null);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TEMPORARY_REDIRECT);
+        assertThat(response.getHeaders().getLocation()).isEqualTo(cosUri);
+        verify(service).resolveCosRedirect("tab-1-session", "res_tab1");
+    }
 }

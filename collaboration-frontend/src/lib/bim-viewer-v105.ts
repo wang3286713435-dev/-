@@ -9,6 +9,7 @@ export type EmployeeViewerBootstrap = {
 };
 
 const OPAQUE = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$/;
+const PUBLIC_URL_TOKEN = /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,255}$/;
 const PROJECT_ID = /^[1-9]\d{0,18}$/;
 
 export function parseOpaqueRouteId(value: unknown): string {
@@ -75,21 +76,21 @@ export function parsePublicPreviewLaunch(fragment: string): PublicPreviewLaunch 
   if (!raw) return null;
   const ampIndex = raw.indexOf('&');
   if (ampIndex < 0) {
-    return OPAQUE.test(raw) ? { shareToken: raw } : null;
+    return PUBLIC_URL_TOKEN.test(raw) ? { shareToken: raw } : null;
   }
   const shareToken = raw.slice(0, ampIndex);
-  if (!OPAQUE.test(shareToken)) return null;
+  if (!PUBLIC_URL_TOKEN.test(shareToken)) return null;
   const params = new URLSearchParams(raw.slice(ampIndex + 1));
   const keys = [...params.keys()];
   if (keys.length !== 1 || keys[0] !== 'handoff') return null;
   const handoff = params.get('handoff') ?? '';
-  if (!OPAQUE.test(handoff)) return null;
+  if (!PUBLIC_URL_TOKEN.test(handoff)) return null;
   return { shareToken, handoffToken: handoff };
 }
 
 export function parsePublicPreviewToken(fragment: string): string | null {
   const token = fragment.replace(/^#/, '');
-  return OPAQUE.test(token) ? token : null;
+  return PUBLIC_URL_TOKEN.test(token) ? token : null;
 }
 
 type LocationLike = Pick<Location, 'hash' | 'pathname' | 'search'>;

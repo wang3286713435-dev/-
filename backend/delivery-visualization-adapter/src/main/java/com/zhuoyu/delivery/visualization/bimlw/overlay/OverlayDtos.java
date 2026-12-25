@@ -132,8 +132,18 @@ public final class OverlayDtos {
         String artifactCode,
         String contentType,
         long sizeBytes,
-        String checksum
+        String checksum,
+        String directUrl
     ) {
+        public PublicOverlayArtifactDto(
+            String resourceHandle,
+            String artifactCode,
+            String contentType,
+            long sizeBytes,
+            String checksum
+        ) {
+            this(resourceHandle, artifactCode, contentType, sizeBytes, checksum, null);
+        }
     }
 
     public record PublicOverlayGeometryUnitDto(

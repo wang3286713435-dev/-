@@ -24,6 +24,7 @@ export type PublicViewerManifestArtifact = Readonly<{
   contentType: string;
   sizeBytes: number;
   checksum?: string | null;
+  directUrl?: string | null;
 }>;
 
 export type PublicViewerManifestResponse = Readonly<{
@@ -79,6 +80,7 @@ export type PreparedPublicUnifiedViewer = Readonly<{
   accessValidity?: PublicUnifiedViewerAccessValidity;
   isFederation?: boolean;
   overlayHandle?: string;
+  previewSessionToken?: string;
 }>;
 
 export type PublicViewerGatewayLike = Readonly<{
@@ -351,17 +353,51 @@ function isSha256Hex(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
+const PREVIEW_SESSION_HEADER = 'X-Bim-Preview-Session';
+
+function isDirectCosUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchPublicResourceStream(
   fetcher: typeof fetch,
-  resourceHandle: string,
+  item: Pick<PublicViewerManifestArtifact, 'resourceHandle' | 'directUrl'>,
+  previewSessionToken?: string,
   signal?: AbortSignal
 ): Promise<Response> {
-  const path = `/api/public/bim-lw/model-preview/session/resources/${encodeURIComponent(resourceHandle)}/content`;
+  if (isDirectCosUrl(item.directUrl)) {
+    try {
+      const directRes = await fetcher(item.directUrl, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'default',
+        signal
+      });
+      if (directRes.ok) {
+        return directRes;
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
+  const path = `/api/public/bim-lw/model-preview/session/resources/${encodeURIComponent(item.resourceHandle)}/content`;
+  const headers: Record<string, string> = {};
+  if (previewSessionToken) {
+    headers[PREVIEW_SESSION_HEADER] = previewSessionToken;
+  }
   const init: RequestInit = {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'follow',
+    ...(Object.keys(headers).length ? { headers } : {}),
     signal
   };
   let response: Response;
@@ -399,7 +435,11 @@ export async function prepareFastPublicUnifiedViewer(
   signal?.throwIfAborted();
   const fetcher = options.fetcher ?? globalThis.fetch;
 
-  const exchangeRes = await fetcher('/api/public/bim-lw/model-preview/shares:exchange', {
+  let previewSessionToken: string | undefined;
+  let rawManifest: PublicViewerManifestResponse | PublicOverlayManifestResponse | null = null;
+
+  // 1-round-trip fast path: exchange + manifest + COS presigned directUrls in a single request.
+  const bootstrapRes = await fetcher('/api/public/bim-lw/model-preview/session/bootstrap', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -407,35 +447,65 @@ export async function prepareFastPublicUnifiedViewer(
     body: JSON.stringify({ shareToken: token }),
     signal
   });
-  if ([401, 403, 404, 410].includes(exchangeRes.status)) {
+  if (bootstrapRes.ok) {
+    const headerToken = bootstrapRes.headers.get(PREVIEW_SESSION_HEADER)?.trim();
+    const envelope = (await bootstrapRes.json()) as {
+      data?: { sessionToken?: string; manifest?: PublicViewerManifestResponse | PublicOverlayManifestResponse };
+    };
+    const bodyToken = envelope?.data?.sessionToken?.trim();
+    previewSessionToken = bodyToken || headerToken || undefined;
+    rawManifest = envelope?.data?.manifest ?? null;
+  } else if ([401, 403, 410].includes(bootstrapRes.status)) {
     throw new Error('该公开预览链接无效或已过期');
-  }
-  if (!exchangeRes.ok) {
+  } else if (bootstrapRes.status !== 404 && bootstrapRes.status !== 405) {
     throw new Error('无法建立公开预览会话，请稍后重试');
   }
-  signal?.throwIfAborted();
 
-  const manifestRes = await fetcher('/api/public/bim-lw/model-preview/session/manifest', {
-    method: 'GET',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-    signal
-  });
-  if ([401, 403, 410].includes(manifestRes.status)) {
-    throw new Error('该公开预览链接无效或已过期');
+  if (!rawManifest) {
+    signal?.throwIfAborted();
+    const exchangeRes = await fetcher('/api/public/bim-lw/model-preview/shares:exchange', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ shareToken: token }),
+      signal
+    });
+    if ([401, 403, 404, 410].includes(exchangeRes.status)) {
+      throw new Error('该公开预览链接无效或已过期');
+    }
+    if (!exchangeRes.ok) {
+      throw new Error('无法建立公开预览会话，请稍后重试');
+    }
+    previewSessionToken = exchangeRes.headers.get(PREVIEW_SESSION_HEADER)?.trim() || undefined;
+    signal?.throwIfAborted();
+
+    const manifestHeaders: Record<string, string> = { Accept: 'application/json' };
+    if (previewSessionToken) {
+      manifestHeaders[PREVIEW_SESSION_HEADER] = previewSessionToken;
+    }
+    const manifestRes = await fetcher('/api/public/bim-lw/model-preview/session/manifest', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: manifestHeaders,
+      signal
+    });
+    if ([401, 403, 410].includes(manifestRes.status)) {
+      throw new Error('该公开预览链接无效或已过期');
+    }
+    if (!manifestRes.ok) {
+      throw new Error('无法读取模型资源清单，请稍后重试');
+    }
+    const manifestEnvelope = (await manifestRes.json()) as
+      | { data?: PublicViewerManifestResponse | PublicOverlayManifestResponse }
+      | PublicViewerManifestResponse
+      | PublicOverlayManifestResponse;
+    rawManifest =
+      'data' in manifestEnvelope && manifestEnvelope.data
+        ? manifestEnvelope.data
+        : (manifestEnvelope as PublicViewerManifestResponse | PublicOverlayManifestResponse);
   }
-  if (!manifestRes.ok) {
-    throw new Error('无法读取模型资源清单，请稍后重试');
-  }
-  const manifestEnvelope = (await manifestRes.json()) as
-    | { data?: PublicViewerManifestResponse | PublicOverlayManifestResponse }
-    | PublicViewerManifestResponse
-    | PublicOverlayManifestResponse;
-  const rawManifest =
-    'data' in manifestEnvelope && manifestEnvelope.data
-      ? manifestEnvelope.data
-      : (manifestEnvelope as PublicViewerManifestResponse | PublicOverlayManifestResponse);
   signal?.throwIfAborted();
 
   if (
@@ -444,7 +514,7 @@ export async function prepareFastPublicUnifiedViewer(
     && Array.isArray(rawManifest.members)
     && rawManifest.members.length >= 2
   ) {
-    return buildPreparedPublicFederation(rawManifest, fetcher, signal, options.nowMs);
+    return buildPreparedPublicFederation(rawManifest, fetcher, signal, options.nowMs, previewSessionToken);
   }
 
   const manifestData = rawManifest as PublicViewerManifestResponse;
@@ -542,7 +612,7 @@ export async function prepareFastPublicUnifiedViewer(
       return new Response('Not Found', { status: 404 });
     }
     try {
-      const response = await fetchPublicResourceStream(fetcher, route.item.resourceHandle, reqSignal);
+      const response = await fetchPublicResourceStream(fetcher, route.item, previewSessionToken, reqSignal);
       if (!response.ok && !route.required && route.fallback) {
         return toBytesResponse(route.fallback, route.contentType);
       }
@@ -584,6 +654,7 @@ export async function prepareFastPublicUnifiedViewer(
     buildId: employeeViewerReleaseInput.buildId,
     projectId: manifestData.projectId,
     sampleFetch,
+    ...(previewSessionToken ? { previewSessionToken } : {}),
     ...(geometryUnit ? { geometryUnit } : {}),
     ...(accessValidity ? { accessValidity } : {})
   });
@@ -593,7 +664,8 @@ async function buildPreparedPublicFederation(
   manifestData: PublicOverlayManifestResponse,
   fetcher: typeof fetch,
   signal: AbortSignal | undefined,
-  nowMs?: number
+  nowMs?: number,
+  previewSessionToken?: string
 ): Promise<PreparedPublicUnifiedViewer> {
   const fallbackSha = '0'.repeat(64);
   const routes = new Map<
@@ -769,7 +841,7 @@ async function buildPreparedPublicFederation(
       return new Response('Not Found', { status: 404 });
     }
     try {
-      const response = await fetchPublicResourceStream(fetcher, route.item.resourceHandle, reqSignal);
+      const response = await fetchPublicResourceStream(fetcher, route.item, previewSessionToken, reqSignal);
       if (!response.ok && !route.required && route.fallback) {
         return toBytesResponse(route.fallback, route.contentType);
       }
@@ -800,6 +872,7 @@ async function buildPreparedPublicFederation(
     sampleFetch,
     isFederation: true,
     overlayHandle: manifestData.overlayHandle,
+    ...(previewSessionToken ? { previewSessionToken } : {}),
     ...(accessValidity ? { accessValidity } : {})
   });
 }
